@@ -1,0 +1,9 @@
+[tool.ruff]
+target-version = "py315"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "RUF"]
+
+[tool.basedpyright]
+typeCheckingMode = "standard"
+include = ["prepare.py", "tools"]
