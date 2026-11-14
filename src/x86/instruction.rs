@@ -1,5 +1,6 @@
 use std::fmt;
 
+use super::generated::decode::State;
 use super::generated::{OPERAND_SLOTS, REGISTER_SLOTS, VALUE_SLOTS};
 use super::{Bitness, Code, OperandKind, Register};
 
@@ -164,12 +165,12 @@ const BRANCH_KIND: u8 = OperandKind::Branch as u8;
 const FAR_BRANCH_KIND: u8 = OperandKind::FarBranch as u8;
 const SEGMENTS: [Register; 7] = [
     Register::INVALID,
-    Register::ES,
     Register::CS,
-    Register::SS,
     Register::DS,
+    Register::ES,
     Register::FS,
     Register::GS,
+    Register::SS,
 ];
 const MASKS: [Register; 8] = [
     Register::K0,
@@ -184,8 +185,8 @@ const MASKS: [Register; 8] = [
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Instruction {
-    values: [u64; VALUE_SLOTS],
-    registers: [Register; REGISTER_SLOTS],
+    pub(super) values: [u64; VALUE_SLOTS],
+    pub(super) registers: [Register; REGISTER_SLOTS],
     base: Register,
     index: Register,
     flags: u32,
@@ -194,8 +195,85 @@ pub struct Instruction {
     count: u8,
 }
 
+pub(super) struct Layout {
+    kinds: [u8; OPERAND_SLOTS],
+    count: u8,
+    memory: Option<usize>,
+}
+
+impl Layout {
+    pub(super) const fn new(operands: &[OperandKind]) -> Self {
+        let mut kinds = [0; OPERAND_SLOTS];
+        let mut memory = None;
+        let mut slot = 0;
+        let mut i = 0;
+        while i < operands.len() {
+            let kind = operands[i];
+            kinds[i] = kind as u8;
+            if !matches!(kind, OperandKind::Register) {
+                if matches!(kind, OperandKind::Memory) {
+                    assert!(memory.is_none(), "multiple explicit memory operands");
+                    memory = Some(slot);
+                }
+                kinds[i] |= (slot as u8) << 3;
+                slot += 1;
+            }
+            i += 1;
+        }
+        Self {
+            kinds,
+            count: i as u8,
+            memory,
+        }
+    }
+}
+
+impl State {
+    pub(super) fn finish(
+        &self,
+        instruction: &mut Instruction,
+        code: Code,
+        layout: &Layout,
+        ip: u64,
+    ) {
+        let segment = match self.hint {
+            3 => 1,
+            4 | 5 => 2,
+            _ => self.seg_ovd,
+        };
+        let repeat = match self.rep {
+            3 => Repeat::Rep,
+            2 => Repeat::Repne,
+            _ => Repeat::None,
+        };
+        let mut flags = u32::from(self.lock)
+            | ((repeat as u32) << REPEAT)
+            | (u32::from(self.mask + u8::from(self.mask != 0)) << MASK)
+            | (u32::from(self.zeroing) << ZEROING)
+            | (u32::from(self.bcast != 0 && self.bcrc != 0 && self.r#mod != 3) << BROADCAST)
+            | (u32::from(self.sae != 0) << SAE)
+            | (u32::from(self.roundc) << ROUNDING)
+            | (u32::from(self.nf != 0 && self.evvspace == 1) << NO_FLAGS)
+            | (u32::from(self.dfv) << DEFAULT_FLAGS)
+            | (u32::from(self.easz) << ADDRESS_SIZE)
+            | (u32::from(segment) << SEGMENT);
+        if let Some(slot) = layout.memory {
+            let (base, displacement) = self.memory(ip);
+            instruction.values[slot] = displacement as u64;
+            instruction.base = base;
+            instruction.index = self.index;
+            flags |= (self.scale.ilog2() << SCALE)
+                | (u32::from(self.disp_width / 8) << DISPLACEMENT_SIZE);
+        }
+        instruction.flags = flags;
+        instruction.code = code;
+        instruction.kinds = layout.kinds;
+        instruction.count = layout.count;
+    }
+}
+
 impl Instruction {
-    #[inline]
+    #[inline(always)]
     pub fn new(code: Code, operands: &[Operand]) -> Result<Self, Error> {
         if operands.len() > OPERAND_SLOTS {
             return Err(Error::OperandCount);
@@ -344,20 +422,41 @@ impl Instruction {
         Ok(())
     }
 
-    fn memory(&self, slot: usize) -> Memory {
-        let address_size = match (self.flags >> ADDRESS_SIZE) & 3 {
+    pub const fn address_size(&self) -> Option<Bitness> {
+        match (self.flags >> ADDRESS_SIZE) & 3 {
             1 => Some(Bitness::Bits16),
             2 => Some(Bitness::Bits32),
             3 => Some(Bitness::Bits64),
             _ => None,
-        };
+        }
+    }
+
+    pub fn set_address_size(&mut self, size: Option<Bitness>) {
+        let value = size.map_or(0, |size| size as u32 + 1);
+        self.flags = (self.flags & !(3 << ADDRESS_SIZE)) | (value << ADDRESS_SIZE);
+    }
+
+    pub const fn segment(&self) -> Register {
+        SEGMENTS[((self.flags >> SEGMENT) & 7) as usize]
+    }
+
+    pub fn set_segment(&mut self, segment: Register) -> Result<(), Error> {
+        let value = SEGMENTS
+            .iter()
+            .position(|&register| register == segment)
+            .ok_or(Error::Segment)? as u32;
+        self.flags = (self.flags & !(7 << SEGMENT)) | (value << SEGMENT);
+        Ok(())
+    }
+
+    fn memory(&self, slot: usize) -> Memory {
         Memory {
             base: self.base,
             index: self.index,
             scale: 1 << ((self.flags >> SCALE) & 3),
             displacement: self.values[slot] as i64,
-            segment: SEGMENTS[((self.flags >> SEGMENT) & 7) as usize],
-            address_size,
+            segment: self.segment(),
+            address_size: self.address_size(),
             displacement_size: ((self.flags >> DISPLACEMENT_SIZE) & 15) as u8,
         }
     }
@@ -369,16 +468,11 @@ impl Instruction {
         if !matches!(memory.displacement_size, 0 | 1 | 2 | 4 | 8) {
             return Err(Error::DisplacementSize);
         }
-        let segment = SEGMENTS
-            .iter()
-            .position(|&register| register == memory.segment)
-            .ok_or(Error::Segment)? as u32;
-        let address_size = memory.address_size.map_or(0, |size| size as u32 + 1);
-        self.flags = (self.flags & !MEMORY_FLAGS)
+        self.set_segment(memory.segment)?;
+        self.set_address_size(memory.address_size);
+        self.flags = (self.flags & !((3 << SCALE) | (15 << DISPLACEMENT_SIZE)))
             | (memory.scale.ilog2() << SCALE)
-            | (address_size << ADDRESS_SIZE)
-            | (u32::from(memory.displacement_size) << DISPLACEMENT_SIZE)
-            | (segment << SEGMENT);
+            | (u32::from(memory.displacement_size) << DISPLACEMENT_SIZE);
         self.base = memory.base;
         self.index = memory.index;
         self.values[slot] = memory.displacement as u64;

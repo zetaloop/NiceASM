@@ -1,0 +1,552 @@
+import importlib
+from collections import defaultdict
+from collections.abc import Iterable
+from functools import cache
+from itertools import groupby
+from pathlib import Path
+from typing import Any
+
+
+def field(name: str) -> str:
+    return "r#mod" if name == "MOD" else name.lower()
+
+
+def alternatives(values: Iterable[int]) -> str:
+    parts = []
+    for _, group in groupby(enumerate(sorted(values)), lambda item: item[1] - item[0]):
+        items = [value for _, value in group]
+        parts.append(str(items[0]) if len(items) == 1 else f"{items[0]}..={items[-1]}")
+    return " | ".join(parts)
+
+
+def generate(
+    agi: Any,
+    names: list[str],
+    variants: dict[int, dict[tuple[int, int], str]],
+    specs: dict[int, tuple[Any, ...]],
+    output: Path,
+) -> None:
+    ild = importlib.import_module("ild")
+    ild_cdict = importlib.import_module("ild_cdict")
+    ild_eosz = importlib.import_module("ild_eosz")
+    ild_easz = importlib.import_module("ild_easz")
+    ild_imm = importlib.import_module("ild_imm")
+    ild_disp = importlib.import_module("ild_disp")
+    ild_info = importlib.import_module("ild_info")
+    ild_modrm = importlib.import_module("ild_modrm")
+    dec_dyn = importlib.import_module("dec_dyn")
+    state_space = ild_cdict.get_all_constraints_state_space(agi)
+    ild.init_debug(agi)
+    patterns = ild.get_patterns(
+        agi,
+        ild_eosz.get_eosz_binding_nts(agi),
+        ild_easz.get_easz_binding_nts(agi),
+        ild_imm.get_imm_binding_nts(agi),
+        ild_disp.get_disp_binding_nts(agi),
+        ild_disp.get_brdisp_binding_nts(agi),
+        state_space,
+    )
+    ild_info.init_ild_gap()
+    modrm_table = ild_modrm._gen_modrm_lookup(
+        agi, ild._get_info_storage(agi, patterns, 0), ild.debug
+    )
+    ild.debug.close()
+    records = {pattern.ii.inum: pattern.ii for pattern in patterns}
+    groups: dict[tuple[int, int, int], list[Any]] = defaultdict(list)
+    for pattern in patterns:
+        groups[pattern.vv, pattern.map_info.map_id, int(pattern.opcode, 0)].append(
+            pattern
+        )
+
+    def pattern_calls(record: Any) -> tuple[str, ...]:
+        return tuple(
+            bit.nonterminal_name()
+            for bit in record.ipattern.bits
+            if bit.is_nonterminal()
+        )
+
+    roots = {"OSZ_NONTERM", "ASZ_NONTERM"}
+    for record in records.values():
+        roots.update(pattern_calls(record))
+        roots.update(
+            operand.lookupfn_name
+            for operand in record.operands
+            if operand.type == "nt_lookup_fn"
+        )
+    nonterminals: dict[str, Any] = {}
+
+    def visit(name: str) -> None:
+        if name in nonterminals:
+            return
+        info = agi.generator_dict[name]
+        nonterminals[name] = info
+        for rule in info.parser_output.instructions:
+            for called in pattern_calls(rule):
+                visit(called)
+            for operand in rule.operands:
+                if operand.type == "nt_lookup_fn":
+                    visit(operand.lookupfn_name)
+
+    for name in sorted(roots):
+        visit(name)
+
+    fields = {
+        "MODE",
+        "OSZ",
+        "ASZ",
+        "EOSZ",
+        "EASZ",
+        "REX",
+        "REXW",
+        "REXR",
+        "REXX",
+        "REXB",
+        "REXR4",
+        "REXX4",
+        "REXB4",
+        "REX2",
+        "REP",
+        "LOCK",
+        "SEG_OVD",
+        "HINT",
+        "PREFIX66",
+        "VEXVALID",
+        "MAP",
+        "MOD",
+        "REG",
+        "RM",
+        "SRM",
+        "SIBBASE",
+        "SIBINDEX",
+        "SIBSCALE",
+        "VEX_PREFIX",
+        "VEXDEST210",
+        "VEXDEST3",
+        "VEXDEST4",
+        "VL",
+        "LLRC",
+        "MASK",
+        "ZEROING",
+        "BCRC",
+        "UBIT",
+        "ND",
+        "NF",
+        "SCC",
+        "DFV",
+        "EVVSPACE",
+        "IMM_WIDTH",
+        "IMM0SIGNED",
+        "BRDISP_WIDTH",
+        "DISP_WIDTH",
+        "UIMM0",
+        "UIMM1",
+        "DISP",
+        "ESRC",
+        "BASE0",
+        "INDEX",
+        "SCALE",
+        "SEG0",
+        "ELEMENT_SIZE",
+        "NELEM",
+        "BCAST",
+        "ROUNDC",
+        "SAE",
+        "NO_APX",
+        "P4",
+        "MODEP5",
+        "MODE_SHORT_UD0",
+        "CET",
+        "MPXMODE",
+        "CLDEMOTE",
+        "LZCNT",
+        "TZCNT",
+        "PREFETCHIT",
+        "PREFETCHRST",
+        "WBNOINVD",
+        "IBHF",
+    }
+    for pattern in patterns:
+        fields.update(pattern.constraints)
+    constraints = {}
+    for name, info in nonterminals.items():
+        for index, rule in enumerate(info.parser_output.instructions):
+            current = dec_dyn.get_ii_constraints(rule, state_space)
+            constraints[name, index] = current
+            fields.update(current)
+    fields.discard("OUTREG")
+    constants: dict[str, int] = defaultdict(int)
+    for info in nonterminals.values():
+        for rule in info.parser_output.instructions:
+            for operand in rule.operands:
+                if operand.type == "imm_const":
+                    constants[operand.name] = max(
+                        constants[operand.name], int(operand.bits, 0)
+                    )
+    storage = agi.operand_storage.get_operands()
+    types = {}
+    for name in sorted(fields):
+        entry = storage[name]
+        if name == "DISP":
+            types[name] = "i64"
+        elif entry.ctype == "xed_reg_enum_t":
+            types[name] = "Register"
+        else:
+            bits = max(
+                int(entry.bitwidth),
+                max(state_space.get(name, ()), default=0).bit_length(),
+                constants[name].bit_length(),
+            )
+            types[name] = next(
+                f"u{width}" for width in (8, 16, 32, 64) if width >= bits
+            )
+
+    text = [
+        "use super::{Code, Register};",
+        "use crate::x86::{Instruction, OperandKind};",
+        "use crate::x86::instruction::Layout;",
+        "use crate::x86::decoder::{Decoder, Entry, Opcode, DecodeError};",
+        "#[derive(Default)]",
+        "pub(crate) struct State {",
+        *(f"pub {field(name)}: {kind}," for name, kind in types.items()),
+        "}",
+        "impl State {",
+    ]
+
+    def call(name: str) -> str:
+        return f"self.{name.lower()}()?"
+
+    def statements(rule: Any, lookup: bool) -> list[str]:
+        if any(operand.type == "error" for operand in rule.operands):
+            return ["Err(DecodeError::InvalidInstruction)"]
+        result = [f"{call(name)};" for name in pattern_calls(rule)]
+        for operand in rule.operands:
+            name = operand.name
+            if operand.type == "imm" or name == "ENCODER_PREFERRED":
+                continue
+            if operand.type == "nt_lookup_fn":
+                value = call(operand.lookupfn_name)
+            elif operand.type == "reg":
+                value = f"Register::{operand.bits.removeprefix('XED_REG_')}"
+                if value == "Register::ERROR":
+                    return [
+                        *result,
+                        "Err(DecodeError::InvalidInstruction)",
+                    ]
+            elif operand.type == "imm_const":
+                value = str(int(operand.bits, 0))
+            else:
+                raise ValueError(f"Unexpected decoder assignment: {operand}")
+            if name == "OUTREG":
+                value = (
+                    value.removesuffix("?")
+                    if operand.type == "nt_lookup_fn"
+                    else f"Ok({value})"
+                )
+                result.append(value)
+            elif name in fields:
+                result.append(f"self.{field(name)} = {value};")
+            elif operand.type == "nt_lookup_fn":
+                result.append(f"let _ = {value};")
+        if not lookup:
+            result.append("Ok(())")
+        return result
+
+    for name, info in sorted(nonterminals.items()):
+        lookup = info.parser_output.is_lookup_function()
+        result_type = "Register" if lookup else "()"
+        text.append(
+            f"pub fn {name.lower()}(&mut self) -> Result<{result_type}, DecodeError> {{"
+        )
+        rules = info.parser_output.instructions
+        if not constraints[name, 0]:
+            text.extend(statements(rules[0], lookup))
+            text.append("}")
+            continue
+        keys = sorted(
+            {key for index in range(len(rules)) for key in constraints[name, index]}
+        )
+        subject = "(" + "".join(f"self.{field(key)}," for key in keys) + ")"
+        text.append(f"match {subject} {{")
+        for index, rule in enumerate(rules):
+            current = constraints[name, index]
+            pattern = (
+                "("
+                + "".join(
+                    (alternatives(current[key]) if key in current else "_") + ","
+                    for key in keys
+                )
+                + ")"
+            )
+            text.append(f"{pattern} => {{")
+            text.extend(statements(rule, lookup))
+            text.append("},")
+            if not current:
+                break
+        else:
+            if info.parser_output.otherwise_ok and not lookup:
+                text.append("_ => Ok(()),")
+            else:
+                text.append("_ => Err(DecodeError::InvalidInstruction),")
+        text.extend(["}", "}"])
+    text.append("}")
+
+    @cache
+    def writes(name: str) -> frozenset[str]:
+        result = set()
+        for rule in nonterminals[name].parser_output.instructions:
+            for operand in rule.operands:
+                if operand.type not in {"imm", "error"}:
+                    result.add(operand.name)
+                if operand.type == "nt_lookup_fn":
+                    result.update(writes(operand.lookupfn_name))
+            for child in pattern_calls(rule):
+                result.update(writes(child))
+        return frozenset(result)
+
+    trailing = {
+        pattern.ii.inum
+        for pattern in patterns
+        if pattern.vv == 0 and pattern.map_info.map_id == 4
+    }
+    handlers: dict[tuple[str, ...], int] = {}
+    entries: dict[int, str] = {}
+    sizes: dict[tuple[int, ...], int] = {}
+    layouts: dict[tuple[str, ...], int] = {}
+    code_ids = {name: index for index, name in enumerate(names)}
+    initial = writes("OSZ_NONTERM") | writes("ASZ_NONTERM")
+    attributes = (
+        "LOCKED",
+        "GATHER",
+        "MASKOP_EVEX",
+        "NO_REG_MATCH",
+        "NO_SRC_DEST_MATCH",
+        "NO_RIP_REL",
+    )
+    for inum, record in records.items():
+        record_attributes = record.attributes or ()
+        chain = pattern_calls(record)
+        body = [f"decoder.state.{name.lower()}()?;" for name in chain]
+        assigned = initial.union(*(writes(name) for name in chain))
+        if inum not in trailing and assigned & {"DISP_WIDTH", "BRDISP_WIDTH"}:
+            body.append("decoder.displacement()?;")
+        if "IMM_WIDTH" in assigned and "IMPLICIT_ONE" not in record_attributes:
+            explicit = any(operand.name == "IMM0" for operand in record.operands)
+            body.append(f"decoder.immediate::<{str(explicit).lower()}>()?;")
+        if any(operand.name == "IMM1" for operand in record.operands):
+            body.append("decoder.second_immediate()?;")
+        body.append("let code = decoder.code(entry)?;")
+        for operand in record.operands:
+            if operand in specs[inum]:
+                continue
+            if operand.type == "nt_lookup_fn":
+                value = f"decoder.state.{operand.lookupfn_name.lower()}()?"
+            elif operand.type == "reg":
+                value = f"Register::{operand.bits.removeprefix('XED_REG_')}"
+            elif operand.type == "imm_const":
+                value = str(int(operand.bits, 0))
+            else:
+                continue
+            if operand.name in fields:
+                body.append(f"decoder.state.{field(operand.name)} = {value};")
+            elif operand.type == "nt_lookup_fn":
+                body.append(f"let _ = {value};")
+        kinds = []
+        registers = []
+        value_slot = 0
+        writes_output = False
+        for i, operand in enumerate(specs[inum]):
+            if operand.name.startswith("REG"):
+                registers.append(i)
+                if operand.type == "reg":
+                    value = f"Register::{operand.bits.removeprefix('XED_REG_')}"
+                else:
+                    value = f"decoder.state.{operand.lookupfn_name.lower()}()?"
+                body.append(f"instruction.registers[{i}] = {value};")
+                writes_output = True
+                kinds.append("Register")
+                continue
+            if operand.name.startswith("MEM") or operand.name == "AGEN":
+                kind, value = "Memory", None
+            elif operand.name.startswith("IMM"):
+                kind = "Immediate"
+                value = (
+                    "decoder.state.uimm0"
+                    if operand.name == "IMM0"
+                    else "u64::from(decoder.state.uimm1)"
+                )
+            elif operand.name == "RELBR":
+                size = (
+                    "if decoder.state.mode == 2 { 3 } else { 2 }"
+                    if record.iclass == "XBEGIN"
+                    else "decoder.state.eosz"
+                )
+                kind, value = (
+                    "Branch",
+                    f"decoder.state.target(decoder.next_ip(), {size})",
+                )
+            elif operand.name == "ABSBR":
+                kind, value = "Branch", "decoder.state.disp as u64"
+            elif operand.name == "PTR":
+                kind = "FarBranch"
+                value = "(u64::from(decoder.state.uimm0 as u16) << 32) | u64::from(decoder.state.disp as u32)"
+            else:
+                raise ValueError(f"Unexpected decoded operand: {operand}")
+            if value is not None:
+                body.append(f"instruction.values[{value_slot}] = {value};")
+                writes_output = True
+            value_slot += 1
+            kinds.append(kind)
+        if {"GATHER", "NO_REG_MATCH", "NO_SRC_DEST_MATCH"}.intersection(
+            record_attributes
+        ):
+            args = ", ".join(f"instruction.registers[{i}]" for i in registers[:3])
+            body.append(f"decoder.validate_registers(entry.flags, &[{args}])?;")
+        layout = layouts.setdefault(tuple(kinds), len(layouts))
+        body.append("Ok(code)")
+        shape = tuple(body)
+        if shape not in handlers:
+            handlers[shape] = len(handlers)
+            text.append(
+                f"fn decode_{handlers[shape]}(decoder: &mut Decoder<'_>, entry: &Entry, "
+                f"{'instruction' if writes_output else '_instruction'}: &mut Instruction) -> Result<Code, DecodeError> {{"
+            )
+            text.extend(body)
+            text.append("}")
+        row = variants[inum]
+        base = min(code_ids[name] for name in row.values())
+        offsets = tuple(
+            code_ids[row[mode, size]] - base + 1 if (mode, size) in row else 0
+            for mode in range(3)
+            for size in range(4)
+        )
+        widths_index = sizes.setdefault(offsets, len(sizes))
+        flags = sum(
+            1 << index
+            for index, attribute in enumerate(attributes)
+            if attribute in record_attributes
+        )
+        consumes_rep = (
+            any(
+                bit.is_operand_decider()
+                and bit.token == "REP"
+                and bit.test == "eq"
+                and bit.requirement
+                for bit in record.ipattern.bits
+            )
+            and "REP" not in record_attributes
+        )
+        flags |= int(consumes_rep) << len(attributes)
+        entries[inum] = (
+            f"Entry {{ code: Code::{names[base]}, widths: {widths_index}, layout: {layout}, "
+            f"decode: decode_{handlers[shape]}, flags: {flags} }}"
+        )
+    text.append(f"pub(crate) static WIDTHS: [[u16; 12]; {len(sizes)}] = [")
+    text.extend(f"{list(row)}," for row in sizes)
+    text.append("];")
+    text.append(f"pub(crate) static LAYOUTS: [Layout; {len(layouts)}] = [")
+    for kinds in layouts:
+        args = ", ".join(f"OperandKind::{kind}" for kind in kinds)
+        text.append(f"Layout::new(&[{args}]),")
+    text.append("];")
+
+    nodes: list[str] = []
+    ordered: list[str] = []
+
+    @cache
+    def block(inums: tuple[int, ...]) -> int:
+        first = len(ordered) + 1
+        ordered.extend(entries[inum] for inum in inums)
+        return first
+
+    @cache
+    def select(rows: tuple[tuple[int, tuple], ...]) -> str:
+        keys = sorted({name for _, tests in rows for name, _ in tests})
+        if not keys:
+            ids = {inum for inum, _ in rows}
+            if len(ids) != 1:
+                raise ValueError(f"Overlapping decode patterns: {ids}")
+            return "None"
+        index = len(nodes)
+        body = [
+            f"fn select_{index}(state: &State, first: u16) -> u16 {{",
+            f"match ({', '.join(f'state.{field(key)}' for key in keys)},) {{",
+        ]
+        for slot, tests in rows:
+            conditions = dict(tests)
+            values = [
+                alternatives(conditions[key]) if key in conditions else "_"
+                for key in keys
+            ]
+            result = f"first + {slot}" if slot else "first"
+            body.append(f"({', '.join(values)},) => {result},")
+        body.extend(["_ => 0,", "}", "}"])
+        nodes.append("\n".join(body))
+        return f"Some(select_{index})"
+
+    selectors: dict[tuple[int, int, int], tuple[int, str]] = {}
+    for key, group in sorted(groups.items()):
+        inums = tuple(dict.fromkeys(pattern.ii.inum for pattern in group))
+        slots_by_inum = {inum: i for i, inum in enumerate(inums)}
+        rows = tuple(
+            (
+                slots_by_inum[pattern.ii.inum],
+                tuple(
+                    (name, tuple(sorted(values)))
+                    for name, values in sorted(pattern.constraints.items())
+                ),
+            )
+            for pattern in group
+        )
+        selectors[key] = block(inums), select(rows)
+    text.extend(nodes)
+    text.append(f"pub(crate) static ENTRIES: [Entry; {len(ordered)}] = [")
+    text.extend(f"{entry}," for entry in ordered)
+    text.append("];")
+
+    opcodes = {}
+    maps: dict[int, list[int]] = defaultdict(list)
+    for mapping in agi.map_info:
+        space = ild_info.encoding_space_to_vexvalid(mapping.space)
+        maps[space].append(mapping.map_id)
+        name = f"MAP_{space}_{mapping.map_id}"
+        opcodes[space, mapping.map_id] = name
+        modrm = [0] * 256
+        if mapping.modrm == "yes":
+            modrm = [1] * 256
+        elif mapping.modrm == "var":
+            for opcode, kind in modrm_table[mapping.map_name].items():
+                modrm[int(opcode, 0)] = {
+                    "XED_ILD_HASMODRM_FALSE": 0,
+                    "XED_ILD_HASMODRM_TRUE": 1,
+                    "XED_ILD_HASMODRM_IGNORE_MOD": 2,
+                    "XED_ILD_HASMODRM_UD0": 3,
+                    "XED_ILD_HASMODRM_UNDEF": 0,
+                }[kind]
+        text.append(f"static {name}: [Opcode; 256] = [")
+        for opcode in range(256):
+            index, selector = selectors.get(
+                (space, mapping.map_id, opcode), (0, "None")
+            )
+            text.append(
+                f"Opcode {{ modrm: {modrm[opcode]}, index: {index}, select: {selector} }},"
+            )
+        text.append("];")
+    text.append(
+        "pub(crate) fn table(space: u8, mapping: u8) -> Option<&'static [Opcode; 256]> {"
+    )
+    text.append("match (space, mapping) {")
+    text.extend(
+        f"({space}, {mapping}) => Some(&{name}),"
+        for (space, mapping), name in opcodes.items()
+    )
+    text.extend(["_ => None,", "}", "}"])
+    text.append("pub(crate) fn valid_map(space: u8, mapping: u8) -> bool {")
+    text.append("matches!((space, mapping),")
+    text.append(
+        " | ".join(
+            f"({space}, {alternatives(values)})"
+            for space, values in sorted(maps.items())
+        )
+    )
+    text.extend([")", "}"])
+    output.write_text("\n".join(text))

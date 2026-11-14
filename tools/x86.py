@@ -7,6 +7,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from .x86_decode import generate as generate_decoder
+
 
 @dataclass(frozen=True)
 class Operand:
@@ -40,6 +42,7 @@ def matches(bits: Any, values: dict[str, int]) -> bool:
 
 def load(source: Path, output: Path) -> Any:
     generator = importlib.import_module("generator")
+    map_info = importlib.import_module("map_info_rdr")
     inputs = source / "obj/dgen"
     options, _ = generator.setup_arg_parser().parse_args(
         ["--xeddir", str(source), "--gendir", str(output)]
@@ -56,6 +59,7 @@ def load(source: Path, output: Path) -> Any:
     }.items():
         setattr(options, key, str(inputs / filename))
     agi = generator.all_generator_info_t(options)
+    agi.map_info = map_info.read_file(inputs / "all-map-descriptions.txt")
     generator.gen_operand_storage_fields(options, agi)
     generator.gen_regs(options, agi)
     generator.gen_widths(options, agi)
@@ -66,10 +70,14 @@ def load(source: Path, output: Path) -> Any:
     generator.gen_errors_enum(agi)
     agi.common.state_bits = generator.read_state_spec(inputs / "all-state.txt")
     agi.common.state_space = generator.compute_state_space(agi.common.state_bits)
-    lines = generator.process_continuations(
-        (inputs / "all-dec-patterns.txt").read_text().splitlines()
-        + (inputs / "all-dec-instructions.txt").read_text().splitlines()
-    )
+    lines = []
+    for filename in (
+        "all-dec-spine.txt",
+        "all-dec-patterns.txt",
+        "all-dec-instructions.txt",
+    ):
+        lines.extend((inputs / filename).read_text().splitlines())
+    lines = generator.process_continuations(lines)
     lines = [line for line in lines if generator.no_comments(line).strip()]
     while lines:
         lines = generator.read_input(agi, lines)
@@ -115,7 +123,13 @@ impl std::fmt::Debug for {name} {{
 """
 
 
-def definitions(agi: Any) -> dict[str, Definition]:
+def definitions(
+    agi: Any,
+) -> tuple[
+    dict[str, Definition],
+    dict[int, dict[tuple[int, int], str]],
+    dict[int, tuple[Any, ...]],
+]:
     generator = importlib.import_module("generator")
     ild_eosz = importlib.import_module("ild_eosz")
     ild_nt = importlib.import_module("ild_nt")
@@ -136,6 +150,25 @@ def definitions(agi: Any) -> dict[str, Definition]:
         if info.parser_output.is_lookup_function()
         and "MASK"
         in ild_nt.generate_lookup_function_basis(info, agi.common.state_space)
+    }
+    specs = {
+        record.inum: tuple(
+            operand
+            for operand in record.operands
+            if not (
+                operand.internal
+                or operand.visibility in {"SUPPRESSED", "ECOND"}
+                or operand.name == "BCAST"
+                or operand.lookupfn_name in mask_lookups
+                or (
+                    operand.name == "IMM0"
+                    and any(candidate.name == "PTR" for candidate in record.operands)
+                )
+            )
+        )
+        for info in agi.generator_list
+        for record in info.parser_output.instructions
+        if hasattr(record, "iclass")
     }
     access = {
         "r": "Read",
@@ -218,14 +251,7 @@ def definitions(agi: Any) -> dict[str, Definition]:
 
     def operands(record: Any, eosz: int, mode: int) -> tuple[Operand, ...]:
         result: list[Operand] = []
-        for operand in record.operands:
-            if (
-                operand.internal
-                or operand.visibility in {"SUPPRESSED", "ECOND"}
-                or operand.name == "BCAST"
-                or operand.lookupfn_name in mask_lookups
-            ):
-                continue
+        for operand in specs[record.inum]:
             code = width_code(operand)
             size = widths[code][eosz] if code and code not in {"asz", "ssz"} else 0
             xtype = agi.xtypes_dict.get(operand.xtype or width_types.get(code, ""))
@@ -307,6 +333,7 @@ def definitions(agi: Any) -> dict[str, Definition]:
         return identifier("_".join(parts))
 
     result: dict[str, Definition] = {}
+    variants: dict[int, dict[tuple[int, int], str]] = {}
     for info in agi.generator_list:
         for record in info.parser_output.instructions:
             if not hasattr(record, "iclass"):
@@ -338,6 +365,7 @@ def definitions(agi: Any) -> dict[str, Definition]:
                     repeat,
                 )
                 name = code_name(record, eosz, indices["MODE"])
+                variants.setdefault(record.inum, {})[indices["MODE"], eosz] = name
                 if name not in result:
                     result[name] = current
                     continue
@@ -365,10 +393,10 @@ def definitions(agi: Any) -> dict[str, Definition]:
                         )
                 previous.operands = merged
                 previous.modes |= current.modes
-    return result
+    return result, variants, specs
 
 
-def emit(agi: Any, codes: dict[str, Definition], output: Path) -> None:
+def emit(agi: Any, codes: dict[str, Definition], output: Path) -> list[str]:
     registers = sorted(
         agi.regs_info, key=lambda reg: (reg.rtype != "INVALID", reg.rtype, reg.ordinal)
     )
@@ -389,6 +417,7 @@ def emit(agi: Any, codes: dict[str, Definition], output: Path) -> None:
     ]
     text = [
         "use super::metadata::{Access, CodeData, Encoding, OperandInfo, OperandKind, RegisterData};",
+        "pub(crate) mod decode;",
         identifiers("Code", names, names),
         identifiers(
             "Register", register_names, [reg.display_str.lower() for reg in registers]
@@ -488,10 +517,13 @@ def emit(agi: Any, codes: dict[str, Definition], output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(text))
     print(f"Generated {len(codes)} instruction forms and {len(registers)} registers")
+    return names
 
 
 def generate(source: Path, mbuild: Path, output: Path) -> None:
     sys.path[:0] = [str(source / "pysrc"), str(mbuild)]
     with tempfile.TemporaryDirectory(prefix="niceasm-") as temporary:
         agi = load(source, Path(temporary))
-        emit(agi, definitions(agi), output)
+        codes, variants, specs = definitions(agi)
+        names = emit(agi, codes, output)
+        generate_decoder(agi, names, variants, specs, output / "decode.rs")
