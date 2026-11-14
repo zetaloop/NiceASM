@@ -2,5 +2,14 @@
 name = "niceasm"
 version = "0.1.0"
 edition = "2024"
+license = "MIT AND Apache-2.0"
+repository = "https://github.com/zetaloop/niceasm"
+description = "Machine-code instruction tools"
+include = ["src", "LICENSE", "README.md"]
 
-[dependencies]
+[lints.rust]
+warnings = "deny"
+
+[features]
+default = ["x86"]
+x86 = []
