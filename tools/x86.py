@@ -396,7 +396,9 @@ def definitions(
     return result, variants, specs
 
 
-def emit(agi: Any, codes: dict[str, Definition], output: Path) -> list[str]:
+def emit(
+    agi: Any, codes: dict[str, Definition], output: Path
+) -> tuple[list[str], dict[str, int]]:
     registers = sorted(
         agi.regs_info, key=lambda reg: (reg.rtype != "INVALID", reg.rtype, reg.ordinal)
     )
@@ -517,7 +519,7 @@ def emit(agi: Any, codes: dict[str, Definition], output: Path) -> list[str]:
     output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(text))
     print(f"Generated {len(codes)} instruction forms and {len(registers)} registers")
-    return names
+    return names, register_ids
 
 
 def generate(source: Path, mbuild: Path, output: Path) -> None:
@@ -525,5 +527,5 @@ def generate(source: Path, mbuild: Path, output: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="niceasm-") as temporary:
         agi = load(source, Path(temporary))
         codes, variants, specs = definitions(agi)
-        names = emit(agi, codes, output)
-        generate_decoder(agi, names, variants, specs, output / "decode.rs")
+        names, registers = emit(agi, codes, output)
+        generate_decoder(agi, names, registers, variants, specs, output / "decode.rs")

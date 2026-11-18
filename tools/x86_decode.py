@@ -3,8 +3,11 @@ from collections import defaultdict
 from collections.abc import Iterable
 from functools import cache
 from itertools import groupby
+from math import prod
 from pathlib import Path
 from typing import Any
+
+from . import x86_forms
 
 
 def field(name: str) -> str:
@@ -19,9 +22,64 @@ def alternatives(values: Iterable[int]) -> str:
     return " | ".join(parts)
 
 
+def register_range(
+    names: list[str],
+    rows: dict[tuple[int, ...], str],
+    ids: dict[str, int],
+    widths: dict[str, int],
+) -> list[str] | None:
+    if not rows:
+        return None
+    limits = [max(column) for column in zip(*rows, strict=True)]
+    if len(rows) != prod(limit + 1 for limit in limits):
+        return None
+    first = min(rows.values(), key=ids.__getitem__)
+    offsets = {k: ids[v] - ids[first] for k, v in rows.items()}
+    zero = (0,) * len(names)
+    invert = offsets[zero]
+    # Unit inputs give the register bit position; every row must agree with it.
+    strides = []
+    for i, limit in enumerate(limits):
+        one = (*zero[:i], int(limit > 0), *zero[i + 1 :])
+        change = offsets[one] ^ invert
+        if change.bit_count() > 1:
+            return None
+        strides.append(change)
+    if any(
+        (sum(n * step for n, step in zip(key, strides, strict=True)) ^ invert) != value
+        for key, value in offsets.items()
+    ):
+        return None
+    checks = []
+    terms = []
+    for name, limit, stride in zip(names, limits, strides, strict=True):
+        source = f"self.{field(name)}"
+        if limit < (1 << widths[name]) - 1:
+            checks.append(f"{source} > {limit}")
+        if stride:
+            value = f"u16::from({source})"
+            terms.append(
+                f"({value} << {stride.bit_length() - 1})" if stride != 1 else value
+            )
+    index = " + ".join(terms) or "0"
+    if invert:
+        index = f"({index}) ^ {invert}"
+    body = []
+    if checks:
+        body.append(
+            f"if {' || '.join(checks)} {{ return Err(DecodeError::InvalidInstruction); }}"
+        )
+    register = (
+        f"Register(Register::{first}.0 + ({index}))" if terms else f"Register::{first}"
+    )
+    body.append(f"Ok({register})")
+    return body
+
+
 def generate(
     agi: Any,
     names: list[str],
+    register_ids: dict[str, int],
     variants: dict[int, dict[tuple[int, int], str]],
     specs: dict[int, tuple[Any, ...]],
     output: Path,
@@ -36,6 +94,7 @@ def generate(
     ild_modrm = importlib.import_module("ild_modrm")
     dec_dyn = importlib.import_module("dec_dyn")
     state_space = ild_cdict.get_all_constraints_state_space(agi)
+    widths = ild_cdict.get_state_op_widths(agi, state_space)
     ild.init_debug(agi)
     patterns = ild.get_patterns(
         agi,
@@ -167,12 +226,12 @@ def generate(
     }
     for pattern in patterns:
         fields.update(pattern.constraints)
-    constraints = {}
-    for name, info in nonterminals.items():
-        for index, rule in enumerate(info.parser_output.instructions):
-            current = dec_dyn.get_ii_constraints(rule, state_space)
-            constraints[name, index] = current
-            fields.update(current)
+    tables = {}
+    for name in nonterminals:
+        table = dec_dyn._gen_cdict(agi, name, state_space)
+        table.create_tuple2int(widths)
+        tables[name] = table
+        fields.update(table.cnames)
     fields.discard("OUTREG")
     constants: dict[str, int] = defaultdict(int)
     for info in nonterminals.values():
@@ -184,6 +243,7 @@ def generate(
                     )
     storage = agi.operand_storage.get_operands()
     types = {}
+    field_widths = {}
     for name in sorted(fields):
         entry = storage[name]
         if name == "DISP":
@@ -196,6 +256,7 @@ def generate(
                 max(state_space.get(name, ()), default=0).bit_length(),
                 constants[name].bit_length(),
             )
+            field_widths[name] = bits
             types[name] = next(
                 f"u{width}" for width in (8, 16, 32, 64) if width >= bits
             )
@@ -215,14 +276,25 @@ def generate(
     def call(name: str) -> str:
         return f"self.{name.lower()}()?"
 
+    def assignments(rule: Any) -> list[Any]:
+        return [
+            op
+            for op in rule.operands
+            if op.type != "imm"
+            and op.name != "ENCODER_PREFERRED"
+            and (
+                op.name == "OUTREG"
+                or op.name in fields
+                or op.type in {"error", "nt_lookup_fn"}
+            )
+        ]
+
     def statements(rule: Any, lookup: bool) -> list[str]:
         if any(operand.type == "error" for operand in rule.operands):
             return ["Err(DecodeError::InvalidInstruction)"]
         result = [f"{call(name)};" for name in pattern_calls(rule)]
-        for operand in rule.operands:
+        for operand in assignments(rule):
             name = operand.name
-            if operand.type == "imm" or name == "ENCODER_PREFERRED":
-                continue
             if operand.type == "nt_lookup_fn":
                 value = call(operand.lookupfn_name)
             elif operand.type == "reg":
@@ -258,35 +330,53 @@ def generate(
             f"pub fn {name.lower()}(&mut self) -> Result<{result_type}, DecodeError> {{"
         )
         rules = info.parser_output.instructions
-        if not constraints[name, 0]:
+        if not dec_dyn.get_ii_constraints(rules[0], state_space):
             text.extend(statements(rules[0], lookup))
             text.append("}")
             continue
-        keys = sorted(
-            {key for index in range(len(rules)) for key in constraints[name, index]}
-        )
-        subject = "(" + "".join(f"self.{field(key)}," for key in keys) + ")"
-        text.append(f"match {subject} {{")
-        for index, rule in enumerate(rules):
-            current = constraints[name, index]
-            pattern = (
-                "("
-                + "".join(
-                    (alternatives(current[key]) if key in current else "_") + ","
-                    for key in keys
+        table = tables[name]
+        parts = []
+        shift = 0
+        for key in table.cnames:
+            value = f"u64::from(self.{field(key)})"
+            parts.append(f"({value} << {shift})" if shift else value)
+            shift += widths[key]
+        cases: dict[Any, list[int]] = defaultdict(list)
+        for key, rule in table.tuple2rule.items():
+            cases[rule].append(table.tuple2int[key])
+        bank = None
+        if lookup:
+            results = {}
+            for rule in cases:
+                outputs = assignments(rule)
+                if pattern_calls(rule) or len(outputs) != 1:
+                    break
+                (out,) = outputs
+                if (
+                    out.type != "reg"
+                    or out.name != "OUTREG"
+                    or out.bits == "XED_REG_ERROR"
+                ):
+                    break
+                results[rule] = out.bits.removeprefix("XED_REG_")
+            else:
+                register_rows = {k: results[r] for k, r in table.tuple2rule.items()}
+                bank = register_range(
+                    table.cnames, register_rows, register_ids, field_widths
                 )
-                + ")"
-            )
-            text.append(f"{pattern} => {{")
+        if bank is not None:
+            text.extend(bank)
+            text.append("}")
+            continue
+        text.append(f"match {' | '.join(parts)} {{")
+        for rule, values in cases.items():
+            text.append(f"{alternatives(values)} => {{")
             text.extend(statements(rule, lookup))
             text.append("},")
-            if not current:
-                break
+        if info.parser_output.otherwise_ok and not lookup:
+            text.append("_ => Ok(()),")
         else:
-            if info.parser_output.otherwise_ok and not lookup:
-                text.append("_ => Ok(()),")
-            else:
-                text.append("_ => Err(DecodeError::InvalidInstruction),")
+            text.append("_ => Err(DecodeError::InvalidInstruction),")
         text.extend(["}", "}"])
     text.append("}")
 
@@ -459,14 +549,22 @@ def generate(
         return first
 
     @cache
-    def select(rows: tuple[tuple[int, tuple], ...]) -> str:
+    def select(
+        rows: tuple[tuple[int, tuple], ...],
+    ) -> tuple[str, tuple[int, ...] | None]:
         keys = sorted({name for _, tests in rows for name, _ in tests})
         if not keys:
             ids = {inum for inum, _ in rows}
             if len(ids) != 1:
                 raise ValueError(f"Overlapping decode patterns: {ids}")
-            return "None"
+            return "None", None
         index = len(nodes)
+        if x86_forms.FIELDS.keys() == set(keys) and (form := x86_forms.select(rows)):
+            expression, order = form
+            nodes.append(
+                f"fn select_{index}(state: &State, first: u16) -> u16 {{ {expression} }}"
+            )
+            return f"Some(select_{index})", order
         body = [
             f"fn select_{index}(state: &State, first: u16) -> u16 {{",
             f"match ({', '.join(f'state.{field(key)}' for key in keys)},) {{",
@@ -481,7 +579,7 @@ def generate(
             body.append(f"({', '.join(values)},) => {result},")
         body.extend(["_ => 0,", "}", "}"])
         nodes.append("\n".join(body))
-        return f"Some(select_{index})"
+        return f"Some(select_{index})", None
 
     selectors: dict[tuple[int, int, int], tuple[int, str]] = {}
     for key, group in sorted(groups.items()):
@@ -497,7 +595,11 @@ def generate(
             )
             for pattern in group
         )
-        selectors[key] = block(inums), select(rows)
+        selector, order = select(rows)
+        selectors[key] = (
+            block(inums if order is None else tuple(inums[i] for i in order)),
+            selector,
+        )
     text.extend(nodes)
     text.append(f"pub(crate) static ENTRIES: [Entry; {len(ordered)}] = [")
     text.extend(f"{entry}," for entry in ordered)

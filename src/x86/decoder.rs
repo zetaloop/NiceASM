@@ -419,7 +419,7 @@ impl<'a> Decoder<'a> {
             if EXPLICIT {
                 self.offsets.immediate = start..(self.position - self.start) as u8;
             }
-            self.state.esrc = (value >> 4) as u8;
+            self.state.esrc = (value as u8) >> 4;
             self.state.uimm0 = if self.state.imm0signed != 0 {
                 sign_extend(value, width) as u64
             } else {
