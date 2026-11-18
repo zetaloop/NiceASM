@@ -22,6 +22,15 @@ pub enum Encoding {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Opcode {
+    pub encoding: Encoding,
+    pub map: u8,
+    pub byte: u8,
+    /// Mask of opcode bits supplied by the operand (e.g. `B8+rd`).
+    pub variable_bits: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OperandKind {
     Register,
     Memory,
@@ -99,12 +108,25 @@ impl OperandInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OperandSpec {
+    pub(crate) first: u16,
+    pub(crate) count: u8,
+}
+
+impl OperandSpec {
+    pub fn alternatives(&self) -> &'static [OperandInfo] {
+        let first = usize::from(self.first);
+        &generated::OPERANDS[first..first + usize::from(self.count)]
+    }
+}
+
 pub(crate) struct CodeData {
     pub mnemonic: Mnemonic,
     pub isa_set: IsaSet,
     pub operands: u32,
     pub operand_count: u8,
-    pub encoding: Encoding,
+    pub opcode: Opcode,
     pub modes: u8,
     pub repeat: u8,
 }
@@ -125,17 +147,21 @@ impl Code {
     }
 
     pub fn encoding(self) -> Encoding {
-        self.data().encoding
+        self.data().opcode.encoding
+    }
+
+    pub fn opcode(self) -> Opcode {
+        self.data().opcode
     }
 
     pub fn supports_bitness(self, bitness: Bitness) -> bool {
         self.data().modes & (1 << bitness as u8) != 0
     }
 
-    pub fn operands(self) -> &'static [OperandInfo] {
+    pub fn operands(self) -> &'static [OperandSpec] {
         let data = self.data();
         let start = data.operands as usize;
-        &generated::OPERANDS[start..start + data.operand_count as usize]
+        &generated::OPERAND_SPECS[start..start + data.operand_count as usize]
     }
 
     #[inline]

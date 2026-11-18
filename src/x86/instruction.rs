@@ -158,6 +158,7 @@ const ADDRESS_SIZE: u32 = 20;
 const DISPLACEMENT_SIZE: u32 = 22;
 const SEGMENT: u32 = 26;
 const MEMORY_FLAGS: u32 = 0x1ffc_0000;
+const MEMORY_SLOT: usize = VALUE_SLOTS - 1;
 const REGISTER_KIND: u8 = OperandKind::Register as u8;
 const MEMORY_KIND: u8 = OperandKind::Memory as u8;
 const IMMEDIATE_KIND: u8 = OperandKind::Immediate as u8;
@@ -223,7 +224,7 @@ impl Layout {
         while i < operands.len() {
             let kind = operands[i];
             kinds[i] = kind as u8;
-            if !matches!(kind, OperandKind::Register) {
+            if !matches!(kind, OperandKind::Register | OperandKind::Memory) {
                 kinds[i] |= (slot as u8) << 3;
                 slot += 1;
             }
@@ -288,9 +289,9 @@ impl Instruction {
     }
 
     #[inline]
-    pub(super) fn decoded_memory<const SLOT: usize>(&mut self, state: &State, ip: u64) {
+    pub(super) fn decoded_memory(&mut self, state: &State, ip: u64) {
         let (base, disp) = state.memory(ip);
-        self.decoded_address::<SLOT>(
+        self.decoded_address(
             base,
             state.index,
             state.scale.ilog2() as u8,
@@ -300,7 +301,7 @@ impl Instruction {
     }
 
     #[inline]
-    pub(super) fn decoded_address<const SLOT: usize>(
+    pub(super) fn decoded_address(
         &mut self,
         base: Register,
         index: Register,
@@ -310,7 +311,7 @@ impl Instruction {
     ) {
         self.base = base;
         self.index = index;
-        self.values[SLOT] = displacement as u64;
+        self.values[MEMORY_SLOT] = displacement as u64;
         self.flags = (u32::from(scale) << SCALE) | (u32::from(bytes) << DISPLACEMENT_SIZE);
     }
 
@@ -367,15 +368,18 @@ impl Instruction {
                     return Err(Error::OperandCount);
                 }
                 instruction.kinds[index] = kind;
-            } else {
-                if value_slot == VALUE_SLOTS {
+            } else if kind == MEMORY_KIND {
+                if has_memory {
+                    return Err(Error::OperandKind);
+                }
+                if value_slot > MEMORY_SLOT {
                     return Err(Error::OperandCount);
                 }
-                if kind == MEMORY_KIND {
-                    if has_memory {
-                        return Err(Error::OperandKind);
-                    }
-                    has_memory = true;
+                has_memory = true;
+                instruction.kinds[index] = MEMORY_KIND;
+            } else {
+                if value_slot + usize::from(has_memory) == VALUE_SLOTS {
+                    return Err(Error::OperandCount);
                 }
                 instruction.kinds[index] = kind | ((value_slot as u8) << 3);
                 value_slot += 1;
@@ -404,10 +408,44 @@ impl Instruction {
         if index >= self.count as usize {
             return Err(Error::OperandIndex);
         }
-        if self.kinds[index] & 7 != operand.kind() as u8 {
+        let old = self.kinds[index] & 7;
+        let kind = operand.kind() as u8;
+        if old == kind {
+            return self.store_operand(index, operand);
+        }
+        if !matches!(
+            (old, kind),
+            (REGISTER_KIND, MEMORY_KIND) | (MEMORY_KIND, REGISTER_KIND)
+        ) || !self
+            .code
+            .operands()
+            .get(index)
+            .is_some_and(|spec| spec.alternatives().len() == 2)
+        {
             return Err(Error::OperandKind);
         }
-        self.store_operand(index, operand)
+        match operand {
+            Operand::Memory(memory) => {
+                if self.kinds[..self.count as usize].iter().any(|&k| {
+                    k == MEMORY_KIND
+                        || (k & 7 != REGISTER_KIND && usize::from(k >> 3) == MEMORY_SLOT)
+                }) {
+                    return Err(Error::OperandCount);
+                }
+                self.set_memory(memory)?;
+                self.registers[index] = Register::INVALID;
+            }
+            Operand::Register(register) => {
+                self.base = Register::INVALID;
+                self.index = Register::INVALID;
+                self.values[MEMORY_SLOT] = 0;
+                self.flags &= !((3 << SCALE) | (15 << DISPLACEMENT_SIZE));
+                self.registers[index] = register;
+            }
+            _ => unreachable!(),
+        }
+        self.kinds[index] = kind;
+        Ok(())
     }
 
     #[inline]
@@ -416,7 +454,7 @@ impl Instruction {
         let slot = (kind >> 3) as usize;
         match kind & 7 {
             REGISTER_KIND => Operand::Register(self.registers[index]),
-            MEMORY_KIND => Operand::Memory(self.memory(slot)),
+            MEMORY_KIND => Operand::Memory(self.memory()),
             IMMEDIATE_KIND => Operand::Immediate(self.values[slot]),
             BRANCH_KIND => Operand::Branch(self.values[slot]),
             FAR_BRANCH_KIND => Operand::FarBranch {
@@ -433,7 +471,7 @@ impl Instruction {
         match operand {
             Operand::Register(register) => self.registers[index] = register,
             Operand::Memory(memory) => {
-                self.set_memory(slot, memory)?;
+                self.set_memory(memory)?;
             }
             Operand::Immediate(value) | Operand::Branch(value) => self.values[slot] = value,
             Operand::FarBranch { segment, offset } => {
@@ -523,19 +561,19 @@ impl Instruction {
         Ok(())
     }
 
-    fn memory(&self, slot: usize) -> Memory {
+    fn memory(&self) -> Memory {
         Memory {
             base: self.base,
             index: self.index,
             scale: 1 << ((self.flags >> SCALE) & 3),
-            displacement: self.values[slot] as i64,
+            displacement: self.values[MEMORY_SLOT] as i64,
             segment: self.segment(),
             address_size: self.address_size(),
             displacement_size: ((self.flags >> DISPLACEMENT_SIZE) & 15) as u8,
         }
     }
 
-    fn set_memory(&mut self, slot: usize, memory: Memory) -> Result<(), Error> {
+    fn set_memory(&mut self, memory: Memory) -> Result<(), Error> {
         if !matches!(memory.scale, 1 | 2 | 4 | 8) {
             return Err(Error::Scale);
         }
@@ -549,7 +587,7 @@ impl Instruction {
             | (u32::from(memory.displacement_size) << DISPLACEMENT_SIZE);
         self.base = memory.base;
         self.index = memory.index;
-        self.values[slot] = memory.displacement as u64;
+        self.values[MEMORY_SLOT] = memory.displacement as u64;
         Ok(())
     }
 }

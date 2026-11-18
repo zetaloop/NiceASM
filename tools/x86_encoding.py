@@ -1,0 +1,96 @@
+import importlib
+from collections import defaultdict
+from dataclasses import dataclass
+from functools import cache
+from typing import Any, NamedTuple
+
+
+class Opcode(NamedTuple):
+    space: int
+    map: int
+    byte: int
+    variable_bits: int
+
+
+class Form(NamedTuple):
+    opcode: Opcode
+    operands: tuple[str, ...]
+    name: str
+
+
+def register_fields(agi: Any, lookups: set[str]) -> dict[str, str]:
+    bits = {"REG", "RM", "SRM", "VEXDEST210", "ESRC", "MASK"}
+
+    @cache
+    def inputs(name: str) -> frozenset[str]:
+        fields = set()
+        for rule in agi.generator_dict[name].parser_output.instructions:
+            for bit in rule.ipattern.bits:
+                if bit.is_operand_decider() and bit.token in bits:
+                    fields.add(bit.token)
+                if bit.is_nonterminal():
+                    fields.update(inputs(bit.nonterminal_name()))
+            for operand in rule.operands:
+                if operand.type == "nt_lookup_fn":
+                    fields.update(inputs(operand.lookupfn_name))
+        return frozenset(fields)
+
+    result = {}
+    for name in lookups:
+        fields = inputs(name)
+        if len(fields) > 1:
+            raise ValueError(f"Multiple register number fields in {name}: {fields}")
+        result[name] = next(iter(fields), name)
+    return result
+
+
+@dataclass
+class Encodings:
+    patterns: list[Any]
+    state_space: Any
+    modrm: Any
+    opcodes: dict[int, Opcode]
+
+    @classmethod
+    def read(cls, agi: Any) -> Encodings:
+        ild = importlib.import_module("ild")
+        constraints = importlib.import_module("ild_cdict")
+        eosz = importlib.import_module("ild_eosz")
+        easz = importlib.import_module("ild_easz")
+        imm = importlib.import_module("ild_imm")
+        disp = importlib.import_module("ild_disp")
+        modrm = importlib.import_module("ild_modrm")
+        state_space = constraints.get_all_constraints_state_space(agi)
+        ild.init_debug(agi)
+        patterns = ild.get_patterns(
+            agi,
+            eosz.get_eosz_binding_nts(agi),
+            easz.get_easz_binding_nts(agi),
+            imm.get_imm_binding_nts(agi),
+            disp.get_disp_binding_nts(agi),
+            disp.get_brdisp_binding_nts(agi),
+            state_space,
+        )
+        importlib.import_module("ild_info").init_ild_gap()
+        modrm_table = modrm._gen_modrm_lookup(
+            agi, ild._get_info_storage(agi, patterns, 0), ild.debug
+        )
+        ild.debug.close()
+        spans: dict[int, set[int]] = defaultdict(set)
+        for p in patterns:
+            spans[p.ii.inum].add(int(p.opcode, 0))
+        opcodes = {}
+        for p in patterns:
+            i = p.ii.inum
+            if i not in opcodes:
+                values = spans[i]
+                base = min(values)
+                variable = len(values) - 1
+                if variable and (
+                    variable != (1 << p.missing_bits) - 1
+                    or base & variable
+                    or values != set(range(base, base + variable + 1))
+                ):
+                    raise ValueError(f"Invalid embedded opcode field: {p.ptrn}")
+                opcodes[i] = Opcode(p.vv, p.map_info.map_id, base, variable)
+        return cls(patterns, state_space, modrm_table, opcodes)

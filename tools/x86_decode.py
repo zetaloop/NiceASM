@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import x86_forms, x86_operands
+from .x86_encoding import Encodings
 from .x86_operands import pattern_calls
 
 OPTIONS = {
@@ -26,6 +27,10 @@ OPTIONS = {
     "MODE_SHORT_UD0": "short_ud0",
 }
 
+# XED numbers the low four bits in their encoded (inverted) polarity.
+VECTOR_BITS = {"VEXDEST210": 7, "VEXDEST3": 8, "VEXDEST4": 16}
+PREFIX = (0, 1, 3, 2)
+
 
 def field(name: str) -> str:
     return "r#mod" if name == "MOD" else name.lower()
@@ -36,6 +41,73 @@ def read_field(decoder: str, name: str) -> str:
         negate = "!" if name == "NO_APX" else ""
         return f"u8::from({negate}{decoder}.options.{OPTIONS[name]})"
     return f"{decoder}.state.{field(name)}"
+
+
+def constraints(source: dict) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    tests = {}
+    parts = []
+    for name, values in source.items():
+        if name in VECTOR_BITS:
+            mask = VECTOR_BITS[name]
+            parts.append((mask, mask & -mask, values))
+        elif name == "VEX_PREFIX":
+            tests["PP"] = tuple(sorted(PREFIX[v] for v in values))
+        else:
+            tests[name] = tuple(sorted(values))
+    if parts:
+        tests["VVVV"] = tuple(
+            n
+            for n in range(32)
+            if all(((n ^ 15) & mask) // unit in values for mask, unit, values in parts)
+        )
+    return tuple(sorted(tests.items()))
+
+
+def lookup_inputs(
+    table: Any, widths: dict[str, int]
+) -> tuple[list[tuple[str, int]], dict]:
+    names = table.cnames
+    parts = [(i, VECTOR_BITS[n]) for i, n in enumerate(names) if n in VECTOR_BITS]
+    plain = [(i, n) for i, n in enumerate(names) if n not in VECTOR_BITS]
+    inputs = [
+        (read_field("self", "PP" if n == "VEX_PREFIX" else n), widths[n])
+        for _, n in plain
+    ]
+    if not parts and "VEX_PREFIX" not in names:
+        return inputs, table.tuple2rule
+    mask = sum(bits for _, bits in parts)
+    unit = mask & -mask
+    if mask:
+        shift = unit.bit_length() - 1
+        expr = "self.state.vvvv"
+        if shift:
+            expr = f"{expr} >> {shift}"
+        if mask >> shift != 31 >> shift:
+            expr = f"{expr} & {mask >> shift}"
+        inputs.append((expr, (mask // unit).bit_length()))
+    rows = {}
+    for raw, rule in table.tuple2rule.items():
+        key = tuple(PREFIX[raw[i]] if n == "VEX_PREFIX" else raw[i] for i, n in plain)
+        if mask:
+            bits = sum(raw[i] * (b & -b) for i, b in parts)
+            key = (*key, ((bits ^ 15) & mask) // unit)
+        rows[key] = rule
+    return inputs, rows
+
+
+def assign(decoder: str, name: str, value: str) -> str:
+    if name in VECTOR_BITS:
+        mask = VECTOR_BITS[name]
+        bits = ((int(value) * (mask & -mask)) ^ 15) & mask
+        target = f"{decoder}.state.vvvv"
+        if not bits:
+            return f"{target} &= {31 ^ mask};"
+        if bits == mask:
+            return f"{target} |= {mask};"
+        return f"{target} = ({target} & {31 ^ mask}) | {bits};"
+    if name == "VEX_PREFIX":
+        return f"{decoder}.state.pp = {PREFIX[int(value)]};"
+    return f"{decoder}.state.{field(name)} = {value};"
 
 
 def alternatives(values: Iterable[int]) -> str:
@@ -89,10 +161,9 @@ def code_choice(
 
 
 def register_range(
-    names: list[str],
+    inputs: list[tuple[str, int]],
     rows: dict[tuple[int, ...], str],
     ids: dict[str, int],
-    widths: dict[str, int],
 ) -> list[str] | None:
     if not rows:
         return None
@@ -101,7 +172,7 @@ def register_range(
         return None
     first = min(rows.values(), key=ids.__getitem__)
     offsets = {k: ids[v] - ids[first] for k, v in rows.items()}
-    zero = (0,) * len(names)
+    zero = (0,) * len(inputs)
     invert = offsets[zero]
     # Unit inputs give the register bit position; every row must agree with it.
     strides = []
@@ -118,9 +189,8 @@ def register_range(
         return None
     checks = []
     terms = []
-    for name, limit, stride in zip(names, limits, strides, strict=True):
-        source = read_field("self", name)
-        if limit < (1 << widths[name]) - 1:
+    for (source, width), limit, stride in zip(inputs, limits, strides, strict=True):
+        if limit < (1 << width) - 1:
             checks.append(f"{source} > {limit}")
         if stride:
             value = f"u16::from({source})"
@@ -144,38 +214,17 @@ def register_range(
 
 def generate(
     agi: Any,
+    encodings: Encodings,
     names: list[str],
     register_ids: dict[str, int],
     variants: dict[int, dict[tuple[int, int], str]],
     specs: dict[int, tuple[Any, ...]],
     output: Path,
 ) -> None:
-    ild = importlib.import_module("ild")
-    ild_cdict = importlib.import_module("ild_cdict")
-    ild_eosz = importlib.import_module("ild_eosz")
-    ild_easz = importlib.import_module("ild_easz")
-    ild_imm = importlib.import_module("ild_imm")
-    ild_disp = importlib.import_module("ild_disp")
     ild_info = importlib.import_module("ild_info")
-    ild_modrm = importlib.import_module("ild_modrm")
     dec_dyn = importlib.import_module("dec_dyn")
-    state_space = ild_cdict.get_all_constraints_state_space(agi)
-    widths = ild_cdict.get_state_op_widths(agi, state_space)
-    ild.init_debug(agi)
-    patterns = ild.get_patterns(
-        agi,
-        ild_eosz.get_eosz_binding_nts(agi),
-        ild_easz.get_easz_binding_nts(agi),
-        ild_imm.get_imm_binding_nts(agi),
-        ild_disp.get_disp_binding_nts(agi),
-        ild_disp.get_brdisp_binding_nts(agi),
-        state_space,
-    )
-    ild_info.init_ild_gap()
-    modrm_table = ild_modrm._gen_modrm_lookup(
-        agi, ild._get_info_storage(agi, patterns, 0), ild.debug
-    )
-    ild.debug.close()
+    state_space = encodings.state_space
+    patterns = encodings.patterns
     records = {pattern.ii.inum: pattern.ii for pattern in patterns}
     groups: dict[tuple[int, int, int], list[Any]] = defaultdict(list)
     for pattern in patterns:
@@ -273,7 +322,6 @@ def generate(
     tables = {}
     for name in nonterminals:
         table = dec_dyn._gen_cdict(agi, name, state_space)
-        table.create_tuple2int(widths)
         tables[name] = table
         fields.update(table.cnames)
     fields.discard("OUTREG")
@@ -312,10 +360,12 @@ def generate(
         "use crate::x86::decoder::{Decoder, Entry, Opcode, DecodeError, FormTable, IntegerForm, VectorForm};",
         "#[derive(Default)]",
         "pub(crate) struct State {",
+        "pub pp: u8,",
+        "pub vvvv: u8,",
         *(
             f"pub {field(name)}: {kind},"
             for name, kind in types.items()
-            if name not in OPTIONS
+            if name not in OPTIONS and name not in VECTOR_BITS and name != "VEX_PREFIX"
         ),
         "}",
         "impl Decoder<'_> {",
@@ -364,7 +414,7 @@ def generate(
                 )
                 result.append(value)
             elif name in fields:
-                result.append(f"self.state.{field(name)} = {value};")
+                result.append(assign("self", name, value))
             elif operand.type == "nt_lookup_fn":
                 result.append(f"let _ = {value};")
         if not lookup:
@@ -388,15 +438,18 @@ def generate(
             text.append("}")
             continue
         table = tables[name]
+        inputs, rows = lookup_inputs(table, field_widths)
         parts = []
+        shifts = []
         shift = 0
-        for key in table.cnames:
-            value = f"u64::from({read_field('self', key)})"
+        for expr, width in inputs:
+            value = f"u64::from({expr})"
             parts.append(f"({value} << {shift})" if shift else value)
-            shift += widths[key]
+            shifts.append(shift)
+            shift += width
         cases: dict[Any, list[int]] = defaultdict(list)
-        for key, rule in table.tuple2rule.items():
-            cases[rule].append(table.tuple2int[key])
+        for key, rule in rows.items():
+            cases[rule].append(sum(v << s for v, s in zip(key, shifts, strict=True)))
         bank = None
         if lookup:
             results = {}
@@ -413,10 +466,8 @@ def generate(
                     break
                 results[rule] = out.bits.removeprefix("XED_REG_")
             else:
-                register_rows = {k: results[r] for k, r in table.tuple2rule.items()}
-                bank = register_range(
-                    table.cnames, register_rows, register_ids, field_widths
-                )
+                register_rows = {k: results[r] for k, r in rows.items()}
+                bank = register_range(inputs, register_rows, register_ids)
         if bank is not None:
             text.extend(bank)
             text.append("}")
@@ -524,13 +575,13 @@ def generate(
             else:
                 continue
             if operand.name in fields:
-                body.append(f"decoder.state.{field(operand.name)} = {value};")
+                body.append(assign("decoder", operand.name, value))
             elif operand.type == "nt_lookup_fn":
                 body.append(f"let _ = {value};")
         kinds = []
         registers = []
         value_slot = 0
-        memory = None
+        memory = False
         for i, operand in enumerate(specs[inum]):
             if operand.name.startswith("REG"):
                 registers.append(i)
@@ -543,11 +594,11 @@ def generate(
                 continue
             if operand.name.startswith("MEM") or operand.name == "AGEN":
                 kind, value = "Memory", None
-                if memory is not None:
+                if memory:
                     raise ValueError(
                         f"Multiple explicit memory operands: {record.iform_enum}"
                     )
-                memory = value_slot
+                memory = True
             elif operand.name.startswith("IMM"):
                 kind = "Immediate"
                 value = (
@@ -574,7 +625,7 @@ def generate(
                 raise ValueError(f"Unexpected decoded operand: {operand}")
             if value is not None:
                 body.append(f"instruction.values[{value_slot}] = {value};")
-            value_slot += 1
+                value_slot += 1
             kinds.append(kind)
         if {"GATHER", "NO_REG_MATCH", "NO_SRC_DEST_MATCH"}.intersection(
             record_attributes
@@ -599,9 +650,9 @@ def generate(
         if {"EVVSPACE", "DFV"} & written:
             modifiers.append("decoder.state.apx_flags()")
         store = []
-        if memory is not None:
+        if memory:
             store.append(
-                f"instruction.decoded_memory::<{memory}>(&decoder.state, decoder.next_ip());"
+                "instruction.decoded_memory(&decoder.state, decoder.next_ip());"
             )
         operands = ", ".join(f"OperandKind::{kind}" for kind in kinds)
         store.append(
@@ -680,10 +731,7 @@ def generate(
         rows = tuple(
             (
                 slots_by_inum[pattern.ii.inum],
-                tuple(
-                    (name, tuple(sorted(values)))
-                    for name, values in sorted(pattern.constraints.items())
-                ),
+                constraints(pattern.constraints),
             )
             for pattern in group
         )
@@ -711,7 +759,7 @@ def generate(
         if mapping.modrm == "yes":
             modrm = [1] * 256
         elif mapping.modrm == "var":
-            for opcode, kind in modrm_table[mapping.map_name].items():
+            for opcode, kind in encodings.modrm[mapping.map_name].items():
                 modrm[int(opcode, 0)] = {
                     "XED_ILD_HASMODRM_FALSE": 0,
                     "XED_ILD_HASMODRM_TRUE": 1,

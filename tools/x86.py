@@ -2,12 +2,16 @@ import importlib
 import json
 import sys
 import tempfile
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 from typing import Any
 
 from .x86_decode import generate as generate_decoder
+from .x86_encoding import Encodings, Form, Opcode, register_fields
+
+type View = tuple[Form, int, int]
 
 
 @dataclass(frozen=True)
@@ -19,13 +23,14 @@ class Operand:
     registers: frozenset[str]
     constant: int | None
     count: int
+    memory: Operand | None = None
 
 
 @dataclass
 class Definition:
     mnemonic: str
     isa_set: str
-    encoding: str
+    opcode: Opcode
     operands: tuple[Operand, ...]
     modes: int
     repeat: int
@@ -125,6 +130,7 @@ impl std::fmt::Debug for {name} {{
 
 def definitions(
     agi: Any,
+    encodings: Encodings,
 ) -> tuple[
     dict[str, Definition],
     dict[int, dict[tuple[int, int], str]],
@@ -238,6 +244,7 @@ def definitions(
             return agi.extra_widths_reg.get(operand.bits.removeprefix("XED_REG_"))
         return agi.extra_widths_imm_const.get(operand.name)
 
+    @cache
     def scalable_operands(record: Any) -> bool:
         for operand in record.operands:
             width = width_code(operand)
@@ -306,15 +313,25 @@ def definitions(
         changed = False
         for index, part in enumerate(parts):
             for operand in record.operands:
-                if (
-                    operand.is_ntluf()
-                    and part == operand.lookupfn_name_base
-                    and generator.look_for_scalable_nt(agi, operand.lookupfn_name)
+                if not operand.is_ntluf() or not generator.look_for_scalable_nt(
+                    agi, operand.lookupfn_name
                 ):
-                    registers = register_values(operand.lookupfn_name, eosz, mode)
-                    if len(registers) == 1:
-                        parts[index] = next(iter(registers))
+                    continue
+                base = operand.lookupfn_name_base.replace("VGPR", "GPR")
+                if part in {base, base + (operand.oc2 or "")}:
+                    regs = register_values(operand.lookupfn_name, eosz, mode)
+                    if len(regs) == 1:
+                        parts[index] = next(iter(regs))
                         changed = True
+                        break
+                    for width in scalable:
+                        if base.endswith(width):
+                            parts[index] = (
+                                f"{base.removesuffix(width)}{widths[width][eosz]}"
+                            )
+                            changed = True
+                            break
+                    if parts[index] != part:
                         break
             if parts[index] != part:
                 continue
@@ -332,68 +349,160 @@ def definitions(
             parts.append(str(8 << eosz))
         return identifier("_".join(parts))
 
-    result: dict[str, Definition] = {}
-    variants: dict[int, dict[tuple[int, int], str]] = {}
-    for info in agi.generator_list:
-        for record in info.parser_output.instructions:
-            if not hasattr(record, "iclass"):
+    fields = register_fields(
+        agi, {o.lookupfn_name for ops in specs.values() for o in ops if o.is_ntluf()}
+    )
+    records = {p.ii.inum: p for p in encodings.patterns}
+    members: dict[View, Definition] = {}
+    views: dict[int, dict[tuple[int, int], Form]] = defaultdict(dict)
+    # A register and a memory view must be selected by the same non-address
+    # fields, with all the other operands in the same positions.
+    candidates: dict[tuple, dict[bool, set[tuple[View, int]]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
+    for i, pattern in records.items():
+        record = pattern.ii
+        opcode = encodings.opcodes[i]
+        wiring = tuple(
+            fields[o.lookupfn_name]
+            if o.is_ntluf()
+            else o.bits
+            if o.type == "reg"
+            else o.name
+            for o in specs[i]
+        )
+        mnemonic = record.iclass
+        repeat = 0
+        for prefix, value in (("REP_", 1), ("REPE_", 1), ("REPNE_", 2)):
+            if mnemonic.startswith(prefix):
+                mnemonic = mnemonic.removeprefix(prefix)
+                repeat = value
+                break
+        for mode, eosz in {(v["MODE"], s) for v, s in contexts(record)}:
+            args = operands(record, eosz, mode)
+            form = Form(opcode, wiring, code_name(record, eosz, mode))
+            views[i][mode, eosz] = form
+            view = (form, mode, eosz)
+            current = Definition(
+                mnemonic, record.isa_set, opcode, args, 1 << mode, repeat
+            )
+            if members.setdefault(view, current) != current:
+                raise ValueError(f"Conflicting instruction definitions: {view}")
+            mod = set(pattern.constraints.get("MOD", ()))
+            if mod == {3} and "RM" in wiring:
+                slot = wiring.index("RM")
+            elif mod and mod <= {0, 1, 2} and "MEM0" in wiring:
+                slot = wiring.index("MEM0")
+            else:
                 continue
-            encoding = "Legacy"
-            for bit in record.ipattern.bits:
-                if (
-                    bit.is_operand_decider()
-                    and bit.token == "VEXVALID"
-                    and bit.test == "eq"
+            key = (
+                opcode,
+                record.iclass,
+                record.isa_set,
+                mode,
+                eosz,
+                slot,
+                wiring[:slot] + wiring[slot + 1 :],
+                args[:slot] + args[slot + 1 :],
+            )
+            candidates[key][mod == {3}].add((view, i))
+
+    pairs: dict[View, View] = {}
+    for choices in candidates.values():
+        for reg, i in choices.get(True, ()):
+            a = records[i].constraints
+            for mem, j in choices.get(False, ()):
+                b = records[j].constraints
+                if all(
+                    a[k].keys() & b[k].keys() for k in (a.keys() & b.keys()) - {"MOD"}
                 ):
-                    encoding = {0: "Legacy", 1: "Vex", 2: "Evex", 3: "Xop"}[
-                        bit.requirement
-                    ]
-            mnemonic = record.iclass
-            repeat = 0
-            for prefix, value in (("REP_", 1), ("REPE_", 1), ("REPNE_", 2)):
-                if mnemonic.startswith(prefix):
-                    mnemonic = mnemonic.removeprefix(prefix)
-                    repeat = value
-                    break
-            for indices, eosz in contexts(record):
-                current = Definition(
-                    mnemonic,
-                    record.isa_set,
-                    encoding,
-                    operands(record, eosz, indices["MODE"]),
-                    1 << indices["MODE"],
-                    repeat,
-                )
-                name = code_name(record, eosz, indices["MODE"])
-                variants.setdefault(record.inum, {})[indices["MODE"], eosz] = name
-                if name not in result:
-                    result[name] = current
-                    continue
-                previous = result[name]
-                if len(previous.operands) != len(current.operands):
-                    raise ValueError(
-                        f"Conflicting operand counts: {name}: {previous} / {current}"
-                    )
-                merged = tuple(
-                    replace(left, registers=left.registers | right.registers)
-                    for left, right in zip(
-                        previous.operands, current.operands, strict=True
-                    )
-                )
-                if replace(previous, operands=merged, modes=current.modes) != replace(
-                    current, operands=merged
-                ):
-                    raise ValueError(f"Conflicting instruction definitions: {name}")
-                for left, right in zip(
-                    previous.operands, current.operands, strict=True
-                ):
-                    if replace(left, registers=right.registers) != right:
-                        raise ValueError(
-                            f"Conflicting operand definitions: {name}: {left} / {right}"
-                        )
-                previous.operands = merged
-                previous.modes |= current.modes
+                    if (
+                        pairs.setdefault(reg, mem) != mem
+                        or pairs.setdefault(mem, reg) != reg
+                    ):
+                        raise ValueError(f"Ambiguous r/m operand: {reg} / {mem}")
+    groups: dict[tuple[Form, ...], Definition] = {}
+    owner: dict[View, tuple[Form, ...]] = {}
+    for view, member in members.items():
+        if view in owner:
+            continue
+        form = view[0]
+        other = pairs.get(view)
+        if other is None:
+            family = (form,)
+            owner[view] = family
+        else:
+            reg, mem = (view, other) if "RM" in form.operands else (other, view)
+            slot = reg[0].operands.index("RM")
+            left, right = members[reg], members[mem]
+            args = list(left.operands)
+            args[slot] = replace(args[slot], memory=right.operands[slot])
+            family = (reg[0], mem[0])
+            member = replace(left, operands=tuple(args))
+            owner[reg] = owner[mem] = family
+        if family not in groups:
+            groups[family] = replace(member)
+        else:
+            groups[family].operands = join_operands(
+                groups[family].operands, member.operands
+            )
+            groups[family].modes |= member.modes
+
+    labels = {}
+    spellings: dict[str, list[tuple[Form, ...]]] = defaultdict(list)
+    for family, member in groups.items():
+        reg, *mem = family
+        label = (
+            rm_name(mem[0], member.operands[reg.operands.index("RM")])
+            if mem
+            else reg.name
+        )
+        labels[family] = label
+        spellings[label].append(family)
+    for label, forms in spellings.items():
+        if len(forms) > 1:
+            for form in forms:
+                labels[form] = f"{label}_{form[0].opcode.byte:02X}"
+    result = {labels[k]: v for k, v in groups.items()}
+    if len(result) != len(groups):
+        raise ValueError("Instruction names do not identify their encoding rules")
+    variants = {
+        i: {ctx: labels[owner[(f, *ctx)]] for ctx, f in vs.items()}
+        for i, vs in views.items()
+    }
     return result, variants, specs
+
+
+def join_operands(
+    left: tuple[Operand, ...], right: tuple[Operand, ...]
+) -> tuple[Operand, ...]:
+    if left == right:
+        return left
+    merged = []
+    for a, b in zip(left, right, strict=True):
+        if replace(a, registers=b.registers) != b:
+            raise ValueError(f"Conflicting operand definitions: {a} / {b}")
+        merged.append(replace(a, registers=a.registers | b.registers))
+    return tuple(merged)
+
+
+def rm_name(mem: Form, register: Operand) -> str:
+    memory = register.memory
+    assert memory is not None
+    parts = mem.name.split("_")
+    positions = [i for i, p in enumerate(parts) if p.startswith("MEM")]
+    if len(positions) != 1:
+        raise ValueError(f"Missing memory operand in encoding name: {mem}")
+    (i,) = positions
+    prefixes = {r.rstrip("0123456789") for r in register.registers}
+    if len(prefixes) == 1 and all(r[-1].isdigit() for r in register.registers):
+        bank = prefixes.pop() + "M"
+    elif register.bits and register.bits != memory.bits:
+        bank = f"R{register.bits}M"
+    else:
+        bank = "RM"
+    parts[i] = bank + str(memory.bits) if memory.bits else bank
+    return "_".join(parts)
 
 
 def emit(
@@ -418,7 +527,7 @@ def emit(
         *sorted({code.isa_set for code in codes.values()} - {"INVALID"}),
     ]
     text = [
-        "use super::metadata::{Access, CodeData, Encoding, OperandInfo, OperandKind, RegisterData};",
+        "use super::metadata::{Access, CodeData, Encoding, Opcode, OperandInfo, OperandKind, OperandSpec, RegisterData};",
         "pub(crate) mod decode;",
         identifiers("Code", names, names),
         identifiers(
@@ -450,10 +559,12 @@ def emit(
     constants: list[int] = []
     register_sets: list[frozenset[str]] = [frozenset()]
     sequences: dict[tuple[Operand, ...], int] = {(): 0}
+    spec_rows: list[str] = []
+    alternatives: dict[tuple[Operand, ...], int] = {}
     operand_rows: list[str] = []
     code_rows = [
         "CodeData { mnemonic: Mnemonic::INVALID, isa_set: IsaSet::INVALID, operands: 0, "
-        "operand_count: 0, encoding: Encoding::Legacy, modes: 0, repeat: 0 }"
+        "operand_count: 0, opcode: Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }, modes: 0, repeat: 0 }"
     ]
     value_slots = 0
     operand_slots = max(len(code.operands) for code in codes.values())
@@ -467,28 +578,44 @@ def emit(
         code = codes[name]
         value_slots = max(
             value_slots,
-            sum(operand.kind != "Register" for operand in code.operands),
+            sum(
+                operand.kind != "Register" or operand.memory is not None
+                for operand in code.operands
+            ),
         )
         if code.operands not in sequences:
-            sequences[code.operands] = len(operand_rows)
+            sequences[code.operands] = len(spec_rows)
             for operand in code.operands:
-                if operand.registers not in register_sets:
-                    register_sets.append(operand.registers)
-                constant = 0
-                if operand.constant is not None:
-                    if operand.constant not in constants:
-                        constants.append(operand.constant)
-                    constant = constants.index(operand.constant) + 1
-                operand_rows.append(
-                    f"OperandInfo {{ kind: OperandKind::{operand.kind}, access: Access::{operand.access}, "
-                    f"bit_size: {operand.bits}, element_size: {operand.element_bits}, "
-                    f"register_set: {register_sets.index(operand.registers)}, constant: {constant}, "
-                    f"register_count: {operand.count} }}"
+                forms = (
+                    (operand,)
+                    if operand.memory is None
+                    else (replace(operand, memory=None), operand.memory)
                 )
+                if forms not in alternatives:
+                    alternatives[forms] = len(operand_rows)
+                    for form in forms:
+                        if form.registers not in register_sets:
+                            register_sets.append(form.registers)
+                        constant = 0
+                        if form.constant is not None:
+                            if form.constant not in constants:
+                                constants.append(form.constant)
+                            constant = constants.index(form.constant) + 1
+                        operand_rows.append(
+                            f"OperandInfo {{ kind: OperandKind::{form.kind}, access: Access::{form.access}, "
+                            f"bit_size: {form.bits}, element_size: {form.element_bits}, "
+                            f"register_set: {register_sets.index(form.registers)}, constant: {constant}, "
+                            f"register_count: {form.count} }}"
+                        )
+                spec_rows.append(
+                    f"OperandSpec {{ first: {alternatives[forms]}, count: {len(forms)} }}"
+                )
+        encoding = ("Legacy", "Vex", "Evex", "Xop")[code.opcode.space]
         code_rows.append(
             f"CodeData {{ mnemonic: Mnemonic::{identifier(code.mnemonic)}, "
             f"isa_set: IsaSet::{identifier(code.isa_set)}, operands: {sequences[code.operands]}, "
-            f"operand_count: {len(code.operands)}, encoding: Encoding::{code.encoding}, "
+            f"operand_count: {len(code.operands)}, opcode: Opcode {{ encoding: Encoding::{encoding}, "
+            f"map: {code.opcode.map}, byte: {code.opcode.byte}, variable_bits: {code.opcode.variable_bits} }}, "
             f"modes: {code.modes}, repeat: {code.repeat} }}"
         )
     words = (len(registers) + 63) // 64
@@ -511,6 +638,9 @@ def emit(
             f"pub(crate) static OPERANDS: [OperandInfo; {len(operand_rows)}] = ["
             + ",\n".join(operand_rows)
             + "];",
+            f"pub(crate) static OPERAND_SPECS: [OperandSpec; {len(spec_rows)}] = ["
+            + ",\n".join(spec_rows)
+            + "];",
             f"pub(crate) static CODES: [CodeData; {len(code_rows)}] = ["
             + ",\n".join(code_rows)
             + "];",
@@ -526,6 +656,9 @@ def generate(source: Path, mbuild: Path, output: Path) -> None:
     sys.path[:0] = [str(source / "pysrc"), str(mbuild)]
     with tempfile.TemporaryDirectory(prefix="niceasm-") as temporary:
         agi = load(source, Path(temporary))
-        codes, variants, specs = definitions(agi)
+        encodings = Encodings.read(agi)
+        codes, variants, specs = definitions(agi, encodings)
         names, registers = emit(agi, codes, output)
-        generate_decoder(agi, names, registers, variants, specs, output / "decode.rs")
+        generate_decoder(
+            agi, encodings, names, registers, variants, specs, output / "decode.rs"
+        )

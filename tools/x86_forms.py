@@ -1,11 +1,11 @@
 from itertools import combinations, product
 from math import prod
 
-FIELDS = {"UBIT": 2, "VEX_PREFIX": 4, "BCRC": 2, "MOD": 4, "REXW": 2, "VL": 4}
+FIELDS = {"UBIT": 2, "PP": 4, "BCRC": 2, "MOD": 4, "REXW": 2, "VL": 4}
 U, PREFIX, B, MOD, W, VL = range(len(FIELDS))
 READ = (
     "state.ubit",
-    "state.vex_prefix",
+    "state.pp",
     "state.bcrc",
     "u8::from(state.r#mod == 3)",
     "state.rexw",
@@ -134,7 +134,7 @@ def select(rows: tuple[Row, ...]) -> tuple[str, tuple[int, ...]] | None:
                 guard, value = branch
                 pattern = f"{pp} if {guard}" if guard else str(pp)
                 arms.append(f"{pattern} => {{ {value} }},")
-            expr = f"match state.vex_prefix {{ {' '.join(arms)} _ => 0 }}"
+            expr = f"match state.pp {{ {' '.join(arms)} _ => 0 }}"
         elif split is not None:
             # Register forms with embedded rounding can use L'L for the rounding mode.
             rounding = {k for k in domain if k[B] and k[MOD]}

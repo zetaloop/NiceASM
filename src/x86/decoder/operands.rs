@@ -136,7 +136,7 @@ impl Decoder<'_> {
                 target as i64
             };
         }
-        instruction.decoded_address::<0>(base, index, scale, bytes, displacement);
+        instruction.decoded_address(base, index, scale, bytes, displacement);
         Ok(())
     }
 
@@ -200,11 +200,11 @@ impl Decoder<'_> {
         let (r, n, b) = if state.mode == 2 {
             (
                 state.reg | (state.rexr << 3) | (state.rexr4 << 4),
-                (state.vexdest210 | (state.vexdest3 << 3) | (state.vexdest4 << 4)) ^ 15,
+                state.vvvv,
                 state.rm | (state.rexb << 3) | (state.rexx << 4),
             )
         } else {
-            (state.reg, state.vexdest210 ^ 7, state.rm)
+            (state.reg, state.vvvv & 7, state.rm)
         };
         let regs = &mut instruction.registers;
         regs[0] = Register(form.banks[0].0 + u16::from(r));

@@ -251,37 +251,40 @@ impl<'a> Decoder<'a> {
             if self.state.rex != 0 || self.state.prefix66 != 0 || self.state.rep != 0 {
                 return Err(DecodeError::InvalidInstruction);
             }
-            let p0 = self.byte()?;
             if first == 0xc5 {
+                let p0 = self.byte()?;
                 self.state.vexvalid = 1;
                 self.state.map = 1;
                 self.state.rexr = (!p0 >> 7) & 1;
-                self.state.vexdest210 = (p0 >> 3) & 7;
-                self.state.vexdest3 = (p0 >> 6) & 1;
+                self.state.vvvv = (!p0 >> 3) & 15;
                 self.state.vl = (p0 >> 2) & 1;
-                self.state.vex_prefix = p0 & 3;
+                self.state.pp = p0 & 3;
             } else {
-                let p1 = self.byte()?;
+                let (p0, p1, p2) = if first == 0x62 {
+                    let [p0, p1, p2] = self.read()?;
+                    (p0, p1, p2)
+                } else {
+                    let [p0, p1] = self.read()?;
+                    (p0, p1, 0)
+                };
                 self.state.rexr = (!p0 >> 7) & 1;
                 self.state.rexx = (!p0 >> 6) & 1;
                 self.state.rexb = u8::from(self.bitness == Bitness::Bits64) & (!p0 >> 5);
                 self.state.rexw = p1 >> 7;
-                self.state.vexdest210 = (p1 >> 3) & 7;
-                self.state.vexdest3 = (p1 >> 6) & 1;
-                self.state.vex_prefix = p1 & 3;
+                self.state.vvvv = (!p1 >> 3) & 15;
+                self.state.pp = p1 & 3;
                 if first == 0x62 {
-                    let p2 = self.byte()?;
                     self.state.vexvalid = 2;
                     self.state.map = p0 & if self.options.apx { 7 } else { 15 };
                     self.state.rexr4 = u8::from(self.bitness == Bitness::Bits64) & (!p0 >> 4);
                     self.state.rexb4 = u8::from(self.options.apx) & (p0 >> 3);
                     self.state.ubit = (p1 >> 2) & 1;
-                    self.state.osz = u8::from(self.state.vex_prefix == 1);
+                    self.state.osz = u8::from(self.state.pp == 1);
                     self.state.zeroing = p2 >> 7;
                     self.state.llrc = (p2 >> 5) & 3;
                     self.state.vl = self.state.llrc;
                     self.state.bcrc = (p2 >> 4) & 1;
-                    self.state.vexdest4 = (!p2 >> 3) & 1;
+                    self.state.vvvv |= (!p2 & 8) << 1;
                     self.state.mask = p2 & 7;
                     self.state.nd = self.state.bcrc;
                     self.state.nf = (p2 >> 2) & 1;
@@ -289,7 +292,7 @@ impl<'a> Decoder<'a> {
                         self.state.scc = p2 & 15;
                     }
                     if (self.state.mask == 0 && self.state.zeroing != 0)
-                        || (self.bitness != Bitness::Bits64 && self.state.vexdest4 != 0)
+                        || (self.bitness != Bitness::Bits64 && self.state.vvvv >= 16)
                     {
                         return Err(DecodeError::InvalidInstruction);
                     }
@@ -299,7 +302,6 @@ impl<'a> Decoder<'a> {
                     self.state.vl = (p1 >> 2) & 1;
                 }
             }
-            self.state.vex_prefix = [0, 1, 3, 2][self.state.vex_prefix as usize];
             if !decode::valid_map(self.state.vexvalid, self.state.map) {
                 return Err(DecodeError::InvalidInstruction);
             }
