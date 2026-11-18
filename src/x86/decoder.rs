@@ -81,10 +81,8 @@ pub struct Decoder<'a> {
 
 pub(crate) struct Entry {
     pub code: Code,
-    pub widths: u16,
-    pub layout: u16,
-    pub decode: fn(&mut Decoder<'_>, &Entry, &mut Instruction) -> Result<Code, DecodeError>,
-    pub flags: u16,
+    pub variants: u16,
+    pub decode: fn(&mut Decoder<'_>, &Entry, &mut Instruction) -> Result<(), DecodeError>,
 }
 
 pub(crate) struct Opcode {
@@ -99,7 +97,6 @@ const GATHER: u16 = 1 << 1;
 const EVEX_MASK: u16 = 1 << 2;
 const DISTINCT_REGISTERS: u16 = 1 << 3;
 const DISTINCT_DESTINATION: u16 = 1 << 4;
-const NO_RIP_RELATIVE: u16 = 1 << 5;
 const MANDATORY_REP: u16 = 1 << 6;
 
 impl<'a> Decoder<'a> {
@@ -415,13 +412,7 @@ impl<'a> Decoder<'a> {
             .get(index.wrapping_sub(1) as usize)
             .ok_or(DecodeError::InvalidInstruction)?;
         let mut instruction = Instruction::default();
-        let code = (entry.decode)(self, entry, &mut instruction)?;
-        self.state.finish(
-            &mut instruction,
-            code,
-            &decode::LAYOUTS[usize::from(entry.layout)],
-            self.next_ip(),
-        );
+        (entry.decode)(self, entry, &mut instruction)?;
         Ok(instruction)
     }
 
@@ -452,28 +443,6 @@ impl<'a> Decoder<'a> {
         self.state.uimm1 = self.byte()?;
         self.offsets.immediate2 = start..start + 1;
         Ok(())
-    }
-
-    pub(super) fn code(&mut self, entry: &Entry) -> Result<Code, DecodeError> {
-        if self.state.lock != 0 && entry.flags & LOCKED == 0 {
-            return Err(DecodeError::InvalidInstruction);
-        }
-        if entry.flags & NO_RIP_RELATIVE != 0
-            && self.state.mode == 2
-            && self.state.r#mod == 0
-            && self.state.rm == 5
-        {
-            return Err(DecodeError::InvalidInstruction);
-        }
-        if entry.flags & MANDATORY_REP != 0 {
-            self.state.rep = 0;
-        }
-        let offset = decode::WIDTHS[usize::from(entry.widths)]
-            [usize::from(self.state.mode) * 4 + usize::from(self.state.eosz)];
-        if offset == 0 {
-            return Err(DecodeError::InvalidInstruction);
-        }
-        Ok(Code(entry.code.0 + (offset - 1)))
     }
 
     pub(super) fn validate_registers(

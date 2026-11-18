@@ -5,6 +5,8 @@ from functools import cache
 from itertools import product
 from typing import Any
 
+MANDATORY_REP = 1 << 6
+
 
 def pattern_calls(record: Any) -> tuple[str, ...]:
     return tuple(
@@ -30,7 +32,7 @@ def flags(record: Any) -> int:
         for bit in record.ipattern.bits
     )
     return sum(1 << i for i, name in enumerate(names) if name in attrs) | (
-        int(mandatory_rep) << len(names)
+        MANDATORY_REP if mandatory_rep else 0
     )
 
 

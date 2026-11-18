@@ -46,6 +46,48 @@ def alternatives(values: Iterable[int]) -> str:
     return " | ".join(parts)
 
 
+def code_choice(
+    choices: dict[tuple[int, int], int],
+    starts: dict[tuple[int, ...], int],
+    offsets: list[int],
+) -> tuple[list[str], int]:
+    if set(choices.values()) == {1}:
+        return ["let code = entry.code;"], 0
+    # Inputs outside the selector's domain do not require a variant or a test.
+    for axis, index, length in (
+        (1, "decoder.state.eosz", 4),
+        (0, "decoder.state.mode", 3),
+        (2, "decoder.state.mode * 4 + decoder.state.eosz", 12),
+    ):
+        row: dict[int, int] = {}
+        for (mode, size), value in choices.items():
+            key = (mode, size, 4 * mode + size)[axis]
+            if row.setdefault(key, value) != value:
+                break
+        else:
+            invalid = [k for k, v in row.items() if not v]
+            if set(row.values()) == {0, 1}:
+                return [
+                    f"if matches!({index}, {alternatives(invalid)}) {{ return Err(DecodeError::InvalidInstruction); }}",
+                    "let code = entry.code;",
+                ], 0
+            bias = 0 if invalid else 1
+            table = tuple(row.get(k, bias) - bias for k in range(length))
+            if table not in starts:
+                starts[table] = len(offsets)
+                offsets.extend(table)
+            lines = [
+                f"let offset = CODE_OFFSETS[usize::from(entry.variants) + usize::from({index})];"
+            ]
+            if invalid:
+                lines.append(
+                    "let offset = offset.checked_sub(1).ok_or(DecodeError::InvalidInstruction)?;"
+                )
+            lines.append("let code = Code(entry.code.0 + offset);")
+            return lines, starts[table]
+    raise AssertionError("Context does not determine the encoding")
+
+
 def register_range(
     names: list[str],
     rows: dict[tuple[int, ...], str],
@@ -410,18 +452,37 @@ def generate(
         if pattern.vv == 0 and pattern.map_info.map_id == 4
     }
     handlers: dict[tuple[str, ...], int] = {}
+    writers: dict[tuple[str, ...], int] = {}
     entries: dict[int, str] = {}
-    sizes: dict[tuple[int, ...], int] = {}
-    layouts: dict[tuple[str, ...], int] = {}
+    starts: dict[tuple[int, ...], int] = {}
+    offsets: list[int] = []
     code_ids = {name: index for index, name in enumerate(names)}
     initial = writes("OSZ_NONTERM") | writes("ASZ_NONTERM")
+    size_rules = tables["OSZ_NONTERM"]
+    prefix_sizes = [
+        dict(
+            zip(size_rules.cnames, key, strict=True),
+            EOSZ=next(int(o.bits, 0) for o in rule.operands if o.name == "EOSZ"),
+        )
+        for key, rule in size_rules.tuple2rule.items()
+    ]
+    contexts: dict[int, set[tuple[int, int]]] = defaultdict(set)
+    evex = {pattern.ii.inum for pattern in patterns if pattern.vv == 2}
+    for pattern in patterns:
+        for ctx in prefix_sizes:
+            if all(
+                k not in pattern.constraints or v in pattern.constraints[k]
+                for k, v in ctx.items()
+            ):
+                contexts[pattern.ii.inum].add((ctx["MODE"], ctx["EOSZ"]))
     for inum, record in records.items():
         if inum in forms:
             continue
         record_attributes = record.attributes or ()
         chain = pattern_calls(record)
         body = [f"decoder.{name.lower()}()?;" for name in chain]
-        assigned = initial.union(*(writes(name) for name in chain))
+        bound = frozenset[str]().union(*(writes(name) for name in chain))
+        assigned = initial | bound
         if inum not in trailing and assigned & {"DISP_WIDTH", "BRDISP_WIDTH"}:
             body.append("decoder.displacement()?;")
         if "IMM_WIDTH" in assigned and "IMPLICIT_ONE" not in record_attributes:
@@ -429,7 +490,28 @@ def generate(
             body.append(f"decoder.immediate::<{str(explicit).lower()}>()?;")
         if any(operand.name == "IMM1" for operand in record.operands):
             body.append("decoder.second_immediate()?;")
-        body.append("let code = decoder.code(entry)?;")
+        if "LOCKED" not in record_attributes:
+            body.append(
+                "if decoder.state.lock != 0 { return Err(DecodeError::InvalidInstruction); }"
+            )
+        if "NO_RIP_REL" in record_attributes:
+            body.append(
+                "if decoder.state.mode == 2 && decoder.state.r#mod == 0 && decoder.state.rm == 5 { return Err(DecodeError::InvalidInstruction); }"
+            )
+        flags = x86_operands.flags(record)
+        if flags & x86_operands.MANDATORY_REP:
+            body.append("decoder.state.rep = 0;")
+        domain = contexts[inum]
+        if "EOSZ" in bound:
+            domain = {(mode, size) for mode, _ in domain for size in range(4)}
+        row = variants[inum]
+        base = min(code_ids[row[k]] for k in domain if k in row)
+        choice, variant_index = code_choice(
+            {k: code_ids[row[k]] - base + 1 if k in row else 0 for k in domain},
+            starts,
+            offsets,
+        )
+        body.extend(choice)
         for operand in record.operands:
             if operand in specs[inum]:
                 continue
@@ -448,7 +530,7 @@ def generate(
         kinds = []
         registers = []
         value_slot = 0
-        writes_output = False
+        memory = None
         for i, operand in enumerate(specs[inum]):
             if operand.name.startswith("REG"):
                 registers.append(i)
@@ -457,11 +539,15 @@ def generate(
                 else:
                     value = f"decoder.{operand.lookupfn_name.lower()}()?"
                 body.append(f"instruction.registers[{i}] = {value};")
-                writes_output = True
                 kinds.append("Register")
                 continue
             if operand.name.startswith("MEM") or operand.name == "AGEN":
                 kind, value = "Memory", None
+                if memory is not None:
+                    raise ValueError(
+                        f"Multiple explicit memory operands: {record.iform_enum}"
+                    )
+                memory = value_slot
             elif operand.name.startswith("IMM"):
                 kind = "Immediate"
                 value = (
@@ -488,46 +574,62 @@ def generate(
                 raise ValueError(f"Unexpected decoded operand: {operand}")
             if value is not None:
                 body.append(f"instruction.values[{value_slot}] = {value};")
-                writes_output = True
             value_slot += 1
             kinds.append(kind)
         if {"GATHER", "NO_REG_MATCH", "NO_SRC_DEST_MATCH"}.intersection(
             record_attributes
         ):
             args = ", ".join(f"instruction.registers[{i}]" for i in registers[:3])
-            body.append(f"decoder.validate_registers(entry.flags, &[{args}])?;")
-        layout = layouts.setdefault(tuple(kinds), len(layouts))
-        body.append("Ok(code)")
+            body.append(f"decoder.validate_registers({flags}, &[{args}])?;")
+        written = bound.union(
+            (o.name for o in record.operands),
+            *(
+                writes(o.lookupfn_name)
+                for o in record.operands
+                if o.type == "nt_lookup_fn"
+            ),
+        )
+        modifiers = ["decoder.state.prefix_flags(decoder.state.rep)"]
+        if inum in evex or {"MASK", "ZEROING"} & written:
+            modifiers.append("decoder.state.mask_flags()")
+        if "BCAST" in written and (inum in evex or "BCRC" in written):
+            modifiers.append("decoder.state.broadcast_flag()")
+        if {"SAE", "ROUNDC"} & written:
+            modifiers.append("decoder.state.rounding_flags()")
+        if {"EVVSPACE", "DFV"} & written:
+            modifiers.append("decoder.state.apx_flags()")
+        store = []
+        if memory is not None:
+            store.append(
+                f"instruction.decoded_memory::<{memory}>(&decoder.state, decoder.next_ip());"
+            )
+        operands = ", ".join(f"OperandKind::{kind}" for kind in kinds)
+        store.append(
+            f"instruction.decoded(code, const {{ Layout::new(&[{operands}]) }}, {' | '.join(modifiers)});"
+        )
+        output_shape = tuple(store)
+        if output_shape not in writers:
+            writers[output_shape] = len(writers)
+            text.append(
+                f"#[inline(never)] fn write_{writers[output_shape]}(decoder: &Decoder<'_>, instruction: &mut Instruction, code: Code) {{"
+            )
+            text.extend(store)
+            text.append("}")
+        body.append(f"write_{writers[output_shape]}(decoder, instruction, code);")
+        body.append("Ok(())")
         shape = tuple(body)
         if shape not in handlers:
             handlers[shape] = len(handlers)
             text.append(
                 f"fn decode_{handlers[shape]}(decoder: &mut Decoder<'_>, entry: &Entry, "
-                f"{'instruction' if writes_output else '_instruction'}: &mut Instruction) -> Result<Code, DecodeError> {{"
+                "instruction: &mut Instruction) -> Result<(), DecodeError> {"
             )
             text.extend(body)
             text.append("}")
-        row = variants[inum]
-        base = min(code_ids[name] for name in row.values())
-        offsets = tuple(
-            code_ids[row[mode, size]] - base + 1 if (mode, size) in row else 0
-            for mode in range(3)
-            for size in range(4)
-        )
-        widths_index = sizes.setdefault(offsets, len(sizes))
-        flags = x86_operands.flags(record)
         entries[inum] = (
-            f"Entry {{ code: Code::{names[base]}, widths: {widths_index}, layout: {layout}, "
-            f"decode: decode_{handlers[shape]}, flags: {flags} }}"
+            f"Entry {{ code: Code::{names[base]}, variants: {variant_index}, decode: decode_{handlers[shape]} }}"
         )
-    text.append(f"pub(crate) static WIDTHS: [[u16; 12]; {len(sizes)}] = [")
-    text.extend(f"{list(row)}," for row in sizes)
-    text.append("];")
-    text.append(f"pub(crate) static LAYOUTS: [Layout; {len(layouts)}] = [")
-    for kinds in layouts:
-        args = ", ".join(f"OperandKind::{kind}" for kind in kinds)
-        text.append(f"Layout::new(&[{args}]),")
-    text.append("];")
+    text.append(f"static CODE_OFFSETS: [u16; {len(offsets)}] = {offsets};")
 
     nodes: list[str] = []
     ordered: list[str] = []

@@ -136,7 +136,7 @@ impl Decoder<'_> {
                 target as i64
             };
         }
-        instruction.decoded_address(base, index, scale, bytes, displacement);
+        instruction.decoded_address::<0>(base, index, scale, bytes, displacement);
         Ok(())
     }
 

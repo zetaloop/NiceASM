@@ -198,7 +198,6 @@ pub struct Instruction {
 pub(super) struct Layout {
     kinds: [u8; OPERAND_SLOTS],
     count: u8,
-    memory: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -219,17 +218,12 @@ impl VectorControl {
 impl Layout {
     pub(super) const fn new(operands: &[OperandKind]) -> Self {
         let mut kinds = [0; OPERAND_SLOTS];
-        let mut memory = None;
         let mut slot = 0;
         let mut i = 0;
         while i < operands.len() {
             let kind = operands[i];
             kinds[i] = kind as u8;
             if !matches!(kind, OperandKind::Register) {
-                if matches!(kind, OperandKind::Memory) {
-                    assert!(memory.is_none(), "multiple explicit memory operands");
-                    memory = Some(slot);
-                }
                 kinds[i] |= (slot as u8) << 3;
                 slot += 1;
             }
@@ -238,14 +232,13 @@ impl Layout {
         Self {
             kinds,
             count: i as u8,
-            memory,
         }
     }
 }
 
 impl State {
     #[inline]
-    fn prefix_flags(&self, rep: u8) -> u32 {
+    pub(super) fn prefix_flags(&self, rep: u8) -> u32 {
         let segment = match self.hint {
             3 => 1,
             4 | 5 => 2,
@@ -262,39 +255,52 @@ impl State {
             | (u32::from(segment) << SEGMENT)
     }
 
-    pub(super) fn finish(
-        &self,
-        instruction: &mut Instruction,
-        code: Code,
-        layout: &Layout,
-        ip: u64,
-    ) {
-        let mut flags = self.prefix_flags(self.rep)
-            | (u32::from(self.mask + u8::from(self.mask != 0)) << MASK)
+    #[inline]
+    pub(super) fn mask_flags(&self) -> u32 {
+        (u32::from(self.mask + u8::from(self.mask != 0)) << MASK)
             | (u32::from(self.zeroing) << ZEROING)
-            | (u32::from(self.bcast != 0 && self.bcrc != 0 && self.r#mod != 3) << BROADCAST)
-            | (u32::from(self.sae != 0) << SAE)
-            | (u32::from(self.roundc) << ROUNDING)
-            | (u32::from(self.nf != 0 && self.evvspace == 1) << NO_FLAGS)
-            | (u32::from(self.dfv) << DEFAULT_FLAGS);
-        if let Some(slot) = layout.memory {
-            let (base, displacement) = self.memory(ip);
-            instruction.values[slot] = displacement as u64;
-            instruction.base = base;
-            instruction.index = self.index;
-            flags |= (self.scale.ilog2() << SCALE)
-                | (u32::from(self.disp_width / 8) << DISPLACEMENT_SIZE);
-        }
-        instruction.flags = flags;
-        instruction.code = code;
-        instruction.kinds = layout.kinds;
-        instruction.count = layout.count;
+    }
+
+    #[inline]
+    pub(super) fn broadcast_flag(&self) -> u32 {
+        u32::from(self.bcast != 0 && self.bcrc != 0 && self.r#mod != 3) << BROADCAST
+    }
+
+    #[inline]
+    pub(super) fn rounding_flags(&self) -> u32 {
+        (u32::from(self.sae != 0) << SAE) | (u32::from(self.roundc) << ROUNDING)
+    }
+
+    #[inline]
+    pub(super) fn apx_flags(&self) -> u32 {
+        (u32::from(self.nf != 0 && self.evvspace == 1) << NO_FLAGS)
+            | (u32::from(self.dfv) << DEFAULT_FLAGS)
     }
 }
 
 impl Instruction {
     #[inline]
-    pub(super) fn decoded_address(
+    pub(super) fn decoded(&mut self, code: Code, layout: Layout, flags: u32) {
+        self.code = code;
+        self.kinds = layout.kinds;
+        self.count = layout.count;
+        self.flags |= flags;
+    }
+
+    #[inline]
+    pub(super) fn decoded_memory<const SLOT: usize>(&mut self, state: &State, ip: u64) {
+        let (base, disp) = state.memory(ip);
+        self.decoded_address::<SLOT>(
+            base,
+            state.index,
+            state.scale.ilog2() as u8,
+            state.disp_width / 8,
+            disp,
+        );
+    }
+
+    #[inline]
+    pub(super) fn decoded_address<const SLOT: usize>(
         &mut self,
         base: Register,
         index: Register,
@@ -304,7 +310,7 @@ impl Instruction {
     ) {
         self.base = base;
         self.index = index;
-        self.values[0] = displacement as u64;
+        self.values[SLOT] = displacement as u64;
         self.flags = (u32::from(scale) << SCALE) | (u32::from(bytes) << DISPLACEMENT_SIZE);
     }
 
@@ -336,8 +342,7 @@ impl Instruction {
             0
         };
         self.flags |= state.prefix_flags(0)
-            | (u32::from(state.mask + u8::from(state.mask != 0)) << MASK)
-            | (u32::from(state.zeroing) << ZEROING)
+            | state.mask_flags()
             | (u32::from(control.modifiers & 3) << BROADCAST)
             | (u32::from(rounding) << ROUNDING);
     }
