@@ -7,11 +7,35 @@ from math import prod
 from pathlib import Path
 from typing import Any
 
-from . import x86_forms
+from . import x86_forms, x86_operands
+from .x86_operands import pattern_calls
+
+OPTIONS = {
+    "P4": "pause",
+    "LZCNT": "lzcnt",
+    "TZCNT": "tzcnt",
+    "MPXMODE": "mpx",
+    "CET": "cet",
+    "CLDEMOTE": "cldemote",
+    "PREFETCHIT": "prefetchit",
+    "PREFETCHRST": "prefetchrst",
+    "WBNOINVD": "wbnoinvd",
+    "IBHF": "ibhf",
+    "NO_APX": "apx",
+    "MODEP5": "pentium",
+    "MODE_SHORT_UD0": "short_ud0",
+}
 
 
 def field(name: str) -> str:
     return "r#mod" if name == "MOD" else name.lower()
+
+
+def read_field(decoder: str, name: str) -> str:
+    if name in OPTIONS:
+        negate = "!" if name == "NO_APX" else ""
+        return f"u8::from({negate}{decoder}.options.{OPTIONS[name]})"
+    return f"{decoder}.state.{field(name)}"
 
 
 def alternatives(values: Iterable[int]) -> str:
@@ -53,7 +77,7 @@ def register_range(
     checks = []
     terms = []
     for name, limit, stride in zip(names, limits, strides, strict=True):
-        source = f"self.{field(name)}"
+        source = read_field("self", name)
         if limit < (1 << widths[name]) - 1:
             checks.append(f"{source} > {limit}")
         if stride:
@@ -117,37 +141,28 @@ def generate(
             pattern
         )
 
-    def pattern_calls(record: Any) -> tuple[str, ...]:
-        return tuple(
-            bit.nonterminal_name()
-            for bit in record.ipattern.bits
-            if bit.is_nonterminal()
-        )
+    def reachable(instructions: Iterable[Any]) -> dict[str, Any]:
+        pending = {"OSZ_NONTERM", "ASZ_NONTERM", "MODRM"}
+        result = {}
 
-    roots = {"OSZ_NONTERM", "ASZ_NONTERM"}
-    for record in records.values():
-        roots.update(pattern_calls(record))
-        roots.update(
-            operand.lookupfn_name
-            for operand in record.operands
-            if operand.type == "nt_lookup_fn"
-        )
-    nonterminals: dict[str, Any] = {}
+        def calls(record: Any) -> None:
+            pending.update(pattern_calls(record))
+            pending.update(
+                o.lookupfn_name for o in record.operands if o.type == "nt_lookup_fn"
+            )
 
-    def visit(name: str) -> None:
-        if name in nonterminals:
-            return
-        info = agi.generator_dict[name]
-        nonterminals[name] = info
-        for rule in info.parser_output.instructions:
-            for called in pattern_calls(rule):
-                visit(called)
-            for operand in rule.operands:
-                if operand.type == "nt_lookup_fn":
-                    visit(operand.lookupfn_name)
+        for record in instructions:
+            calls(record)
+        while pending:
+            name = pending.pop()
+            if name not in result:
+                info = agi.generator_dict[name]
+                result[name] = info
+                for rule in info.parser_output.instructions:
+                    calls(rule)
+        return result
 
-    for name in sorted(roots):
-        visit(name)
+    nonterminals = reachable(records.values())
 
     fields = {
         "MODE",
@@ -210,19 +225,6 @@ def generate(
         "BCAST",
         "ROUNDC",
         "SAE",
-        "NO_APX",
-        "P4",
-        "MODEP5",
-        "MODE_SHORT_UD0",
-        "CET",
-        "MPXMODE",
-        "CLDEMOTE",
-        "LZCNT",
-        "TZCNT",
-        "PREFETCHIT",
-        "PREFETCHRST",
-        "WBNOINVD",
-        "IBHF",
     }
     for pattern in patterns:
         fields.update(pattern.constraints)
@@ -264,13 +266,17 @@ def generate(
     text = [
         "use super::{Code, Register};",
         "use crate::x86::{Instruction, OperandKind};",
-        "use crate::x86::instruction::Layout;",
-        "use crate::x86::decoder::{Decoder, Entry, Opcode, DecodeError};",
+        "use crate::x86::instruction::{Layout, VectorControl};",
+        "use crate::x86::decoder::{Decoder, Entry, Opcode, DecodeError, FormTable, IntegerForm, VectorForm};",
         "#[derive(Default)]",
         "pub(crate) struct State {",
-        *(f"pub {field(name)}: {kind}," for name, kind in types.items()),
+        *(
+            f"pub {field(name)}: {kind},"
+            for name, kind in types.items()
+            if name not in OPTIONS
+        ),
         "}",
-        "impl State {",
+        "impl Decoder<'_> {",
     ]
 
     def call(name: str) -> str:
@@ -316,18 +322,23 @@ def generate(
                 )
                 result.append(value)
             elif name in fields:
-                result.append(f"self.{field(name)} = {value};")
+                result.append(f"self.state.{field(name)} = {value};")
             elif operand.type == "nt_lookup_fn":
                 result.append(f"let _ = {value};")
         if not lookup:
             result.append("Ok(())")
         return result
 
-    for name, info in sorted(nonterminals.items()):
+    forms = x86_operands.families(
+        patterns, specs, variants, nonterminals, tables, fields
+    )
+    form_tables = x86_operands.FormTables(forms)
+    runtime = reachable(record for inum, record in records.items() if inum not in forms)
+    for name, info in sorted(runtime.items()):
         lookup = info.parser_output.is_lookup_function()
         result_type = "Register" if lookup else "()"
         text.append(
-            f"pub fn {name.lower()}(&mut self) -> Result<{result_type}, DecodeError> {{"
+            f"pub(crate) fn {name.lower()}(&mut self) -> Result<{result_type}, DecodeError> {{"
         )
         rules = info.parser_output.instructions
         if not dec_dyn.get_ii_constraints(rules[0], state_space):
@@ -338,7 +349,7 @@ def generate(
         parts = []
         shift = 0
         for key in table.cnames:
-            value = f"u64::from(self.{field(key)})"
+            value = f"u64::from({read_field('self', key)})"
             parts.append(f"({value} << {shift})" if shift else value)
             shift += widths[key]
         cases: dict[Any, list[int]] = defaultdict(list)
@@ -404,18 +415,12 @@ def generate(
     layouts: dict[tuple[str, ...], int] = {}
     code_ids = {name: index for index, name in enumerate(names)}
     initial = writes("OSZ_NONTERM") | writes("ASZ_NONTERM")
-    attributes = (
-        "LOCKED",
-        "GATHER",
-        "MASKOP_EVEX",
-        "NO_REG_MATCH",
-        "NO_SRC_DEST_MATCH",
-        "NO_RIP_REL",
-    )
     for inum, record in records.items():
+        if inum in forms:
+            continue
         record_attributes = record.attributes or ()
         chain = pattern_calls(record)
-        body = [f"decoder.state.{name.lower()}()?;" for name in chain]
+        body = [f"decoder.{name.lower()}()?;" for name in chain]
         assigned = initial.union(*(writes(name) for name in chain))
         if inum not in trailing and assigned & {"DISP_WIDTH", "BRDISP_WIDTH"}:
             body.append("decoder.displacement()?;")
@@ -429,7 +434,7 @@ def generate(
             if operand in specs[inum]:
                 continue
             if operand.type == "nt_lookup_fn":
-                value = f"decoder.state.{operand.lookupfn_name.lower()}()?"
+                value = f"decoder.{operand.lookupfn_name.lower()}()?"
             elif operand.type == "reg":
                 value = f"Register::{operand.bits.removeprefix('XED_REG_')}"
             elif operand.type == "imm_const":
@@ -450,7 +455,7 @@ def generate(
                 if operand.type == "reg":
                     value = f"Register::{operand.bits.removeprefix('XED_REG_')}"
                 else:
-                    value = f"decoder.state.{operand.lookupfn_name.lower()}()?"
+                    value = f"decoder.{operand.lookupfn_name.lower()}()?"
                 body.append(f"instruction.registers[{i}] = {value};")
                 writes_output = True
                 kinds.append("Register")
@@ -510,22 +515,7 @@ def generate(
             for size in range(4)
         )
         widths_index = sizes.setdefault(offsets, len(sizes))
-        flags = sum(
-            1 << index
-            for index, attribute in enumerate(attributes)
-            if attribute in record_attributes
-        )
-        consumes_rep = (
-            any(
-                bit.is_operand_decider()
-                and bit.token == "REP"
-                and bit.test == "eq"
-                and bit.requirement
-                for bit in record.ipattern.bits
-            )
-            and "REP" not in record_attributes
-        )
-        flags |= int(consumes_rep) << len(attributes)
+        flags = x86_operands.flags(record)
         entries[inum] = (
             f"Entry {{ code: Code::{names[base]}, widths: {widths_index}, layout: {layout}, "
             f"decode: decode_{handlers[shape]}, flags: {flags} }}"
@@ -562,12 +552,12 @@ def generate(
         if x86_forms.FIELDS.keys() == set(keys) and (form := x86_forms.select(rows)):
             expression, order = form
             nodes.append(
-                f"fn select_{index}(state: &State, first: u16) -> u16 {{ {expression} }}"
+                f"fn select_{index}(decoder: &Decoder<'_>, first: u16) -> u16 {{ let state = &decoder.state; {expression} }}"
             )
             return f"Some(select_{index})", order
         body = [
-            f"fn select_{index}(state: &State, first: u16) -> u16 {{",
-            f"match ({', '.join(f'state.{field(key)}' for key in keys)},) {{",
+            f"fn select_{index}(decoder: &Decoder<'_>, first: u16) -> u16 {{",
+            f"match ({', '.join(read_field('decoder', key) for key in keys)},) {{",
         ]
         for slot, tests in rows:
             conditions = dict(tests)
@@ -581,7 +571,7 @@ def generate(
         nodes.append("\n".join(body))
         return f"Some(select_{index})", None
 
-    selectors: dict[tuple[int, int, int], tuple[int, str]] = {}
+    selectors: dict[tuple[int, int, int], tuple[tuple[str, int], str]] = {}
     for key, group in sorted(groups.items()):
         inums = tuple(dict.fromkeys(pattern.ii.inum for pattern in group))
         slots_by_inum = {inum: i for i, inum in enumerate(inums)}
@@ -597,10 +587,13 @@ def generate(
         )
         selector, order = select(rows)
         selectors[key] = (
-            block(inums if order is None else tuple(inums[i] for i in order)),
+            form_tables.route(
+                inums if order is None else tuple(inums[i] for i in order), block
+            ),
             selector,
         )
     text.extend(nodes)
+    text.extend(form_tables.emit())
     text.append(f"pub(crate) static ENTRIES: [Entry; {len(ordered)}] = [")
     text.extend(f"{entry}," for entry in ordered)
     text.append("];")
@@ -626,11 +619,11 @@ def generate(
                 }[kind]
         text.append(f"static {name}: [Opcode; 256] = [")
         for opcode in range(256):
-            index, selector = selectors.get(
-                (space, mapping.map_id, opcode), (0, "None")
+            (kind, index), selector = selectors.get(
+                (space, mapping.map_id, opcode), (("General", 0), "None")
             )
             text.append(
-                f"Opcode {{ modrm: {modrm[opcode]}, index: {index}, select: {selector} }},"
+                f"Opcode {{ forms: FormTable::{kind}, modrm: {modrm[opcode]}, index: {index}, select: {selector} }},"
             )
         text.append("];")
     text.append(

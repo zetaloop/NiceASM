@@ -3,6 +3,9 @@ use std::{fmt, iter::FusedIterator, ops::Range};
 use super::generated::decode::{self, ENTRIES, State};
 use super::{Bitness, Code, Instruction, Register};
 
+mod operands;
+pub(crate) use operands::{FormTable, IntegerForm, VectorForm};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeError {
     InvalidInstruction,
@@ -86,8 +89,9 @@ pub(crate) struct Entry {
 
 pub(crate) struct Opcode {
     pub modrm: u8,
+    pub forms: FormTable,
     pub index: u16,
-    pub select: Option<fn(&State, u16) -> u16>,
+    pub select: Option<fn(&Decoder<'_>, u16) -> u16>,
 }
 
 const LOCKED: u16 = 1;
@@ -133,19 +137,6 @@ impl<'a> Decoder<'a> {
             mode: self.bitness as u8,
             smode: self.bitness as u8,
             scale: 1,
-            p4: u8::from(self.options.pause),
-            lzcnt: u8::from(self.options.lzcnt),
-            tzcnt: u8::from(self.options.tzcnt),
-            mpxmode: u8::from(self.options.mpx),
-            cet: u8::from(self.options.cet),
-            cldemote: u8::from(self.options.cldemote),
-            prefetchit: u8::from(self.options.prefetchit),
-            prefetchrst: u8::from(self.options.prefetchrst),
-            wbnoinvd: u8::from(self.options.wbnoinvd),
-            ibhf: u8::from(self.options.ibhf),
-            no_apx: u8::from(!self.options.apx),
-            modep5: u8::from(self.options.pentium),
-            mode_short_ud0: u8::from(self.options.short_ud0),
             ..State::default()
         };
         let result = self.instruction();
@@ -355,21 +346,25 @@ impl<'a> Decoder<'a> {
         let first = self.prefixes()?;
         let mut opcode = self.opcode(first)?;
         self.state.srm = opcode & 7;
-        self.state.osz_nonterm()?;
-        self.state.asz_nonterm()?;
+        self.osz_nonterm()?;
+        self.asz_nonterm()?;
         let table = decode::table(self.state.vexvalid, self.state.map)
             .ok_or(DecodeError::InvalidInstruction)?;
-        let modrm = table[opcode as usize].modrm;
+        let head = &table[opcode as usize];
+        let modrm = head.modrm;
+        let mut sib = 0;
         if modrm != 0 && !(modrm == 3 && self.options.short_ud0) {
             let byte = self.byte()?;
             self.state.r#mod = byte >> 6;
             self.state.reg = (byte >> 3) & 7;
             self.state.rm = byte & 7;
             if modrm != 2 && self.state.r#mod != 3 && self.state.easz != 1 && self.state.rm == 4 {
-                let sib = self.byte()?;
-                self.state.sibscale = sib >> 6;
-                self.state.sibindex = (sib >> 3) & 7;
-                self.state.sibbase = sib & 7;
+                sib = self.byte()?;
+                if matches!(head.forms, FormTable::General | FormTable::Mixed) {
+                    self.state.sibscale = sib >> 6;
+                    self.state.sibindex = (sib >> 3) & 7;
+                    self.state.sibbase = sib & 7;
+                }
             }
         }
         if self.state.vexvalid == 2 {
@@ -383,15 +378,38 @@ impl<'a> Decoder<'a> {
         }
         if self.state.vexvalid == 0 && self.state.map == 4 {
             if self.state.r#mod != 3 {
-                self.state.modrm()?;
+                self.modrm()?;
                 self.displacement()?;
             }
             opcode = self.byte()?;
         }
         let opcode = &table[opcode as usize];
         let index = match opcode.select {
-            Some(select) => select(&self.state, opcode.index),
+            Some(select) => select(self, opcode.index),
             None => opcode.index,
+        };
+        let index = match opcode.forms {
+            FormTable::General => index,
+            table => {
+                let slot = index
+                    .checked_sub(1)
+                    .ok_or(DecodeError::InvalidInstruction)?;
+                let (table, index) = if matches!(table, FormTable::Mixed) {
+                    decode::MIXED_FORMS[usize::from(slot)]
+                } else {
+                    (table, index)
+                };
+                match table {
+                    FormTable::Integer => {
+                        return self.integer(&decode::INTEGER_FORMS[usize::from(index - 1)], sib);
+                    }
+                    FormTable::Vector => {
+                        return self.vector(&decode::VECTOR_FORMS[usize::from(index - 1)], sib);
+                    }
+                    FormTable::General => index,
+                    FormTable::Mixed => unreachable!(),
+                }
+            }
         };
         let entry = ENTRIES
             .get(index.wrapping_sub(1) as usize)

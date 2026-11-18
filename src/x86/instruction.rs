@@ -201,6 +201,21 @@ pub(super) struct Layout {
     memory: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct VectorControl {
+    pub scale: u8,
+    modifiers: u8,
+}
+
+impl VectorControl {
+    pub(crate) const fn new(scale: u8, broadcast: bool, sae: bool, rounding: bool) -> Self {
+        Self {
+            scale,
+            modifiers: broadcast as u8 | ((sae as u8) << 1) | ((rounding as u8) << 2),
+        }
+    }
+}
+
 impl Layout {
     pub(super) const fn new(operands: &[OperandKind]) -> Self {
         let mut kinds = [0; OPERAND_SLOTS];
@@ -229,6 +244,24 @@ impl Layout {
 }
 
 impl State {
+    #[inline]
+    fn prefix_flags(&self, rep: u8) -> u32 {
+        let segment = match self.hint {
+            3 => 1,
+            4 | 5 => 2,
+            _ => self.seg_ovd,
+        };
+        let repeat = match rep {
+            3 => Repeat::Rep,
+            2 => Repeat::Repne,
+            _ => Repeat::None,
+        };
+        u32::from(self.lock)
+            | ((repeat as u32) << REPEAT)
+            | (u32::from(self.easz) << ADDRESS_SIZE)
+            | (u32::from(segment) << SEGMENT)
+    }
+
     pub(super) fn finish(
         &self,
         instruction: &mut Instruction,
@@ -236,27 +269,14 @@ impl State {
         layout: &Layout,
         ip: u64,
     ) {
-        let segment = match self.hint {
-            3 => 1,
-            4 | 5 => 2,
-            _ => self.seg_ovd,
-        };
-        let repeat = match self.rep {
-            3 => Repeat::Rep,
-            2 => Repeat::Repne,
-            _ => Repeat::None,
-        };
-        let mut flags = u32::from(self.lock)
-            | ((repeat as u32) << REPEAT)
+        let mut flags = self.prefix_flags(self.rep)
             | (u32::from(self.mask + u8::from(self.mask != 0)) << MASK)
             | (u32::from(self.zeroing) << ZEROING)
             | (u32::from(self.bcast != 0 && self.bcrc != 0 && self.r#mod != 3) << BROADCAST)
             | (u32::from(self.sae != 0) << SAE)
             | (u32::from(self.roundc) << ROUNDING)
             | (u32::from(self.nf != 0 && self.evvspace == 1) << NO_FLAGS)
-            | (u32::from(self.dfv) << DEFAULT_FLAGS)
-            | (u32::from(self.easz) << ADDRESS_SIZE)
-            | (u32::from(segment) << SEGMENT);
+            | (u32::from(self.dfv) << DEFAULT_FLAGS);
         if let Some(slot) = layout.memory {
             let (base, displacement) = self.memory(ip);
             instruction.values[slot] = displacement as u64;
@@ -273,6 +293,55 @@ impl State {
 }
 
 impl Instruction {
+    #[inline]
+    pub(super) fn decoded_address(
+        &mut self,
+        base: Register,
+        index: Register,
+        scale: u8,
+        bytes: u8,
+        displacement: i64,
+    ) {
+        self.base = base;
+        self.index = index;
+        self.values[0] = displacement as u64;
+        self.flags = (u32::from(scale) << SCALE) | (u32::from(bytes) << DISPLACEMENT_SIZE);
+    }
+
+    #[inline]
+    pub(super) fn decoded_integer(&mut self, state: &State, code: Code, memory: bool, rep: u8) {
+        self.count = 2;
+        self.code = code;
+        self.kinds[0] = if memory { MEMORY_KIND } else { REGISTER_KIND };
+        self.kinds[1] = REGISTER_KIND;
+        self.flags |= state.prefix_flags(rep);
+    }
+
+    #[inline]
+    pub(super) fn decoded_vector(
+        &mut self,
+        state: &State,
+        code: Code,
+        memory: bool,
+        control: VectorControl,
+    ) {
+        self.count = 3;
+        self.code = code;
+        self.kinds[0] = REGISTER_KIND;
+        self.kinds[1] = REGISTER_KIND;
+        self.kinds[2] = if memory { MEMORY_KIND } else { REGISTER_KIND };
+        let rounding = if control.modifiers & 4 != 0 {
+            state.llrc + 1
+        } else {
+            0
+        };
+        self.flags |= state.prefix_flags(0)
+            | (u32::from(state.mask + u8::from(state.mask != 0)) << MASK)
+            | (u32::from(state.zeroing) << ZEROING)
+            | (u32::from(control.modifiers & 3) << BROADCAST)
+            | (u32::from(rounding) << ROUNDING);
+    }
+
     #[inline(always)]
     pub fn new(code: Code, operands: &[Operand]) -> Result<Self, Error> {
         if operands.len() > OPERAND_SLOTS {
