@@ -171,18 +171,20 @@ impl Decoder<'_> {
         Ok(())
     }
 
-    pub(super) fn vector(&mut self, form: &VectorForm) -> Result<Instruction, DecodeError> {
-        let mut instruction = Instruction::default();
+    pub(super) fn vector(
+        &mut self,
+        form: &VectorForm,
+        instruction: &mut Instruction,
+    ) -> Result<(), DecodeError> {
         let control = form.controls[usize::from(self.state.bcrc)];
         self.read_vector(
-            &mut instruction,
+            instruction,
             form.code,
             &form.banks,
             control,
             form.contexts,
             form.flags,
-        )?;
-        Ok(instruction)
+        )
     }
 
     #[inline]
@@ -234,15 +236,18 @@ impl Decoder<'_> {
         Ok(())
     }
 
-    pub(super) fn vex(&mut self, opcode: u8) -> Result<Instruction, DecodeError> {
+    pub(super) fn vex(
+        &mut self,
+        opcode: u8,
+        instruction: &mut Instruction,
+    ) -> Result<(), DecodeError> {
         let head = vex::head(self.state.vexvalid, self.state.map, opcode)
             .ok_or(DecodeError::InvalidInstruction)?;
         self.read_modrm(u8::from(head.modrm))?;
         let form = head.identify(&self.state)?;
         let memory = head.modrm && self.state.r#mod != 3;
-        let mut instruction = Instruction::default();
         if memory {
-            self.read_address(&mut instruction, 1, form.index, form.tail)?;
+            self.read_address(instruction, 1, form.index, form.tail)?;
         }
         let start = (self.position - self.start) as u8;
         let tail = match form.tail {
@@ -265,11 +270,11 @@ impl Decoder<'_> {
             suffix: (tail as u8) >> 4,
             long: self.bitness == Bitness::Bits64,
         };
-        let layout = vex::operands(form, number, memory, tail, &mut instruction)?;
+        let layout = vex::operands(form, number, memory, tail, instruction)?;
         instruction.decoded(form.code, layout, state.prefix_flags(0));
-        if !form.distinct(&instruction, self.bitness) {
+        if !form.distinct(instruction, self.bitness) {
             return Err(DecodeError::InvalidInstruction);
         }
-        Ok(instruction)
+        Ok(())
     }
 }

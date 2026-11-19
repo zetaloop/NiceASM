@@ -322,7 +322,7 @@ def generate(
 
     text = [
         "use crate::x86::{Code,Register,OperandKind,Instruction,DecodeError};",
-        "use crate::x86::decoder::{Decoder,legacy::{Form, Head}};",
+        "use crate::x86::decoder::{Decoder,legacy::{self, Form, Head}};",
         "use crate::x86::instruction::Layout;",
     ]
     for row, b in banks.items():
@@ -399,13 +399,14 @@ def indices(
     return terms, rows
 
 
-def column(source: str, mapping: list[int]) -> str:
+def column(source: str, mapping: list[int], columns: dict[bytes, int]) -> str:
     if mapping == list(range(len(mapping))):
         return f"usize::from({source})"
     if max(mapping) == 1:
         ones = [i for i, v in enumerate(mapping) if v]
         return f"usize::from(matches!({source},{alternatives(ones)}))"
-    return f"{mapping}[usize::from({source})]"
+    index = columns.setdefault(bytes(mapping), len(columns))
+    return f"usize::from(COLUMN_{index}[usize::from({source})])"
 
 
 def dispatch(
@@ -428,8 +429,22 @@ def dispatch(
         return shapes.setdefault(shape, len(shapes))
 
     selectors = {}
+    columns: dict[bytes, int] = {}
     blocks = {}
     pool = []
+    prefixes = {
+        0x0F: ("escape", 0),
+        0x26: ("prefix", 3),
+        0x2E: ("prefix", 1),
+        0x36: ("prefix", 6),
+        0x3E: ("prefix", 2),
+        0x64: ("prefix", 4),
+        0x65: ("prefix", 5),
+        **dict.fromkeys((0x66, 0x67, 0xF0, 0xF2, 0xF3), ("prefix", 0)),
+        **dict.fromkeys((0x62, 0x8F, 0xC4, 0xC5), ("vector_prefix", 0)),
+        0xD5: ("rex2", 0),
+    }
+    opcodes = defaultdict(list)
     for mp in sorted({m for m, o in pages}):
         mapping = next(p.map_info for p in patterns if p.map_info.map_id == mp)
         heads = []
@@ -451,7 +466,7 @@ def dispatch(
                 ids = tuple(offsets.get(n) for n in rows)
                 key = ""
                 for k, m in terms:
-                    term = column(expr[k], m)
+                    term = column(expr[k], m, columns)
                     key = f"({key})*{max(m) + 1}+{term}" if key else term
                 readers_used = {reader(forms[n - 1]) for n in block}
                 read = (
@@ -483,13 +498,25 @@ def dispatch(
                     text.append(f"{read}(d,f,op,inst)")
                     text.append("}")
                 fn = selectors[sig]
-            heads.append(f"Head {{base:{blocks[block]},read:{fn},modrm:{kind}}},")
+            head = f"Head {{base:{blocks[block]},read:{fn},modrm:{kind}}}"
+            if mp == 0 and op in prefixes:
+                opcodes[head].append(op)
+                handler, parameter = prefixes[op]
+                head = f"Head {{base:{parameter},read:legacy::{handler},modrm:0}}"
+            heads.append(head + ",")
         text.extend([f"static MAP_{mp}:[Head;256]=[", *heads, "];"])
+    text.extend(
+        f"static COLUMN_{index}:[u8;{len(values)}]={list(values)};"
+        for values, index in columns.items()
+    )
     maps = sorted({m for m, _ in pages})
     assert maps == list(range(len(maps)))
     text.append(
         f"pub(crate) static MAPS:[&[Head;256];{len(maps)}]=[{','.join(f'&MAP_{m}' for m in maps)}];"
     )
+    text.append("pub(crate) fn opcode(op:u8)->&'static Head {match op {")
+    text.extend(f"{alternatives(values)}=>&{head}," for head, values in opcodes.items())
+    text.append("_=>&MAP_0[usize::from(op)],}}")
     text.append(
         "fn invalid(_: &mut Decoder<'_>,_:u16,_:u8,_:&mut Instruction)->Result<(),DecodeError>{Err(DecodeError::InvalidInstruction)}"
     )
