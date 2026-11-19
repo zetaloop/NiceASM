@@ -186,7 +186,7 @@ impl<'a> Decoder<'a> {
             let p0 = self.byte()?;
             self.state.vexvalid = 1;
             self.state.map = 1;
-            self.state.rexr = (!p0 >> 7) & 1;
+            self.state.reg_ext = (!p0 >> 4) & 8;
             self.state.vvvv = (!p0 >> 3) & 15;
             self.state.vl = (p0 >> 2) & 1;
             self.state.pp = p0 & 3;
@@ -198,9 +198,10 @@ impl<'a> Decoder<'a> {
                 let [p0, p1] = self.read()?;
                 (p0, p1, 0)
             };
-            self.state.rexr = (!p0 >> 7) & 1;
-            self.state.rexx = (!p0 >> 6) & 1;
-            self.state.rexb = u8::from(self.bitness == Bitness::Bits64) & (!p0 >> 5);
+            let long = self.bitness == Bitness::Bits64;
+            self.state.reg_ext = (!p0 >> 4) & 8;
+            self.state.index_ext = (!p0 >> 3) & 8;
+            self.state.base_ext = if long { (!p0 >> 2) & 8 } else { 0 };
             self.state.rexw = p1 >> 7;
             self.state.vvvv = (!p1 >> 3) & 15;
             self.state.pp = p1 & 3;
@@ -208,8 +209,8 @@ impl<'a> Decoder<'a> {
                 self.state.vexvalid = 2;
                 let apx = self.apx();
                 self.state.map = p0 & if apx { 7 } else { 15 };
-                self.state.rexr4 = u8::from(self.bitness == Bitness::Bits64) & (!p0 >> 4);
-                self.state.rexb4 = u8::from(apx) & (p0 >> 3);
+                self.state.reg_ext |= if long { !p0 & 16 } else { 0 };
+                self.state.vector_rm_ext = self.state.base_ext | (self.state.index_ext << 1);
                 self.state.ubit = (p1 >> 2) & 1;
                 self.state.osz = u8::from(self.state.pp == 1);
                 self.state.zeroing = p2 >> 7;
@@ -219,6 +220,7 @@ impl<'a> Decoder<'a> {
                 self.state.vvvv |= (!p2 & 8) << 1;
                 self.state.mask = p2 & 7;
                 if apx {
+                    self.state.base_ext |= (p0 & 8) << 1;
                     self.state.nd = self.state.bcrc;
                     self.state.nf = (p2 >> 2) & 1;
                     if self.state.map == 4 {
@@ -260,7 +262,7 @@ impl<'a> Decoder<'a> {
             return Err(DecodeError::InvalidInstruction);
         }
         if self.state.r#mod != 3 && self.apx() {
-            self.state.rexx4 = self.state.ubit ^ 1;
+            self.state.index_ext |= (self.state.ubit ^ 1) << 4;
             self.state.ubit = 1;
         }
         let index = match opcode.select {

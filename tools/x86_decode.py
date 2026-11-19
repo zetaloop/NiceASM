@@ -29,6 +29,14 @@ OPTIONS = {
 
 # XED numbers the low four bits in their encoded (inverted) polarity.
 VECTOR_BITS = {"VEXDEST210": 7, "VEXDEST3": 8, "VEXDEST4": 16}
+EXTENSIONS = {
+    "REXR": ("reg_ext", 3),
+    "REXR4": ("reg_ext", 4),
+    "REXB": ("base_ext", 3),
+    "REXB4": ("base_ext", 4),
+    "REXX": ("index_ext", 3),
+    "REXX4": ("index_ext", 4),
+}
 
 
 def field(name: str) -> str:
@@ -44,6 +52,9 @@ def read_field(decoder: str, name: str) -> str:
     if name in OPTIONS:
         negate = "!" if name == "NO_APX" else ""
         return f"u8::from({negate}{decoder}.options.{OPTIONS[name]})"
+    if name in EXTENSIONS:
+        ext, shift = EXTENSIONS[name]
+        return f"({decoder}.state.{ext} >> {shift}) & 1"
     return f"{decoder}.state.{field(name)}"
 
 
@@ -72,13 +83,22 @@ def lookup_inputs(
 ) -> tuple[list[tuple[str, int]], dict]:
     names = table.cnames
     parts = [(i, VECTOR_BITS[n]) for i, n in enumerate(names) if n in VECTOR_BITS]
-    plain = [(i, n) for i, n in enumerate(names) if n not in VECTOR_BITS]
+    plain = {n: i for i, n in enumerate(names) if n not in VECTOR_BITS}
+    numbers = []
+    for low, bit3, bit4, ext in (
+        ("REG", "REXR", "REXR4", "reg_ext"),
+        ("RM", "REXB", "REXB4", "base_ext"),
+        ("RM", "REXB", "REXX", "vector_rm_ext"),
+    ):
+        if {low, bit3, bit4} <= plain.keys():
+            indices = (plain.pop(low), plain.pop(bit3), plain.pop(bit4))
+            numbers.append((f"self.state.{low.lower()} | self.state.{ext}", indices))
     inputs = [
-        (read_field("self", "PP" if n == "VEX_PREFIX" else n), widths[n])
-        for _, n in plain
+        (read_field("self", "PP" if n == "VEX_PREFIX" else n), widths[n]) for n in plain
     ]
-    if not parts and "VEX_PREFIX" not in names:
+    if not numbers and not parts and "VEX_PREFIX" not in names:
         return inputs, table.tuple2rule
+    inputs.extend((expr, 5) for expr, _ in numbers)
     mask = sum(bits for _, bits in parts)
     unit = mask & -mask
     if mask:
@@ -91,7 +111,10 @@ def lookup_inputs(
         inputs.append((expr, (mask // unit).bit_length()))
     rows = {}
     for raw, rule in table.tuple2rule.items():
-        key = tuple(PREFIX[raw[i]] if n == "VEX_PREFIX" else raw[i] for i, n in plain)
+        key = tuple(
+            PREFIX[raw[i]] if n == "VEX_PREFIX" else raw[i] for n, i in plain.items()
+        )
+        key += tuple(raw[lo] | raw[b] << 3 | raw[h] << 4 for _, (lo, b, h) in numbers)
         if mask:
             bits = sum(raw[i] * (b & -b) for i, b in parts)
             key = (*key, ((bits ^ 15) & mask) // unit)
@@ -331,12 +354,6 @@ def generate(
         "EASZ",
         "REX",
         "REXW",
-        "REXR",
-        "REXX",
-        "REXB",
-        "REXR4",
-        "REXX4",
-        "REXB4",
         "REX2",
         "REP",
         "LOCK",
@@ -418,10 +435,17 @@ def generate(
         "pub pp: u8,",
         "pub vvvv: u8,",
         "pub sib: u8,",
+        "pub reg_ext: u8,",
+        "pub base_ext: u8,",
+        "pub index_ext: u8,",
+        "pub vector_rm_ext: u8,",
         *(
             f"pub {field(name)}: {kind},"
             for name, kind in types.items()
-            if name not in OPTIONS and name not in VECTOR_BITS and name != "VEX_PREFIX"
+            if name not in OPTIONS
+            and name not in VECTOR_BITS
+            and name not in EXTENSIONS
+            and name != "VEX_PREFIX"
         ),
         "}",
         "impl Decoder<'_> {",

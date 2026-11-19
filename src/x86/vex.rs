@@ -52,7 +52,7 @@ impl Head {
                 Axis::Reg => state.reg,
                 Axis::Rm => state.rm,
                 Axis::Reserved => u8::from(state.vvvv == 0),
-                Axis::R => state.rexr,
+                Axis::R => state.reg_ext >> 3,
                 Axis::Addr16 => u8::from(state.easz == 1),
             };
             id = usize::from(EDGES[usize::from(test.start) + usize::from(n)]);

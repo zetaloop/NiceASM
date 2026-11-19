@@ -340,8 +340,8 @@ def generate(
         "Lock": "d.state.lock",
         "AddressOverride": "d.state.asz",
         "Rex": "d.state.rex + 2*d.state.rex2",
-        "B": "d.state.rexb",
-        "B4": "d.state.rexb4",
+        "B": "(d.state.base_ext >> 3) & 1",
+        "B4": "d.state.base_ext >> 4",
         **{names[k]: f"u8::from(d.options.{v})" for k, v in options.items()},
     }
     domains = {k: tuple(range(n)) for k, n in dict(Lane=8, **axes).items()}
@@ -565,18 +565,13 @@ def readers(text: list[str], shapes: dict) -> None:
                 reg = f"form.regs[{reg_slot}]"
                 if role != "Fixed":
                     low, ext = {
-                        "R": ("decoder.state.reg", "rexr"),
-                        "B": ("decoder.state.rm", "rexb"),
-                        "Rm": ("decoder.state.rm", "rexb"),
-                        "Op": ("(op & 7)", "rexb"),
+                        "R": ("decoder.state.reg", "reg_ext"),
+                        "B": ("decoder.state.rm", "base_ext"),
+                        "Rm": ("decoder.state.rm", "base_ext"),
+                        "Op": ("(op & 7)", "base_ext"),
                     }[role]
-                    terms = [low]
-                    if mask >= 8:
-                        terms.append(f"(decoder.state.{ext}<<3)")
-                    if mask >= 16:
-                        terms.append(f"(decoder.state.{ext}4<<4)")
-                    n = " | ".join(terms)
-                    if mask < 7:
+                    n = f"{low} | decoder.state.{ext}" if mask > 7 else low
+                    if mask not in (7, 31):
                         n = f"({n}) & {mask}"
                     if tab:
                         reg = f"REGISTERS_{tab}[usize::from({n})]"

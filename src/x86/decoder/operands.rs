@@ -88,24 +88,23 @@ impl Decoder<'_> {
             } else {
                 Register::EAX
             };
-            let extension = (state.rexb << 3) | (state.rexb4 << 4);
             if rm == 4 {
                 let b = sib & 7;
-                let x = ((sib >> 3) & 7) | (state.rexx << 3);
+                let x = ((sib >> 3) & 7) | state.index_ext;
                 let disp_only = mode == 0 && b == 5;
                 let base = if disp_only {
                     Register::INVALID
                 } else {
-                    Register(bank.0 + u16::from(b | extension))
+                    Register(bank.0 + u16::from(b | state.base_ext))
                 };
                 let index = if index_bank != Register::INVALID {
                     scale = sib >> 6;
-                    Register(index_bank.0 + u16::from(x | (state.vvvv & 16)))
-                } else if x == 4 && state.rexx4 == 0 {
+                    Register(index_bank.0 + u16::from((x & 15) | (state.vvvv & 16)))
+                } else if x == 4 {
                     Register::INVALID
                 } else {
                     scale = sib >> 6;
-                    Register(bank.0 + u16::from(x | (state.rexx4 << 4)))
+                    Register(bank.0 + u16::from(x))
                 };
                 (base, index, disp_only)
             } else if mode == 0 && rm == 5 {
@@ -116,9 +115,8 @@ impl Decoder<'_> {
                 };
                 (base, Register::INVALID, true)
             } else {
-                let number = if state.mode == 2 { rm | extension } else { rm };
                 (
-                    Register(bank.0 + u16::from(number)),
+                    Register(bank.0 + u16::from(rm | state.base_ext)),
                     Register::INVALID,
                     false,
                 )
@@ -211,22 +209,18 @@ impl Decoder<'_> {
         {
             return Err(DecodeError::InvalidInstruction);
         }
-        let (r, n, b) = if state.mode == 2 {
-            (
-                state.reg | (state.rexr << 3) | (state.rexr4 << 4),
-                state.vvvv,
-                state.rm | (state.rexb << 3) | (state.rexx << 4),
-            )
-        } else {
-            (state.reg, state.vvvv & 7, state.rm)
-        };
         let regs = &mut instruction.registers;
-        regs[0] = Register(banks[0].0 + u16::from(r));
+        regs[0] = Register(banks[0].0 + u16::from(state.reg | state.reg_ext));
         if N == 3 {
+            let n = if state.mode == 2 {
+                state.vvvv
+            } else {
+                state.vvvv & 7
+            };
             regs[1] = Register(banks[1].0 + u16::from(n));
         }
         if !memory {
-            regs[N - 1] = Register(banks[N - 1].0 + u16::from(b));
+            regs[N - 1] = Register(banks[N - 1].0 + u16::from(state.rm | state.vector_rm_ext));
         }
         if flags & DISTINCT_DESTINATION != 0
             && ((N == 3 && regs[0] == regs[1]) || (!memory && regs[0] == regs[N - 1]))
@@ -272,9 +266,9 @@ impl Decoder<'_> {
         }
         let state = &self.state;
         let number = Number {
-            reg: state.reg | (state.rexr << 3),
+            reg: state.reg | state.reg_ext,
             vvvv: state.vvvv,
-            rm: state.rm | (state.rexb << 3),
+            rm: state.rm | state.base_ext,
             suffix: (tail as u8) >> 4,
             long: self.bitness == Bitness::Bits64,
         };

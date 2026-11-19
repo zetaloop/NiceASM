@@ -69,9 +69,9 @@ pub(crate) fn prefix(
     }
     d.state.rex = 0;
     d.state.rexw = 0;
-    d.state.rexr = 0;
-    d.state.rexx = 0;
-    d.state.rexb = 0;
+    d.state.reg_ext = 0;
+    d.state.index_ext = 0;
+    d.state.base_ext = 0;
     d.primary(inst)
 }
 
@@ -135,13 +135,10 @@ pub(crate) fn rex2(
     let p = d.byte()?;
     d.state.rex2 = 1;
     d.state.map = p >> 7;
-    d.state.rexr4 = (p >> 6) & 1;
-    d.state.rexx4 = (p >> 5) & 1;
-    d.state.rexb4 = (p >> 4) & 1;
     d.state.rexw = (p >> 3) & 1;
-    d.state.rexr = (p >> 2) & 1;
-    d.state.rexx = (p >> 1) & 1;
-    d.state.rexb = p & 1;
+    d.state.reg_ext = ((p & 4) << 1) | ((p & 0x40) >> 2);
+    d.state.index_ext = ((p & 2) << 2) | ((p & 0x20) >> 1);
+    d.state.base_ext = ((p & 1) << 3) | (p & 0x10);
     let op = d.byte()?;
     let head = if d.state.map == 0 {
         opcode(op)
@@ -159,9 +156,9 @@ impl Decoder<'_> {
             while op & 0xf0 == 0x40 {
                 self.state.rex = 1;
                 self.state.rexw = (op >> 3) & 1;
-                self.state.rexr = (op >> 2) & 1;
-                self.state.rexx = (op >> 1) & 1;
-                self.state.rexb = op & 1;
+                self.state.reg_ext = (op & 4) << 1;
+                self.state.index_ext = (op & 2) << 2;
+                self.state.base_ext = (op & 1) << 3;
                 op = self.byte()?;
             }
         }
