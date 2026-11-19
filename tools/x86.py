@@ -92,6 +92,15 @@ def load(source: Path, output: Path) -> Any:
         generator.mark_operands_internal(agi, info.parser_output)
         if hasattr(info.parser_output.instructions[0], "iclass"):
             generator.compute_iforms(options, info, agi.operand_storage.get_operands())
+            for record in info.parser_output.instructions:
+                if record.iform_enum == "MOV_SEG_GPR16":
+                    # 8E /r reads a 16-bit selector from a GPR of the encoded operand size.
+                    (slot,) = [
+                        i
+                        for i, operand in enumerate(record.operands)
+                        if operand.name == "REG1"
+                    ]
+                    record.operands[slot] = generator.mk_opnd(agi, "REG1=GPRv_B():r:v")
     return agi
 
 
