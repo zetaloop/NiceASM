@@ -5,6 +5,19 @@ use super::generated::{
 };
 use super::{Bitness, Code, DecodeError, Instruction, Operand, Register};
 
+#[derive(Clone, Copy)]
+pub(crate) enum Field {
+    R,
+    N,
+    B,
+    Rm,
+    S,
+    Memory,
+    Imm,
+    Imm4,
+    Fixed,
+}
+
 pub(crate) enum Axis {
     Mode,
     Memory,
@@ -55,11 +68,15 @@ pub(crate) struct Form {
     pub banks: [Register; 4],
     pub shape: u8,
     pub tail: u8,
+    pub prefix: u8,
+    pub group: u8,
     pub flags: u8,
     pub index: Register,
 }
 
 impl Form {
+    pub(crate) const MODRM: u8 = 1;
+    pub(crate) const SIB: u8 = 2;
     pub(crate) const DISTINCT: u8 = 4;
     pub(crate) const IMMEDIATE: u8 = 8;
 

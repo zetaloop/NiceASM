@@ -28,8 +28,10 @@ DOMAINS = {
 class View:
     slots: list[dict[int, tuple[str, str, str]]]
     memory: set[int]
+    prefix: dict[tuple[int, bool], set[int]]
     tail: int
     index: str
+    group: int
     flags: str
 
 
@@ -39,6 +41,7 @@ def generate(
     specs: dict,
     fields: dict[str, str],
     ids: dict[str, int],
+    names: list[str],
     table: Callable[[str], Any],
     output: Path,
 ) -> None:
@@ -154,11 +157,14 @@ def generate(
                 rest["Reserved"] = (1,)
             elif key != "ZEROING" or 0 not in values:
                 raise ValueError(f"Unknown VEX restriction: {key}={vals}")
+        fixed = (min(pred.get("REG", [0])) << 3) | min(pred.get("RM", [0]))
         attributes = record.attributes or ()
         flags = (
             " | ".join(
                 "Form::" + name
                 for name, used in (
+                    ("MODRM", "MOD" in pred),
+                    ("SIB", memory and 4 in pred.get("RM", ())),
                     (
                         "DISTINCT",
                         "GATHER" in attributes or "NO_REG_MATCH" in attributes,
@@ -172,21 +178,26 @@ def generate(
         (pp,) = pred["VEX_PREFIX"]
         key = (p.vv, p.map_info.map_id, int(p.opcode, 0))
         for w, vl in product(pred.get("REXW", range(2)), pred.get("VL", range(2))):
+            prefix = (w << 7) | (vl << 2) | PREFIX[pp]
             by_code = defaultdict(list)
             for mode in pred.get("MODE", range(3)):
                 eosz = size(mode, w)
                 code = variants[i][(mode, eosz)]
                 by_code[code].append(mode)
                 if code not in views:
-                    views[code] = View([{} for _ in ops], set(), tail, index, flags)
+                    views[code] = View(
+                        [{} for _ in ops], set(), {}, tail, index, fixed, flags
+                    )
                 v = views[code]
-                if (v.tail, v.index, v.flags, len(v.slots)) != (
+                if (v.group, v.tail, v.index, v.flags, len(v.slots)) != (
+                    fixed,
                     tail,
                     index,
                     flags,
                     len(ops),
                 ):
                     raise ValueError(f"Inconsistent encoding fields: {code}")
+                v.prefix.setdefault((mode, memory), set()).add(prefix)
                 for slot, o in enumerate(ops):
                     if o.name == "MEM0":
                         v.memory.add(slot)
@@ -214,7 +225,7 @@ def generate(
     text = [
         "use crate::x86::{Code, Register, OperandKind, DecodeError, Instruction};",
         "use crate::x86::instruction::Layout;",
-        "use crate::x86::vex::{Form, Number, Decision, Axis, Head};",
+        "use crate::x86::vex::{Form, Field, Number, Decision, Axis, Head};",
     ]
     shapes: dict[tuple[Slot, ...], int] = {}
     forms = []
@@ -241,22 +252,33 @@ def generate(
                 role = "Rm"
             props.append((role, (next(iter(low), p64), p64)))
         shape = shapes.setdefault(tuple(props), len(shapes))
+        prefixes = set.intersection(*v.prefix.values())
+        if not prefixes:
+            raise ValueError(f"Missing common prefix: {code}")
         banks_rs = ", ".join(f"Register::{b}" for b in banks)
         forms.append(
-            f"Form {{ code: Code::{code}, banks: [{banks_rs}], shape: {shape}, tail: {v.tail}, flags: {v.flags}, index: Register::{v.index} }}"
+            f"Form {{ code: Code::{code}, banks: [{banks_rs}], shape: {shape}, tail: {v.tail}, prefix: {min(prefixes)}, group: {v.group}, flags: {v.flags}, index: Register::{v.index} }}"
         )
     text.append(f"pub(crate) static FORMS: [Form;{len(forms)}]=[{','.join(forms)}];")
+    text.append(
+        f"pub(crate) static BY_CODE: [u16;{len(names)}]={[numbers.get(n, 0) for n in names]};"
+    )
     emit_shapes(text, shapes)
     emit_dispatch(text, enc, pages, numbers)
     output.write_text("\n".join(text))
 
 
 def emit_shapes(text: list[str], shapes: dict[tuple[Slot, ...], int]) -> None:
+    bindings = []
     readers = []
     for slots, s in shapes.items():
+        operands = []
         body = []
         kinds = []
         for i, (role, (low, high)) in enumerate(slots):
+            operands.append(
+                f"(Field::{role},{8 if low != 'All' else 16},{8 if high != 'All' else 16})"
+            )
             kinds.append(
                 "Memory"
                 if role == "Memory"
@@ -289,6 +311,7 @@ def emit_shapes(text: list[str], shapes: dict[tuple[Slot, ...], int]) -> None:
             )
             line = f"instruction.registers[{i}] = Register(form.banks[{i}].0 + u16::from({val}));"
             body.append(f"if !memory {{ {line} }}" if role == "Rm" else line)
+        bindings.append(f"&[{','.join(operands)}]")
 
         def layout(kinds: list[str]) -> str:
             return (
@@ -306,6 +329,9 @@ def emit_shapes(text: list[str], shapes: dict[tuple[Slot, ...], int]) -> None:
             )
         body.append(register_layout)
         readers.append(f"{s} => {{ {' '.join(body)} }},")
+    text.append(
+        f"pub(crate) static FIELDS: [&[(Field,u8,u8)];{len(bindings)}]=[{','.join(bindings)}];"
+    )
     text.append(
         "pub(crate) fn operands(form:&Form, number:Number, memory:bool, tail:u32, instruction:&mut Instruction)->Result<Layout,DecodeError>{ Ok(match form.shape {"
     )

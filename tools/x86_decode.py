@@ -235,6 +235,7 @@ def generate(
         specs,
         register_fields,
         register_ids,
+        names,
         table_for,
         output.with_name("vex.rs"),
     )
