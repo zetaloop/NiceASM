@@ -1,5 +1,7 @@
 use std::fmt;
 
+pub(crate) mod legacy;
+
 use super::{
     Bitness, Encoding, Instruction, Memory, Modifiers, Operand, Register,
     generated::vex,
@@ -40,8 +42,8 @@ fn number(reg: Register, bank: Register, count: u8) -> Option<u8> {
 fn register_size(reg: Register) -> Option<Bitness> {
     [
         (Register::AX, 8, Bitness::Bits16),
-        (Register::EAX, 16, Bitness::Bits32),
-        (Register::RAX, 16, Bitness::Bits64),
+        (Register::EAX, 32, Bitness::Bits32),
+        (Register::RAX, 32, Bitness::Bits64),
     ]
     .into_iter()
     .find_map(|(bank, n, bits)| number(reg, bank, n).map(|_| bits))
@@ -58,7 +60,7 @@ struct Address {
     b: u8,
     x: u8,
     width: u8,
-    disp: u32,
+    disp: u64,
     relative: Register,
 }
 
@@ -69,6 +71,7 @@ impl Address {
         m: Memory,
         vsib: Register,
         force_sib: bool,
+        gprs: u8,
     ) -> Result<Self, EncodeError> {
         let none = Register::INVALID;
         let long = bits == Bitness::Bits64;
@@ -112,7 +115,7 @@ impl Address {
             } else {
                 Register::EAX
             };
-            let count = if long { 16 } else { 8 };
+            let count = if long { gprs } else { 8 };
             let b = if m.base == none {
                 5
             } else {
@@ -174,10 +177,36 @@ impl Address {
             b,
             x,
             width,
-            disp: d as u32,
+            disp: d as u64,
             relative,
         })
     }
+}
+
+fn segment_byte(segment: Register, bits: Bitness) -> Result<Option<u8>, EncodeError> {
+    Ok(match segment {
+        Register::INVALID => None,
+        Register::FS => Some(0x64),
+        Register::GS => Some(0x65),
+        Register::CS if bits != Bitness::Bits64 => Some(0x2e),
+        Register::DS if bits != Bitness::Bits64 => Some(0x3e),
+        Register::ES if bits != Bitness::Bits64 => Some(0x26),
+        Register::SS if bits != Bitness::Bits64 => Some(0x36),
+        _ => return Err(EncodeError::Modifiers),
+    })
+}
+
+fn displacement(base: Register, target: u64, next_ip: u64) -> Result<u64, EncodeError> {
+    Ok(match base {
+        Register::RIP => i32::try_from(target.wrapping_sub(next_ip) as i64)
+            .map_err(|_| EncodeError::Displacement)? as u32 as u64,
+        Register::EIP => u64::from(
+            u32::try_from(target)
+                .map_err(|_| EncodeError::Displacement)?
+                .wrapping_sub(next_ip as u32),
+        ),
+        _ => target,
+    })
 }
 
 /// Appends the encoding at `ip` and returns its byte length. An error leaves `output` unchanged.
@@ -188,13 +217,18 @@ pub fn encode(
     output: &mut Vec<u8>,
 ) -> Result<usize, EncodeError> {
     let code = instruction.code();
-    let id = vex::BY_CODE[usize::from(code.0)]
+    let id = code
+        .data()
+        .encoder
         .checked_sub(1)
         .ok_or(EncodeError::UnsupportedCode)?;
-    let form = &vex::FORMS[usize::from(id)];
     if !code.supports_bitness(bits) {
         return Err(EncodeError::Bitness);
     }
+    if code.encoding() == Encoding::Legacy {
+        return legacy::encode(usize::from(id), bits, instruction, ip, output);
+    }
+    let form = &vex::FORMS[usize::from(id)];
     if instruction.modifiers() != Modifiers::default() {
         return Err(EncodeError::Modifiers);
     }
@@ -255,7 +289,7 @@ pub fn encode(
         return Err(EncodeError::Address);
     }
     let address = mem
-        .map(|m| Address::new(bits, size, m, form.index, form.flags & Form::SIB != 0))
+        .map(|m| Address::new(bits, size, m, form.index, form.flags & Form::SIB != 0, 16))
         .transpose()?;
     let (mr, x) = if let Some(a) = &address {
         b = a.b << 3;
@@ -263,16 +297,7 @@ pub fn encode(
     } else {
         (0xc0 | b & 7, 0)
     };
-    let segment = match instruction.segment() {
-        Register::INVALID => None,
-        Register::FS => Some(0x64),
-        Register::GS => Some(0x65),
-        Register::CS if bits != Bitness::Bits64 => Some(0x2e),
-        Register::DS if bits != Bitness::Bits64 => Some(0x3e),
-        Register::ES if bits != Bitness::Bits64 => Some(0x26),
-        Register::SS if bits != Bitness::Bits64 => Some(0x36),
-        _ => return Err(EncodeError::Modifiers),
-    };
+    let segment = segment_byte(instruction.segment(), bits)?;
     let pp = form.prefix | ((!n & 15) << 3);
     let short =
         opcode.encoding == Encoding::Vex && opcode.map == 1 && pp & 128 == 0 && b < 8 && x == 0;
@@ -288,17 +313,10 @@ pub fn encode(
     if len > 15 {
         return Err(EncodeError::TooLong);
     }
-    let disp = match (address.as_ref(), mem) {
-        (Some(a), Some(m)) if a.relative == Register::RIP => {
-            let offset = (m.displacement as u64).wrapping_sub(ip.wrapping_add(len as u64)) as i64;
-            i32::try_from(offset).map_err(|_| EncodeError::Displacement)? as u32
-        }
-        (Some(a), Some(m)) if a.relative == Register::EIP => {
-            let target = u32::try_from(m.displacement).map_err(|_| EncodeError::Displacement)?;
-            target.wrapping_sub((ip as u32).wrapping_add(len as u32))
-        }
-        (Some(a), _) => a.disp,
-        _ => 0,
+    let disp = if let Some(a) = &address {
+        displacement(a.relative, a.disp, ip.wrapping_add(len as u64))? as u32
+    } else {
+        0
     };
     output.reserve(len);
     if let Some(seg) = segment {

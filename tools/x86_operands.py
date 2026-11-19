@@ -25,6 +25,12 @@ def pattern_calls(record: Any) -> tuple[str, ...]:
     )
 
 
+def layout(kinds: list[str]) -> str:
+    return (
+        "const { Layout::new(&[" + ",".join("OperandKind::" + k for k in kinds) + "]) }"
+    )
+
+
 def flags(record: Any) -> int:
     attrs = record.attributes or ()
     names = (

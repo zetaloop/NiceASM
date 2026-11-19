@@ -128,6 +128,7 @@ pub(crate) struct CodeData {
     pub operand_count: u8,
     pub opcode: Opcode,
     pub modes: u8,
+    pub encoder: u16,
 }
 
 pub(crate) struct RegisterData {

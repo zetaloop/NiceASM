@@ -6,8 +6,9 @@ from math import prod
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from .x86_emit import Emitter
 from .x86_encoding import Encodings, Tests, alternatives, modrm_kinds
-from .x86_operands import MANDATORY_REP, flags, pattern_calls
+from .x86_operands import MANDATORY_REP, flags, layout, pattern_calls
 
 DOMAINS = {
     "Mod": 4,
@@ -60,7 +61,7 @@ def generate(
     table: Callable[[str], Any],
     option_names: dict[str, str],
     output: Path,
-) -> None:
+) -> dict[str, int]:
     def rule(name: str, state: dict):
         t = table(name)
         if not t.cnames:
@@ -103,6 +104,7 @@ def generate(
         return None
 
     banks: dict[tuple[str, ...], int] = {}
+    emitter = Emitter(banks)
 
     @cache
     def binding(name: str, mode: int, eosz: int, easz: int, rex: int) -> Slot:
@@ -308,6 +310,7 @@ def generate(
                 by_form = defaultdict(list)
                 for rex in rexes:
                     form = project(p.ii, mode, osz, w, asz, rex)
+                    emitter.add(p, form, mode, osz, w, rex)
                     by_form[refs.setdefault(form, len(refs) + 1)].append(rex)
                 for idx, available in by_form.items():
                     tests = dict(rest, AddressOverride=(asz,))
@@ -342,7 +345,9 @@ def generate(
     domains = {k: tuple(range(n)) for k, n in dict(Lane=8, **axes).items()}
     domains["Repeat"] = (0, 2, 3)
     dispatch(text, pages, list(refs), enc, patterns, domains, expr)
+    numbers = emitter.emit(text)
     output.write_text("\n".join(text))
+    return numbers
 
 
 def indices(
@@ -578,13 +583,6 @@ def readers(text: list[str], shapes: dict) -> None:
                         role, "Immediate"
                     )
                 )
-
-        def layout(kinds):
-            return (
-                "const { Layout::new(&["
-                + ",".join("OperandKind::" + k for k in kinds)
-                + "]) }"
-            )
 
         result = layout(kinds)
         if "Rm" in roles:

@@ -217,7 +217,7 @@ def generate(
     specs: dict[int, tuple[Any, ...]],
     register_fields: dict[str, str],
     output: Path,
-) -> None:
+) -> dict[str, int]:
     ild_info = importlib.import_module("ild_info")
     dec_dyn = importlib.import_module("dec_dyn")
     state_space = encodings.state_space
@@ -226,17 +226,16 @@ def generate(
     def table_for(name: str):
         return dec_dyn._gen_cdict(agi, name, state_space)
 
-    x86_vex.generate(
+    vex = x86_vex.generate(
         encodings,
         variants,
         specs,
         register_fields,
         register_ids,
-        names,
         table_for,
         output.with_name("vex.rs"),
     )
-    x86_legacy.generate(
+    legacy = x86_legacy.generate(
         agi,
         encodings,
         variants,
@@ -839,3 +838,4 @@ def generate(
     )
     text.extend([")", "}"])
     output.write_text("\n".join(text))
+    return vex | legacy

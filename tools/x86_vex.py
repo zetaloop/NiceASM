@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .x86_encoding import PREFIX, Encodings, Tests, modrm_kinds
-from .x86_operands import ADDRESS_INDEX, pattern_calls
+from .x86_operands import ADDRESS_INDEX, layout, pattern_calls
 
 type Policy = tuple[str, str]
 type Slot = tuple[str, Policy]
@@ -40,10 +40,9 @@ def generate(
     specs: dict,
     fields: dict[str, str],
     ids: dict[str, int],
-    names: list[str],
     table: Callable[[str], Any],
     output: Path,
-) -> None:
+) -> dict[str, int]:
     @cache
     def binding(name: str, mode: int, eosz: int) -> tuple[str, str, str]:
         role = {"REG": "R", "RM": "B", "VEXDEST210": "N", "ESRC": "S"}[fields[name]]
@@ -256,12 +255,10 @@ def generate(
             f"Form {{ code: Code::{code}, banks: [{banks_rs}], shape: {shape}, tail: {v.tail}, prefix: {min(prefixes)}, group: {v.group}, flags: {v.flags}, index: Register::{v.index} }}"
         )
     text.append(f"pub(crate) static FORMS: [Form;{len(forms)}]=[{','.join(forms)}];")
-    text.append(
-        f"pub(crate) static BY_CODE: [u16;{len(names)}]={[numbers.get(n, 0) for n in names]};"
-    )
     emit_shapes(text, shapes)
     emit_dispatch(text, enc, pages, numbers)
     output.write_text("\n".join(text))
+    return numbers
 
 
 def emit_shapes(text: list[str], shapes: dict[tuple[Slot, ...], int]) -> None:
@@ -308,13 +305,6 @@ def emit_shapes(text: list[str], shapes: dict[tuple[Slot, ...], int]) -> None:
             line = f"instruction.registers[{i}] = Register(form.banks[{i}].0 + u16::from({val}));"
             body.append(f"if !memory {{ {line} }}" if role == "Rm" else line)
         bindings.append(f"&[{','.join(operands)}]")
-
-        def layout(kinds: list[str]) -> str:
-            return (
-                "const { Layout::new(&["
-                + ",".join("OperandKind::" + s for s in kinds)
-                + "]) }"
-            )
 
         register_layout = layout(kinds)
         if "Rm" in [k for k, _ in slots]:

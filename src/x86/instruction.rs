@@ -217,6 +217,10 @@ impl VectorControl {
 }
 
 impl Layout {
+    pub(super) fn matches(self, instruction: &Instruction) -> bool {
+        self.count == instruction.count && self.kinds == instruction.kinds
+    }
+
     pub(super) const fn new(operands: &[OperandKind]) -> Self {
         let mut kinds = [0; OPERAND_SLOTS];
         let mut slot = 0;
@@ -533,7 +537,7 @@ impl Instruction {
         Ok(())
     }
 
-    fn memory(&self) -> Memory {
+    pub(super) fn memory(&self) -> Memory {
         Memory {
             base: self.base,
             index: self.index,

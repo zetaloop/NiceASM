@@ -518,8 +518,14 @@ def rm_name(mem: Form, register: Operand) -> str:
 
 
 def emit(
-    agi: Any, codes: dict[str, Definition], output: Path
-) -> tuple[list[str], dict[str, int]]:
+    agi: Any,
+    encodings: Encodings,
+    codes: dict[str, Definition],
+    variants: dict,
+    specs: dict,
+    fields: dict,
+    output: Path,
+) -> None:
     registers = sorted(
         agi.regs_info, key=lambda reg: (reg.rtype != "INVALID", reg.rtype, reg.ordinal)
     )
@@ -530,6 +536,17 @@ def emit(
         *sorted({reg.rtype.upper() for reg in registers} - {"INVALID"}),
     ]
     names = ["INVALID", *sorted(codes)]
+    output.mkdir(parents=True, exist_ok=True)
+    encoders = generate_decoder(
+        agi,
+        encodings,
+        names,
+        register_ids,
+        variants,
+        specs,
+        fields,
+        output / "decode.rs",
+    )
     mnemonics = [
         "INVALID",
         *sorted({code.mnemonic for code in codes.values()} - {"INVALID"}),
@@ -578,7 +595,7 @@ def emit(
     operand_rows: list[str] = []
     code_rows = [
         "CodeData { mnemonic: Mnemonic::INVALID, isa_set: IsaSet::INVALID, operands: 0, "
-        "operand_count: 0, opcode: Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }, modes: 0 }"
+        "operand_count: 0, opcode: Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }, modes: 0, encoder: 0 }"
     ]
     value_slots = 0
     operand_slots = max(len(code.operands) for code in codes.values())
@@ -630,7 +647,7 @@ def emit(
             f"isa_set: IsaSet::{identifier(code.isa_set)}, operands: {sequences[code.operands]}, "
             f"operand_count: {len(code.operands)}, opcode: Opcode {{ encoding: Encoding::{encoding}, "
             f"map: {code.opcode.map}, byte: {code.opcode.byte}, variable_bits: {code.opcode.variable_bits} }}, "
-            f"modes: {code.modes} }}"
+            f"modes: {code.modes}, encoder: {encoders.get(name, 0)} }}"
         )
     words = (len(registers) + 63) // 64
     bitmaps = []
@@ -660,10 +677,8 @@ def emit(
             + "];",
         ]
     )
-    output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(text))
     print(f"Generated {len(codes)} instruction forms and {len(registers)} registers")
-    return names, register_ids
 
 
 def generate(source: Path, mbuild: Path, output: Path) -> None:
@@ -672,14 +687,4 @@ def generate(source: Path, mbuild: Path, output: Path) -> None:
         agi = load(source, Path(temporary))
         encodings = Encodings.read(agi)
         codes, variants, specs, fields = definitions(agi, encodings)
-        names, registers = emit(agi, codes, output)
-        generate_decoder(
-            agi,
-            encodings,
-            names,
-            registers,
-            variants,
-            specs,
-            fields,
-            output / "decode.rs",
-        )
+        emit(agi, encodings, codes, variants, specs, fields, output)
