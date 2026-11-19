@@ -10,6 +10,7 @@ from typing import Any
 
 from .x86_decode import generate as generate_decoder
 from .x86_encoding import Encodings, Form, Opcode, register_fields
+from .x86_operands import pattern_calls
 
 type View = tuple[Form, int, int]
 
@@ -135,6 +136,7 @@ def definitions(
     dict[str, Definition],
     dict[int, dict[tuple[int, int], str]],
     dict[int, tuple[Any, ...]],
+    dict[str, str],
 ]:
     generator = importlib.import_module("generator")
     ild_eosz = importlib.import_module("ild_eosz")
@@ -284,6 +286,8 @@ def definitions(
                     kind = "Address"
                 elif operand.name.startswith("IMM"):
                     kind = "Immediate"
+                    if operand.name == "IMM0" and "SE_IMM8" in pattern_calls(record):
+                        size = element_size = 4
                     if operand.bits.startswith("0x"):
                         constant = int(operand.bits, 0)
                 elif operand.name in {"RELBR", "ABSBR"}:
@@ -470,7 +474,7 @@ def definitions(
         i: {ctx: labels[owner[(f, *ctx)]] for ctx, f in vs.items()}
         for i, vs in views.items()
     }
-    return result, variants, specs
+    return result, variants, specs, fields
 
 
 def join_operands(
@@ -529,6 +533,7 @@ def emit(
     text = [
         "use super::metadata::{Access, CodeData, Encoding, Opcode, OperandInfo, OperandKind, OperandSpec, RegisterData};",
         "pub(crate) mod decode;",
+        "pub(crate) mod vex;",
         identifiers("Code", names, names),
         identifiers(
             "Register", register_names, [reg.display_str.lower() for reg in registers]
@@ -657,8 +662,15 @@ def generate(source: Path, mbuild: Path, output: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="niceasm-") as temporary:
         agi = load(source, Path(temporary))
         encodings = Encodings.read(agi)
-        codes, variants, specs = definitions(agi, encodings)
+        codes, variants, specs, fields = definitions(agi, encodings)
         names, registers = emit(agi, codes, output)
         generate_decoder(
-            agi, encodings, names, registers, variants, specs, output / "decode.rs"
+            agi,
+            encodings,
+            names,
+            registers,
+            variants,
+            specs,
+            fields,
+            output / "decode.rs",
         )

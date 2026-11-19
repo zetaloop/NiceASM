@@ -4,6 +4,9 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any, NamedTuple
 
+# XED prefix identifiers to the pp bits in VEX, XOP and EVEX.
+PREFIX = (0, 1, 3, 2)
+
 
 class Opcode(NamedTuple):
     space: int

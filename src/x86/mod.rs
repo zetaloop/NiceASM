@@ -2,6 +2,7 @@ mod decoder;
 mod generated;
 mod instruction;
 mod metadata;
+mod vex;
 
 pub use decoder::{ConstantOffsets, DecodeError, Decoder, DecoderOptions};
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};

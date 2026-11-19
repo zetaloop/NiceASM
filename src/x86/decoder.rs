@@ -244,7 +244,7 @@ impl<'a> Decoder<'a> {
             0x8f => self
                 .data
                 .get(self.position)
-                .is_some_and(|byte| byte & 0x38 != 0),
+                .is_some_and(|byte| byte & 0x18 != 0),
             _ => false,
         };
         if extended {
@@ -297,7 +297,15 @@ impl<'a> Decoder<'a> {
                         return Err(DecodeError::InvalidInstruction);
                     }
                 } else {
-                    self.state.vexvalid = if first == 0x8f { 3 } else { 1 };
+                    self.state.vexvalid = if first == 0x8f {
+                        // AMD APM vol. 3, table 1-18: encoded R/X must be one outside 64-bit mode; B is ignored.
+                        if self.bitness != Bitness::Bits64 && p0 & 0xc0 != 0xc0 {
+                            return Err(DecodeError::InvalidInstruction);
+                        }
+                        3
+                    } else {
+                        1
+                    };
                     self.state.map = p0 & 31;
                     self.state.vl = (p1 >> 2) & 1;
                 }
@@ -344,6 +352,9 @@ impl<'a> Decoder<'a> {
     fn instruction(&mut self) -> Result<Instruction, DecodeError> {
         let first = self.prefixes()?;
         let mut opcode = self.opcode(first)?;
+        if matches!(self.state.vexvalid, 1 | 3) {
+            return self.vex(opcode);
+        }
         self.state.srm = opcode & 7;
         self.osz_nonterm()?;
         self.asz_nonterm()?;

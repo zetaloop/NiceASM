@@ -7,8 +7,8 @@ from math import prod
 from pathlib import Path
 from typing import Any
 
-from . import x86_forms, x86_operands
-from .x86_encoding import Encodings
+from . import x86_forms, x86_operands, x86_vex
+from .x86_encoding import PREFIX, Encodings
 from .x86_operands import pattern_calls
 
 OPTIONS = {
@@ -29,7 +29,6 @@ OPTIONS = {
 
 # XED numbers the low four bits in their encoded (inverted) polarity.
 VECTOR_BITS = {"VEXDEST210": 7, "VEXDEST3": 8, "VEXDEST4": 16}
-PREFIX = (0, 1, 3, 2)
 
 
 def field(name: str) -> str:
@@ -219,12 +218,27 @@ def generate(
     register_ids: dict[str, int],
     variants: dict[int, dict[tuple[int, int], str]],
     specs: dict[int, tuple[Any, ...]],
+    register_fields: dict[str, str],
     output: Path,
 ) -> None:
     ild_info = importlib.import_module("ild_info")
     dec_dyn = importlib.import_module("dec_dyn")
     state_space = encodings.state_space
-    patterns = encodings.patterns
+
+    @cache
+    def table_for(name: str):
+        return dec_dyn._gen_cdict(agi, name, state_space)
+
+    x86_vex.generate(
+        encodings,
+        variants,
+        specs,
+        register_fields,
+        register_ids,
+        table_for,
+        output.with_name("vex.rs"),
+    )
+    patterns = [p for p in encodings.patterns if p.vv not in (1, 3)]
     records = {pattern.ii.inum: pattern.ii for pattern in patterns}
     groups: dict[tuple[int, int, int], list[Any]] = defaultdict(list)
     for pattern in patterns:
@@ -321,7 +335,7 @@ def generate(
         fields.update(pattern.constraints)
     tables = {}
     for name in nonterminals:
-        table = dec_dyn._gen_cdict(agi, name, state_space)
+        table = table_for(name)
         tables[name] = table
         fields.update(table.cnames)
     fields.discard("OUTREG")
@@ -753,6 +767,8 @@ def generate(
     for mapping in agi.map_info:
         space = ild_info.encoding_space_to_vexvalid(mapping.space)
         maps[space].append(mapping.map_id)
+        if space in (1, 3):
+            continue
         name = f"MAP_{space}_{mapping.map_id}"
         opcodes[space, mapping.map_id] = name
         modrm = [0] * 256
