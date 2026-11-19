@@ -6,8 +6,9 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 
+from . import x86_layout
 from .x86_encoding import PREFIX, Encodings, Tests, modrm_kinds
-from .x86_operands import ADDRESS_INDEX, layout, pattern_calls
+from .x86_operands import ADDRESS_INDEX, pattern_calls
 
 type Policy = tuple[str, str]
 type Slot = tuple[str, Policy]
@@ -41,6 +42,7 @@ def generate(
     fields: dict[str, str],
     ids: dict[str, int],
     table: Callable[[str], Any],
+    signatures: dict[str, x86_layout.Shape],
     output: Path,
 ) -> dict[str, int]:
     @cache
@@ -218,11 +220,11 @@ def generate(
                 )
 
     text = [
-        "use crate::x86::{Code, Register, OperandKind, DecodeError, Instruction};",
-        "use crate::x86::instruction::Layout;",
+        "use crate::x86::{Code, Register, DecodeError, Instruction};",
+        "use crate::x86::metadata::OperandLayout;",
         "use crate::x86::vex::{Form, Field, Number, Decision, Axis, Head};",
     ]
-    shapes: dict[tuple[Slot, ...], int] = {}
+    shapes: dict[tuple[tuple[Slot, ...], x86_layout.Shape], int] = {}
     forms = []
     codes = sorted(views)
     numbers = {code: i + 1 for i, code in enumerate(codes)}
@@ -246,7 +248,7 @@ def generate(
                 assert role == "B"
                 role = "Rm"
             props.append((role, (next(iter(low), p64), p64)))
-        shape = shapes.setdefault(tuple(props), len(shapes))
+        shape = shapes.setdefault((tuple(props), signatures[code]), len(shapes))
         prefixes = set.intersection(*v.prefix.values())
         if not prefixes:
             raise ValueError(f"Missing common prefix: {code}")
@@ -261,23 +263,17 @@ def generate(
     return numbers
 
 
-def emit_shapes(text: list[str], shapes: dict[tuple[Slot, ...], int]) -> None:
+def emit_shapes(
+    text: list[str], shapes: dict[tuple[tuple[Slot, ...], x86_layout.Shape], int]
+) -> None:
     bindings = []
     readers = []
-    for slots, s in shapes.items():
+    for (slots, signature), s in shapes.items():
         operands = []
         body = []
-        kinds = []
         for i, (role, (low, high)) in enumerate(slots):
             operands.append(
                 f"(Field::{role},{8 if low != 'All' else 16},{8 if high != 'All' else 16})"
-            )
-            kinds.append(
-                "Memory"
-                if role == "Memory"
-                else "Immediate"
-                if role.startswith("Imm")
-                else "Register"
             )
             if role == "Memory":
                 continue
@@ -305,21 +301,13 @@ def emit_shapes(text: list[str], shapes: dict[tuple[Slot, ...], int]) -> None:
             line = f"instruction.registers[{i}] = Register(form.banks[{i}].0 + u16::from({val}));"
             body.append(f"if !memory {{ {line} }}" if role == "Rm" else line)
         bindings.append(f"&[{','.join(operands)}]")
-
-        register_layout = layout(kinds)
-        if "Rm" in [k for k, _ in slots]:
-            i = next(i for i, (k, _) in enumerate(slots) if k == "Rm")
-            kinds[i] = "Memory"
-            register_layout = (
-                f"if memory {{ {layout(kinds)} }} else {{ {register_layout} }}"
-            )
-        body.append(register_layout)
+        body.append(x86_layout.layout(signature, "memory"))
         readers.append(f"{s} => {{ {' '.join(body)} }},")
     text.append(
         f"pub(crate) static FIELDS: [&[(Field,u8,u8)];{len(bindings)}]=[{','.join(bindings)}];"
     )
     text.append(
-        "pub(crate) fn operands(form:&Form, number:Number, memory:bool, tail:u32, instruction:&mut Instruction)->Result<Layout,DecodeError>{ Ok(match form.shape {"
+        "pub(crate) fn operands(form:&Form, number:Number, memory:bool, tail:u32, instruction:&mut Instruction)->Result<OperandLayout,DecodeError>{ Ok(match form.shape {"
     )
     text.extend(readers)
     text.append('_=>unreachable!("invalid operand layout"), }) }')

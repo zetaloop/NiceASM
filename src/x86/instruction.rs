@@ -1,7 +1,8 @@
 use std::fmt;
 
 use super::generated::decode::State;
-use super::generated::{OPERAND_SLOTS, REGISTER_SLOTS, VALUE_SLOTS};
+use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
+use super::metadata::{OperandLayout, Slot};
 use super::{Bitness, Code, OperandKind, Register};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -159,11 +160,6 @@ const DISPLACEMENT_SIZE: u32 = 22;
 const SEGMENT: u32 = 26;
 const MEMORY_FLAGS: u32 = 0x1ffc_0000;
 const MEMORY_SLOT: usize = VALUE_SLOTS - 1;
-const REGISTER_KIND: u8 = OperandKind::Register as u8;
-const MEMORY_KIND: u8 = OperandKind::Memory as u8;
-const IMMEDIATE_KIND: u8 = OperandKind::Immediate as u8;
-const BRANCH_KIND: u8 = OperandKind::Branch as u8;
-const FAR_BRANCH_KIND: u8 = OperandKind::FarBranch as u8;
 const SEGMENTS: [Register; 7] = [
     Register::INVALID,
     Register::CS,
@@ -192,13 +188,7 @@ pub struct Instruction {
     pub(super) index: Register,
     flags: u32,
     code: Code,
-    kinds: [u8; OPERAND_SLOTS],
-    count: u8,
-}
-
-pub(super) struct Layout {
-    kinds: [u8; OPERAND_SLOTS],
-    count: u8,
+    layout: OperandLayout,
 }
 
 #[derive(Clone, Copy)]
@@ -212,31 +202,6 @@ impl VectorControl {
         Self {
             scale,
             modifiers: broadcast as u8 | ((sae as u8) << 1) | ((rounding as u8) << 2),
-        }
-    }
-}
-
-impl Layout {
-    pub(super) fn matches(self, instruction: &Instruction) -> bool {
-        self.count == instruction.count && self.kinds == instruction.kinds
-    }
-
-    pub(super) const fn new(operands: &[OperandKind]) -> Self {
-        let mut kinds = [0; OPERAND_SLOTS];
-        let mut slot = 0;
-        let mut i = 0;
-        while i < operands.len() {
-            let kind = operands[i];
-            kinds[i] = kind as u8;
-            if !matches!(kind, OperandKind::Register | OperandKind::Memory) {
-                kinds[i] |= (slot as u8) << 3;
-                slot += 1;
-            }
-            i += 1;
-        }
-        Self {
-            kinds,
-            count: i as u8,
         }
     }
 }
@@ -280,11 +245,15 @@ impl State {
 
 impl Instruction {
     #[inline]
-    pub(super) fn decoded(&mut self, code: Code, layout: Layout, flags: u32) {
+    pub(super) fn decoded(&mut self, code: Code, layout: OperandLayout, flags: u32) {
         self.code = code;
-        self.kinds = layout.kinds;
-        self.count = layout.count;
+        self.layout = layout;
         self.flags |= flags;
+    }
+
+    #[inline]
+    pub(super) fn memory_operand(&self, index: usize) -> bool {
+        self.layout.slots[index] == Slot::Memory
     }
 
     #[inline]
@@ -303,66 +272,32 @@ impl Instruction {
     }
 
     #[inline]
-    pub(super) fn decoded_vector<const N: usize>(
+    pub(super) fn decoded_vector(
         &mut self,
         state: &State,
         code: Code,
-        memory: bool,
+        layout: OperandLayout,
         control: VectorControl,
     ) {
-        self.count = N as u8;
-        self.code = code;
-        self.kinds[..N - 1].fill(REGISTER_KIND);
-        self.kinds[N - 1] = if memory { MEMORY_KIND } else { REGISTER_KIND };
         let rounding = if control.modifiers & 4 != 0 {
             state.llrc + 1
         } else {
             0
         };
-        self.flags |= state.prefix_flags(0)
-            | state.mask_flags()
-            | (u32::from(control.modifiers & 3) << BROADCAST)
-            | (u32::from(rounding) << ROUNDING);
+        self.decoded(
+            code,
+            layout,
+            state.prefix_flags(0)
+                | state.mask_flags()
+                | (u32::from(control.modifiers & 3) << BROADCAST)
+                | (u32::from(rounding) << ROUNDING),
+        );
     }
 
-    #[inline(always)]
+    /// Constructs a fixed encoding form from its explicit operands.
+    #[inline]
     pub fn new(code: Code, operands: &[Operand]) -> Result<Self, Error> {
-        if operands.len() > OPERAND_SLOTS {
-            return Err(Error::OperandCount);
-        }
-        let mut instruction = Self {
-            code,
-            count: operands.len() as u8,
-            ..Self::default()
-        };
-        let mut value_slot = 0;
-        let mut has_memory = false;
-        for (index, &operand) in operands.iter().enumerate() {
-            let kind = operand.kind() as u8;
-            if kind == REGISTER_KIND {
-                if index >= REGISTER_SLOTS {
-                    return Err(Error::OperandCount);
-                }
-                instruction.kinds[index] = kind;
-            } else if kind == MEMORY_KIND {
-                if has_memory {
-                    return Err(Error::OperandKind);
-                }
-                if value_slot > MEMORY_SLOT {
-                    return Err(Error::OperandCount);
-                }
-                has_memory = true;
-                instruction.kinds[index] = MEMORY_KIND;
-            } else {
-                if value_slot + usize::from(has_memory) == VALUE_SLOTS {
-                    return Err(Error::OperandCount);
-                }
-                instruction.kinds[index] = kind | ((value_slot as u8) << 3);
-                value_slot += 1;
-            }
-            instruction.store_operand(index, operand)?;
-        }
-        Ok(instruction)
+        super::generated::construct(code, operands)
     }
 
     pub const fn code(&self) -> Code {
@@ -371,88 +306,68 @@ impl Instruction {
 
     #[inline]
     pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + '_ {
-        (0..self.count as usize).map(|index| self.get_operand(index))
+        (0..usize::from(self.layout.count)).map(|i| self.get_operand(i, self.layout.slots[i]))
     }
 
     #[inline]
     pub fn operand(&self, index: usize) -> Option<Operand> {
-        (index < self.count as usize).then(|| self.get_operand(index))
+        (index < usize::from(self.layout.count))
+            .then(|| self.get_operand(index, self.layout.slots[index]))
     }
 
     #[inline]
     pub fn set_operand(&mut self, index: usize, operand: Operand) -> Result<(), Error> {
-        if index >= self.count as usize {
+        if index >= usize::from(self.layout.count) {
             return Err(Error::OperandIndex);
         }
-        let old = self.kinds[index] & 7;
-        let kind = operand.kind() as u8;
-        if old == kind {
-            return self.store_operand(index, operand);
-        }
-        if !matches!(
-            (old, kind),
-            (REGISTER_KIND, MEMORY_KIND) | (MEMORY_KIND, REGISTER_KIND)
-        ) || !self
-            .code
-            .operands()
-            .get(index)
-            .is_some_and(|spec| spec.alternatives().len() == 2)
-        {
-            return Err(Error::OperandKind);
-        }
-        match operand {
-            Operand::Memory(memory) => {
-                if self.kinds[..self.count as usize].iter().any(|&k| {
-                    k == MEMORY_KIND
-                        || (k & 7 != REGISTER_KIND && usize::from(k >> 3) == MEMORY_SLOT)
-                }) {
-                    return Err(Error::OperandCount);
+        let slot = self.layout.slots[index];
+        match (slot, operand) {
+            (Slot::Register, Operand::Memory(_)) | (Slot::Memory, Operand::Register(_)) => {
+                let memory = matches!(operand, Operand::Memory(_));
+                let layout = self.code.forms()[usize::from(memory)];
+                self.store_operand(index, layout.slots[index], operand)?;
+                self.layout = layout;
+                if memory {
+                    self.registers[index] = Register::INVALID;
+                } else {
+                    self.base = Register::INVALID;
+                    self.index = Register::INVALID;
+                    self.values[MEMORY_SLOT] = 0;
+                    self.flags &= !((3 << SCALE) | (15 << DISPLACEMENT_SIZE));
                 }
-                self.set_memory(memory)?;
-                self.registers[index] = Register::INVALID;
+                Ok(())
             }
-            Operand::Register(register) => {
-                self.base = Register::INVALID;
-                self.index = Register::INVALID;
-                self.values[MEMORY_SLOT] = 0;
-                self.flags &= !((3 << SCALE) | (15 << DISPLACEMENT_SIZE));
-                self.registers[index] = register;
-            }
-            _ => unreachable!(),
+            _ => self.store_operand(index, slot, operand),
         }
-        self.kinds[index] = kind;
-        Ok(())
     }
 
     #[inline]
-    fn get_operand(&self, index: usize) -> Operand {
-        let kind = self.kinds[index];
-        let slot = (kind >> 3) as usize;
-        match kind & 7 {
-            REGISTER_KIND => Operand::Register(self.registers[index]),
-            MEMORY_KIND => Operand::Memory(self.memory()),
-            IMMEDIATE_KIND => Operand::Immediate(self.values[slot]),
-            BRANCH_KIND => Operand::Branch(self.values[slot]),
-            FAR_BRANCH_KIND => Operand::FarBranch {
-                segment: (self.values[slot] >> 32) as u16,
-                offset: self.values[slot] as u32,
+    fn get_operand(&self, index: usize, slot: Slot) -> Operand {
+        match slot {
+            Slot::Register => Operand::Register(self.registers[index]),
+            Slot::Memory => Operand::Memory(self.memory()),
+            Slot::Immediate => Operand::Immediate(self.values[0]),
+            Slot::Immediate2 => Operand::Immediate(self.values[1]),
+            Slot::Branch => Operand::Branch(self.values[0]),
+            Slot::FarBranch => Operand::FarBranch {
+                segment: (self.values[0] >> 32) as u16,
+                offset: self.values[0] as u32,
             },
-            _ => unreachable!("invalid operand kind"),
         }
     }
 
     #[inline]
-    fn store_operand(&mut self, index: usize, operand: Operand) -> Result<(), Error> {
-        let slot = (self.kinds[index] >> 3) as usize;
-        match operand {
-            Operand::Register(register) => self.registers[index] = register,
-            Operand::Memory(memory) => {
-                self.set_memory(memory)?;
+    fn store_operand(&mut self, index: usize, slot: Slot, operand: Operand) -> Result<(), Error> {
+        match (slot, operand) {
+            (Slot::Register, Operand::Register(reg)) => self.registers[index] = reg,
+            (Slot::Memory, Operand::Memory(memory)) => self.set_memory(memory)?,
+            (Slot::Immediate, Operand::Immediate(value))
+            | (Slot::Branch, Operand::Branch(value)) => self.values[0] = value,
+            (Slot::Immediate2, Operand::Immediate(value)) => self.values[1] = value,
+            (Slot::FarBranch, Operand::FarBranch { segment, offset }) => {
+                self.values[0] = u64::from(offset) | (u64::from(segment) << 32);
             }
-            Operand::Immediate(value) | Operand::Branch(value) => self.values[slot] = value,
-            Operand::FarBranch { segment, offset } => {
-                self.values[slot] = u64::from(offset) | (u64::from(segment) << 32);
-            }
+            _ => return Err(Error::OperandKind),
         }
         Ok(())
     }
@@ -549,7 +464,7 @@ impl Instruction {
         }
     }
 
-    fn set_memory(&mut self, memory: Memory) -> Result<(), Error> {
+    pub(super) fn set_memory(&mut self, memory: Memory) -> Result<(), Error> {
         if !matches!(memory.scale, 1 | 2 | 4 | 8) {
             return Err(Error::Scale);
         }

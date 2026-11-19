@@ -3,7 +3,7 @@ use std::fmt;
 pub(crate) mod legacy;
 
 use super::{
-    Bitness, Encoding, Instruction, Memory, Modifiers, Operand, Register,
+    Bitness, Encoding, Instruction, Memory, Modifiers, Register,
     generated::vex,
     vex::{Field, Form},
 };
@@ -233,20 +233,18 @@ pub fn encode(
         return Err(EncodeError::Modifiers);
     }
     let bindings = vex::FIELDS[usize::from(form.shape)];
-    if bindings.len() != instruction.operands().len() {
-        return Err(EncodeError::Operands);
-    }
     let opcode = code.opcode();
     let mut r = (form.group >> 3) & 7;
     let mut n = 0;
     let mut b = form.group & 7;
     let mut suffix = 0;
     let mut mem = None;
-    for (i, (&(field, small, large), op)) in bindings.iter().zip(instruction.operands()).enumerate()
-    {
-        match (field, op) {
-            (Field::Rm | Field::Memory, Operand::Memory(m)) => mem = Some(m),
-            (Field::Imm | Field::Imm4, Operand::Immediate(value)) => {
+    for (i, &(field, small, large)) in bindings.iter().enumerate() {
+        match field {
+            Field::Memory => mem = Some(instruction.memory()),
+            Field::Rm if instruction.memory_operand(i) => mem = Some(instruction.memory()),
+            Field::Imm | Field::Imm4 => {
+                let value = instruction.values[0];
                 let max = match field {
                     Field::Imm4 => 15,
                     _ if form.tail == 1 => 255,
@@ -257,14 +255,19 @@ pub fn encode(
                 }
                 suffix |= value as u32;
             }
-            (Field::Fixed, Operand::Register(reg)) if reg == form.banks[i] => {}
-            (Field::R | Field::N | Field::B | Field::Rm | Field::S, Operand::Register(reg)) => {
+            Field::Fixed => {
+                if instruction.registers[i] != form.banks[i] {
+                    return Err(EncodeError::Operands);
+                }
+            }
+            Field::R | Field::N | Field::B | Field::Rm | Field::S => {
                 let count = if bits == Bitness::Bits64 {
                     large
                 } else {
                     small.min(8)
                 };
-                let v = number(reg, form.banks[i], count).ok_or(EncodeError::Operands)?;
+                let v = number(instruction.registers[i], form.banks[i], count)
+                    .ok_or(EncodeError::Operands)?;
                 match field {
                     Field::R => r = v,
                     Field::N => n = v,
@@ -272,7 +275,6 @@ pub fn encode(
                     _ => b = v,
                 }
             }
-            _ => return Err(EncodeError::Operands),
         }
     }
     if !form.distinct(instruction, bits) {

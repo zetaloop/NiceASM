@@ -8,6 +8,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from . import x86_layout
 from .x86_decode import generate as generate_decoder
 from .x86_encoding import Encodings, Form, Opcode, register_fields
 from .x86_operands import pattern_calls
@@ -536,6 +537,7 @@ def emit(
         *sorted({reg.rtype.upper() for reg in registers} - {"INVALID"}),
     ]
     names = ["INVALID", *sorted(codes)]
+    signatures = x86_layout.signatures(codes)
     output.mkdir(parents=True, exist_ok=True)
     encoders = generate_decoder(
         agi,
@@ -545,6 +547,7 @@ def emit(
         variants,
         specs,
         fields,
+        signatures,
         output / "decode.rs",
     )
     mnemonics = [
@@ -556,11 +559,13 @@ def emit(
         *sorted({code.isa_set for code in codes.values()} - {"INVALID"}),
     ]
     text = [
-        "use super::metadata::{Access, CodeData, Encoding, Opcode, OperandInfo, OperandKind, OperandSpec, RegisterData};",
+        "use super::metadata::{Access, CodeData, Encoding, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, RegisterData, Slot};",
+        "use super::{Error, Instruction, Operand};",
         "pub(crate) mod decode;",
         "pub(crate) mod legacy;",
         "pub(crate) mod vex;",
         identifiers("Code", names, names),
+        x86_layout.emit(names, signatures),
         identifiers(
             "Register", register_names, [reg.display_str.lower() for reg in registers]
         ),

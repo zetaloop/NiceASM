@@ -2,6 +2,7 @@ use super::{
     Code, DISTINCT_DESTINATION, DecodeError, Decoder, Entry, Instruction, LOCKED, Register,
 };
 use crate::x86::instruction::VectorControl;
+use crate::x86::metadata::OperandLayout;
 use crate::x86::{
     Bitness,
     generated::{decode::VECTOR_PAIRS, vex},
@@ -232,7 +233,14 @@ impl Decoder<'_> {
         {
             return Err(DecodeError::InvalidInstruction);
         }
-        instruction.decoded_vector::<N>(state, code, memory, control);
+        let layout = match (N, memory) {
+            (2, false) => OperandLayout::RR,
+            (2, true) => OperandLayout::RM,
+            (3, false) => OperandLayout::RRR,
+            (3, true) => OperandLayout::RRM,
+            _ => unreachable!("unknown vector operand layout"),
+        };
+        instruction.decoded_vector(state, code, layout, control);
         Ok(())
     }
 

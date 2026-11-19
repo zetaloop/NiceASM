@@ -6,9 +6,10 @@ from math import prod
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from . import x86_layout
 from .x86_emit import Emitter
 from .x86_encoding import Encodings, Tests, alternatives, modrm_kinds
-from .x86_operands import MANDATORY_REP, flags, layout, pattern_calls
+from .x86_operands import MANDATORY_REP, flags, pattern_calls
 
 DOMAINS = {
     "Mod": 4,
@@ -60,6 +61,7 @@ def generate(
     ids: dict[str, int],
     table: Callable[[str], Any],
     option_names: dict[str, str],
+    signatures: dict[str, x86_layout.Shape],
     output: Path,
 ) -> dict[str, int]:
     def rule(name: str, state: dict):
@@ -321,9 +323,9 @@ def generate(
                     )
 
     text = [
-        "use crate::x86::{Code,Register,OperandKind,Instruction,DecodeError};",
+        "use crate::x86::{Code,Register,Instruction,DecodeError};",
+        "use crate::x86::metadata::OperandLayout;",
         "use crate::x86::decoder::{Decoder,legacy::{self, Form, Head}};",
-        "use crate::x86::instruction::Layout;",
     ]
     for row, b in banks.items():
         text.append(
@@ -344,7 +346,7 @@ def generate(
     }
     domains = {k: tuple(range(n)) for k, n in dict(Lane=8, **axes).items()}
     domains["Repeat"] = (0, 2, 3)
-    dispatch(text, pages, list(refs), enc, patterns, domains, expr)
+    dispatch(text, pages, list(refs), enc, patterns, domains, expr, signatures)
     numbers = emitter.emit(text)
     output.write_text("\n".join(text))
     return numbers
@@ -417,6 +419,7 @@ def dispatch(
     patterns: list[Any],
     domains: dict,
     expr: dict,
+    signatures: dict[str, x86_layout.Shape],
 ) -> None:
     shapes = {}
 
@@ -425,6 +428,7 @@ def dispatch(
             tuple((s.field, s.mask, s.table) for s in form.slots),
             form.tail,
             form.prefix,
+            signatures[form.code],
         )
         return shapes.setdefault(shape, len(shapes))
 
@@ -534,9 +538,8 @@ def dispatch(
 
 
 def readers(text: list[str], shapes: dict) -> None:
-    for (slots, tail, prefix), idx in shapes.items():
+    for (slots, tail, prefix, signature), idx in shapes.items():
         body = []
-        kinds = []
         value_slot = 0
         reg_slot = 0
         roles = [f for f, _, _ in slots]
@@ -583,13 +586,10 @@ def readers(text: list[str], shapes: dict) -> None:
                 if tab:
                     stmt += f"if instruction.registers[{i}]==Register::INVALID {{ return Err(DecodeError::InvalidInstruction); }}"
                 reg_slot += 1
-                kinds.append("Register")
                 body.append(
                     f"if decoder.state.r#mod==3 {{ {stmt} }}" if role == "Rm" else stmt
                 )
-            elif role in ("Memory", "Moffs"):
-                kinds.append("Memory")
-            else:
+            elif role not in ("Memory", "Moffs"):
                 expr = {
                     "Imm": "imm",
                     "Imm2": "u64::from(imm2)",
@@ -605,18 +605,6 @@ def readers(text: list[str], shapes: dict) -> None:
                 }[role]
                 body.append(f"instruction.values[{value_slot}]={expr};")
                 value_slot += 1
-                kinds.append(
-                    {"Absolute": "Branch", "Branch": "Branch", "Far": "FarBranch"}.get(
-                        role, "Immediate"
-                    )
-                )
-
-        result = layout(kinds)
-        if "Rm" in roles:
-            kinds[roles.index("Rm")] = "Memory"
-            result = (
-                f"if decoder.state.r#mod==3 {{ {result} }} else {{ {layout(kinds)} }}"
-            )
         opcode = "op" if "Op" in roles else "_"
         text.append(
             f"fn read_{idx}(decoder:&mut Decoder<'_>,form:&Form,{opcode}:u8,instruction:&mut Instruction)->Result<(),DecodeError>{{"
@@ -635,6 +623,11 @@ def readers(text: list[str], shapes: dict) -> None:
                 f"if matches!(decoder.state.hint,{alternatives(prefix.hints)}) {{decoder.state.seg_ovd=decoder.state.hint;}}"
             )
         repeat = "0" if prefix.mandatory_repeat else "decoder.state.rep"
+        memory = (
+            "decoder.state.r#mod!=3"
+            if "Rm" in roles
+            else ("Memory" in roles or "Moffs" in roles)
+        )
         text.append(
-            f"instruction.decoded(form.code,{result},decoder.state.prefix_flags({repeat}));Ok(()) }}"
+            f"instruction.decoded(form.code,{x86_layout.layout(signature, memory)},decoder.state.prefix_flags({repeat}));Ok(()) }}"
         )

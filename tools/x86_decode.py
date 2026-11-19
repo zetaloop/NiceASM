@@ -7,7 +7,7 @@ from math import prod
 from pathlib import Path
 from typing import Any
 
-from . import x86_forms, x86_legacy, x86_operands, x86_vex
+from . import x86_forms, x86_layout, x86_legacy, x86_operands, x86_vex
 from .x86_encoding import PREFIX, Encodings, alternatives, modrm_kinds
 from .x86_operands import ADDRESS_INDEX, pattern_calls
 
@@ -216,6 +216,7 @@ def generate(
     variants: dict[int, dict[tuple[int, int], str]],
     specs: dict[int, tuple[Any, ...]],
     register_fields: dict[str, str],
+    signatures: dict[str, x86_layout.Shape],
     output: Path,
 ) -> dict[str, int]:
     ild_info = importlib.import_module("ild_info")
@@ -233,6 +234,7 @@ def generate(
         register_fields,
         register_ids,
         table_for,
+        signatures,
         output.with_name("vex.rs"),
     )
     legacy = x86_legacy.generate(
@@ -244,6 +246,7 @@ def generate(
         register_ids,
         table_for,
         OPTIONS,
+        signatures,
         output.with_name("legacy.rs"),
     )
     patterns = [p for p in encodings.patterns if p.vv == 2]
@@ -406,8 +409,9 @@ def generate(
 
     text = [
         "use super::{Code, Register};",
-        "use crate::x86::{Instruction, OperandKind};",
-        "use crate::x86::instruction::{Layout, VectorControl};",
+        "use crate::x86::Instruction;",
+        "use crate::x86::instruction::VectorControl;",
+        "use crate::x86::metadata::OperandLayout;",
         "use crate::x86::decoder::{Decoder, Entry, Opcode, DecodeError, FormTable, VectorForm, VectorPair, read_vector_pair};",
         "#[derive(Default)]",
         "pub(crate) struct State {",
@@ -650,7 +654,6 @@ def generate(
                 body.append(assign("decoder", operand.name, value))
             elif operand.type == "nt_lookup_fn":
                 body.append(f"let _ = {value};")
-        kinds = []
         registers = []
         value_slot = 0
         memory = False
@@ -662,24 +665,18 @@ def generate(
                 else:
                     value = f"decoder.{operand.lookupfn_name.lower()}()?"
                 body.append(f"instruction.registers[{i}] = {value};")
-                kinds.append("Register")
                 continue
             if operand.name.startswith("MEM") or operand.name == "AGEN":
-                kind, value = "Memory", None
                 if memory:
                     raise ValueError(
                         f"Multiple explicit memory operands: {record.iform_enum}"
                     )
                 memory = True
             elif operand.name == "IMM0":
-                kind = "Immediate"
-                value = "decoder.state.uimm0"
+                body.append(f"instruction.values[{value_slot}] = decoder.state.uimm0;")
+                value_slot += 1
             else:
                 raise ValueError(f"Unexpected decoded operand: {operand}")
-            if value is not None:
-                body.append(f"instruction.values[{value_slot}] = {value};")
-                value_slot += 1
-            kinds.append(kind)
         if {"GATHER", "NO_REG_MATCH", "NO_SRC_DEST_MATCH"}.intersection(
             record_attributes
         ):
@@ -702,8 +699,8 @@ def generate(
             modifiers.append("decoder.state.apx_flags()")
         if memory != (address is not None):
             raise ValueError(f"Missing memory encoding in {record.iform_enum}")
-        operands = ", ".join(f"OperandKind::{kind}" for kind in kinds)
-        store = f"instruction.decoded(code, const {{ Layout::new(&[{operands}]) }}, {' | '.join(modifiers)});"
+        (selected,) = {x86_layout.layout(signatures[c], memory) for c in row.values()}
+        store = f"instruction.decoded(code, {selected}, {' | '.join(modifiers)});"
         if store not in writers:
             writers[store] = len(writers)
             text.append(

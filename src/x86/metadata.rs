@@ -108,6 +108,23 @@ impl OperandInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Slot {
+    #[default]
+    Register,
+    Memory,
+    Immediate,
+    Immediate2,
+    Branch,
+    FarBranch,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct OperandLayout {
+    pub slots: [Slot; generated::OPERAND_SLOTS],
+    pub count: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OperandSpec {
     pub(crate) first: u16,
@@ -138,6 +155,11 @@ pub(crate) struct RegisterData {
 }
 
 impl Code {
+    #[inline]
+    pub(crate) fn forms(self) -> &'static [OperandLayout; 2] {
+        &generated::OPERAND_FORMS[usize::from(generated::FORM_IDS[self.0 as usize])]
+    }
+
     pub fn mnemonic(self) -> Mnemonic {
         self.data().mnemonic
     }
@@ -161,7 +183,7 @@ impl Code {
     pub fn operands(self) -> &'static [OperandSpec] {
         let data = self.data();
         let start = data.operands as usize;
-        &generated::OPERAND_SPECS[start..start + data.operand_count as usize]
+        &generated::OPERAND_SPECS[start..start + usize::from(data.operand_count)]
     }
 
     #[inline]

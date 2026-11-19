@@ -1,8 +1,6 @@
 from collections import defaultdict
 from typing import Any, NamedTuple
 
-from .x86_operands import layout
-
 
 class Operand(NamedTuple):
     field: str
@@ -124,26 +122,11 @@ class Emitter:
         )
         for fields, index in shapes.items():
             text.append(f"{index}=>{{")
-            kinds = [
-                {
-                    "Imm": "Immediate",
-                    "One": "Immediate",
-                    "Moffs": "Memory",
-                    "Memory": "Memory",
-                }.get(field, "Register")
-                for field, _, _ in fields
-            ]
-            valid = f"{layout(kinds)}.matches(inst)"
             roles = [field for field, _, _ in fields]
             if "Rm" in roles:
-                kinds[roles.index("Rm")] = "Memory"
-                text.append(
-                    f"if !{valid} {{ if !{layout(kinds)}.matches(inst) {{return Err(EncodeError::Operands);}} f.memory=true; }}"
-                )
-            else:
-                text.append(f"if !{valid} {{return Err(EncodeError::Operands);}}")
-                if "Memory" in kinds:
-                    text.append("f.memory=true;")
+                text.append(f"f.memory=inst.memory_operand({roles.index('Rm')});")
+            elif "Moffs" in roles or "Memory" in roles:
+                text.append("f.memory=true;")
             bank = 0
             value = 0
             for i, (field, mask, tab) in enumerate(fields):
