@@ -126,7 +126,7 @@ pub(crate) fn rex2(
     op: u8,
     inst: &mut Instruction,
 ) -> Result<(), DecodeError> {
-    if d.bitness != Bitness::Bits64 || !d.options.apx {
+    if !d.apx() {
         return opcode(op).decode(d, op, inst);
     }
     if d.state.rex != 0 {
