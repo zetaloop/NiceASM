@@ -35,7 +35,7 @@ def flags(record: Any) -> int:
         "NO_SRC_DEST_MATCH",
         "NO_RIP_REL",
     )
-    mandatory_rep = "REP" not in attrs and any(
+    mandatory_rep = any(
         bit.is_operand_decider()
         and bit.token == "REP"
         and bit.test == "eq"

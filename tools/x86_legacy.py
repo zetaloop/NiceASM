@@ -142,6 +142,12 @@ def generate(
         return Slot(field, "INVALID", mask, banks.setdefault(key, len(banks) + 1))
 
     patterns = [p for p in enc.patterns if p.vv == 0]
+    lockable = {
+        code
+        for p in patterns
+        if "LOCKED" in (p.ii.attributes or ())
+        for code in variants[p.ii.inum].values()
+    }
     rm = {}
     for i in {p.ii.inum for p in patterns}:
         for j, o in enumerate(specs[i]):
@@ -249,11 +255,10 @@ def generate(
                 if final not in ({3} if hint == 1 else {4, 5}):
                     raise ValueError(f"Unexpected hint {final}")
                 hints.append(hint)
-        attrs = r.attributes or ()
         prefix = Prefix(
-            "LOCKED" in attrs,
-            bool(flags(r) & MANDATORY_REP),
-            "NO_RIP_REL" in attrs,
+            code in lockable,
+            bool(flags(r) & MANDATORY_REP) and i not in enc.repeated,
+            "NO_RIP_REL" in (r.attributes or ()),
             tuple(hints),
         )
         return Form(code, tuple(slots), tail, prefix)
@@ -592,10 +597,10 @@ def readers(text: list[str], shapes: dict) -> None:
             f"fn read_{idx}(decoder:&mut Decoder<'_>,form:&Form,{opcode}:u8,instruction:&mut Instruction)->Result<(),DecodeError>{{"
         )
         text.extend(body)
-        if not prefix.lock:
-            text.append(
-                "if decoder.state.lock!=0 {return Err(DecodeError::InvalidInstruction);}"
-            )
+        invalid_lock = " && decoder.state.r#mod==3" if prefix.lock else ""
+        text.append(
+            f"if decoder.state.lock!=0{invalid_lock} {{return Err(DecodeError::InvalidInstruction);}}"
+        )
         if prefix.no_rip:
             text.append(
                 "if decoder.state.mode==2 && decoder.state.r#mod==0 && decoder.state.rm==5 {return Err(DecodeError::InvalidInstruction);}"

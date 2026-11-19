@@ -328,7 +328,6 @@ impl Instruction {
         }
         let mut instruction = Self {
             code,
-            flags: u32::from(code.data().repeat) << REPEAT,
             count: operands.len() as u8,
             ..Self::default()
         };

@@ -84,6 +84,7 @@ class Encodings:
     state_space: Any
     modrm: Any
     opcodes: dict[int, Opcode]
+    repeated: set[int]
 
     @classmethod
     def read(cls, agi: Any) -> Encodings:
@@ -127,4 +128,13 @@ class Encodings:
                 ):
                     raise ValueError(f"Invalid embedded opcode field: {p.ptrn}")
                 opcodes[i] = Opcode(p.vv, p.map_info.map_id, base, variable)
-        return cls(patterns, state_space, modrm_table, opcodes)
+        forms = {(p.ii.iform_enum, opcodes[p.ii.inum]) for p in patterns}
+        # Both REP MOVSB and REP XSTORE have an unprefixed form; PadLock XCRYPT requires F3.
+        repeated = {
+            p.ii.inum
+            for p in patterns
+            if "REP" in (p.ii.attributes or ())
+            and p.ii.iclass.startswith(("REP_", "REPE_", "REPNE_"))
+            and (p.ii.iform_enum.split("_", 1)[1], opcodes[p.ii.inum]) in forms
+        }
+        return cls(patterns, state_space, modrm_table, opcodes, repeated)

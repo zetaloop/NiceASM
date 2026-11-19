@@ -34,7 +34,6 @@ class Definition:
     opcode: Opcode
     operands: tuple[Operand, ...]
     modes: int
-    repeat: int
 
 
 def matches(bits: Any, values: dict[str, int]) -> bool:
@@ -376,20 +375,20 @@ def definitions(
             for o in specs[i]
         )
         mnemonic = record.iclass
-        repeat = 0
-        for prefix, value in (("REP_", 1), ("REPE_", 1), ("REPNE_", 2)):
-            if mnemonic.startswith(prefix):
-                mnemonic = mnemonic.removeprefix(prefix)
-                repeat = value
-                break
+        if "LOCKED" in (record.attributes or ()):
+            mnemonic = mnemonic.removesuffix("_LOCK")
+        optional = mnemonic != record.iclass or i in encodings.repeated
+        if mnemonic.startswith(("REP_", "REPE_", "REPNE_")):
+            mnemonic = mnemonic.split("_", 1)[1]
         for mode, eosz in {(v["MODE"], s) for v, s in contexts(record)}:
             args = operands(record, eosz, mode)
-            form = Form(opcode, wiring, code_name(record, eosz, mode))
+            label = code_name(record, eosz, mode)
+            if optional:
+                label = mnemonic + label.removeprefix(record.iclass)
+            form = Form(opcode, wiring, label)
             views[i][mode, eosz] = form
             view = (form, mode, eosz)
-            current = Definition(
-                mnemonic, record.isa_set, opcode, args, 1 << mode, repeat
-            )
+            current = Definition(mnemonic, record.isa_set, opcode, args, 1 << mode)
             if members.setdefault(view, current) != current:
                 raise ValueError(f"Conflicting instruction definitions: {view}")
             mod = set(pattern.constraints.get("MOD", ()))
@@ -401,7 +400,7 @@ def definitions(
                 continue
             key = (
                 opcode,
-                record.iclass,
+                mnemonic,
                 record.isa_set,
                 mode,
                 eosz,
@@ -570,7 +569,7 @@ def emit(
     operand_rows: list[str] = []
     code_rows = [
         "CodeData { mnemonic: Mnemonic::INVALID, isa_set: IsaSet::INVALID, operands: 0, "
-        "operand_count: 0, opcode: Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }, modes: 0, repeat: 0 }"
+        "operand_count: 0, opcode: Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }, modes: 0 }"
     ]
     value_slots = 0
     operand_slots = max(len(code.operands) for code in codes.values())
@@ -622,7 +621,7 @@ def emit(
             f"isa_set: IsaSet::{identifier(code.isa_set)}, operands: {sequences[code.operands]}, "
             f"operand_count: {len(code.operands)}, opcode: Opcode {{ encoding: Encoding::{encoding}, "
             f"map: {code.opcode.map}, byte: {code.opcode.byte}, variable_bits: {code.opcode.variable_bits} }}, "
-            f"modes: {code.modes}, repeat: {code.repeat} }}"
+            f"modes: {code.modes} }}"
         )
     words = (len(registers) + 63) // 64
     bitmaps = []
