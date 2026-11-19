@@ -7,6 +7,15 @@ from typing import Any
 
 MANDATORY_REP = 1 << 6
 
+ADDRESS_INDEX = {
+    "MODRM": "INVALID",
+    "VMODRM_XMM": "XMM0",
+    "VMODRM_YMM": "YMM0",
+    "UISA_VMODRM_XMM": "XMM0",
+    "UISA_VMODRM_YMM": "YMM0",
+    "UISA_VMODRM_ZMM": "ZMM0",
+}
+
 
 def pattern_calls(record: Any) -> tuple[str, ...]:
     return tuple(
@@ -43,6 +52,7 @@ def families(
     nonterminals: dict[str, Any],
     tables: dict[str, Any],
     fields: set[str],
+    total_register: Callable[[str], bool],
 ) -> dict[int, tuple[str, str]]:
     constraints: dict[int, list[Any]] = defaultdict(list)
     for p in patterns:
@@ -103,27 +113,6 @@ def families(
             ),
         )
 
-    @cache
-    def implicit_register(name: str) -> bool:
-        # A hidden register lookup may reject an encoding (e.g. a required mask).
-        table = tables[name]
-        domains = {"MASK": range(8), "EOSZ": range(1, 4)}
-        if any(key not in domains for key in table.cnames):
-            return False
-        for key in product(*(domains[k] for k in table.cnames)):
-            rule = table.tuple2rule.get(key)
-            if rule is None or pattern_calls(rule):
-                return False
-            outputs = [o for o in rule.operands if o.type != "imm"]
-            if (
-                len(outputs) != 1
-                or outputs[0].name != "OUTREG"
-                or outputs[0].type != "reg"
-                or outputs[0].bits == "XED_REG_ERROR"
-            ):
-                return False
-        return True
-
     forms = {}
     for inum, p in {p.ii.inum: p for p in patterns}.items():
         record = p.ii
@@ -161,7 +150,7 @@ def families(
                 o.name in fields
                 or not (
                     o.type == "reg"
-                    or (o.type == "nt_lookup_fn" and implicit_register(o.lookupfn_name))
+                    or (o.type == "nt_lookup_fn" and total_register(o.lookupfn_name))
                 )
                 for o in record.operands
                 if o not in specs[inum] and o.type != "imm"

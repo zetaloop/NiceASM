@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .x86_encoding import PREFIX, Encodings
-from .x86_operands import pattern_calls
+from .x86_operands import ADDRESS_INDEX, pattern_calls
 
 type Policy = tuple[str, str]
 type Slot = tuple[str, Policy]
@@ -113,15 +113,12 @@ def generate(
         record, pred = p.ii, p.constraints
         i = record.inum
         calls = set(pattern_calls(record))
-        addr = calls & {"MODRM", "VMODRM_XMM", "VMODRM_YMM"}
+        addr = calls & ADDRESS_INDEX.keys()
         tails = calls - addr
         tail = {(): 0, ("UIMM8",): 1, ("UIMM32",): 4, ("SE_IMM8",): 1}[
             tuple(sorted(tails))
         ]
-        index = next(
-            (n.removeprefix("VMODRM_") + "0" for n in addr if n.startswith("VMODRM_")),
-            "INVALID",
-        )
+        index = next((ADDRESS_INDEX[n] for n in addr), "INVALID")
         ops = specs[i]
         memory = any(o.name == "MEM0" for o in ops)
         if memory != bool(addr):

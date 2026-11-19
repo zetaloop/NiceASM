@@ -2,14 +2,14 @@ import importlib
 from collections import defaultdict
 from collections.abc import Iterable
 from functools import cache
-from itertools import groupby
+from itertools import groupby, product
 from math import prod
 from pathlib import Path
 from typing import Any
 
 from . import x86_forms, x86_operands, x86_vex
 from .x86_encoding import PREFIX, Encodings
-from .x86_operands import pattern_calls
+from .x86_operands import ADDRESS_INDEX, pattern_calls
 
 OPTIONS = {
     "P4": "pause",
@@ -247,14 +247,57 @@ def generate(
             pattern
         )
 
+    @cache
+    def total_register(name: str) -> bool:
+        # A discarded lookup can still reject a register, e.g. MASKNOT0.
+        domains = {
+            "MODE": range(3),
+            "SMODE": range(3),
+            "EASZ": range(1, 4),
+            "SEG_OVD": range(7),
+            "MASK": range(8),
+            "EOSZ": range(1, 4),
+        }
+        lookup = table_for(name)
+        if not set(lookup.cnames) <= domains.keys():
+            return False
+        for key in product(*(domains[k] for k in lookup.cnames)):
+            rule = lookup.tuple2rule.get(key)
+            if rule is None or pattern_calls(rule):
+                return False
+            outputs = [
+                o
+                for o in rule.operands
+                if o.type != "imm" and o.name != "ENCODER_PREFERRED"
+            ]
+            if len(outputs) != 1 or outputs[0].name != "OUTREG":
+                return False
+            out = outputs[0]
+            if out.is_ntluf():
+                if not total_register(out.lookupfn_name):
+                    return False
+            elif out.type != "reg" or out.bits == "XED_REG_ERROR":
+                return False
+        return True
+
+    def required_lookup(op: Any) -> bool:
+        return op.type == "nt_lookup_fn" and not (
+            op.name in {"BASE0", "BASE1", "SEG0", "SEG1"}
+            and total_register(op.lookupfn_name)
+        )
+
     def reachable(instructions: Iterable[Any]) -> dict[str, Any]:
-        pending = {"OSZ_NONTERM", "ASZ_NONTERM", "MODRM"}
+        pending = {"OSZ_NONTERM", "ASZ_NONTERM"}
         result = {}
 
         def calls(record: Any) -> None:
-            pending.update(pattern_calls(record))
             pending.update(
-                o.lookupfn_name for o in record.operands if o.type == "nt_lookup_fn"
+                n
+                for n in pattern_calls(record)
+                if n not in ADDRESS_INDEX and n != "MEMDISPv"
+            )
+            pending.update(
+                o.lookupfn_name for o in record.operands if required_lookup(o)
             )
 
         for record in instructions:
@@ -296,9 +339,6 @@ def generate(
         "REG",
         "RM",
         "SRM",
-        "SIBBASE",
-        "SIBINDEX",
-        "SIBSCALE",
         "VEX_PREFIX",
         "VEXDEST210",
         "VEXDEST3",
@@ -317,15 +357,10 @@ def generate(
         "IMM_WIDTH",
         "IMM0SIGNED",
         "BRDISP_WIDTH",
-        "DISP_WIDTH",
         "UIMM0",
         "UIMM1",
         "DISP",
         "ESRC",
-        "BASE0",
-        "INDEX",
-        "SCALE",
-        "SEG0",
         "ELEMENT_SIZE",
         "NELEM",
         "BCAST",
@@ -377,6 +412,7 @@ def generate(
         "pub(crate) struct State {",
         "pub pp: u8,",
         "pub vvvv: u8,",
+        "pub sib: u8,",
         *(
             f"pub {field(name)}: {kind},"
             for name, kind in types.items()
@@ -398,7 +434,8 @@ def generate(
             and (
                 op.name == "OUTREG"
                 or op.name in fields
-                or op.type in {"error", "nt_lookup_fn"}
+                or op.type == "error"
+                or required_lookup(op)
             )
         ]
 
@@ -437,7 +474,7 @@ def generate(
         return result
 
     forms = x86_operands.families(
-        patterns, specs, variants, nonterminals, tables, fields
+        patterns, specs, variants, nonterminals, tables, fields, total_register
     )
     form_tables = x86_operands.FormTables(forms)
     runtime = reachable(record for inum, record in records.items() if inum not in forms)
@@ -506,7 +543,7 @@ def generate(
             for operand in rule.operands:
                 if operand.type not in {"imm", "error"}:
                     result.add(operand.name)
-                if operand.type == "nt_lookup_fn":
+                if required_lookup(operand):
                     result.update(writes(operand.lookupfn_name))
             for child in pattern_calls(rule):
                 result.update(writes(child))
@@ -518,7 +555,7 @@ def generate(
         if pattern.vv == 0 and pattern.map_info.map_id == 4
     }
     handlers: dict[tuple[str, ...], int] = {}
-    writers: dict[tuple[str, ...], int] = {}
+    writers: dict[str, int] = {}
     entries: dict[int, str] = {}
     starts: dict[tuple[int, ...], int] = {}
     offsets: list[int] = []
@@ -545,16 +582,33 @@ def generate(
         if inum in forms:
             continue
         record_attributes = record.attributes or ()
-        chain = pattern_calls(record)
+        source = pattern_calls(record)
+        (address,) = [ADDRESS_INDEX[n] for n in source if n in ADDRESS_INDEX] or [None]
+        absolute = "MEMDISPv" in source
+        chain = tuple(n for n in source if n not in ADDRESS_INDEX and n != "MEMDISPv")
         body = [f"decoder.{name.lower()}()?;" for name in chain]
         bound = frozenset[str]().union(*(writes(name) for name in chain))
         assigned = initial | bound
-        if inum not in trailing and assigned & {"DISP_WIDTH", "BRDISP_WIDTH"}:
-            body.append("decoder.displacement()?;")
-        if "IMM_WIDTH" in assigned and "IMPLICIT_ONE" not in record_attributes:
+        immediate = "IMM_WIDTH" in assigned and "IMPLICIT_ONE" not in record_attributes
+        second = any(operand.name == "IMM1" for operand in record.operands)
+        if address is not None and inum not in trailing:
+            scale = "decoder.state.disp8_scale()" if "NELEM" in bound else "1"
+            tail = "decoder.state.imm_width / 8" if immediate else "0"
+            if second:
+                tail = f"{tail} + 1" if immediate else "1"
+            body.append(
+                f"decoder.read_address(instruction, {scale}, Register::{address}, {tail})?;"
+            )
+        elif absolute:
+            body.append("decoder.read_moffs(instruction)?;")
+        elif "BRDISP_WIDTH" in assigned:
+            body.append(
+                "decoder.state.disp = decoder.read_displacement(decoder.state.brdisp_width / 8)?;"
+            )
+        if immediate:
             explicit = any(operand.name == "IMM0" for operand in record.operands)
             body.append(f"decoder.immediate::<{str(explicit).lower()}>()?;")
-        if any(operand.name == "IMM1" for operand in record.operands):
+        if second:
             body.append("decoder.second_immediate()?;")
         if "LOCKED" not in record_attributes:
             body.append(
@@ -581,7 +635,7 @@ def generate(
         for operand in record.operands:
             if operand in specs[inum]:
                 continue
-            if operand.type == "nt_lookup_fn":
+            if required_lookup(operand):
                 value = f"decoder.{operand.lookupfn_name.lower()}()?"
             elif operand.type == "reg":
                 value = f"Register::{operand.bits.removeprefix('XED_REG_')}"
@@ -645,15 +699,12 @@ def generate(
         if {"GATHER", "NO_REG_MATCH", "NO_SRC_DEST_MATCH"}.intersection(
             record_attributes
         ):
-            args = ", ".join(f"instruction.registers[{i}]" for i in registers[:3])
-            body.append(f"decoder.validate_registers({flags}, &[{args}])?;")
+            body.append(
+                f"decoder.validate_registers({flags}, instruction, &{registers[:3]})?;"
+            )
         written = bound.union(
             (o.name for o in record.operands),
-            *(
-                writes(o.lookupfn_name)
-                for o in record.operands
-                if o.type == "nt_lookup_fn"
-            ),
+            *(writes(o.lookupfn_name) for o in record.operands if required_lookup(o)),
         )
         modifiers = ["decoder.state.prefix_flags(decoder.state.rep)"]
         if inum in evex or {"MASK", "ZEROING"} & written:
@@ -664,24 +715,18 @@ def generate(
             modifiers.append("decoder.state.rounding_flags()")
         if {"EVVSPACE", "DFV"} & written:
             modifiers.append("decoder.state.apx_flags()")
-        store = []
-        if memory:
-            store.append(
-                "instruction.decoded_memory(&decoder.state, decoder.next_ip());"
-            )
+        if memory != (absolute or address is not None):
+            raise ValueError(f"Missing memory encoding in {record.iform_enum}")
         operands = ", ".join(f"OperandKind::{kind}" for kind in kinds)
-        store.append(
-            f"instruction.decoded(code, const {{ Layout::new(&[{operands}]) }}, {' | '.join(modifiers)});"
-        )
-        output_shape = tuple(store)
-        if output_shape not in writers:
-            writers[output_shape] = len(writers)
+        store = f"instruction.decoded(code, const {{ Layout::new(&[{operands}]) }}, {' | '.join(modifiers)});"
+        if store not in writers:
+            writers[store] = len(writers)
             text.append(
-                f"#[inline(never)] fn write_{writers[output_shape]}(decoder: &Decoder<'_>, instruction: &mut Instruction, code: Code) {{"
+                f"#[inline(never)] fn write_{writers[store]}(decoder: &Decoder<'_>, instruction: &mut Instruction, code: Code) {{"
             )
-            text.extend(store)
+            text.append(store)
             text.append("}")
-        body.append(f"write_{writers[output_shape]}(decoder, instruction, code);")
+        body.append(f"write_{writers[store]}(decoder, instruction, code);")
         body.append("Ok(())")
         shape = tuple(body)
         if shape not in handlers:

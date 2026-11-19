@@ -189,7 +189,7 @@ pub struct Instruction {
     pub(super) values: [u64; VALUE_SLOTS],
     pub(super) registers: [Register; REGISTER_SLOTS],
     base: Register,
-    index: Register,
+    pub(super) index: Register,
     flags: u32,
     code: Code,
     kinds: [u8; OPERAND_SLOTS],
@@ -286,18 +286,6 @@ impl Instruction {
         self.kinds = layout.kinds;
         self.count = layout.count;
         self.flags |= flags;
-    }
-
-    #[inline]
-    pub(super) fn decoded_memory(&mut self, state: &State, ip: u64) {
-        let (base, disp) = state.memory(ip);
-        self.decoded_address(
-            base,
-            state.index,
-            state.scale.ilog2() as u8,
-            state.disp_width / 8,
-            disp,
-        );
     }
 
     #[inline]

@@ -132,8 +132,6 @@ impl<'a> Decoder<'a> {
         self.offsets = ConstantOffsets::default();
         self.state = State {
             mode: self.bitness as u8,
-            smode: self.bitness as u8,
-            scale: 1,
             ..State::default()
         };
         let result = self.instruction();
@@ -362,19 +360,13 @@ impl<'a> Decoder<'a> {
             .ok_or(DecodeError::InvalidInstruction)?;
         let head = &table[opcode as usize];
         let modrm = head.modrm;
-        let mut sib = 0;
         if modrm != 0 && !(modrm == 3 && self.options.short_ud0) {
             let byte = self.byte()?;
             self.state.r#mod = byte >> 6;
             self.state.reg = (byte >> 3) & 7;
             self.state.rm = byte & 7;
             if modrm != 2 && self.state.r#mod != 3 && self.state.easz != 1 && self.state.rm == 4 {
-                sib = self.byte()?;
-                if matches!(head.forms, FormTable::General | FormTable::Mixed) {
-                    self.state.sibscale = sib >> 6;
-                    self.state.sibindex = (sib >> 3) & 7;
-                    self.state.sibbase = sib & 7;
-                }
+                self.state.sib = self.byte()?;
             }
         }
         if self.state.vexvalid == 2 {
@@ -386,10 +378,10 @@ impl<'a> Decoder<'a> {
                 self.state.ubit = 1;
             }
         }
+        let mut instruction = Instruction::default();
         if self.state.vexvalid == 0 && self.state.map == 4 {
             if self.state.r#mod != 3 {
-                self.modrm()?;
-                self.displacement()?;
+                self.read_address(&mut instruction, 1, Register::INVALID, 1)?;
             }
             opcode = self.byte()?;
         }
@@ -411,10 +403,10 @@ impl<'a> Decoder<'a> {
                 };
                 match table {
                     FormTable::Integer => {
-                        return self.integer(&decode::INTEGER_FORMS[usize::from(index - 1)], sib);
+                        return self.integer(&decode::INTEGER_FORMS[usize::from(index - 1)]);
                     }
                     FormTable::Vector => {
-                        return self.vector(&decode::VECTOR_FORMS[usize::from(index - 1)], sib);
+                        return self.vector(&decode::VECTOR_FORMS[usize::from(index - 1)]);
                     }
                     FormTable::General => index,
                     FormTable::Mixed => unreachable!(),
@@ -424,7 +416,6 @@ impl<'a> Decoder<'a> {
         let entry = ENTRIES
             .get(index.wrapping_sub(1) as usize)
             .ok_or(DecodeError::InvalidInstruction)?;
-        let mut instruction = Instruction::default();
         (entry.decode)(self, entry, &mut instruction)?;
         Ok(instruction)
     }
@@ -461,14 +452,15 @@ impl<'a> Decoder<'a> {
     pub(super) fn validate_registers(
         &self,
         flags: u16,
-        registers: &[Register],
+        instruction: &Instruction,
+        slots: &[usize],
     ) -> Result<(), DecodeError> {
-        let mut registers = registers.iter().copied();
+        let mut registers = slots.iter().map(|&i| instruction.registers[i]);
         let first = registers.next();
         let second = registers.next();
         let third = registers.next();
         if flags & GATHER != 0 {
-            let index = self.state.index.enclosing(self.bitness);
+            let index = instruction.index.enclosing(self.bitness);
             if first.is_some_and(|register| register.enclosing(self.bitness) == index)
                 || (flags & EVEX_MASK == 0
                     && (second.is_some_and(|register| register.enclosing(self.bitness) == index)
@@ -486,16 +478,6 @@ impl<'a> Decoder<'a> {
                     && second.zip(third).is_some_and(|(a, b)| a == b)))
         {
             return Err(DecodeError::InvalidInstruction);
-        }
-        Ok(())
-    }
-
-    pub(super) fn displacement(&mut self) -> Result<(), DecodeError> {
-        let width = self.state.disp_width.max(self.state.brdisp_width);
-        if width != 0 {
-            let start = (self.position - self.start) as u8;
-            self.state.disp = sign_extend(self.value(width)?, width);
-            self.offsets.displacement = start..(self.position - self.start) as u8;
         }
         Ok(())
     }
@@ -525,19 +507,11 @@ impl State {
         }
     }
 
-    pub(super) fn memory(&self, ip: u64) -> (Register, i64) {
-        let mut displacement = self.disp;
-        if self.disp_width == 8 && self.nelem != 0 {
-            displacement *= (i64::from(self.nelem) * i64::from(self.element_size)) >> 3;
+    pub(super) fn disp8_scale(&self) -> i64 {
+        if self.nelem == 0 {
+            1
+        } else {
+            (i64::from(self.nelem) * i64::from(self.element_size)) >> 3
         }
-        let mut base = self.base0;
-        if base == Register::RIP || base == Register::EIP {
-            displacement = ip.wrapping_add(displacement as u64) as i64;
-            if self.easz == 2 {
-                base = Register::EIP;
-                displacement = i64::from(displacement as u32);
-            }
-        }
-        (base, displacement)
     }
 }

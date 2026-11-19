@@ -39,15 +39,15 @@ fn gpr(bank: Register, number: u8, high_bytes: bool) -> Register {
 
 impl Decoder<'_> {
     #[inline]
-    fn read_address(
+    pub(crate) fn read_address(
         &mut self,
         instruction: &mut Instruction,
-        sib: u8,
-        disp8_scale: u8,
+        disp8_scale: i64,
         index_bank: Register,
         tail: u8,
     ) -> Result<(), DecodeError> {
         let state = &self.state;
+        let sib = state.sib;
         let mode = state.r#mod;
         let rm = state.rm;
         let mut scale = 0;
@@ -88,7 +88,7 @@ impl Decoder<'_> {
             let extension = (state.rexb << 3) | (state.rexb4 << 4);
             if rm == 4 {
                 let b = sib & 7;
-                let x = ((sib >> 3) & 7) | (state.rexx << 3) | (state.rexx4 << 4);
+                let x = ((sib >> 3) & 7) | (state.rexx << 3);
                 let disp_only = mode == 0 && b == 5;
                 let base = if disp_only {
                     Register::INVALID
@@ -97,12 +97,12 @@ impl Decoder<'_> {
                 };
                 let index = if index_bank != Register::INVALID {
                     scale = sib >> 6;
-                    Register(index_bank.0 + u16::from(x))
-                } else if x == 4 {
+                    Register(index_bank.0 + u16::from(x | (state.vvvv & 16)))
+                } else if x == 4 && state.rexx4 == 0 {
                     Register::INVALID
                 } else {
                     scale = sib >> 6;
-                    Register(bank.0 + u16::from(x))
+                    Register(bank.0 + u16::from(x | (state.rexx4 << 4)))
                 };
                 (base, index, disp_only)
             } else if mode == 0 && rm == 5 {
@@ -128,15 +128,9 @@ impl Decoder<'_> {
         } else {
             0
         };
-        let start = (self.position - self.start) as u8;
-        let mut displacement = match bytes {
-            0 => 0,
-            1 => i64::from(self.byte()? as i8) * i64::from(disp8_scale),
-            2 => i64::from(i16::from_le_bytes(self.read()?)),
-            _ => i64::from(i32::from_le_bytes(self.read()?)),
-        };
-        if bytes != 0 {
-            self.offsets.displacement = start..start + bytes;
+        let mut displacement = self.read_displacement(bytes)?;
+        if bytes == 1 {
+            displacement *= disp8_scale;
         }
         if base == Register::RIP || base == Register::EIP {
             let target = self
@@ -153,15 +147,33 @@ impl Decoder<'_> {
         Ok(())
     }
 
-    pub(super) fn integer(
-        &mut self,
-        form: &IntegerForm,
-        sib: u8,
-    ) -> Result<Instruction, DecodeError> {
+    #[inline]
+    pub(crate) fn read_displacement(&mut self, bytes: u8) -> Result<i64, DecodeError> {
+        let start = (self.position - self.start) as u8;
+        let value = match bytes {
+            0 => return Ok(0),
+            1 => i64::from(self.byte()? as i8),
+            2 => i64::from(i16::from_le_bytes(self.read()?)),
+            4 => i64::from(i32::from_le_bytes(self.read()?)),
+            8 => i64::from_le_bytes(self.read()?),
+            _ => unreachable!("invalid displacement width"),
+        };
+        self.offsets.displacement = start..start + bytes;
+        Ok(value)
+    }
+
+    pub(crate) fn read_moffs(&mut self, instruction: &mut Instruction) -> Result<(), DecodeError> {
+        let bytes = 1 << self.state.easz;
+        let offset = self.read_displacement(bytes)?;
+        instruction.decoded_address(Register::INVALID, Register::INVALID, 0, bytes, offset);
+        Ok(())
+    }
+
+    pub(super) fn integer(&mut self, form: &IntegerForm) -> Result<Instruction, DecodeError> {
         let mut instruction = Instruction::default();
         let memory = self.state.r#mod != 3;
         if memory {
-            self.read_address(&mut instruction, sib, 1, Register::INVALID, 0)?;
+            self.read_address(&mut instruction, 1, Register::INVALID, 0)?;
         }
         let state = &self.state;
         let (code, bank) = form.lanes[usize::from(state.mode)][usize::from(state.eosz)];
@@ -190,11 +202,7 @@ impl Decoder<'_> {
         Ok(instruction)
     }
 
-    pub(super) fn vector(
-        &mut self,
-        form: &VectorForm,
-        sib: u8,
-    ) -> Result<Instruction, DecodeError> {
+    pub(super) fn vector(&mut self, form: &VectorForm) -> Result<Instruction, DecodeError> {
         let mut instruction = Instruction::default();
         let memory = self.state.r#mod != 3;
         let control = form.controls[usize::from(self.state.bcrc)];
@@ -202,7 +210,12 @@ impl Decoder<'_> {
             return Err(DecodeError::InvalidInstruction);
         }
         if memory {
-            self.read_address(&mut instruction, sib, control.scale, Register::INVALID, 0)?;
+            self.read_address(
+                &mut instruction,
+                i64::from(control.scale),
+                Register::INVALID,
+                0,
+            )?;
         }
         let state = &self.state;
         if (state.lock != 0 && form.flags & LOCKED == 0)
@@ -238,21 +251,20 @@ impl Decoder<'_> {
         let head = vex::head(self.state.vexvalid, self.state.map, opcode)
             .ok_or(DecodeError::InvalidInstruction)?;
         self.asz_nonterm()?;
-        let mut sib = 0;
         if head.modrm {
             let mr = self.byte()?;
             self.state.r#mod = mr >> 6;
             self.state.reg = (mr >> 3) & 7;
             self.state.rm = mr & 7;
             if mr < 0xc0 && mr & 7 == 4 && self.state.easz != 1 {
-                sib = self.byte()?;
+                self.state.sib = self.byte()?;
             }
         }
         let form = head.identify(&self.state)?;
         let memory = head.modrm && self.state.r#mod != 3;
         let mut instruction = Instruction::default();
         if memory {
-            self.read_address(&mut instruction, sib, 1, form.index, form.tail)?;
+            self.read_address(&mut instruction, 1, form.index, form.tail)?;
         }
         let start = (self.position - self.start) as u8;
         let tail = match form.tail {
