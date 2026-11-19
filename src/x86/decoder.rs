@@ -3,8 +3,9 @@ use std::{fmt, iter::FusedIterator, ops::Range};
 use super::generated::decode::{self, ENTRIES, State};
 use super::{Bitness, Code, Instruction, Register};
 
+pub(crate) mod legacy;
 mod operands;
-pub(crate) use operands::{FormTable, IntegerForm, VectorForm};
+pub(crate) use operands::{FormTable, VectorForm, VectorPair, read_vector_pair};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeError {
@@ -81,7 +82,7 @@ pub struct Decoder<'a> {
 
 pub(crate) struct Entry {
     pub code: Code,
-    pub variants: u16,
+    pub parameter: u16,
     pub decode: fn(&mut Decoder<'_>, &Entry, &mut Instruction) -> Result<(), DecodeError>,
 }
 
@@ -97,7 +98,6 @@ const GATHER: u16 = 1 << 1;
 const EVEX_MASK: u16 = 1 << 2;
 const DISTINCT_REGISTERS: u16 = 1 << 3;
 const DISTINCT_DESTINATION: u16 = 1 << 4;
-const MANDATORY_REP: u16 = 1 << 6;
 
 impl<'a> Decoder<'a> {
     pub fn new(bitness: Bitness, data: &'a [u8], ip: u64) -> Self {
@@ -349,43 +349,26 @@ impl<'a> Decoder<'a> {
 
     fn instruction(&mut self) -> Result<Instruction, DecodeError> {
         let first = self.prefixes()?;
-        let mut opcode = self.opcode(first)?;
-        if matches!(self.state.vexvalid, 1 | 3) {
-            return self.vex(opcode);
-        }
-        self.state.srm = opcode & 7;
-        self.osz_nonterm()?;
+        let opcode = self.opcode(first)?;
         self.asz_nonterm()?;
+        match self.state.vexvalid {
+            0 => return self.legacy(opcode),
+            1 | 3 => return self.vex(opcode),
+            _ => {}
+        }
+        self.osz_nonterm()?;
         let table = decode::table(self.state.vexvalid, self.state.map)
             .ok_or(DecodeError::InvalidInstruction)?;
-        let head = &table[opcode as usize];
-        let modrm = head.modrm;
-        if modrm != 0 && !(modrm == 3 && self.options.short_ud0) {
-            let byte = self.byte()?;
-            self.state.r#mod = byte >> 6;
-            self.state.reg = (byte >> 3) & 7;
-            self.state.rm = byte & 7;
-            if modrm != 2 && self.state.r#mod != 3 && self.state.easz != 1 && self.state.rm == 4 {
-                self.state.sib = self.byte()?;
-            }
+        let opcode = &table[opcode as usize];
+        self.read_modrm(opcode.modrm)?;
+        if self.state.llrc == 3 && (self.state.r#mod != 3 || self.state.bcrc == 0) {
+            return Err(DecodeError::InvalidInstruction);
         }
-        if self.state.vexvalid == 2 {
-            if self.state.llrc == 3 && (self.state.r#mod != 3 || self.state.bcrc == 0) {
-                return Err(DecodeError::InvalidInstruction);
-            }
-            if self.state.r#mod != 3 && self.options.apx {
-                self.state.rexx4 = self.state.ubit ^ 1;
-                self.state.ubit = 1;
-            }
+        if self.state.r#mod != 3 && self.options.apx {
+            self.state.rexx4 = self.state.ubit ^ 1;
+            self.state.ubit = 1;
         }
         let mut instruction = Instruction::default();
-        if self.state.vexvalid == 0 && self.state.map == 4 {
-            if self.state.r#mod != 3 {
-                self.read_address(&mut instruction, 1, Register::INVALID, 1)?;
-            }
-            opcode = self.byte()?;
-        }
-        let opcode = &table[opcode as usize];
         let index = match opcode.select {
             Some(select) => select(self, opcode.index),
             None => opcode.index,
@@ -402,9 +385,6 @@ impl<'a> Decoder<'a> {
                     (table, index)
                 };
                 match table {
-                    FormTable::Integer => {
-                        return self.integer(&decode::INTEGER_FORMS[usize::from(index - 1)]);
-                    }
                     FormTable::Vector => {
                         return self.vector(&decode::VECTOR_FORMS[usize::from(index - 1)]);
                     }
@@ -418,6 +398,20 @@ impl<'a> Decoder<'a> {
             .ok_or(DecodeError::InvalidInstruction)?;
         (entry.decode)(self, entry, &mut instruction)?;
         Ok(instruction)
+    }
+
+    #[inline]
+    fn read_modrm(&mut self, kind: u8) -> Result<(), DecodeError> {
+        if kind != 0 && !(kind == 3 && self.options.short_ud0) {
+            let byte = self.byte()?;
+            self.state.r#mod = byte >> 6;
+            self.state.reg = (byte >> 3) & 7;
+            self.state.rm = byte & 7;
+            if kind != 2 && byte < 0xc0 && byte & 7 == 4 && self.state.easz != 1 {
+                self.state.sib = self.byte()?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn next_ip(&self) -> u64 {
@@ -439,13 +433,6 @@ impl<'a> Decoder<'a> {
                 value
             };
         }
-        Ok(())
-    }
-
-    pub(super) fn second_immediate(&mut self) -> Result<(), DecodeError> {
-        let start = (self.position - self.start) as u8;
-        self.state.uimm1 = self.byte()?;
-        self.offsets.immediate2 = start..start + 1;
         Ok(())
     }
 
@@ -498,15 +485,6 @@ fn sign_extend(value: u64, width: u8) -> i64 {
 }
 
 impl State {
-    pub(crate) fn target(&self, ip: u64, size: u8) -> u64 {
-        let target = ip.wrapping_add(self.disp as u64);
-        match size {
-            1 => target as u16 as u64,
-            2 => target as u32 as u64,
-            _ => target,
-        }
-    }
-
     pub(super) fn disp8_scale(&self) -> i64 {
         if self.nelem == 0 {
             1

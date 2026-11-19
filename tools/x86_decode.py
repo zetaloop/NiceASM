@@ -2,13 +2,13 @@ import importlib
 from collections import defaultdict
 from collections.abc import Iterable
 from functools import cache
-from itertools import groupby, product
+from itertools import product
 from math import prod
 from pathlib import Path
 from typing import Any
 
-from . import x86_forms, x86_operands, x86_vex
-from .x86_encoding import PREFIX, Encodings
+from . import x86_forms, x86_legacy, x86_operands, x86_vex
+from .x86_encoding import PREFIX, Encodings, alternatives, modrm_kinds
 from .x86_operands import ADDRESS_INDEX, pattern_calls
 
 OPTIONS = {
@@ -36,6 +36,11 @@ def field(name: str) -> str:
 
 
 def read_field(decoder: str, name: str) -> str:
+    if name == "LENGTH":
+        state = f"{decoder}.state"
+        return (
+            f"if {state}.r#mod == 3 && {state}.bcrc != 0 {{ 4 }} else {{ {state}.vl }}"
+        )
     if name in OPTIONS:
         negate = "!" if name == "NO_APX" else ""
         return f"u8::from({negate}{decoder}.options.{OPTIONS[name]})"
@@ -109,14 +114,6 @@ def assign(decoder: str, name: str, value: str) -> str:
     return f"{decoder}.state.{field(name)} = {value};"
 
 
-def alternatives(values: Iterable[int]) -> str:
-    parts = []
-    for _, group in groupby(enumerate(sorted(values)), lambda item: item[1] - item[0]):
-        items = [value for _, value in group]
-        parts.append(str(items[0]) if len(items) == 1 else f"{items[0]}..={items[-1]}")
-    return " | ".join(parts)
-
-
 def code_choice(
     choices: dict[tuple[int, int], int],
     starts: dict[tuple[int, ...], int],
@@ -148,7 +145,7 @@ def code_choice(
                 starts[table] = len(offsets)
                 offsets.extend(table)
             lines = [
-                f"let offset = CODE_OFFSETS[usize::from(entry.variants) + usize::from({index})];"
+                f"let offset = CODE_OFFSETS[usize::from(entry.parameter) + usize::from({index})];"
             ]
             if invalid:
                 lines.append(
@@ -239,7 +236,18 @@ def generate(
         table_for,
         output.with_name("vex.rs"),
     )
-    patterns = [p for p in encodings.patterns if p.vv not in (1, 3)]
+    x86_legacy.generate(
+        agi,
+        encodings,
+        variants,
+        specs,
+        register_fields,
+        register_ids,
+        table_for,
+        OPTIONS,
+        output.with_name("legacy.rs"),
+    )
+    patterns = [p for p in encodings.patterns if p.vv == 2]
     records = {pattern.ii.inum: pattern.ii for pattern in patterns}
     groups: dict[tuple[int, int, int], list[Any]] = defaultdict(list)
     for pattern in patterns:
@@ -338,7 +346,6 @@ def generate(
         "MOD",
         "REG",
         "RM",
-        "SRM",
         "VEX_PREFIX",
         "VEXDEST210",
         "VEXDEST3",
@@ -356,10 +363,7 @@ def generate(
         "EVVSPACE",
         "IMM_WIDTH",
         "IMM0SIGNED",
-        "BRDISP_WIDTH",
         "UIMM0",
-        "UIMM1",
-        "DISP",
         "ESRC",
         "ELEMENT_SIZE",
         "NELEM",
@@ -388,9 +392,7 @@ def generate(
     field_widths = {}
     for name in sorted(fields):
         entry = storage[name]
-        if name == "DISP":
-            types[name] = "i64"
-        elif entry.ctype == "xed_reg_enum_t":
+        if entry.ctype == "xed_reg_enum_t":
             types[name] = "Register"
         else:
             bits = max(
@@ -407,7 +409,7 @@ def generate(
         "use super::{Code, Register};",
         "use crate::x86::{Instruction, OperandKind};",
         "use crate::x86::instruction::{Layout, VectorControl};",
-        "use crate::x86::decoder::{Decoder, Entry, Opcode, DecodeError, FormTable, IntegerForm, VectorForm};",
+        "use crate::x86::decoder::{Decoder, Entry, Opcode, DecodeError, FormTable, VectorForm, VectorPair, read_vector_pair};",
         "#[derive(Default)]",
         "pub(crate) struct State {",
         "pub pp: u8,",
@@ -473,11 +475,23 @@ def generate(
             result.append("Ok(())")
         return result
 
-    forms = x86_operands.families(
-        patterns, specs, variants, nonterminals, tables, fields, total_register
+    forms, pairs = x86_operands.families(
+        patterns,
+        specs,
+        variants,
+        nonterminals,
+        tables,
+        fields,
+        total_register,
+        register_fields,
+        register_ids,
     )
     form_tables = x86_operands.FormTables(forms)
-    runtime = reachable(record for inum, record in records.items() if inum not in forms)
+    runtime = reachable(
+        record
+        for inum, record in records.items()
+        if inum not in forms and inum not in pairs
+    )
     for name, info in sorted(runtime.items()):
         lookup = info.parser_output.is_lookup_function()
         result_type = "Register" if lookup else "()"
@@ -549,14 +563,10 @@ def generate(
                 result.update(writes(child))
         return frozenset(result)
 
-    trailing = {
-        pattern.ii.inum
-        for pattern in patterns
-        if pattern.vv == 0 and pattern.map_info.map_id == 4
-    }
     handlers: dict[tuple[str, ...], int] = {}
     writers: dict[str, int] = {}
     entries: dict[int, str] = {}
+    pair_parameters: dict[str, int] = {}
     starts: dict[tuple[int, ...], int] = {}
     offsets: list[int] = []
     code_ids = {name: index for index, name in enumerate(names)}
@@ -570,7 +580,6 @@ def generate(
         for key, rule in size_rules.tuple2rule.items()
     ]
     contexts: dict[int, set[tuple[int, int]]] = defaultdict(set)
-    evex = {pattern.ii.inum for pattern in patterns if pattern.vv == 2}
     for pattern in patterns:
         for ctx in prefix_sizes:
             if all(
@@ -581,35 +590,30 @@ def generate(
     for inum, record in records.items():
         if inum in forms:
             continue
+        if inum in pairs:
+            code, layout = pairs[inum]
+            parameter = pair_parameters.setdefault(layout, len(pair_parameters))
+            entries[inum] = (
+                f"Entry {{code:Code::{code},parameter:{parameter},decode:read_vector_pair}}"
+            )
+            continue
         record_attributes = record.attributes or ()
         source = pattern_calls(record)
         (address,) = [ADDRESS_INDEX[n] for n in source if n in ADDRESS_INDEX] or [None]
-        absolute = "MEMDISPv" in source
-        chain = tuple(n for n in source if n not in ADDRESS_INDEX and n != "MEMDISPv")
+        chain = tuple(n for n in source if n not in ADDRESS_INDEX)
         body = [f"decoder.{name.lower()}()?;" for name in chain]
         bound = frozenset[str]().union(*(writes(name) for name in chain))
         assigned = initial | bound
         immediate = "IMM_WIDTH" in assigned and "IMPLICIT_ONE" not in record_attributes
-        second = any(operand.name == "IMM1" for operand in record.operands)
-        if address is not None and inum not in trailing:
+        if address is not None:
             scale = "decoder.state.disp8_scale()" if "NELEM" in bound else "1"
             tail = "decoder.state.imm_width / 8" if immediate else "0"
-            if second:
-                tail = f"{tail} + 1" if immediate else "1"
             body.append(
                 f"decoder.read_address(instruction, {scale}, Register::{address}, {tail})?;"
-            )
-        elif absolute:
-            body.append("decoder.read_moffs(instruction)?;")
-        elif "BRDISP_WIDTH" in assigned:
-            body.append(
-                "decoder.state.disp = decoder.read_displacement(decoder.state.brdisp_width / 8)?;"
             )
         if immediate:
             explicit = any(operand.name == "IMM0" for operand in record.operands)
             body.append(f"decoder.immediate::<{str(explicit).lower()}>()?;")
-        if second:
-            body.append("decoder.second_immediate()?;")
         if "LOCKED" not in record_attributes:
             body.append(
                 "if decoder.state.lock != 0 { return Err(DecodeError::InvalidInstruction); }"
@@ -668,28 +672,9 @@ def generate(
                         f"Multiple explicit memory operands: {record.iform_enum}"
                     )
                 memory = True
-            elif operand.name.startswith("IMM"):
+            elif operand.name == "IMM0":
                 kind = "Immediate"
-                value = (
-                    "decoder.state.uimm0"
-                    if operand.name == "IMM0"
-                    else "u64::from(decoder.state.uimm1)"
-                )
-            elif operand.name == "RELBR":
-                size = (
-                    "if decoder.state.mode == 2 { 3 } else { 2 }"
-                    if record.iclass == "XBEGIN"
-                    else "decoder.state.eosz"
-                )
-                kind, value = (
-                    "Branch",
-                    f"decoder.state.target(decoder.next_ip(), {size})",
-                )
-            elif operand.name == "ABSBR":
-                kind, value = "Branch", "decoder.state.disp as u64"
-            elif operand.name == "PTR":
-                kind = "FarBranch"
-                value = "(u64::from(decoder.state.uimm0 as u16) << 32) | u64::from(decoder.state.disp as u32)"
+                value = "decoder.state.uimm0"
             else:
                 raise ValueError(f"Unexpected decoded operand: {operand}")
             if value is not None:
@@ -706,16 +691,17 @@ def generate(
             (o.name for o in record.operands),
             *(writes(o.lookupfn_name) for o in record.operands if required_lookup(o)),
         )
-        modifiers = ["decoder.state.prefix_flags(decoder.state.rep)"]
-        if inum in evex or {"MASK", "ZEROING"} & written:
-            modifiers.append("decoder.state.mask_flags()")
-        if "BCAST" in written and (inum in evex or "BCRC" in written):
+        modifiers = [
+            "decoder.state.prefix_flags(decoder.state.rep)",
+            "decoder.state.mask_flags()",
+        ]
+        if "BCAST" in written:
             modifiers.append("decoder.state.broadcast_flag()")
         if {"SAE", "ROUNDC"} & written:
             modifiers.append("decoder.state.rounding_flags()")
         if {"EVVSPACE", "DFV"} & written:
             modifiers.append("decoder.state.apx_flags()")
-        if memory != (absolute or address is not None):
+        if memory != (address is not None):
             raise ValueError(f"Missing memory encoding in {record.iform_enum}")
         operands = ", ".join(f"OperandKind::{kind}" for kind in kinds)
         store = f"instruction.decoded(code, const {{ Layout::new(&[{operands}]) }}, {' | '.join(modifiers)});"
@@ -738,8 +724,11 @@ def generate(
             text.extend(body)
             text.append("}")
         entries[inum] = (
-            f"Entry {{ code: Code::{names[base]}, variants: {variant_index}, decode: decode_{handlers[shape]} }}"
+            f"Entry {{ code: Code::{names[base]}, parameter: {variant_index}, decode: decode_{handlers[shape]} }}"
         )
+    text.append(
+        f"pub(crate) static VECTOR_PAIRS:[VectorPair;{len(pair_parameters)}]=[{','.join(pair_parameters)}];"
+    )
     text.append(f"static CODE_OFFSETS: [u16; {len(offsets)}] = {offsets};")
 
     nodes: list[str] = []
@@ -784,17 +773,21 @@ def generate(
         nodes.append("\n".join(body))
         return f"Some(select_{index})", None
 
+    destinations: dict[tuple[str, str], int] = {}
+    target_ids: dict[int, int] = {
+        i: destinations.setdefault(pairs[i], i) if i in pairs else i for i in records
+    }
     selectors: dict[tuple[int, int, int], tuple[tuple[str, int], str]] = {}
     for key, group in sorted(groups.items()):
-        inums = tuple(dict.fromkeys(pattern.ii.inum for pattern in group))
+        targets = [target_ids[p.ii.inum] for p in group]
+        inums = tuple(dict.fromkeys(targets))
         slots_by_inum = {inum: i for i, inum in enumerate(inums)}
         rows = tuple(
-            (
-                slots_by_inum[pattern.ii.inum],
-                constraints(pattern.constraints),
-            )
-            for pattern in group
+            (slots_by_inum[target], constraints(p.constraints))
+            for target, p in zip(targets, group, strict=True)
         )
+        if any(target != p.ii.inum for target, p in zip(targets, group, strict=True)):
+            rows = x86_forms.compact(rows)
         selector, order = select(rows)
         selectors[key] = (
             form_tables.route(
@@ -813,22 +806,11 @@ def generate(
     for mapping in agi.map_info:
         space = ild_info.encoding_space_to_vexvalid(mapping.space)
         maps[space].append(mapping.map_id)
-        if space in (1, 3):
+        if space != 2:
             continue
         name = f"MAP_{space}_{mapping.map_id}"
         opcodes[space, mapping.map_id] = name
-        modrm = [0] * 256
-        if mapping.modrm == "yes":
-            modrm = [1] * 256
-        elif mapping.modrm == "var":
-            for opcode, kind in encodings.modrm[mapping.map_name].items():
-                modrm[int(opcode, 0)] = {
-                    "XED_ILD_HASMODRM_FALSE": 0,
-                    "XED_ILD_HASMODRM_TRUE": 1,
-                    "XED_ILD_HASMODRM_IGNORE_MOD": 2,
-                    "XED_ILD_HASMODRM_UD0": 3,
-                    "XED_ILD_HASMODRM_UNDEF": 0,
-                }[kind]
+        modrm = modrm_kinds(encodings, mapping)
         text.append(f"static {name}: [Opcode; 256] = [")
         for opcode in range(256):
             (kind, index), selector = selectors.get(

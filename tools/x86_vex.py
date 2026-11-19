@@ -6,12 +6,11 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 
-from .x86_encoding import PREFIX, Encodings
+from .x86_encoding import PREFIX, Encodings, Tests, modrm_kinds
 from .x86_operands import ADDRESS_INDEX, pattern_calls
 
 type Policy = tuple[str, str]
 type Slot = tuple[str, Policy]
-type Tests = tuple[tuple[str, tuple[int, ...]], ...]
 
 DOMAINS = {
     "Mode": 3,
@@ -377,24 +376,14 @@ def emit_dispatch(text: list[str], enc: Encodings, pages: dict, numbers: dict) -
             if p.vv == space and p.map_info.map_id == mp
         )
         rows = []
-        modrm = (
-            {int(k, 0): v for k, v in enc.modrm[group.map_name].items()}
-            if group.modrm == "var"
-            else {}
-        )
-        for op in range(256):
+        for op, kind in enumerate(modrm_kinds(enc, group)):
             entries = pages.get((space, mp, op), {})
             values = tuple(
                 choose(frozenset((numbers[c], t) for c, t in entries.get(k, ())))
                 for k in range(16)
             )
             page = blocks.setdefault(values, len(blocks))
-            if group.modrm == "yes":
-                has = True
-            elif group.modrm == "no":
-                has = False
-            else:
-                has = modrm[op] == "XED_ILD_HASMODRM_TRUE"
+            has = kind == 1
             rows.append(f"Head {{ page:{page}, modrm:{str(has).lower()} }}")
         label = f"MAP_{space}_{mp}"
         text.append(f"static {label}:[Head;256]=[{','.join(rows)}];")

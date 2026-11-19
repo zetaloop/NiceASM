@@ -533,6 +533,7 @@ def emit(
     text = [
         "use super::metadata::{Access, CodeData, Encoding, Opcode, OperandInfo, OperandKind, OperandSpec, RegisterData};",
         "pub(crate) mod decode;",
+        "pub(crate) mod legacy;",
         "pub(crate) mod vex;",
         identifiers("Code", names, names),
         identifiers(

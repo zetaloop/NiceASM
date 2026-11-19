@@ -240,11 +240,6 @@ impl Layout {
 impl State {
     #[inline]
     pub(super) fn prefix_flags(&self, rep: u8) -> u32 {
-        let segment = match self.hint {
-            3 => 1,
-            4 | 5 => 2,
-            _ => self.seg_ovd,
-        };
         let repeat = match rep {
             3 => Repeat::Rep,
             2 => Repeat::Repne,
@@ -253,7 +248,7 @@ impl State {
         u32::from(self.lock)
             | ((repeat as u32) << REPEAT)
             | (u32::from(self.easz) << ADDRESS_SIZE)
-            | (u32::from(segment) << SEGMENT)
+            | (u32::from(self.seg_ovd) << SEGMENT)
     }
 
     #[inline]
@@ -304,27 +299,17 @@ impl Instruction {
     }
 
     #[inline]
-    pub(super) fn decoded_integer(&mut self, state: &State, code: Code, memory: bool, rep: u8) {
-        self.count = 2;
-        self.code = code;
-        self.kinds[0] = if memory { MEMORY_KIND } else { REGISTER_KIND };
-        self.kinds[1] = REGISTER_KIND;
-        self.flags |= state.prefix_flags(rep);
-    }
-
-    #[inline]
-    pub(super) fn decoded_vector(
+    pub(super) fn decoded_vector<const N: usize>(
         &mut self,
         state: &State,
         code: Code,
         memory: bool,
         control: VectorControl,
     ) {
-        self.count = 3;
+        self.count = N as u8;
         self.code = code;
-        self.kinds[0] = REGISTER_KIND;
-        self.kinds[1] = REGISTER_KIND;
-        self.kinds[2] = if memory { MEMORY_KIND } else { REGISTER_KIND };
+        self.kinds[..N - 1].fill(REGISTER_KIND);
+        self.kinds[N - 1] = if memory { MEMORY_KIND } else { REGISTER_KIND };
         let rounding = if control.modifiers & 4 != 0 {
             state.llrc + 1
         } else {

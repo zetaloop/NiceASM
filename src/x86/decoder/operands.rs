@@ -1,24 +1,18 @@
 use super::{
-    Code, DISTINCT_DESTINATION, DecodeError, Decoder, Instruction, LOCKED, MANDATORY_REP, Register,
+    Code, DISTINCT_DESTINATION, DecodeError, Decoder, Entry, Instruction, LOCKED, Register,
 };
 use crate::x86::instruction::VectorControl;
 use crate::x86::{
     Bitness,
-    generated::vex,
+    generated::{decode::VECTOR_PAIRS, vex},
     vex::{Form, Number},
 };
 
 #[derive(Clone, Copy)]
 pub(crate) enum FormTable {
     General,
-    Integer,
     Vector,
     Mixed,
-}
-
-pub(crate) struct IntegerForm {
-    pub lanes: [[(Code, Register); 4]; 3],
-    pub flags: u16,
 }
 
 pub(crate) struct VectorForm {
@@ -29,12 +23,20 @@ pub(crate) struct VectorForm {
     pub flags: u16,
 }
 
-fn gpr(bank: Register, number: u8, high_bytes: bool) -> Register {
-    if bank == Register::AL && high_bytes && (4..8).contains(&number) {
-        Register(Register::AH.0 + u16::from(number - 4))
-    } else {
-        Register(bank.0 + u16::from(number))
-    }
+pub(crate) struct VectorPair {
+    pub banks: [Register; 2],
+    pub controls: [[VectorControl; 2]; 2],
+}
+
+pub(crate) fn read_vector_pair(
+    decoder: &mut Decoder<'_>,
+    entry: &Entry,
+    instruction: &mut Instruction,
+) -> Result<(), DecodeError> {
+    let form = &VECTOR_PAIRS[usize::from(entry.parameter)];
+    let control =
+        form.controls[usize::from(decoder.state.r#mod != 3)][usize::from(decoder.state.bcrc)];
+    decoder.read_vector(instruction, entry.code, &form.banks, control, u16::MAX, 0)
 }
 
 impl Decoder<'_> {
@@ -169,57 +171,40 @@ impl Decoder<'_> {
         Ok(())
     }
 
-    pub(super) fn integer(&mut self, form: &IntegerForm) -> Result<Instruction, DecodeError> {
+    pub(super) fn vector(&mut self, form: &VectorForm) -> Result<Instruction, DecodeError> {
         let mut instruction = Instruction::default();
-        let memory = self.state.r#mod != 3;
-        if memory {
-            self.read_address(&mut instruction, 1, Register::INVALID, 0)?;
-        }
-        let state = &self.state;
-        let (code, bank) = form.lanes[usize::from(state.mode)][usize::from(state.eosz)];
-        if code == Code::INVALID || (state.lock != 0 && form.flags & LOCKED == 0) {
-            return Err(DecodeError::InvalidInstruction);
-        }
-        let high_bytes = state.rex == 0 && state.rex2 == 0;
-        instruction.registers[1] = gpr(
-            bank,
-            state.reg | (state.rexr << 3) | (state.rexr4 << 4),
-            high_bytes,
-        );
-        if !memory {
-            instruction.registers[0] = gpr(
-                bank,
-                state.rm | (state.rexb << 3) | (state.rexb4 << 4),
-                high_bytes,
-            );
-        }
-        let rep = if form.flags & MANDATORY_REP != 0 {
-            0
-        } else {
-            state.rep
-        };
-        instruction.decoded_integer(state, code, memory, rep);
+        let control = form.controls[usize::from(self.state.bcrc)];
+        self.read_vector(
+            &mut instruction,
+            form.code,
+            &form.banks,
+            control,
+            form.contexts,
+            form.flags,
+        )?;
         Ok(instruction)
     }
 
-    pub(super) fn vector(&mut self, form: &VectorForm) -> Result<Instruction, DecodeError> {
-        let mut instruction = Instruction::default();
+    #[inline]
+    fn read_vector<const N: usize>(
+        &mut self,
+        instruction: &mut Instruction,
+        code: Code,
+        banks: &[Register; N],
+        control: VectorControl,
+        contexts: u16,
+        flags: u16,
+    ) -> Result<(), DecodeError> {
         let memory = self.state.r#mod != 3;
-        let control = form.controls[usize::from(self.state.bcrc)];
         if control.scale == 0 {
             return Err(DecodeError::InvalidInstruction);
         }
         if memory {
-            self.read_address(
-                &mut instruction,
-                i64::from(control.scale),
-                Register::INVALID,
-                0,
-            )?;
+            self.read_address(instruction, i64::from(control.scale), Register::INVALID, 0)?;
         }
         let state = &self.state;
-        if (state.lock != 0 && form.flags & LOCKED == 0)
-            || form.contexts & (1 << (state.mode * 4 + state.eosz)) == 0
+        if (state.lock != 0 && flags & LOCKED == 0)
+            || contexts & (1 << (state.mode * 4 + state.eosz)) == 0
         {
             return Err(DecodeError::InvalidInstruction);
         }
@@ -233,33 +218,26 @@ impl Decoder<'_> {
             (state.reg, state.vvvv & 7, state.rm)
         };
         let regs = &mut instruction.registers;
-        regs[0] = Register(form.banks[0].0 + u16::from(r));
-        regs[1] = Register(form.banks[1].0 + u16::from(n));
-        if !memory {
-            regs[2] = Register(form.banks[2].0 + u16::from(b));
+        regs[0] = Register(banks[0].0 + u16::from(r));
+        if N == 3 {
+            regs[1] = Register(banks[1].0 + u16::from(n));
         }
-        if form.flags & DISTINCT_DESTINATION != 0
-            && (regs[0] == regs[1] || (!memory && regs[0] == regs[2]))
+        if !memory {
+            regs[N - 1] = Register(banks[N - 1].0 + u16::from(b));
+        }
+        if flags & DISTINCT_DESTINATION != 0
+            && ((N == 3 && regs[0] == regs[1]) || (!memory && regs[0] == regs[N - 1]))
         {
             return Err(DecodeError::InvalidInstruction);
         }
-        instruction.decoded_vector(state, form.code, memory, control);
-        Ok(instruction)
+        instruction.decoded_vector::<N>(state, code, memory, control);
+        Ok(())
     }
 
     pub(super) fn vex(&mut self, opcode: u8) -> Result<Instruction, DecodeError> {
         let head = vex::head(self.state.vexvalid, self.state.map, opcode)
             .ok_or(DecodeError::InvalidInstruction)?;
-        self.asz_nonterm()?;
-        if head.modrm {
-            let mr = self.byte()?;
-            self.state.r#mod = mr >> 6;
-            self.state.reg = (mr >> 3) & 7;
-            self.state.rm = mr & 7;
-            if mr < 0xc0 && mr & 7 == 4 && self.state.easz != 1 {
-                self.state.sib = self.byte()?;
-            }
-        }
+        self.read_modrm(u8::from(head.modrm))?;
         let form = head.identify(&self.state)?;
         let memory = head.modrm && self.state.r#mod != 3;
         let mut instruction = Instruction::default();

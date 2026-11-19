@@ -1,7 +1,9 @@
 import importlib
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache
+from itertools import groupby
 from typing import Any, NamedTuple
 
 # XED prefix identifiers to the pp bits in VEX, XOP and EVEX.
@@ -19,6 +21,35 @@ class Form(NamedTuple):
     opcode: Opcode
     operands: tuple[str, ...]
     name: str
+
+
+type Tests = tuple[tuple[str, tuple[int, ...]], ...]
+
+
+def alternatives(values: Iterable[int]) -> str:
+    parts = []
+    for _, group in groupby(enumerate(sorted(values)), lambda item: item[1] - item[0]):
+        values_in_run = [value for _, value in group]
+        first, last = values_in_run[0], values_in_run[-1]
+        parts.append(str(first) if first == last else f"{first}..={last}")
+    return " | ".join(parts)
+
+
+def modrm_kinds(enc: Encodings, mapping: Any) -> list[int]:
+    if mapping.modrm == "yes":
+        return [1] * 256
+    if mapping.modrm == "no":
+        return [0] * 256
+    kinds = [0] * 256
+    for opcode, kind in enc.modrm[mapping.map_name].items():
+        kinds[int(opcode, 0)] = {
+            "XED_ILD_HASMODRM_FALSE": 0,
+            "XED_ILD_HASMODRM_TRUE": 1,
+            "XED_ILD_HASMODRM_IGNORE_MOD": 2,
+            "XED_ILD_HASMODRM_UD0": 3,
+            "XED_ILD_HASMODRM_UNDEF": 0,
+        }[kind]
+    return kinds
 
 
 def register_fields(agi: Any, lookups: set[str]) -> dict[str, str]:
