@@ -5,19 +5,14 @@ use crate::x86::instruction::VectorControl;
 use crate::x86::metadata::OperandLayout;
 use crate::x86::{
     Bitness,
-    generated::{decode::VECTOR_PAIRS, vex},
-    vex::{Form, Number},
+    generated::{
+        decode::{VECTOR_PAIRS, VECTOR_TRIPLES},
+        vex,
+    },
+    vex::{Form, Head, Number},
 };
 
-#[derive(Clone, Copy)]
-pub(crate) enum FormTable {
-    General,
-    Vector,
-    Mixed,
-}
-
-pub(crate) struct VectorForm {
-    pub code: Code,
+pub(crate) struct VectorTriple {
     pub banks: [Register; 3],
     pub contexts: u16,
     pub controls: [VectorControl; 2],
@@ -38,6 +33,22 @@ pub(crate) fn read_vector_pair(
     let control =
         form.controls[usize::from(decoder.state.r#mod != 3)][usize::from(decoder.state.bcrc)];
     decoder.read_vector(instruction, entry.code, &form.banks, control, u16::MAX, 0)
+}
+
+pub(crate) fn read_vector_triple(
+    decoder: &mut Decoder<'_>,
+    entry: &Entry,
+    instruction: &mut Instruction,
+) -> Result<(), DecodeError> {
+    let form = &VECTOR_TRIPLES[usize::from(entry.parameter)];
+    decoder.read_vector(
+        instruction,
+        entry.code,
+        &form.banks,
+        form.controls[usize::from(decoder.state.bcrc)],
+        form.contexts,
+        form.flags,
+    )
 }
 
 impl Decoder<'_> {
@@ -170,22 +181,6 @@ impl Decoder<'_> {
         Ok(())
     }
 
-    pub(super) fn vector(
-        &mut self,
-        form: &VectorForm,
-        instruction: &mut Instruction,
-    ) -> Result<(), DecodeError> {
-        let control = form.controls[usize::from(self.state.bcrc)];
-        self.read_vector(
-            instruction,
-            form.code,
-            &form.banks,
-            control,
-            form.contexts,
-            form.flags,
-        )
-    }
-
     #[inline]
     fn read_vector<const N: usize>(
         &mut self,
@@ -240,11 +235,9 @@ impl Decoder<'_> {
 
     pub(super) fn vex(
         &mut self,
-        opcode: u8,
+        head: &Head,
         instruction: &mut Instruction,
     ) -> Result<(), DecodeError> {
-        let head = vex::head(self.state.vexvalid, self.state.map, opcode)
-            .ok_or(DecodeError::InvalidInstruction)?;
         self.read_modrm(u8::from(head.modrm))?;
         let form = head.identify(&self.state)?;
         let memory = head.modrm && self.state.r#mod != 3;

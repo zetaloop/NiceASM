@@ -1,7 +1,7 @@
 use super::generated::{
     OPERAND_SLOTS,
     decode::State,
-    vex::{DECISIONS, EDGES, FORMS, PAGES},
+    vex::{DECISIONS, EDGES, FORMS},
 };
 use super::{Bitness, Code, DecodeError, Instruction, Operand, Register};
 
@@ -35,15 +35,14 @@ pub(crate) struct Decision {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Head {
-    pub page: u16,
+    pub target: u16,
     pub modrm: bool,
 }
 
 impl Head {
     #[inline]
     pub(crate) fn identify(self, state: &State) -> Result<&'static Form, DecodeError> {
-        let key = (state.pp << 2) | (state.vl << 1) | state.rexw;
-        let mut id = usize::from(PAGES[usize::from(self.page)][usize::from(key)]);
+        let mut id = usize::from(self.target);
         while id > FORMS.len() {
             let test = &DECISIONS[id - FORMS.len() - 1];
             let n = match test.axis {

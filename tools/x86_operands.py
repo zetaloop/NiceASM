@@ -286,8 +286,8 @@ def families(
             )
             contexts = sum(1 << (m * 4 + e) for m, e in variants[inum])
             forms[inum] = (
-                "Vector",
-                f"VectorForm {{ code: Code::{code}, banks: [{banks}], contexts: {contexts}, controls: [{', '.join(map(rust_control, controls))}], flags: {attrs} }}",
+                code,
+                f"VectorTriple {{ banks: [{banks}], contexts: {contexts}, controls: [{', '.join(map(rust_control, controls))}], flags: {attrs} }}",
             )
     pair_forms = {}
     for code, rows in pairs.items():
@@ -312,48 +312,3 @@ def families(
         for inum, _, _, _ in rows:
             pair_forms[inum] = code, pair
     return forms, pair_forms
-
-
-class FormTables:
-    def __init__(self, forms: dict[int, tuple[str, str]]):
-        self.forms = forms
-        self.items: dict[str, list[str]] = {k: [] for k in ("Vector", "Mixed")}
-        self.blocks: dict[tuple[str, tuple[str, ...]], int] = {}
-
-    def block(self, table: str, items: tuple[str, ...]) -> int:
-        key = table, items
-        if key not in self.blocks:
-            self.blocks[key] = len(self.items[table]) + 1
-            self.items[table].extend(items)
-        return self.blocks[key]
-
-    def route(
-        self, inums: tuple[int, ...], general: Callable[[tuple[int, ...]], int]
-    ) -> tuple[str, int]:
-        kinds = {self.forms[i][0] if i in self.forms else "General" for i in inums}
-        if len(kinds) == 1:
-            kind = kinds.pop()
-            return kind, general(inums) if kind == "General" else self.block(
-                kind, tuple(self.forms[i][1] for i in inums)
-            )
-        mixed = []
-        for i in inums:
-            if i in self.forms:
-                kind, record = self.forms[i]
-                index = self.block(kind, (record,))
-            else:
-                kind, index = "General", general((i,))
-            mixed.append(f"(FormTable::{kind}, {index})")
-        return "Mixed", self.block("Mixed", tuple(mixed))
-
-    def emit(self) -> list[str]:
-        text = []
-        for table, name, ty in (
-            ("Vector", "VECTOR_FORMS", "VectorForm"),
-            ("Mixed", "MIXED_FORMS", "(FormTable, u16)"),
-        ):
-            rows = self.items[table]
-            text.append(f"pub(crate) static {name}: [{ty}; {len(rows)}] = [")
-            text.extend(f"{row}," for row in rows)
-            text.append("];")
-        return text

@@ -1,11 +1,14 @@
 use std::{fmt, iter::FusedIterator, ops::Range};
 
-use super::generated::decode::{self, ENTRIES, State};
+use super::generated::{
+    decode::{self, ENTRIES, State},
+    vex,
+};
 use super::{Bitness, Code, Instruction, Register};
 
 pub(crate) mod legacy;
 mod operands;
-pub(crate) use operands::{FormTable, VectorForm, VectorPair, read_vector_pair};
+pub(crate) use operands::{VectorPair, VectorTriple, read_vector_pair, read_vector_triple};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeError {
@@ -88,9 +91,8 @@ pub(crate) struct Entry {
 
 pub(crate) struct Opcode {
     pub modrm: u8,
-    pub forms: FormTable,
     pub index: u16,
-    pub select: Option<fn(&Decoder<'_>, u16) -> u16>,
+    pub select: u16,
 }
 
 const LOCKED: u16 = 1;
@@ -246,17 +248,17 @@ impl<'a> Decoder<'a> {
                 self.state.vl = (p1 >> 2) & 1;
             }
         }
-        if !decode::valid_map(self.state.vexvalid, self.state.map) {
-            return Err(DecodeError::InvalidInstruction);
-        }
-        let opcode = self.byte()?;
         if self.state.vexvalid != 2 {
-            return self.vex(opcode, instruction);
+            let key = (self.state.pp << 2) | (self.state.vl << 1) | self.state.rexw;
+            let page = vex::page(self.state.vexvalid, self.state.map, key)
+                .ok_or(DecodeError::InvalidInstruction)?;
+            let op = self.byte()?;
+            return self.vex(vex::opcode(page, op), instruction);
         }
+        let key = (self.state.pp << 1) | self.state.rexw;
+        let page = decode::page(2, self.state.map, key).ok_or(DecodeError::InvalidInstruction)?;
+        let opcode = decode::opcode(page, self.byte()?);
         self.osz_nonterm()?;
-        let table = decode::table(self.state.vexvalid, self.state.map)
-            .ok_or(DecodeError::InvalidInstruction)?;
-        let opcode = &table[opcode as usize];
         self.read_modrm(opcode.modrm)?;
         if self.state.llrc == 3 && (self.state.r#mod != 3 || self.state.bcrc == 0) {
             return Err(DecodeError::InvalidInstruction);
@@ -265,31 +267,7 @@ impl<'a> Decoder<'a> {
             self.state.index_ext |= (self.state.ubit ^ 1) << 4;
             self.state.ubit = 1;
         }
-        let index = match opcode.select {
-            Some(select) => select(self, opcode.index),
-            None => opcode.index,
-        };
-        let index = match opcode.forms {
-            FormTable::General => index,
-            table => {
-                let slot = index
-                    .checked_sub(1)
-                    .ok_or(DecodeError::InvalidInstruction)?;
-                let (table, index) = if matches!(table, FormTable::Mixed) {
-                    decode::MIXED_FORMS[usize::from(slot)]
-                } else {
-                    (table, index)
-                };
-                match table {
-                    FormTable::Vector => {
-                        return self
-                            .vector(&decode::VECTOR_FORMS[usize::from(index - 1)], instruction);
-                    }
-                    FormTable::General => index,
-                    FormTable::Mixed => unreachable!(),
-                }
-            }
-        };
+        let index = decode::SELECT[usize::from(opcode.select)](self, opcode.index);
         let entry = ENTRIES
             .get(index.wrapping_sub(1) as usize)
             .ok_or(DecodeError::InvalidInstruction)?;

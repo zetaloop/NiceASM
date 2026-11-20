@@ -8,7 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from . import x86_forms, x86_layout, x86_legacy, x86_operands, x86_vex
-from .x86_encoding import PREFIX, Encodings, alternatives, modrm_kinds
+from .x86_encoding import (
+    PREFIX,
+    Encodings,
+    Tests,
+    alternatives,
+    modrm_kinds,
+    opcode_pages,
+)
 from .x86_operands import ADDRESS_INDEX, pattern_calls
 
 OPTIONS = {
@@ -274,11 +281,16 @@ def generate(
     )
     patterns = [p for p in encodings.patterns if p.vv == 2]
     records = {pattern.ii.inum: pattern.ii for pattern in patterns}
-    groups: dict[tuple[int, int, int], list[Any]] = defaultdict(list)
+    groups: dict[tuple[int, int, int], list[tuple[int, Tests]]] = defaultdict(list)
     for pattern in patterns:
-        groups[pattern.vv, pattern.map_info.map_id, int(pattern.opcode, 0)].append(
-            pattern
-        )
+        tests = dict(constraints(pattern.constraints))
+        prefixes = tests.pop("PP", (0, 1, 2, 3))
+        widths = tests.pop("REXW", (0, 1))
+        row = pattern.ii.inum, tuple(tests.items())
+        for pp, w in product(prefixes, widths):
+            groups[pattern.map_info.map_id, int(pattern.opcode, 0), pp * 2 + w].append(
+                row
+            )
 
     @cache
     def total_register(name: str) -> bool:
@@ -429,7 +441,7 @@ def generate(
         "use crate::x86::Instruction;",
         "use crate::x86::instruction::VectorControl;",
         "use crate::x86::metadata::OperandLayout;",
-        "use crate::x86::decoder::{Decoder, Entry, Opcode, DecodeError, FormTable, VectorForm, VectorPair, read_vector_pair};",
+        "use crate::x86::decoder::{Decoder, Entry, Opcode, DecodeError, VectorTriple, VectorPair, read_vector_triple, read_vector_pair};",
         "#[derive(Default)]",
         "pub(crate) struct State {",
         "pub pp: u8,",
@@ -513,7 +525,6 @@ def generate(
         register_fields,
         register_ids,
     )
-    form_tables = x86_operands.FormTables(forms)
     runtime = reachable(
         record
         for inum, record in records.items()
@@ -594,6 +605,7 @@ def generate(
     writers: dict[str, int] = {}
     entries: dict[int, str] = {}
     pair_parameters: dict[str, int] = {}
+    triple_parameters: dict[str, int] = {}
     starts: dict[tuple[int, ...], int] = {}
     offsets: list[int] = []
     code_ids = {name: index for index, name in enumerate(names)}
@@ -615,13 +627,16 @@ def generate(
             ):
                 contexts[pattern.ii.inum].add((ctx["MODE"], ctx["EOSZ"]))
     for inum, record in records.items():
-        if inum in forms:
-            continue
-        if inum in pairs:
-            code, layout = pairs[inum]
-            parameter = pair_parameters.setdefault(layout, len(pair_parameters))
+        if inum in forms or inum in pairs:
+            if inum in forms:
+                code, layout = forms[inum]
+                read, parameters = "read_vector_triple", triple_parameters
+            else:
+                code, layout = pairs[inum]
+                read, parameters = "read_vector_pair", pair_parameters
+            parameter = parameters.setdefault(layout, len(parameters))
             entries[inum] = (
-                f"Entry {{code:Code::{code},parameter:{parameter},decode:read_vector_pair}}"
+                f"Entry {{code:Code::{code},parameter:{parameter},decode:{read}}}"
             )
             continue
         record_attributes = record.attributes or ()
@@ -749,34 +764,29 @@ def generate(
     text.append(
         f"pub(crate) static VECTOR_PAIRS:[VectorPair;{len(pair_parameters)}]=[{','.join(pair_parameters)}];"
     )
+    text.append(
+        f"pub(crate) static VECTOR_TRIPLES:[VectorTriple;{len(triple_parameters)}]=[{','.join(triple_parameters)}];"
+    )
     text.append(f"static CODE_OFFSETS: [u16; {len(offsets)}] = {offsets};")
 
-    nodes: list[str] = []
+    selectors = ["|_, first| first"]
     ordered: list[str] = []
 
     @cache
-    def block(inums: tuple[int, ...]) -> int:
+    def block(targets: tuple[str, ...]) -> int:
         first = len(ordered) + 1
-        ordered.extend(entries[inum] for inum in inums)
+        ordered.extend(targets)
         return first
 
     @cache
-    def select(
-        rows: tuple[tuple[int, tuple], ...],
-    ) -> tuple[str, tuple[int, ...] | None]:
+    def select(rows: tuple[x86_forms.Row, ...]) -> int:
         keys = sorted({name for _, tests in rows for name, _ in tests})
         if not keys:
             ids = {inum for inum, _ in rows}
             if len(ids) != 1:
                 raise ValueError(f"Overlapping decode patterns: {ids}")
-            return "None", None
-        index = len(nodes)
-        if x86_forms.FIELDS.keys() == set(keys) and (form := x86_forms.select(rows)):
-            expression, order = form
-            nodes.append(
-                f"fn select_{index}(decoder: &Decoder<'_>, first: u16) -> u16 {{ let state = &decoder.state; {expression} }}"
-            )
-            return f"Some(select_{index})", order
+            return 0
+        index = len(selectors)
         body = [
             f"fn select_{index}(decoder: &Decoder<'_>, first: u16) -> u16 {{",
             f"match ({', '.join(read_field('decoder', key) for key in keys)},) {{",
@@ -790,73 +800,38 @@ def generate(
             result = f"first + {slot}" if slot else "first"
             body.append(f"({', '.join(values)},) => {result},")
         body.extend(["_ => 0,", "}", "}"])
-        nodes.append("\n".join(body))
-        return f"Some(select_{index})", None
+        text.extend(body)
+        selectors.append(f"select_{index}")
+        return index
 
-    destinations: dict[tuple[str, str], int] = {}
-    target_ids: dict[int, int] = {
-        i: destinations.setdefault(pairs[i], i) if i in pairs else i for i in records
-    }
-    selectors: dict[tuple[int, int, int], tuple[tuple[str, int], str]] = {}
-    for key, group in sorted(groups.items()):
-        targets = [target_ids[p.ii.inum] for p in group]
-        inums = tuple(dict.fromkeys(targets))
-        slots_by_inum = {inum: i for i, inum in enumerate(inums)}
-        rows = tuple(
-            (slots_by_inum[target], constraints(p.constraints))
-            for target, p in zip(targets, group, strict=True)
-        )
-        if any(target != p.ii.inum for target, p in zip(targets, group, strict=True)):
-            rows = x86_forms.compact(rows)
-        selector, order = select(rows)
-        selectors[key] = (
-            form_tables.route(
-                inums if order is None else tuple(inums[i] for i in order), block
-            ),
-            selector,
-        )
-    text.extend(nodes)
-    text.extend(form_tables.emit())
+    maps = {}
+    for mapping in agi.map_info:
+        if ild_info.encoding_space_to_vexvalid(mapping.space) != 2:
+            continue
+        pages: list[list[str]] = [[] for _ in range(8)]
+        for op, kind in enumerate(modrm_kinds(encodings, mapping)):
+            for key, page in enumerate(pages):
+                group = groups[mapping.map_id, op, key]
+                first = selector = 0
+                if group:
+                    targets = tuple(dict.fromkeys(entries[i] for i, _ in group))
+                    slots = {t: n for n, t in enumerate(targets)}
+                    rows = tuple((slots[entries[i]], t) for i, t in group)
+                    first = block(targets)
+                    selector = select(
+                        x86_forms.compact(rows) if len(targets) < len(group) else rows
+                    )
+                page.append(
+                    f"Opcode {{modrm:{kind}, index:{first}, select:{selector}}}"
+                )
+        maps[2, mapping.map_id] = pages
+    opcode_pages(text, "Opcode", maps)
+    text.append(
+        f"pub(crate) static SELECT:[fn(&Decoder<'_>,u16)->u16;{len(selectors)}]=[{','.join(selectors)}];"
+    )
     text.append(f"pub(crate) static ENTRIES: [Entry; {len(ordered)}] = [")
     text.extend(f"{entry}," for entry in ordered)
     text.append("];")
 
-    opcodes = {}
-    maps: dict[int, list[int]] = defaultdict(list)
-    for mapping in agi.map_info:
-        space = ild_info.encoding_space_to_vexvalid(mapping.space)
-        maps[space].append(mapping.map_id)
-        if space != 2:
-            continue
-        name = f"MAP_{space}_{mapping.map_id}"
-        opcodes[space, mapping.map_id] = name
-        modrm = modrm_kinds(encodings, mapping)
-        text.append(f"static {name}: [Opcode; 256] = [")
-        for opcode in range(256):
-            (kind, index), selector = selectors.get(
-                (space, mapping.map_id, opcode), (("General", 0), "None")
-            )
-            text.append(
-                f"Opcode {{ forms: FormTable::{kind}, modrm: {modrm[opcode]}, index: {index}, select: {selector} }},"
-            )
-        text.append("];")
-    text.append(
-        "pub(crate) fn table(space: u8, mapping: u8) -> Option<&'static [Opcode; 256]> {"
-    )
-    text.append("match (space, mapping) {")
-    text.extend(
-        f"({space}, {mapping}) => Some(&{name}),"
-        for (space, mapping), name in opcodes.items()
-    )
-    text.extend(["_ => None,", "}", "}"])
-    text.append("pub(crate) fn valid_map(space: u8, mapping: u8) -> bool {")
-    text.append("matches!((space, mapping),")
-    text.append(
-        " | ".join(
-            f"({space}, {alternatives(values)})"
-            for space, values in sorted(maps.items())
-        )
-    )
-    text.extend([")", "}"])
     output.write_text("\n".join(text))
     return vex | legacy

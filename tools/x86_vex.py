@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import x86_layout
-from .x86_encoding import PREFIX, Encodings, Tests, modrm_kinds
+from .x86_encoding import PREFIX, Encodings, Tests, modrm_kinds, opcode_pages
 from .x86_operands import ADDRESS_INDEX, pattern_calls
 
 type Policy = tuple[str, str]
@@ -317,7 +317,6 @@ def emit_dispatch(text: list[str], enc: Encodings, pages: dict, numbers: dict) -
     nodes: dict[tuple[str, tuple[int, ...]], int] = {}
     decisions = []
     edges = []
-    blocks = {}
 
     @cache
     def choose(rules: frozenset[tuple[int, Tests]]) -> int:
@@ -346,38 +345,27 @@ def emit_dispatch(text: list[str], enc: Encodings, pages: dict, numbers: dict) -
             edges.extend(branches)
         return nodes[name, branches]
 
-    tables = []
+    maps = {}
     for space, mp in sorted({(s, m) for s, m, _ in pages}):
         group = next(
             p.map_info
             for p in enc.patterns
             if p.vv == space and p.map_info.map_id == mp
         )
-        rows = []
+        rows: list[list[str]] = [[] for _ in range(16)]
         for op, kind in enumerate(modrm_kinds(enc, group)):
             entries = pages.get((space, mp, op), {})
-            values = tuple(
-                choose(frozenset((numbers[c], t) for c, t in entries.get(k, ())))
-                for k in range(16)
-            )
-            page = blocks.setdefault(values, len(blocks))
-            has = kind == 1
-            rows.append(f"Head {{ page:{page}, modrm:{str(has).lower()} }}")
-        label = f"MAP_{space}_{mp}"
-        text.append(f"static {label}:[Head;256]=[{','.join(rows)}];")
-        tables.append(f"({space},{mp})=>&{label},")
-    text.append(
-        f"pub(crate) static PAGES:[[u16;16];{len(blocks)}]=[{','.join(str(list(b)) for b in blocks)}];"
-    )
+            for k, row in enumerate(rows):
+                target = choose(
+                    frozenset((numbers[c], t) for c, t in entries.get(k, ()))
+                )
+                row.append(
+                    f"Head {{ target:{target}, modrm:{str(kind == 1).lower()} }}"
+                )
+        maps[space, mp] = rows
+    opcode_pages(text, "Head", maps)
     text.append(f"pub(crate) static EDGES:[u16;{len(edges)}]={edges};")
     text.append(f"pub(crate) static DECISIONS:[Decision;{len(nodes)}]=[")
     for axis, start in decisions:
         text.append(f"Decision {{axis:Axis::{axis},start:{start}}},")
-    text.extend(
-        [
-            "];",
-            "pub(crate) fn head(space:u8,map:u8,op:u8)->Option<Head>{ let lut=match (space,map){",
-            *tables,
-            "_=>return None,}; Some(lut[usize::from(op)]) }",
-        ]
-    )
+    text.append("];")

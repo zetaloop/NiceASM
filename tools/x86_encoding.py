@@ -52,6 +52,36 @@ def modrm_kinds(enc: Encodings, mapping: Any) -> list[int]:
     return kinds
 
 
+def opcode_pages(
+    text: list[str], ty: str, maps: dict[tuple[int, int], list[list[str]]]
+) -> None:
+    blocks: dict[tuple[str, ...], int] = {}
+    tables = []
+    for (space, mapping), pages in maps.items():
+        name = f"MAP_{space}_{mapping}"
+        directory = [
+            [
+                blocks.setdefault(tuple(row[i : i + 16]), len(blocks))
+                for i in range(0, 256, 16)
+            ]
+            for row in pages
+        ]
+        text.append(f"static {name}:[[u16;16];{len(pages)}]={directory};")
+        tables.append(f"({space},{mapping})=>&{name},")
+    text.append(f"static BLOCKS:[[{ty};16];{len(blocks)}]=[")
+    text.extend(f"[{','.join(block)}]," for block in blocks)
+    text.extend(
+        [
+            "];",
+            "pub(crate) fn page(space:u8,map:u8,prefix:u8)->Option<&'static [u16;16]>{let pages=match(space,map){",
+            *tables,
+            "_=>return None,};Some(&pages[usize::from(prefix)])}",
+            f"pub(crate) fn opcode(page:&[u16;16],op:u8)->&'static {ty}{{",
+            "&BLOCKS[usize::from(page[usize::from(op>>4)])][usize::from(op&15)]}",
+        ]
+    )
+
+
 def register_fields(agi: Any, lookups: set[str]) -> dict[str, str]:
     bits = {"REG", "RM", "SRM", "VEXDEST210", "ESRC", "MASK"}
 
