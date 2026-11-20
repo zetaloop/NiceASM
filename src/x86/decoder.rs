@@ -95,7 +95,6 @@ pub(crate) struct Opcode {
     pub select: u16,
 }
 
-const LOCKED: u16 = 1;
 const GATHER: u16 = 1 << 1;
 const EVEX_MASK: u16 = 1 << 2;
 const DISTINCT_REGISTERS: u16 = 1 << 3;

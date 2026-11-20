@@ -57,7 +57,7 @@ def families(
     total_register: Callable[[str], bool],
     register_fields: dict[str, str],
     register_ids: dict[str, int],
-) -> tuple[dict[int, tuple[str, str]], dict[int, tuple[str, str]]]:
+) -> tuple[dict[int, tuple[str, str, str]], dict[int, tuple[str, str]]]:
     constraints: dict[int, list[Any]] = defaultdict(list)
     for p in patterns:
         constraints[p.ii.inum].append(p.constraints)
@@ -187,7 +187,6 @@ def families(
         memory = "MEM0" in operands
         cases = constraints[inum]
         chain = pattern_calls(record)
-        attrs = flags(record)
         fixed_broadcast = next(
             (
                 int(o.bits, 0)
@@ -284,10 +283,13 @@ def families(
                 "Register::" + (o[:3] + "0" if o != "MEM0" else "INVALID")
                 for o in operands
             )
-            contexts = sum(1 << (m * 4 + e) for m, e in variants[inum])
+            if not complete or "LOCKED" in (record.attributes or ()):
+                continue
+            distinct = "NO_SRC_DEST_MATCH" in (record.attributes or ())
             forms[inum] = (
                 code,
-                f"VectorTriple {{ banks: [{banks}], contexts: {contexts}, controls: [{', '.join(map(rust_control, controls))}], flags: {attrs} }}",
+                f"VectorTriple {{ banks: [{banks}], controls: [{', '.join(map(rust_control, controls))}] }}",
+                f"read_vector_triple::<{str(memory).lower()},{str(distinct).lower()}>",
             )
     pair_forms = {}
     for code, rows in pairs.items():

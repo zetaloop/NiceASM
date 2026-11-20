@@ -12,6 +12,7 @@ from .x86_operands import ADDRESS_INDEX, pattern_calls
 
 type Policy = tuple[str, str]
 type Slot = tuple[str, Policy]
+type Reader = tuple[tuple[Slot, ...], x86_layout.Shape, int, str, str]
 
 DOMAINS = {
     "Mode": 3,
@@ -222,9 +223,9 @@ def generate(
     text = [
         "use crate::x86::{Code, Register, DecodeError, Instruction};",
         "use crate::x86::metadata::OperandLayout;",
-        "use crate::x86::vex::{Form, Field, Number, Decision, Axis, Head};",
+        "use crate::x86::vex::{Form, Field, low, Decision, Axis, Head};",
     ]
-    shapes: dict[tuple[tuple[Slot, ...], x86_layout.Shape], int] = {}
+    shapes: dict[Reader, int] = {}
     forms = []
     codes = sorted(views)
     numbers = {code: i + 1 for i, code in enumerate(codes)}
@@ -248,7 +249,9 @@ def generate(
                 assert role == "B"
                 role = "Rm"
             props.append((role, (next(iter(low), p64), p64)))
-        shape = shapes.setdefault((tuple(props), signatures[code]), len(shapes))
+        shape = shapes.setdefault(
+            (tuple(props), signatures[code], v.tail, v.index, v.flags), len(shapes)
+        )
         prefixes = set.intersection(*v.prefix.values())
         if not prefixes:
             raise ValueError(f"Missing common prefix: {code}")
@@ -263,14 +266,28 @@ def generate(
     return numbers
 
 
-def emit_shapes(
-    text: list[str], shapes: dict[tuple[tuple[Slot, ...], x86_layout.Shape], int]
-) -> None:
+def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
     bindings = []
     readers = []
-    for (slots, signature), s in shapes.items():
+    for (slots, signature, tail, index, flags), s in shapes.items():
         operands = []
         body = []
+        roles = {r for r, _ in slots}
+        if "Memory" in roles or "Rm" in roles:
+            address = f"d.read_address(instruction,1,Register::{index},{tail})?;"
+            if "Rm" in roles:
+                body.extend(
+                    ["let memory=d.state.r#mod!=3;", f"if memory {{{address}}}"]
+                )
+            else:
+                body.append(address)
+        if tail:
+            body.append(
+                f"let tail=d.vex_tail::<{tail},{str('Form::IMMEDIATE' in flags).lower()}>()?;"
+            )
+        body.append(
+            "if instruction.has_lock(){return Err(DecodeError::InvalidInstruction);}"
+        )
         for i, (role, (low, high)) in enumerate(slots):
             operands.append(
                 f"(Field::{role},{8 if low != 'All' else 16},{8 if high != 'All' else 16})"
@@ -287,30 +304,42 @@ def emit_shapes(
             source = {"R": "reg", "N": "vvvv", "B": "rm", "Rm": "rm", "S": "suffix"}[
                 role
             ]
-            expr = f"number.{source}"
+            expr = {
+                "reg": "d.state.reg | d.state.reg_ext",
+                "vvvv": "d.state.vvvv",
+                "rm": "d.state.rm | d.state.base_ext",
+                "suffix": "(tail as u8)>>4",
+            }[source]
             policies = {
                 "All": expr,
-                "Low": f"{expr} & 7",
-                "Check": f"Number::low({expr})?",
+                "Low": f"({expr}) & 7" if " | " in expr else f"{expr} & 7",
+                "Check": f"low({expr})?",
             }
             val = (
                 policies[high]
                 if high == low
-                else f"if number.long {{ {policies[high]} }} else {{ {policies[low]} }}"
+                else f"if d.state.mode==2 {{ {policies[high]} }} else {{ {policies[low]} }}"
             )
             line = f"instruction.registers[{i}] = Register(form.banks[{i}].0 + u16::from({val}));"
             body.append(f"if !memory {{ {line} }}" if role == "Rm" else line)
         bindings.append(f"&[{','.join(operands)}]")
-        body.append(x86_layout.layout(signature, "memory"))
+        layout = x86_layout.layout(
+            signature, "memory" if "Rm" in roles else "Memory" in roles
+        )
+        body.append(f"instruction.decoded(form.code,{layout},0);")
+        if "Form::DISTINCT" in flags:
+            body.append(
+                "if !form.distinct(instruction,d.bitness()){return Err(DecodeError::InvalidInstruction);}"
+            )
         readers.append(f"{s} => {{ {' '.join(body)} }},")
     text.append(
         f"pub(crate) static FIELDS: [&[(Field,u8,u8)];{len(bindings)}]=[{','.join(bindings)}];"
     )
     text.append(
-        "pub(crate) fn operands(form:&Form, number:Number, memory:bool, tail:u32, instruction:&mut Instruction)->Result<OperandLayout,DecodeError>{ Ok(match form.shape {"
+        "pub(crate) fn operands(d:&mut crate::x86::Decoder<'_>,form:&Form,instruction:&mut Instruction)->Result<(),DecodeError>{match form.shape {"
     )
     text.extend(readers)
-    text.append('_=>unreachable!("invalid operand layout"), }) }')
+    text.append('_=>unreachable!("invalid operand layout"), } Ok(()) }')
 
 
 def emit_dispatch(text: list[str], enc: Encodings, pages: dict, numbers: dict) -> None:

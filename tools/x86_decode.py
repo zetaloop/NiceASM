@@ -626,8 +626,8 @@ def generate(
     for inum, record in records.items():
         if inum in forms or inum in pairs:
             if inum in forms:
-                code, layout = forms[inum]
-                read, parameters = "read_vector_triple", triple_parameters
+                code, layout, read = forms[inum]
+                parameters = triple_parameters
             else:
                 code, layout = pairs[inum]
                 read, parameters = "read_vector_pair", pair_parameters

@@ -1,6 +1,4 @@
-use super::{
-    Code, DISTINCT_DESTINATION, DecodeError, Decoder, Entry, Instruction, LOCKED, Register,
-};
+use super::{Code, DecodeError, Decoder, Entry, Instruction, Register};
 use crate::x86::instruction::VectorControl;
 use crate::x86::metadata::OperandLayout;
 use crate::x86::{
@@ -9,14 +7,12 @@ use crate::x86::{
         decode::{VECTOR_PAIRS, VECTOR_TRIPLES},
         vex,
     },
-    vex::{Form, Head, Number},
+    vex::Head,
 };
 
 pub(crate) struct VectorTriple {
     pub banks: [Register; 3],
-    pub contexts: u16,
     pub controls: [VectorControl; 2],
-    pub flags: u16,
 }
 
 pub(crate) struct VectorPair {
@@ -30,24 +26,23 @@ pub(crate) fn read_vector_pair(
     instruction: &mut Instruction,
 ) -> Result<(), DecodeError> {
     let form = &VECTOR_PAIRS[usize::from(entry.parameter)];
-    let control =
-        form.controls[usize::from(decoder.state.r#mod != 3)][usize::from(decoder.state.bcrc)];
-    decoder.read_vector(instruction, entry.code, &form.banks, control, u16::MAX, 0)
+    let memory = decoder.state.r#mod != 3;
+    let control = form.controls[usize::from(memory)][usize::from(decoder.state.bcrc)];
+    decoder.read_vector::<2, false>(instruction, entry.code, &form.banks, control, memory)
 }
 
-pub(crate) fn read_vector_triple(
+pub(crate) fn read_vector_triple<const MEMORY: bool, const DISTINCT: bool>(
     decoder: &mut Decoder<'_>,
     entry: &Entry,
     instruction: &mut Instruction,
 ) -> Result<(), DecodeError> {
     let form = &VECTOR_TRIPLES[usize::from(entry.parameter)];
-    decoder.read_vector(
+    decoder.read_vector::<3, DISTINCT>(
         instruction,
         entry.code,
         &form.banks,
         form.controls[usize::from(decoder.state.bcrc)],
-        form.contexts,
-        form.flags,
+        MEMORY,
     )
 }
 
@@ -182,16 +177,14 @@ impl Decoder<'_> {
     }
 
     #[inline]
-    fn read_vector<const N: usize>(
+    fn read_vector<const N: usize, const DISTINCT: bool>(
         &mut self,
         instruction: &mut Instruction,
         code: Code,
         banks: &[Register; N],
         control: VectorControl,
-        contexts: u16,
-        flags: u16,
+        memory: bool,
     ) -> Result<(), DecodeError> {
-        let memory = self.state.r#mod != 3;
         if control.scale == 0 {
             return Err(DecodeError::InvalidInstruction);
         }
@@ -199,9 +192,7 @@ impl Decoder<'_> {
             self.read_address(instruction, i64::from(control.scale), Register::INVALID, 0)?;
         }
         let state = &self.state;
-        if (instruction.has_lock() && flags & LOCKED == 0)
-            || contexts & (1 << (state.mode * 4 + state.eosz)) == 0
-        {
+        if instruction.has_lock() {
             return Err(DecodeError::InvalidInstruction);
         }
         let regs = &mut instruction.registers;
@@ -217,9 +208,7 @@ impl Decoder<'_> {
         if !memory {
             regs[N - 1] = Register(banks[N - 1].0 + u16::from(state.rm | state.vector_rm_ext));
         }
-        if flags & DISTINCT_DESTINATION != 0
-            && ((N == 3 && regs[0] == regs[1]) || (!memory && regs[0] == regs[N - 1]))
-        {
+        if DISTINCT && ((N == 3 && regs[0] == regs[1]) || (!memory && regs[0] == regs[N - 1])) {
             return Err(DecodeError::InvalidInstruction);
         }
         let layout = match (N, memory) {
@@ -240,36 +229,24 @@ impl Decoder<'_> {
     ) -> Result<(), DecodeError> {
         self.read_modrm(u8::from(head.modrm))?;
         let form = head.identify(&self.state)?;
-        let memory = head.modrm && self.state.r#mod != 3;
-        if memory {
-            self.read_address(instruction, 1, form.index, form.tail)?;
-        }
+        vex::operands(self, form, instruction)
+    }
+
+    pub(crate) fn bitness(&self) -> Bitness {
+        self.bitness
+    }
+
+    #[inline]
+    pub(crate) fn vex_tail<const N: usize, const IMM: bool>(&mut self) -> Result<u32, DecodeError> {
         let start = self.length;
-        let tail = match form.tail {
-            0 => 0,
+        let tail = match N {
             1 => u32::from(self.byte()?),
             4 => u32::from_le_bytes(self.read()?),
             _ => unreachable!("invalid immediate width"),
         };
-        if form.flags & Form::IMMEDIATE != 0 {
-            self.offsets.immediate = start..start + form.tail;
+        if IMM {
+            self.offsets.immediate = start..self.length;
         }
-        if instruction.has_lock() {
-            return Err(DecodeError::InvalidInstruction);
-        }
-        let state = &self.state;
-        let number = Number {
-            reg: state.reg | state.reg_ext,
-            vvvv: state.vvvv,
-            rm: state.rm | state.base_ext,
-            suffix: (tail as u8) >> 4,
-            long: self.bitness == Bitness::Bits64,
-        };
-        let layout = vex::operands(form, number, memory, tail, instruction)?;
-        instruction.decoded(form.code, layout, 0);
-        if !form.distinct(instruction, self.bitness) {
-            return Err(DecodeError::InvalidInstruction);
-        }
-        Ok(())
+        Ok(tail)
     }
 }

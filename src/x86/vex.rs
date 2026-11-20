@@ -100,20 +100,10 @@ impl Form {
     }
 }
 
-pub(crate) struct Number {
-    pub reg: u8,
-    pub vvvv: u8,
-    pub rm: u8,
-    pub suffix: u8,
-    pub long: bool,
-}
-
-impl Number {
-    pub(crate) fn low(n: u8) -> Result<u8, DecodeError> {
-        if n < 8 {
-            Ok(n)
-        } else {
-            Err(DecodeError::InvalidInstruction)
-        }
+pub(crate) fn low(n: u8) -> Result<u8, DecodeError> {
+    if n < 8 {
+        Ok(n)
+    } else {
+        Err(DecodeError::InvalidInstruction)
     }
 }
