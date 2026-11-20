@@ -71,8 +71,8 @@ pub struct ConstantOffsets {
 pub struct Decoder<'a> {
     data: &'a [u8],
     position: usize,
-    start: usize,
-    end: usize,
+    window: &'a [u8],
+    length: u8,
     ip: u64,
     bitness: Bitness,
     pub(super) state: State,
@@ -104,8 +104,8 @@ impl<'a> Decoder<'a> {
         Self {
             data,
             position: 0,
-            start: 0,
-            end: 0,
+            window: &[],
+            length: 0,
             ip,
             bitness,
             state: State::default(),
@@ -127,8 +127,9 @@ impl<'a> Decoder<'a> {
     }
 
     pub fn decode(&mut self) -> Result<Instruction, DecodeError> {
-        self.start = self.position;
-        self.end = self.position + (self.data.len() - self.position).min(15);
+        let remaining = &self.data[self.position..];
+        self.window = &remaining[..remaining.len().min(15)];
+        self.length = 0;
         self.offsets = ConstantOffsets::default();
         self.state = State {
             mode: self.bitness as u8,
@@ -137,25 +138,24 @@ impl<'a> Decoder<'a> {
         };
         let mut instruction = Instruction::default();
         let result = self.primary(&mut instruction);
-        self.ip = self.ip.wrapping_add((self.position - self.start) as u64);
+        self.position += usize::from(self.length);
+        self.ip = self.next_ip();
         result.map(|()| instruction)
     }
 
     fn read<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
-        if N > self.end - self.position {
-            self.position = self.end;
-            return Err(if self.end - self.start == 15 {
+        let start = usize::from(self.length);
+        let end = start + N;
+        let Some(bytes) = self.window.get(start..end) else {
+            self.length = self.window.len() as u8;
+            return Err(if self.length == 15 {
                 DecodeError::InvalidInstruction
             } else {
                 DecodeError::NoMoreBytes
             });
-        }
-        let end = self.position + N;
-        let value = self.data[self.position..end]
-            .try_into()
-            .expect("matching byte width");
-        self.position = end;
-        Ok(value)
+        };
+        self.length = end as u8;
+        Ok(bytes.try_into().expect("matching byte width"))
     }
 
     #[inline]
@@ -311,16 +311,16 @@ impl<'a> Decoder<'a> {
     }
 
     pub(super) fn next_ip(&self) -> u64 {
-        self.ip.wrapping_add((self.position - self.start) as u64)
+        self.ip.wrapping_add(u64::from(self.length))
     }
 
     pub(super) fn immediate<const EXPLICIT: bool>(&mut self) -> Result<(), DecodeError> {
         let width = self.state.imm_width;
         if width != 0 {
-            let start = (self.position - self.start) as u8;
+            let start = self.length;
             let value = self.value(width)?;
             if EXPLICIT {
-                self.offsets.immediate = start..(self.position - self.start) as u8;
+                self.offsets.immediate = start..self.length;
             }
             self.state.esrc = (value as u8) >> 4;
             self.state.uimm0 = if self.state.imm0signed != 0 {

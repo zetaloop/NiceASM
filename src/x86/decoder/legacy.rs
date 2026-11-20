@@ -107,7 +107,7 @@ pub(crate) fn vector_prefix(
     op: u8,
     inst: &mut Instruction,
 ) -> Result<(), DecodeError> {
-    let next = d.data.get(d.position);
+    let next = d.window.get(usize::from(d.length));
     let vector = if op == 0x8f {
         next.is_some_and(|b| b & 0x18 != 0)
     } else {
@@ -169,7 +169,7 @@ impl Decoder<'_> {
     pub(crate) fn legacy_immediate<const BITS: u8, const SIGNED: bool>(
         &mut self,
     ) -> Result<u64, DecodeError> {
-        let start = (self.position - self.start) as u8;
+        let start = self.length;
         let v = self.value(BITS)?;
         self.offsets.immediate = start..start + BITS / 8;
         Ok(if SIGNED {
@@ -181,7 +181,7 @@ impl Decoder<'_> {
 
     #[inline]
     pub(crate) fn legacy_second(&mut self) -> Result<u8, DecodeError> {
-        let start = (self.position - self.start) as u8;
+        let start = self.length;
         let value = self.byte()?;
         self.offsets.immediate2 = start..start + 1;
         Ok(value)

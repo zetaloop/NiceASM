@@ -150,7 +150,7 @@ impl Decoder<'_> {
 
     #[inline]
     pub(crate) fn read_displacement(&mut self, bytes: u8) -> Result<i64, DecodeError> {
-        let start = (self.position - self.start) as u8;
+        let start = self.length;
         let value = match bytes {
             0 => return Ok(0),
             1 => i64::from(self.byte()? as i8),
@@ -251,7 +251,7 @@ impl Decoder<'_> {
         if memory {
             self.read_address(instruction, 1, form.index, form.tail)?;
         }
-        let start = (self.position - self.start) as u8;
+        let start = self.length;
         let tail = match form.tail {
             0 => 0,
             1 => u32::from(self.byte()?),
