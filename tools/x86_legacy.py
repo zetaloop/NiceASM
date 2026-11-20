@@ -336,8 +336,8 @@ def generate(
         "Mod": "d.state.r#mod",
         "Reg": "d.state.reg",
         "Rm": "d.state.rm",
-        "Repeat": "d.state.rep",
-        "Lock": "d.state.lock",
+        "Repeat": "inst.repeat_prefix()",
+        "Lock": "u8::from(inst.has_lock())",
         "AddressOverride": "d.state.asz",
         "Rex": "d.state.rex + 2*d.state.rex2",
         "B": "(d.state.base_ext >> 3) & 1",
@@ -601,13 +601,25 @@ def readers(text: list[str], shapes: dict) -> None:
                 body.append(f"instruction.values[{value_slot}]={expr};")
                 value_slot += 1
         opcode = "op" if "Op" in roles else "_"
+        uses_decoder = (
+            size
+            or tail.displacement
+            or prefix.lock
+            or prefix.no_rip
+            or prefix.hints
+            or any(
+                role not in ("Fixed", "One", "Op") or (role == "Op" and mask > 7)
+                for role, mask, _ in slots
+            )
+        )
+        decoder = "decoder" if uses_decoder else "_"
         text.append(
-            f"fn read_{idx}(decoder:&mut Decoder<'_>,form:&Form,{opcode}:u8,instruction:&mut Instruction)->Result<(),DecodeError>{{"
+            f"fn read_{idx}({decoder}:&mut Decoder<'_>,form:&Form,{opcode}:u8,instruction:&mut Instruction)->Result<(),DecodeError>{{"
         )
         text.extend(body)
         invalid_lock = " && decoder.state.r#mod==3" if prefix.lock else ""
         text.append(
-            f"if decoder.state.lock!=0{invalid_lock} {{return Err(DecodeError::InvalidInstruction);}}"
+            f"if instruction.has_lock(){invalid_lock} {{return Err(DecodeError::InvalidInstruction);}}"
         )
         if prefix.no_rip:
             text.append(
@@ -615,14 +627,15 @@ def readers(text: list[str], shapes: dict) -> None:
             )
         if prefix.hints:
             text.append(
-                f"if matches!(decoder.state.hint,{alternatives(prefix.hints)}) {{decoder.state.seg_ovd=decoder.state.hint;}}"
+                f"if matches!(decoder.state.hint,{alternatives(prefix.hints)}) {{instruction.set_segment_index(decoder.state.hint);}}"
             )
-        repeat = "0" if prefix.mandatory_repeat else "decoder.state.rep"
+        if prefix.mandatory_repeat:
+            text.append("instruction.set_repeat_prefix(0);")
         memory = (
             "decoder.state.r#mod!=3"
             if "Rm" in roles
             else ("Memory" in roles or "Moffs" in roles)
         )
         text.append(
-            f"instruction.decoded(form.code,{x86_layout.layout(signature, memory)},decoder.state.prefix_flags({repeat}));Ok(()) }}"
+            f"instruction.decoded(form.code,{x86_layout.layout(signature, memory)},0);Ok(()) }}"
         )

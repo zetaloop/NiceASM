@@ -208,19 +208,6 @@ impl VectorControl {
 
 impl State {
     #[inline]
-    pub(super) fn prefix_flags(&self, rep: u8) -> u32 {
-        let repeat = match rep {
-            3 => Repeat::Rep,
-            2 => Repeat::Repne,
-            _ => Repeat::None,
-        };
-        u32::from(self.lock)
-            | ((repeat as u32) << REPEAT)
-            | (u32::from(self.easz) << ADDRESS_SIZE)
-            | (u32::from(self.seg_ovd) << SEGMENT)
-    }
-
-    #[inline]
     pub(super) fn mask_flags(&self) -> u32 {
         (u32::from(self.mask + u8::from(self.mask != 0)) << MASK)
             | (u32::from(self.zeroing) << ZEROING)
@@ -268,7 +255,7 @@ impl Instruction {
         self.base = base;
         self.index = index;
         self.values[MEMORY_SLOT] = displacement as u64;
-        self.flags = (u32::from(scale) << SCALE) | (u32::from(bytes) << DISPLACEMENT_SIZE);
+        self.flags |= (u32::from(scale) << SCALE) | (u32::from(bytes) << DISPLACEMENT_SIZE);
     }
 
     #[inline]
@@ -287,8 +274,7 @@ impl Instruction {
         self.decoded(
             code,
             layout,
-            state.prefix_flags(0)
-                | state.mask_flags()
+            state.mask_flags()
                 | (u32::from(control.modifiers & 3) << BROADCAST)
                 | (u32::from(rounding) << ROUNDING),
         );
@@ -372,9 +358,25 @@ impl Instruction {
         Ok(())
     }
 
+    pub(super) const fn has_lock(&self) -> bool {
+        self.flags & LOCK != 0
+    }
+
+    pub(super) fn set_lock(&mut self) {
+        self.flags |= LOCK;
+    }
+
+    pub(super) const fn repeat_prefix(&self) -> u8 {
+        ((self.flags >> REPEAT) & 3) as u8
+    }
+
+    pub(super) fn set_repeat_prefix(&mut self, prefix: u8) {
+        self.flags = (self.flags & !(3 << REPEAT)) | (u32::from(prefix) << REPEAT);
+    }
+
     pub fn modifiers(&self) -> Modifiers {
-        let repeat = match (self.flags >> REPEAT) & 3 {
-            1 => Repeat::Rep,
+        let repeat = match self.repeat_prefix() {
+            3 => Repeat::Rep,
             2 => Repeat::Repne,
             _ => Repeat::None,
         };
@@ -387,7 +389,7 @@ impl Instruction {
             _ => None,
         };
         Modifiers {
-            lock: self.flags & LOCK != 0,
+            lock: self.has_lock(),
             repeat,
             mask: mask.checked_sub(1).map(|index| MASKS[index]),
             zeroing: self.flags & (1 << ZEROING) != 0,
@@ -411,10 +413,15 @@ impl Instruction {
         if modifiers.default_flags > 15 {
             return Err(Error::DefaultFlags);
         }
+        let repeat = match modifiers.repeat {
+            Repeat::None => 0,
+            Repeat::Rep => 3,
+            Repeat::Repne => 2,
+        };
         let rounding = modifiers.rounding.map_or(0, |rounding| rounding as u32 + 1);
         self.flags = (self.flags & MEMORY_FLAGS)
             | u32::from(modifiers.lock)
-            | ((modifiers.repeat as u32) << REPEAT)
+            | (repeat << REPEAT)
             | (mask << MASK)
             | (u32::from(modifiers.zeroing) << ZEROING)
             | (u32::from(modifiers.broadcast) << BROADCAST)
@@ -435,20 +442,31 @@ impl Instruction {
     }
 
     pub fn set_address_size(&mut self, size: Option<Bitness>) {
-        let value = size.map_or(0, |size| size as u32 + 1);
-        self.flags = (self.flags & !(3 << ADDRESS_SIZE)) | (value << ADDRESS_SIZE);
+        self.set_address_size_bits(size.map_or(0, |size| size as u8 + 1));
+    }
+
+    pub(super) fn set_address_size_bits(&mut self, value: u8) {
+        self.flags = (self.flags & !(3 << ADDRESS_SIZE)) | (u32::from(value) << ADDRESS_SIZE);
     }
 
     pub const fn segment(&self) -> Register {
-        SEGMENTS[((self.flags >> SEGMENT) & 7) as usize]
+        SEGMENTS[self.segment_index() as usize]
+    }
+
+    pub(super) const fn segment_index(&self) -> u8 {
+        ((self.flags >> SEGMENT) & 7) as u8
+    }
+
+    pub(super) fn set_segment_index(&mut self, index: u8) {
+        self.flags = (self.flags & !(7 << SEGMENT)) | (u32::from(index) << SEGMENT);
     }
 
     pub fn set_segment(&mut self, segment: Register) -> Result<(), Error> {
         let value = SEGMENTS
             .iter()
             .position(|&register| register == segment)
-            .ok_or(Error::Segment)? as u32;
-        self.flags = (self.flags & !(7 << SEGMENT)) | (value << SEGMENT);
+            .ok_or(Error::Segment)?;
+        self.set_segment_index(value as u8);
         Ok(())
     }
 

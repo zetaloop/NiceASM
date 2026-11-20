@@ -199,7 +199,7 @@ impl Decoder<'_> {
             self.read_address(instruction, i64::from(control.scale), Register::INVALID, 0)?;
         }
         let state = &self.state;
-        if (state.lock != 0 && flags & LOCKED == 0)
+        if (instruction.has_lock() && flags & LOCKED == 0)
             || contexts & (1 << (state.mode * 4 + state.eosz)) == 0
         {
             return Err(DecodeError::InvalidInstruction);
@@ -254,7 +254,7 @@ impl Decoder<'_> {
         if form.flags & Form::IMMEDIATE != 0 {
             self.offsets.immediate = start..start + form.tail;
         }
-        if self.state.lock != 0 {
+        if instruction.has_lock() {
             return Err(DecodeError::InvalidInstruction);
         }
         let state = &self.state;
@@ -266,7 +266,7 @@ impl Decoder<'_> {
             long: self.bitness == Bitness::Bits64,
         };
         let layout = vex::operands(form, number, memory, tail, instruction)?;
-        instruction.decoded(form.code, layout, state.prefix_flags(0));
+        instruction.decoded(form.code, layout, 0);
         if !form.distinct(instruction, self.bitness) {
             return Err(DecodeError::InvalidInstruction);
         }

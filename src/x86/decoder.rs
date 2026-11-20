@@ -139,6 +139,7 @@ impl<'a> Decoder<'a> {
             ..State::default()
         };
         let mut instruction = Instruction::default();
+        instruction.set_address_size_bits(self.state.easz);
         let result = self.primary(&mut instruction);
         self.position += usize::from(self.length);
         self.ip = self.next_ip();
@@ -181,7 +182,7 @@ impl<'a> Decoder<'a> {
     }
 
     fn extended(&mut self, first: u8, instruction: &mut Instruction) -> Result<(), DecodeError> {
-        if self.state.rex != 0 || self.state.prefix66 != 0 || self.state.rep != 0 {
+        if self.state.rex != 0 || self.state.prefix66 != 0 || instruction.repeat_prefix() != 0 {
             return Err(DecodeError::InvalidInstruction);
         }
         if first == 0xc5 {

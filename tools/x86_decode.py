@@ -367,9 +367,6 @@ def generate(
         "REX",
         "REXW",
         "REX2",
-        "REP",
-        "LOCK",
-        "SEG_OVD",
         "HINT",
         "PREFIX66",
         "VEXVALID",
@@ -658,15 +655,13 @@ def generate(
             body.append(f"decoder.immediate::<{str(explicit).lower()}>()?;")
         if "LOCKED" not in record_attributes:
             body.append(
-                "if decoder.state.lock != 0 { return Err(DecodeError::InvalidInstruction); }"
+                "if instruction.has_lock() { return Err(DecodeError::InvalidInstruction); }"
             )
         if "NO_RIP_REL" in record_attributes:
             body.append(
                 "if decoder.state.mode == 2 && decoder.state.r#mod == 0 && decoder.state.rm == 5 { return Err(DecodeError::InvalidInstruction); }"
             )
         flags = x86_operands.flags(record)
-        if flags & x86_operands.MANDATORY_REP:
-            body.append("decoder.state.rep = 0;")
         domain = contexts[inum]
         if "EOSZ" in bound:
             domain = {(mode, size) for mode, _ in domain for size in range(4)}
@@ -726,10 +721,7 @@ def generate(
             (o.name for o in record.operands),
             *(writes(o.lookupfn_name) for o in record.operands if required_lookup(o)),
         )
-        modifiers = [
-            "decoder.state.prefix_flags(decoder.state.rep)",
-            "decoder.state.mask_flags()",
-        ]
+        modifiers = ["decoder.state.mask_flags()"]
         if "BCAST" in written:
             modifiers.append("decoder.state.broadcast_flag()")
         if {"SAE", "ROUNDC"} & written:

@@ -44,19 +44,22 @@ pub(crate) fn prefix(
         0x67 => {
             d.state.asz = 1;
             d.asz_nonterm()?;
+            inst.set_address_size_bits(d.state.easz);
         }
-        0xf0 => d.state.lock = 1,
+        0xf0 => inst.set_lock(),
         0xf2 | 0xf3 => {
-            if !d.options.pentium || d.state.rep == 0 {
-                d.state.rep = op & 3;
+            if !d.options.pentium || inst.repeat_prefix() == 0 {
+                inst.set_repeat_prefix(op & 3);
             }
         }
         _ => {
             let segment = segment as u8;
             if d.bitness != Bitness::Bits64 || matches!(segment, 4 | 5) {
-                d.state.seg_ovd = segment;
+                inst.set_segment_index(segment);
             }
-            if segment == 2 && (d.bitness != Bitness::Bits64 || !matches!(d.state.seg_ovd, 4 | 5)) {
+            if segment == 2
+                && (d.bitness != Bitness::Bits64 || !matches!(inst.segment_index(), 4 | 5))
+            {
                 d.state.hint = 2;
             } else if segment == 1 {
                 if d.bitness != Bitness::Bits64 || d.state.hint != 2 {
