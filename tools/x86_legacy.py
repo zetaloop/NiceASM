@@ -482,12 +482,27 @@ def dispatch(
                     if len(readers_used) == 1
                     else "(f.read)"
                 )
-                sig = key, ids, read
+                direct = ""
+                if read == "(f.read)" and all(k in ("Lane", "Rex") for k, _ in terms):
+                    reachable = set()
+                    for lane, rex in product(range(4, 8), range(2)):
+                        if lane >= 6 and not rex:
+                            continue
+                        ix = 0
+                        for k, m in terms:
+                            ix = ix * (max(m) + 1) + m[lane if k == "Lane" else rex]
+                        reachable.add(rows[ix])
+                    if len(reachable) == 1 and 0 not in reachable:
+                        (target,) = reachable
+                        direct = f"if d.state.mode==2 && d.state.rex2==0 {{return read_{reader(forms[target - 1])}(d,&FORMS[usize::from(base)+{offsets[target]}],op,inst);}}"
+                sig = key, ids, read, direct
                 if sig not in selectors:
                     name = f"select_{len(selectors)}"
                     selectors[sig] = name
                     args = "d:&mut Decoder<'_>,base:u16,op:u8,inst:&mut Instruction"
                     text.append(f"fn {name}({args})->Result<(),DecodeError>{{")
+                    if direct:
+                        text.append(direct)
                     if key:
                         if ids == tuple(range(len(block))):
                             text.append(f"let i={key};")
