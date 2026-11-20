@@ -1,4 +1,4 @@
-use super::{DecodeError, Decoder, Instruction, Register, sign_extend};
+use super::{DecodeError, Decoder, Instruction, Register};
 use crate::x86::{
     Bitness, Code,
     generated::legacy::{MAPS, opcode},
@@ -89,7 +89,6 @@ pub(crate) fn escape(
         0x38 => (2, d.byte()?),
         0x3a => (3, d.byte()?),
         0x0f => {
-            d.state.map = 4;
             d.read_modrm(MAPS[4][0].modrm)?;
             if d.state.r#mod != 3 {
                 d.read_address(inst, 1, Register::INVALID, 1)?;
@@ -100,8 +99,7 @@ pub(crate) fn escape(
         }
         _ => (1, op),
     };
-    d.state.map = map;
-    MAPS[usize::from(map)][usize::from(op)].decode(d, op, inst)
+    MAPS[map][usize::from(op)].decode(d, op, inst)
 }
 
 pub(crate) fn vector_prefix(
@@ -137,13 +135,12 @@ pub(crate) fn rex2(
     }
     let p = d.byte()?;
     d.state.rex2 = 1;
-    d.state.map = p >> 7;
     d.state.rexw = (p >> 3) & 1;
     d.state.reg_ext = ((p & 4) << 1) | ((p & 0x40) >> 2);
     d.state.index_ext = ((p & 2) << 2) | ((p & 0x20) >> 1);
     d.state.base_ext = ((p & 1) << 3) | (p & 0x10);
     let op = d.byte()?;
-    let head = if d.state.map == 0 {
+    let head = if p >> 7 == 0 {
         opcode(op)
     } else {
         &MAPS[1][usize::from(op)]
@@ -169,17 +166,11 @@ impl Decoder<'_> {
     }
 
     #[inline]
-    pub(crate) fn legacy_immediate<const BITS: u8, const SIGNED: bool>(
-        &mut self,
-    ) -> Result<u64, DecodeError> {
+    pub(crate) fn legacy_immediate<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
         let start = self.length;
-        let v = self.value(BITS)?;
-        self.offsets.immediate = start..start + BITS / 8;
-        Ok(if SIGNED {
-            sign_extend(v, BITS) as u64
-        } else {
-            v
-        })
+        let bytes = self.read()?;
+        self.offsets.immediate = start..self.length;
+        Ok(bytes)
     }
 
     #[inline]
