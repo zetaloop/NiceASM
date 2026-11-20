@@ -76,7 +76,7 @@ pub struct Decoder<'a> {
     position: usize,
     window: &'a [u8],
     length: u8,
-    ip: u64,
+    start_ip: u64,
     bitness: Bitness,
     pub(super) state: State,
     offsets: ConstantOffsets,
@@ -108,7 +108,7 @@ impl<'a> Decoder<'a> {
             position: 0,
             window: &[],
             length: 0,
-            ip,
+            start_ip: ip,
             bitness,
             state: State::default(),
             offsets: ConstantOffsets::default(),
@@ -121,7 +121,7 @@ impl<'a> Decoder<'a> {
     }
 
     pub const fn ip(&self) -> u64 {
-        self.ip
+        self.start_ip.wrapping_add(self.position as u64)
     }
 
     pub const fn constant_offsets(&self) -> &ConstantOffsets {
@@ -142,7 +142,6 @@ impl<'a> Decoder<'a> {
         instruction.set_address_size_bits(self.state.easz);
         let result = self.primary(&mut instruction);
         self.position += usize::from(self.length);
-        self.ip = self.next_ip();
         result.map(|()| instruction)
     }
 
@@ -290,7 +289,7 @@ impl<'a> Decoder<'a> {
     }
 
     pub(super) fn next_ip(&self) -> u64 {
-        self.ip.wrapping_add(u64::from(self.length))
+        self.ip().wrapping_add(u64::from(self.length))
     }
 
     pub(super) fn immediate<const EXPLICIT: bool>(&mut self) -> Result<(), DecodeError> {
@@ -348,6 +347,7 @@ impl<'a> Decoder<'a> {
 impl Iterator for Decoder<'_> {
     type Item = Result<Instruction, DecodeError>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         (self.position < self.data.len()).then(|| self.decode())
     }
