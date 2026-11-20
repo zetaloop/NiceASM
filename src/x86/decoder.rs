@@ -90,7 +90,6 @@ pub(crate) struct Entry {
 }
 
 pub(crate) struct Opcode {
-    pub modrm: u8,
     pub index: u16,
     pub select: u16,
 }
@@ -148,15 +147,20 @@ impl<'a> Decoder<'a> {
         let start = usize::from(self.length);
         let end = start + N;
         let Some(bytes) = self.window.get(start..end) else {
-            self.length = self.window.len() as u8;
-            return Err(if self.length == 15 {
-                DecodeError::InvalidInstruction
-            } else {
-                DecodeError::NoMoreBytes
-            });
+            return Err(self.truncated());
         };
         self.length = end as u8;
         Ok(bytes.try_into().expect("matching byte width"))
+    }
+
+    #[cold]
+    fn truncated(&mut self) -> DecodeError {
+        self.length = self.window.len() as u8;
+        if self.length == 15 {
+            DecodeError::InvalidInstruction
+        } else {
+            DecodeError::NoMoreBytes
+        }
     }
 
     #[inline]
@@ -183,6 +187,9 @@ impl<'a> Decoder<'a> {
         if self.state.rex != 0 || self.state.prefix66 != 0 || instruction.repeat_prefix() != 0 {
             return Err(DecodeError::InvalidInstruction);
         }
+        if first == 0x62 {
+            return self.evex(instruction);
+        }
         if first == 0xc5 {
             let p0 = self.byte()?;
             self.state.vexvalid = 1;
@@ -192,13 +199,7 @@ impl<'a> Decoder<'a> {
             self.state.vl = (p0 >> 2) & 1;
             self.state.pp = p0 & 3;
         } else {
-            let (p0, p1, p2) = if first == 0x62 {
-                let [p0, p1, p2] = self.read()?;
-                (p0, p1, p2)
-            } else {
-                let [p0, p1] = self.read()?;
-                (p0, p1, 0)
-            };
+            let [p0, p1] = self.read()?;
             let long = self.bitness == Bitness::Bits64;
             self.state.reg_ext = (!p0 >> 4) & 8;
             self.state.index_ext = (!p0 >> 3) & 8;
@@ -206,59 +207,68 @@ impl<'a> Decoder<'a> {
             self.state.rexw = p1 >> 7;
             self.state.vvvv = (!p1 >> 3) & 15;
             self.state.pp = p1 & 3;
-            if first == 0x62 {
-                self.state.vexvalid = 2;
-                let apx = self.apx();
-                self.state.map = p0 & if apx { 7 } else { 15 };
-                self.state.reg_ext |= if long { !p0 & 16 } else { 0 };
-                self.state.vector_rm_ext = self.state.base_ext | (self.state.index_ext << 1);
-                self.state.ubit = (p1 >> 2) & 1;
-                self.state.osz = u8::from(self.state.pp == 1);
-                self.state.zeroing = p2 >> 7;
-                self.state.llrc = (p2 >> 5) & 3;
-                self.state.vl = self.state.llrc;
-                self.state.bcrc = (p2 >> 4) & 1;
-                self.state.vvvv |= (!p2 & 8) << 1;
-                self.state.mask = p2 & 7;
-                if apx {
-                    self.state.base_ext |= (p0 & 8) << 1;
-                    self.state.nd = self.state.bcrc;
-                    self.state.nf = (p2 >> 2) & 1;
-                    if self.state.map == 4 {
-                        self.state.scc = p2 & 15;
-                    }
-                }
-                if (self.state.mask == 0 && self.state.zeroing != 0)
-                    || (self.bitness != Bitness::Bits64 && self.state.vvvv >= 16)
-                {
+            self.state.vexvalid = if first == 0x8f {
+                // AMD APM vol. 3, table 1-18: encoded R/X must be one outside 64-bit mode; B is ignored.
+                if self.bitness != Bitness::Bits64 && p0 & 0xc0 != 0xc0 {
                     return Err(DecodeError::InvalidInstruction);
                 }
+                3
             } else {
-                self.state.vexvalid = if first == 0x8f {
-                    // AMD APM vol. 3, table 1-18: encoded R/X must be one outside 64-bit mode; B is ignored.
-                    if self.bitness != Bitness::Bits64 && p0 & 0xc0 != 0xc0 {
-                        return Err(DecodeError::InvalidInstruction);
-                    }
-                    3
-                } else {
-                    1
-                };
-                self.state.map = p0 & 31;
-                self.state.vl = (p1 >> 2) & 1;
+                1
+            };
+            self.state.map = p0 & 31;
+            self.state.vl = (p1 >> 2) & 1;
+        }
+        let key = (self.state.pp << 2) | (self.state.vl << 1) | self.state.rexw;
+        let page = vex::page(self.state.vexvalid, self.state.map, key)
+            .ok_or(DecodeError::InvalidInstruction)?;
+        let op = self.byte()?;
+        self.vex(vex::opcode(page, op), instruction)
+    }
+
+    fn evex(&mut self, instruction: &mut Instruction) -> Result<(), DecodeError> {
+        let start = usize::from(self.length);
+        let [p0, p1, p2, ref rest @ ..] = self.window[start..] else {
+            return Err(self.truncated());
+        };
+        self.length += 3;
+        let long = self.bitness == Bitness::Bits64;
+        let apx = self.apx();
+        if p2 & 0x87 == 0x80 || (!long && p2 & 8 == 0) {
+            return Err(DecodeError::InvalidInstruction);
+        }
+        let map = p0 & if apx { 7 } else { 15 };
+        let key = ((p1 & 3) << 1) | (p1 >> 7);
+        let page = decode::page(2, map, key).ok_or(DecodeError::InvalidInstruction)?;
+        let [op, modrm, ..] = *rest else {
+            return Err(self.truncated());
+        };
+        self.length += 2;
+        let opcode = decode::opcode(page, op);
+        self.state.vexvalid = 2;
+        self.state.reg_ext = ((!p0 >> 4) & 8) | if long { !p0 & 16 } else { 0 };
+        self.state.index_ext = (!p0 >> 3) & 8;
+        self.state.base_ext = if long { (!p0 >> 2) & 8 } else { 0 };
+        self.state.vector_rm_ext = self.state.base_ext | (self.state.index_ext << 1);
+        self.state.rexw = p1 >> 7;
+        self.state.osz = u8::from(p1 & 3 == 1);
+        self.state.vvvv = ((!p1 >> 3) & 15) | ((!p2 & 8) << 1);
+        self.state.ubit = (p1 >> 2) & 1;
+        self.state.zeroing = p2 >> 7;
+        self.state.llrc = (p2 >> 5) & 3;
+        self.state.vl = self.state.llrc;
+        self.state.bcrc = (p2 >> 4) & 1;
+        self.state.mask = p2 & 7;
+        if apx {
+            self.state.base_ext |= (p0 & 8) << 1;
+            self.state.nd = self.state.bcrc;
+            self.state.nf = (p2 >> 2) & 1;
+            if map == 4 {
+                self.state.scc = p2 & 15;
             }
         }
-        if self.state.vexvalid != 2 {
-            let key = (self.state.pp << 2) | (self.state.vl << 1) | self.state.rexw;
-            let page = vex::page(self.state.vexvalid, self.state.map, key)
-                .ok_or(DecodeError::InvalidInstruction)?;
-            let op = self.byte()?;
-            return self.vex(vex::opcode(page, op), instruction);
-        }
-        let key = (self.state.pp << 1) | self.state.rexw;
-        let page = decode::page(2, self.state.map, key).ok_or(DecodeError::InvalidInstruction)?;
-        let opcode = decode::opcode(page, self.byte()?);
         self.osz_nonterm()?;
-        self.read_modrm(opcode.modrm)?;
+        self.modrm(modrm, true)?;
         if self.state.llrc == 3 && (self.state.r#mod != 3 || self.state.bcrc == 0) {
             return Err(DecodeError::InvalidInstruction);
         }
@@ -277,12 +287,18 @@ impl<'a> Decoder<'a> {
     fn read_modrm(&mut self, kind: u8) -> Result<(), DecodeError> {
         if kind != 0 && !(kind == 3 && self.options.short_ud0) {
             let byte = self.byte()?;
-            self.state.r#mod = byte >> 6;
-            self.state.reg = (byte >> 3) & 7;
-            self.state.rm = byte & 7;
-            if kind != 2 && byte < 0xc0 && byte & 7 == 4 && self.state.easz != 1 {
-                self.state.sib = self.byte()?;
-            }
+            self.modrm(byte, kind != 2)?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn modrm(&mut self, byte: u8, addressing: bool) -> Result<(), DecodeError> {
+        self.state.r#mod = byte >> 6;
+        self.state.reg = (byte >> 3) & 7;
+        self.state.rm = byte & 7;
+        if addressing && byte < 0xc0 && byte & 7 == 4 && self.state.easz != 1 {
+            self.state.sib = self.byte()?;
         }
         Ok(())
     }

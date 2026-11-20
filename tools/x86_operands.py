@@ -57,7 +57,7 @@ def families(
     total_register: Callable[[str], bool],
     register_fields: dict[str, str],
     register_ids: dict[str, int],
-) -> tuple[dict[int, tuple[str, str, str]], dict[int, tuple[str, str]]]:
+) -> tuple[dict[int, tuple[str, str, str]], dict[int, tuple[str, str, str]]]:
     constraints: dict[int, list[Any]] = defaultdict(list)
     for p in patterns:
         constraints[p.ii.inum].append(p.constraints)
@@ -163,19 +163,31 @@ def families(
     forms = {}
     records = {p.ii.inum: p for p in patterns}
     code_records = Counter(c for i in records for c in set(variants[i].values()))
-    pairs: dict[str, list[tuple[int, str, str | None, list[Control | None]]]] = (
-        defaultdict(list)
-    )
+    pairs: dict[
+        tuple[str, int], list[tuple[int, str, str | None, list[Control | None], int]]
+    ] = defaultdict(list)
     for inum, p in records.items():
         record = p.ii
         operands = tuple(
             o.lookupfn_name if o.type == "nt_lookup_fn" else o.name for o in specs[inum]
         )
-        dest = src = None
+        chain = pattern_calls(record)
+        tail = 0
+        if operands[-1:] == ("IMM0",):
+            widths = {"UIMM8": 1, "UIMM32": 4}
+            tails = [n for n in chain if n in widths]
+            if len(tails) != 1:
+                continue
+            tail = widths[tails[0]]
+            chain = tuple(n for n in chain if n != tails[0])
+            operands = operands[:-1]
+        reg_bank = rm_bank = None
+        reg_slot = int(len(operands) == 2 and register_fields.get(operands[1]) == "REG")
         if len(operands) == 2:
-            dest = vector_bank(operands[0], "REG")
-            src = vector_bank(operands[1], "RM")
-            if dest is None or (operands[1] != "MEM0" and src is None):
+            reg_bank = vector_bank(operands[reg_slot], "REG")
+            rm = operands[1 - reg_slot]
+            rm_bank = vector_bank(rm, "RM")
+            if reg_bank is None or (rm != "MEM0" and rm_bank is None):
                 continue
         elif not (
             len(operands) == 3
@@ -186,7 +198,6 @@ def families(
             continue
         memory = "MEM0" in operands
         cases = constraints[inum]
-        chain = pattern_calls(record)
         fixed_broadcast = next(
             (
                 int(o.bits, 0)
@@ -203,7 +214,7 @@ def families(
             or chain.count("MODRM") != int(memory)
             or set(record.attributes or ()) & {"GATHER", "NO_REG_MATCH", "NO_RIP_REL"}
             or (
-                dest is not None
+                reg_bank is not None
                 and set(record.attributes or ()) & {"LOCKED", "NO_SRC_DEST_MATCH"}
             )
             or any(
@@ -216,7 +227,7 @@ def families(
                 if o not in specs[inum]
                 and o.type != "imm"
                 and not (
-                    dest is not None and o.name == "BCAST" and o.type == "imm_const"
+                    reg_bank is not None and o.name == "BCAST" and o.type == "imm_const"
                 )
             )
         ):
@@ -259,7 +270,7 @@ def families(
                     if after is not None and (mode, after) not in variants[inum]:
                         complete = False
                     if (
-                        dest is not None
+                        reg_bank is not None
                         and fixed_broadcast is not None
                         and after is not None
                     ):
@@ -275,9 +286,11 @@ def families(
             controls.append(next(iter(values), None))
         else:
             code = codes.pop()
-            if dest is not None:
+            if reg_bank is not None:
                 if complete:
-                    pairs[code].append((inum, dest, src, controls))
+                    pairs[code, reg_slot].append(
+                        (inum, reg_bank, rm_bank, controls, tail)
+                    )
                 continue
             banks = ", ".join(
                 "Register::" + (o[:3] + "0" if o != "MEM0" else "INVALID")
@@ -289,28 +302,29 @@ def families(
             forms[inum] = (
                 code,
                 f"VectorTriple {{ banks: [{banks}], controls: [{', '.join(map(rust_control, controls))}] }}",
-                f"read_vector_triple::<{str(memory).lower()},{str(distinct).lower()}>",
+                f"read_vector_triple::<{str(memory).lower()},{str(distinct).lower()},{tail}>",
             )
     pair_forms = {}
-    for code, rows in pairs.items():
-        dests = {d for _, d, _, _ in rows}
-        sources = {s for _, _, s, _ in rows if s is not None}
+    for (code, reg_slot), rows in pairs.items():
+        reg_banks = {d for _, d, _, _, _ in rows}
+        rm_banks = {s for _, _, s, _, _ in rows if s is not None}
+        tails = {t for _, _, _, _, t in rows}
         if (
             len(rows) != code_records[code]
-            or len(dests) != 1
-            or len(sources) != 1
-            or all(s is not None for _, _, s, _ in rows)
+            or len(reg_banks) != 1
+            or len(rm_banks) > 1
+            or len(tails) != 1
         ):
             continue
         # Each Code has one register wiring, with distinct controls for ModRM.mod and EVEX.b.
         modes = [
-            {v[b] for _, _, s, v in rows if (s is None) == mem and v[b] is not None}
+            {v[b] for _, _, s, v, _ in rows if (s is None) == mem and v[b] is not None}
             for mem, b in product((False, True), range(2))
         ]
         if any(len(opts) > 1 for opts in modes):
             continue
         rr, er, mm, bc = (rust_control(next(iter(opts), None)) for opts in modes)
-        pair = f"VectorPair {{ banks: [Register::{dests.pop()}, Register::{sources.pop()}], controls: [[{rr},{er}],[{mm},{bc}]] }}"
-        for inum, _, _, _ in rows:
-            pair_forms[inum] = code, pair
+        pair = f"VectorPair {{ banks: [Register::{reg_banks.pop()}, Register::{next(iter(rm_banks), 'INVALID')}], controls: [[{rr},{er}],[{mm},{bc}]] }}"
+        for inum, _, _, _, tail in rows:
+            pair_forms[inum] = code, pair, f"read_vector_pair::<{tail},{reg_slot}>"
     return forms, pair_forms

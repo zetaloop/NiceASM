@@ -20,7 +20,7 @@ pub(crate) struct VectorPair {
     pub controls: [[VectorControl; 2]; 2],
 }
 
-pub(crate) fn read_vector_pair(
+pub(crate) fn read_vector_pair<const TAIL: usize, const REG: usize>(
     decoder: &mut Decoder<'_>,
     entry: &Entry,
     instruction: &mut Instruction,
@@ -28,16 +28,22 @@ pub(crate) fn read_vector_pair(
     let form = &VECTOR_PAIRS[usize::from(entry.parameter)];
     let memory = decoder.state.r#mod != 3;
     let control = form.controls[usize::from(memory)][usize::from(decoder.state.bcrc)];
-    decoder.read_vector::<2, false>(instruction, entry.code, &form.banks, control, memory)
+    decoder.read_vector::<2, false, TAIL, REG>(
+        instruction,
+        entry.code,
+        &form.banks,
+        control,
+        memory,
+    )
 }
 
-pub(crate) fn read_vector_triple<const MEMORY: bool, const DISTINCT: bool>(
+pub(crate) fn read_vector_triple<const MEMORY: bool, const DISTINCT: bool, const TAIL: usize>(
     decoder: &mut Decoder<'_>,
     entry: &Entry,
     instruction: &mut Instruction,
 ) -> Result<(), DecodeError> {
     let form = &VECTOR_TRIPLES[usize::from(entry.parameter)];
-    decoder.read_vector::<3, DISTINCT>(
+    decoder.read_vector::<3, DISTINCT, TAIL, 0>(
         instruction,
         entry.code,
         &form.banks,
@@ -177,7 +183,7 @@ impl Decoder<'_> {
     }
 
     #[inline]
-    fn read_vector<const N: usize, const DISTINCT: bool>(
+    fn read_vector<const N: usize, const DISTINCT: bool, const TAIL: usize, const REG: usize>(
         &mut self,
         instruction: &mut Instruction,
         code: Code,
@@ -189,14 +195,22 @@ impl Decoder<'_> {
             return Err(DecodeError::InvalidInstruction);
         }
         if memory {
-            self.read_address(instruction, i64::from(control.scale), Register::INVALID, 0)?;
+            self.read_address(
+                instruction,
+                i64::from(control.scale),
+                Register::INVALID,
+                TAIL as u8,
+            )?;
+        }
+        if TAIL != 0 {
+            instruction.values[0] = u64::from(self.vex_tail::<TAIL, true>()?);
         }
         let state = &self.state;
         if instruction.has_lock() {
             return Err(DecodeError::InvalidInstruction);
         }
         let regs = &mut instruction.registers;
-        regs[0] = Register(banks[0].0 + u16::from(state.reg | state.reg_ext));
+        regs[REG] = Register(banks[0].0 + u16::from(state.reg | state.reg_ext));
         if N == 3 {
             let n = if state.mode == 2 {
                 state.vvvv
@@ -206,16 +220,23 @@ impl Decoder<'_> {
             regs[1] = Register(banks[1].0 + u16::from(n));
         }
         if !memory {
-            regs[N - 1] = Register(banks[N - 1].0 + u16::from(state.rm | state.vector_rm_ext));
+            regs[N - 1 - REG] =
+                Register(banks[N - 1].0 + u16::from(state.rm | state.vector_rm_ext));
         }
         if DISTINCT && ((N == 3 && regs[0] == regs[1]) || (!memory && regs[0] == regs[N - 1])) {
             return Err(DecodeError::InvalidInstruction);
         }
-        let layout = match (N, memory) {
-            (2, false) => OperandLayout::RR,
-            (2, true) => OperandLayout::RM,
-            (3, false) => OperandLayout::RRR,
-            (3, true) => OperandLayout::RRM,
+        let layout = match (N, memory, TAIL != 0) {
+            (2, false, false) => OperandLayout::RR,
+            (2, true, false) if REG == 1 => OperandLayout::MR,
+            (2, true, false) => OperandLayout::RM,
+            (3, false, false) => OperandLayout::RRR,
+            (3, true, false) => OperandLayout::RRM,
+            (2, false, true) => OperandLayout::RRI,
+            (2, true, true) if REG == 1 => OperandLayout::MRI,
+            (2, true, true) => OperandLayout::RMI,
+            (3, false, true) => OperandLayout::RRRI,
+            (3, true, true) => OperandLayout::RRMI,
             _ => unreachable!("unknown vector operand layout"),
         };
         instruction.decoded_vector(state, code, layout, control);

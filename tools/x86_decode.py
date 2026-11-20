@@ -629,8 +629,8 @@ def generate(
                 code, layout, read = forms[inum]
                 parameters = triple_parameters
             else:
-                code, layout = pairs[inum]
-                read, parameters = "read_vector_pair", pair_parameters
+                code, layout, read = pairs[inum]
+                parameters = pair_parameters
             parameter = parameters.setdefault(layout, len(parameters))
             entries[inum] = (
                 f"Entry {{code:Code::{code},parameter:{parameter},decode:{read}}}"
@@ -801,7 +801,9 @@ def generate(
         if ild_info.encoding_space_to_vexvalid(mapping.space) != 2:
             continue
         pages: list[list[str]] = [[] for _ in range(8)]
-        for op, kind in enumerate(modrm_kinds(encodings, mapping)):
+        if any(k != 1 for k in modrm_kinds(encodings, mapping)):
+            raise ValueError(f"Expected ModRM in EVEX map {mapping.map_id}")
+        for op in range(256):
             for key, page in enumerate(pages):
                 group = groups[mapping.map_id, op, key]
                 first = selector = 0
@@ -813,9 +815,7 @@ def generate(
                     selector = select(
                         x86_forms.compact(rows) if len(targets) < len(group) else rows
                     )
-                page.append(
-                    f"Opcode {{modrm:{kind}, index:{first}, select:{selector}}}"
-                )
+                page.append(f"Opcode {{index:{first}, select:{selector}}}")
         maps[2, mapping.map_id] = pages
     opcode_pages(text, "Opcode", maps)
     text.append(
