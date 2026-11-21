@@ -425,16 +425,27 @@ def dispatch(
     signatures: dict[str, x86_layout.Shape],
 ) -> None:
     shapes = {}
+    lockable = sorted({form.code for form in forms if form.prefix.lock})
+    text.append(
+        f"#[cold] fn lockable(code:Code)->bool {{matches!(code,{'|'.join('Code::' + code for code in lockable)})}}"
+    )
 
-    def reader(form: Form) -> int:
-        shape = (
+    def operand_shape(form: Form) -> tuple:
+        return (
             tuple((s.field, s.mask, s.table) for s in form.slots),
             form.tail,
-            form.prefix,
+            form.prefix._replace(lock=False),
             signatures[form.code],
             form.trailing_opcode,
         )
-        return shapes.setdefault(shape, len(shapes))
+
+    locks = defaultdict(set)
+    for form in forms:
+        locks[operand_shape(form)].add(form.prefix.lock)
+
+    def reader(form: Form) -> int:
+        shape = operand_shape(form)
+        return shapes.setdefault((*shape, tuple(sorted(locks[shape]))), len(shapes))
 
     selectors = {}
     columns: dict[bytes, int] = {}
@@ -557,7 +568,7 @@ def dispatch(
 
 
 def readers(text: list[str], shapes: dict) -> None:
-    for (slots, tail, prefix, signature, trailing_opcode), idx in shapes.items():
+    for (slots, tail, prefix, signature, trailing_opcode, locks), idx in shapes.items():
         body = []
         values = []
         checks = []
@@ -650,7 +661,11 @@ def readers(text: list[str], shapes: dict) -> None:
         text.extend(body)
         text.extend(values)
         text.extend(checks)
-        invalid_lock = " && decoder.state.r#mod==3" if prefix.lock else ""
+        invalid_lock = {
+            (False,): "",
+            (True,): " && decoder.state.r#mod==3",
+            (False, True): " && (decoder.state.r#mod==3 || !lockable(form.code))",
+        }[locks]
         text.append(
             f"if instruction.has_lock(){invalid_lock} {{return Err(DecodeError::InvalidInstruction);}}"
         )
