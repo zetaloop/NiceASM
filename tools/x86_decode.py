@@ -653,10 +653,6 @@ def generate(
         if immediate:
             explicit = any(operand.name == "IMM0" for operand in record.operands)
             body.append(f"decoder.immediate::<{str(explicit).lower()}>()?;")
-        if "LOCKED" not in record_attributes:
-            body.append(
-                "if instruction.has_lock() { return Err(DecodeError::InvalidInstruction); }"
-            )
         if "NO_RIP_REL" in record_attributes:
             body.append(
                 "if decoder.state.mode == 2 && decoder.state.r#mod == 0 && decoder.state.rm == 5 { return Err(DecodeError::InvalidInstruction); }"

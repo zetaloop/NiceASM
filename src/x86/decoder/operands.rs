@@ -206,9 +206,6 @@ impl Decoder<'_> {
             instruction.values[0] = u64::from(self.vex_tail::<TAIL, true>()?);
         }
         let state = &self.state;
-        if instruction.has_lock() {
-            return Err(DecodeError::InvalidInstruction);
-        }
         let regs = &mut instruction.registers;
         regs[REG] = Register(banks[0].0 + u16::from(state.reg | state.reg_ext));
         if N == 3 {

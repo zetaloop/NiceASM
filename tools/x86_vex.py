@@ -285,9 +285,6 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             body.append(
                 f"let tail=d.vex_tail::<{tail},{str('Form::IMMEDIATE' in flags).lower()}>()?;"
             )
-        body.append(
-            "if instruction.has_lock(){return Err(DecodeError::InvalidInstruction);}"
-        )
         for i, (role, (low, high)) in enumerate(slots):
             operands.append(
                 f"(Field::{role},{8 if low != 'All' else 16},{8 if high != 'All' else 16})"

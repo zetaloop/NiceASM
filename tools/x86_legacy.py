@@ -149,7 +149,7 @@ def generate(
     patterns = [p for p in enc.patterns if p.vv == 0]
     lockable = {
         code
-        for p in patterns
+        for p in enc.patterns
         if "LOCKED" in (p.ii.attributes or ())
         for code in variants[p.ii.inum].values()
     }
@@ -330,6 +330,7 @@ def generate(
         "use crate::x86::instruction::Header;",
         "use crate::x86::metadata::OperandLayout;",
         "use crate::x86::decoder::{Decoder,legacy::{self, Form, Head}};",
+        f"pub(crate) fn lockable(code:Code)->bool {{matches!(code,{'|'.join('Code::' + code for code in sorted(lockable))})}}",
     ]
     for row, b in banks.items():
         text.append(
@@ -426,26 +427,16 @@ def dispatch(
     signatures: dict[str, x86_layout.Shape],
 ) -> None:
     shapes = {}
-    lockable = sorted({form.code for form in forms if form.prefix.lock})
-    text.append(
-        f"#[cold] fn lockable(code:Code)->bool {{matches!(code,{'|'.join('Code::' + code for code in lockable)})}}"
-    )
 
-    def operand_shape(form: Form) -> tuple:
-        return (
+    def reader(form: Form) -> int:
+        shape = (
             tuple((s.field, s.mask, s.table) for s in form.slots),
             form.tail,
             form.prefix._replace(lock=False),
             form.trailing_opcode,
         )
 
-    locks = defaultdict(set)
-    for form in forms:
-        locks[operand_shape(form)].add(form.prefix.lock)
-
-    def reader(form: Form) -> int:
-        shape = operand_shape(form)
-        return shapes.setdefault((*shape, tuple(sorted(locks[shape]))), len(shapes))
+        return shapes.setdefault(shape, len(shapes))
 
     selectors = {}
     columns: dict[bytes, int] = {}
@@ -459,7 +450,8 @@ def dispatch(
         0x3E: ("prefix", 2),
         0x64: ("prefix", 4),
         0x65: ("prefix", 5),
-        **dict.fromkeys((0x66, 0x67, 0xF0, 0xF2, 0xF3), ("prefix", 0)),
+        **dict.fromkeys((0x66, 0x67, 0xF2, 0xF3), ("prefix", 0)),
+        0xF0: ("lock", 0),
         **dict.fromkeys((0x62, 0x8F, 0xC4, 0xC5), ("vector_prefix", 0)),
         0xD5: ("rex2", 0),
     }
@@ -577,7 +569,7 @@ def dispatch(
 
 
 def readers(text: list[str], shapes: dict) -> None:
-    for (slots, tail, prefix, trailing_opcode, locks), idx in shapes.items():
+    for (slots, tail, prefix, trailing_opcode), idx in shapes.items():
         body = []
         values = []
         checks = []
@@ -652,7 +644,6 @@ def readers(text: list[str], shapes: dict) -> None:
         uses_decoder = (
             size
             or tail.displacement
-            or prefix.lock
             or prefix.no_rip
             or prefix.hints
             or any(
@@ -667,17 +658,6 @@ def readers(text: list[str], shapes: dict) -> None:
         text.extend(body)
         text.extend(values)
         text.extend(checks)
-        invalid_lock = {
-            (False,): "",
-            (True,): " && decoder.state.r#mod==3",
-            (
-                False,
-                True,
-            ): " && (decoder.state.r#mod==3 || !lockable(form.header.code))",
-        }[locks]
-        text.append(
-            f"if instruction.has_lock(){invalid_lock} {{return Err(DecodeError::InvalidInstruction);}}"
-        )
         if prefix.no_rip:
             text.append(
                 "if decoder.state.mode==2 && decoder.state.r#mod==0 && decoder.state.rm==5 {return Err(DecodeError::InvalidInstruction);}"

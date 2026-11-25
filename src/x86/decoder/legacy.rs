@@ -1,7 +1,7 @@
 use super::{DecodeError, Decoder, Instruction, Register};
 use crate::x86::{
     Bitness,
-    generated::legacy::{MAPS, opcode},
+    generated::legacy::{MAPS, lockable, opcode},
     instruction::Header,
 };
 
@@ -51,7 +51,6 @@ pub(crate) fn prefix(
             d.asz_nonterm()?;
             inst.set_address_size_bits(d.state.easz);
         }
-        0xf0 => inst.set_lock(),
         0xf2 | 0xf3 => {
             if !d.options.pentium || inst.repeat_prefix() == 0 {
                 inst.set_repeat_prefix(op & 3);
@@ -75,6 +74,25 @@ pub(crate) fn prefix(
             }
         }
     }
+    after_prefix(d, inst)
+}
+
+pub(crate) fn lock(
+    d: &mut Decoder<'_>,
+    _: u16,
+    _: u8,
+    inst: &mut Instruction,
+) -> Result<(), DecodeError> {
+    inst.set_lock();
+    after_prefix(d, inst)?;
+    if d.state.r#mod == 3 || !lockable(inst.code()) {
+        return Err(DecodeError::InvalidInstruction);
+    }
+    Ok(())
+}
+
+#[inline]
+fn after_prefix(d: &mut Decoder<'_>, inst: &mut Instruction) -> Result<(), DecodeError> {
     d.state.rex = 0;
     d.state.rexw = 0;
     d.state.reg_ext = 0;
