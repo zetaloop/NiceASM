@@ -327,6 +327,7 @@ def generate(
 
     text = [
         "use crate::x86::{Code,Register,Instruction,DecodeError};",
+        "use crate::x86::instruction::Header;",
         "use crate::x86::metadata::OperandLayout;",
         "use crate::x86::decoder::{Decoder,legacy::{self, Form, Head}};",
     ]
@@ -435,7 +436,6 @@ def dispatch(
             tuple((s.field, s.mask, s.table) for s in form.slots),
             form.tail,
             form.prefix._replace(lock=False),
-            signatures[form.code],
             form.trailing_opcode,
         )
 
@@ -489,12 +489,14 @@ def dispatch(
                     key = f"({key})*{max(m) + 1}+{term}" if key else term
                 readers_used = {reader(forms[n - 1]) for n in block}
                 read = (
-                    f"read_{readers_used.pop()}"
+                    f"read_{next(iter(readers_used))}"
                     if len(readers_used) == 1
-                    else "(f.read)"
+                    else "READERS[usize::from(f.reader)]"
                 )
                 direct = ""
-                if read == "(f.read)" and all(k in ("Lane", "Rex") for k, _ in terms):
+                if len(readers_used) > 1 and all(
+                    k in ("Lane", "Rex") for k, _ in terms
+                ):
                     reachable = set()
                     for lane, rex in product(range(4, 8), range(2)):
                         if lane >= 6 and not rex:
@@ -560,15 +562,22 @@ def dispatch(
             s.register for s in form.slots if s.field in ("R", "B", "Rm", "Op", "Fixed")
         ]
         registers += ["INVALID"] * (3 - len(registers))
+        layout = x86_layout.layout(
+            signatures[form.code],
+            any(s.field in ("Memory", "Moffs") for s in form.slots),
+        )
         text.append(
-            f"Form {{code:Code::{form.code},read:read_{reader(form)},regs:[{','.join('Register::' + r for r in registers)}]}},"
+            f"Form {{header:Header {{code:Code::{form.code},layout:{layout}}},reader:{reader(form)},regs:[{','.join('Register::' + r for r in registers)}]}},"
         )
     text.append("];")
+    text.append(
+        f"static READERS:[legacy::Reader;{len(shapes)}]=[{','.join(f'read_{i}' for i in range(len(shapes)))}];"
+    )
     readers(text, shapes)
 
 
 def readers(text: list[str], shapes: dict) -> None:
-    for (slots, tail, prefix, signature, trailing_opcode, locks), idx in shapes.items():
+    for (slots, tail, prefix, trailing_opcode, locks), idx in shapes.items():
         body = []
         values = []
         checks = []
@@ -581,7 +590,6 @@ def readers(text: list[str], shapes: dict) -> None:
             if trailing_opcode
             else f"decoder.read_address(instruction,1,Register::INVALID,{size})?;"
         )
-        layout = x86_layout.layout(signature, "Memory" in roles or "Moffs" in roles)
         for i, (role, mask, tab) in enumerate(slots):
             if role in ("R", "B", "Rm", "Op", "Fixed"):
                 reg = f"form.regs[{reg_slot}]"
@@ -608,10 +616,8 @@ def readers(text: list[str], shapes: dict) -> None:
                 reg_slot += 1
                 if role == "Rm":
                     body.append(
-                        f"let layout=if decoder.state.r#mod==3 {{{stmt}{x86_layout.layout(signature, False)}}}"
-                        f"else {{{address}{x86_layout.layout(signature, True)}}};"
+                        f"let memory=decoder.state.r#mod!=3;if memory {{{address}}} else {{{stmt}}}"
                     )
-                    layout = "layout"
                 else:
                     body.append(stmt)
             elif role == "Memory":
@@ -664,7 +670,10 @@ def readers(text: list[str], shapes: dict) -> None:
         invalid_lock = {
             (False,): "",
             (True,): " && decoder.state.r#mod==3",
-            (False, True): " && (decoder.state.r#mod==3 || !lockable(form.code))",
+            (
+                False,
+                True,
+            ): " && (decoder.state.r#mod==3 || !lockable(form.header.code))",
         }[locks]
         text.append(
             f"if instruction.has_lock(){invalid_lock} {{return Err(DecodeError::InvalidInstruction);}}"
@@ -679,4 +688,7 @@ def readers(text: list[str], shapes: dict) -> None:
             )
         if prefix.mandatory_repeat:
             text.append("instruction.set_repeat_prefix(0);")
-        text.append(f"instruction.decoded(form.code,{layout},0);Ok(()) }}")
+        text.append("instruction.header=form.header;")
+        if "Rm" in roles:
+            text.append(f"instruction.set_memory_operand({roles.index('Rm')},memory);")
+        text.append("Ok(()) }")

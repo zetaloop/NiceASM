@@ -1,7 +1,8 @@
 use super::{DecodeError, Decoder, Instruction, Register};
 use crate::x86::{
-    Bitness, Code,
+    Bitness,
     generated::legacy::{MAPS, opcode},
+    instruction::Header,
 };
 
 #[derive(Clone, Copy)]
@@ -11,10 +12,14 @@ pub(crate) struct Head {
     pub read: fn(&mut Decoder<'_>, u16, u8, &mut Instruction) -> Result<(), DecodeError>,
 }
 
+pub(crate) type Reader =
+    fn(&mut Decoder<'_>, &Form, u8, &mut Instruction) -> Result<(), DecodeError>;
+
+#[repr(C)]
 pub(crate) struct Form {
-    pub code: Code,
+    pub header: Header,
     pub regs: [Register; 3],
-    pub read: fn(&mut Decoder<'_>, &Form, u8, &mut Instruction) -> Result<(), DecodeError>,
+    pub reader: u16,
 }
 
 impl Head {

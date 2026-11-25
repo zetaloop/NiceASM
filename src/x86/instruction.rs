@@ -180,6 +180,13 @@ const MASKS: [Register; 8] = [
     Register::K7,
 ];
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Header {
+    pub code: Code,
+    pub layout: OperandLayout,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Instruction {
     pub(super) values: [u64; VALUE_SLOTS],
@@ -187,8 +194,7 @@ pub struct Instruction {
     base: Register,
     pub(super) index: Register,
     flags: u32,
-    code: Code,
-    layout: OperandLayout,
+    pub(super) header: Header,
 }
 
 #[derive(Clone, Copy)]
@@ -233,14 +239,18 @@ impl State {
 impl Instruction {
     #[inline]
     pub(super) fn decoded(&mut self, code: Code, layout: OperandLayout, flags: u32) {
-        self.code = code;
-        self.layout = layout;
+        self.header = Header { code, layout };
         self.flags |= flags;
     }
 
     #[inline]
     pub(super) fn memory_operand(&self, index: usize) -> bool {
-        self.layout.slots[index] == Slot::Memory
+        self.header.layout.slots[index] == Slot::Memory
+    }
+
+    #[inline]
+    pub(super) fn set_memory_operand(&mut self, index: usize, memory: bool) {
+        self.header.layout.slots[index] = if memory { Slot::Memory } else { Slot::Register };
     }
 
     #[inline]
@@ -287,32 +297,33 @@ impl Instruction {
     }
 
     pub const fn code(&self) -> Code {
-        self.code
+        self.header.code
     }
 
     #[inline]
     pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + '_ {
-        (0..usize::from(self.layout.count)).map(|i| self.get_operand(i, self.layout.slots[i]))
+        (0..usize::from(self.header.layout.count))
+            .map(|i| self.get_operand(i, self.header.layout.slots[i]))
     }
 
     #[inline]
     pub fn operand(&self, index: usize) -> Option<Operand> {
-        (index < usize::from(self.layout.count))
-            .then(|| self.get_operand(index, self.layout.slots[index]))
+        (index < usize::from(self.header.layout.count))
+            .then(|| self.get_operand(index, self.header.layout.slots[index]))
     }
 
     #[inline]
     pub fn set_operand(&mut self, index: usize, operand: Operand) -> Result<(), Error> {
-        if index >= usize::from(self.layout.count) {
+        if index >= usize::from(self.header.layout.count) {
             return Err(Error::OperandIndex);
         }
-        let slot = self.layout.slots[index];
+        let slot = self.header.layout.slots[index];
         match (slot, operand) {
             (Slot::Register, Operand::Memory(_)) | (Slot::Memory, Operand::Register(_)) => {
                 let memory = matches!(operand, Operand::Memory(_));
-                let layout = self.code.forms()[usize::from(memory)];
+                let layout = self.header.code.forms()[usize::from(memory)];
                 self.store_operand(index, layout.slots[index], operand)?;
-                self.layout = layout;
+                self.header.layout = layout;
                 if memory {
                     self.registers[index] = Register::INVALID;
                 } else {
