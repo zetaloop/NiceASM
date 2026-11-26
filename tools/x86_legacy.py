@@ -582,6 +582,12 @@ def readers(text: list[str], shapes: dict) -> None:
             if trailing_opcode
             else f"decoder.read_address(instruction,1,Register::INVALID,{size})?;"
         )
+        last_address = (
+            bool(address)
+            and ("Rm" in roles or "Memory" in roles)
+            and not (size or tail.displacement or prefix.no_rip)
+            and not any(table for _, _, table in slots)
+        )
         for i, (role, mask, tab) in enumerate(slots):
             if role in ("R", "B", "Rm", "Op", "Fixed"):
                 reg = f"form.regs[{reg_slot}]"
@@ -607,13 +613,16 @@ def readers(text: list[str], shapes: dict) -> None:
                     )
                 reg_slot += 1
                 if role == "Rm":
-                    body.append(
-                        f"let memory=decoder.state.r#mod!=3;if memory {{{address}}} else {{{stmt}}}"
-                    )
+                    body.append("let memory=decoder.state.r#mod!=3;")
+                    if last_address:
+                        body.append(f"if !memory {{{stmt}}}")
+                    else:
+                        body.append(f"if memory {{{address}}} else {{{stmt}}}")
                 else:
                     body.append(stmt)
             elif role == "Memory":
-                body.append(address)
+                if not last_address:
+                    body.append(address)
             elif role == "Moffs":
                 body.append("decoder.read_moffs(instruction)?;")
             else:
@@ -671,4 +680,6 @@ def readers(text: list[str], shapes: dict) -> None:
         text.append("instruction.header=form.header;")
         if "Rm" in roles:
             text.append(f"instruction.set_memory_operand({roles.index('Rm')},memory);")
+        if last_address:
+            text.append("if memory {" + address + "}" if "Rm" in roles else address)
         text.append("Ok(()) }")
