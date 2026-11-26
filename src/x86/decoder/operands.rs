@@ -160,7 +160,7 @@ impl Decoder<'_> {
         Ok(())
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn read_displacement(&mut self, bytes: u8) -> Result<i64, DecodeError> {
         let start = self.length;
         let value = match bytes {

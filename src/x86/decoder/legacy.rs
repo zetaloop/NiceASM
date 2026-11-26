@@ -172,7 +172,7 @@ pub(crate) fn rex2(
 }
 
 impl Decoder<'_> {
-    #[inline]
+    #[inline(always)]
     pub(super) fn primary(&mut self, inst: &mut Instruction) -> Result<(), DecodeError> {
         let mut op = self.byte()?;
         if self.bitness == Bitness::Bits64 {

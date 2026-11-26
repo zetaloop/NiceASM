@@ -177,9 +177,13 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn byte(&mut self) -> Result<u8, DecodeError> {
-        Ok(self.read::<1>()?[0])
+        let Some(&byte) = self.window.get(usize::from(self.length)) else {
+            return Err(self.truncated());
+        };
+        self.length += 1;
+        Ok(byte)
     }
 
     fn value(&mut self, width: u8) -> Result<u64, DecodeError> {
@@ -297,7 +301,7 @@ impl<'a> Decoder<'a> {
         (entry.decode)(self, entry, instruction)
     }
 
-    #[inline]
+    #[inline(always)]
     fn read_modrm(&mut self, kind: u8) -> Result<(), DecodeError> {
         if kind != 0 && !(kind == 3 && self.options.short_ud0) {
             let byte = self.byte()?;
@@ -306,7 +310,7 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    #[inline]
+    #[inline(always)]
     fn modrm(&mut self, byte: u8, addressing: bool) -> Result<(), DecodeError> {
         self.state.r#mod = byte >> 6;
         self.state.reg = (byte >> 3) & 7;
