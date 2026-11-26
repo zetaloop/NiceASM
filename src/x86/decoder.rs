@@ -127,6 +127,20 @@ impl<'a> Decoder<'a> {
     }
 
     pub fn decode(&mut self) -> Result<Instruction, DecodeError> {
+        let mut instruction = Instruction::default();
+        self.read_instruction(&mut instruction)
+            .map(|()| instruction)
+    }
+
+    /// Decodes the next instruction into `instruction`.
+    ///
+    /// On error, the destination's contents are unspecified. The decoder advances as in [`Self::decode`].
+    pub fn decode_out(&mut self, instruction: &mut Instruction) -> Result<(), DecodeError> {
+        self.read_instruction(instruction)
+    }
+
+    #[inline(always)]
+    fn read_instruction(&mut self, instruction: &mut Instruction) -> Result<(), DecodeError> {
         let remaining = &self.data[self.position..];
         self.window = &remaining[..remaining.len().min(15)];
         self.length = 0;
@@ -136,11 +150,11 @@ impl<'a> Decoder<'a> {
             easz: self.bitness as u8 + 1,
             ..State::default()
         };
-        let mut instruction = Instruction::default();
+        *instruction = Instruction::default();
         instruction.set_address_size_bits(self.state.easz);
-        let result = self.primary(&mut instruction);
+        let result = self.primary(instruction);
         self.position += usize::from(self.length);
-        result.map(|()| instruction)
+        result
     }
 
     fn read<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
