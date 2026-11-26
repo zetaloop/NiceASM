@@ -35,6 +35,53 @@ class Definition:
     opcode: Opcode
     operands: tuple[Operand, ...]
     modes: int
+    flow: str
+
+
+def flow_control(record: Any) -> str:
+    match record.iclass:
+        case "XBEGIN":
+            return "TransactionBegin"
+        case "XEND":
+            return "TransactionEnd"
+        case "XABORT":
+            return "TransactionAbort"
+        case (
+            "VMCALL"
+            | "VMMCALL"
+            | "VMLAUNCH"
+            | "VMRESUME"
+            | "VMRUN"
+            | "SEAMCALL"
+            | "TDCALL"
+        ):
+            return "Call"
+        case "ERETS" | "ERETU" | "UIRET" | "SEAMRET":
+            return "Return"
+        case "ENCLU" | "GETSEC" | "SKINIT":
+            return "ContextSwitch"
+        case "HLT":
+            return "Halt"
+        case "UD0" | "UD1" | "UD2" | "UDB":
+            return "Exception"
+        case "INTO" | "BOUND" | "BNDCL" | "BNDCN" | "BNDCU":
+            return "ConditionalException"
+    indirect = "INDIRECT_BRANCH" in (record.attributes or ())
+    match record.category:
+        case "CALL":
+            return "IndirectCall" if indirect else "Call"
+        case "UNCOND_BR":
+            return "IndirectBranch" if indirect else "UnconditionalBranch"
+        case "COND_BR":
+            return "ConditionalBranch"
+        case "SYSCALL":
+            return "Call"
+        case "RET" | "SYSRET":
+            return "Return"
+        case "INTERRUPT":
+            return "Interrupt"
+        case _:
+            return "Next"
 
 
 def matches(bits: Any, values: dict[str, int]) -> bool:
@@ -390,6 +437,7 @@ def definitions(
         optional = mnemonic != record.iclass or i in encodings.repeated
         if mnemonic.startswith(("REP_", "REPE_", "REPNE_")):
             mnemonic = mnemonic.split("_", 1)[1]
+        flow = flow_control(record)
         for mode, eosz in {(v["MODE"], s) for v, s in contexts(record)}:
             args = operands(record, eosz, mode)
             label = code_name(record, eosz, mode)
@@ -398,7 +446,9 @@ def definitions(
             form = Form(opcode, wiring, label)
             views[i][mode, eosz] = form
             view = (form, mode, eosz)
-            current = Definition(mnemonic, record.isa_set, opcode, args, 1 << mode)
+            current = Definition(
+                mnemonic, record.isa_set, opcode, args, 1 << mode, flow
+            )
             if members.setdefault(view, current) != current:
                 raise ValueError(f"Conflicting instruction definitions: {view}")
             mod = set(pattern.constraints.get("MOD", ()))
@@ -412,6 +462,7 @@ def definitions(
                 opcode,
                 mnemonic,
                 record.isa_set,
+                flow,
                 mode,
                 eosz,
                 slot,
@@ -559,7 +610,7 @@ def emit(
         *sorted({code.isa_set for code in codes.values()} - {"INVALID"}),
     ]
     text = [
-        "use super::metadata::{Access, CodeData, Encoding, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, RegisterData, Slot};",
+        "use super::metadata::{Access, CodeData, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, RegisterData, Slot};",
         "use super::{Error, Instruction, Operand};",
         "pub(crate) mod decode;",
         "pub(crate) mod legacy;",
@@ -600,7 +651,7 @@ def emit(
     operand_rows: list[str] = []
     code_rows = [
         "CodeData { mnemonic: Mnemonic::INVALID, isa_set: IsaSet::INVALID, operands: 0, "
-        "operand_count: 0, opcode: Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }, modes: 0, encoder: 0 }"
+        "operand_count: 0, opcode: Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }, modes: 0, encoder: 0, flow: FlowControl::Invalid }"
     ]
     value_slots = 0
     operand_slots = max(len(code.operands) for code in codes.values())
@@ -652,7 +703,7 @@ def emit(
             f"isa_set: IsaSet::{identifier(code.isa_set)}, operands: {sequences[code.operands]}, "
             f"operand_count: {len(code.operands)}, opcode: Opcode {{ encoding: Encoding::{encoding}, "
             f"map: {code.opcode.map}, byte: {code.opcode.byte}, variable_bits: {code.opcode.variable_bits} }}, "
-            f"modes: {code.modes}, encoder: {encoders.get(name, 0)} }}"
+            f"modes: {code.modes}, encoder: {encoders.get(name, 0)}, flow: FlowControl::{code.flow} }}"
         )
     words = (len(registers) + 63) // 64
     bitmaps = []

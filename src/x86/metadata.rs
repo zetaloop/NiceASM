@@ -21,6 +21,38 @@ pub enum Encoding {
     Xop,
 }
 
+/// The control operation of an encoding, excluding incidental faults and asynchronous events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlowControl {
+    /// The [`Code::INVALID`] sentinel.
+    Invalid,
+    Next,
+    /// A jump with an encoded near or far target.
+    UnconditionalBranch,
+    ConditionalBranch,
+    /// A jump through a register or memory operand.
+    IndirectBranch,
+    /// A direct call or explicit entry to a system service or guest.
+    Call,
+    /// A call through a register or memory operand.
+    IndirectCall,
+    Return,
+    Interrupt,
+    /// An instruction defined to fault, such as `UD2`.
+    Exception,
+    /// An explicit conditional exception, such as `INTO` or a bounds check.
+    ConditionalException,
+    /// `XBEGIN`; the encoded target is the fallback address.
+    TransactionBegin,
+    /// `XEND`; an unsuccessful commit resumes at the outer transaction's fallback address.
+    TransactionEnd,
+    /// `XABORT`; an active transaction resumes at its fallback address.
+    TransactionAbort,
+    /// A transfer to a different execution context, possibly selected by a register (`ENCLU`, `GETSEC`).
+    ContextSwitch,
+    Halt,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Opcode {
     pub encoding: Encoding,
@@ -141,11 +173,12 @@ impl OperandSpec {
 pub(crate) struct CodeData {
     pub mnemonic: Mnemonic,
     pub isa_set: IsaSet,
-    pub operands: u32,
+    pub operands: u16,
     pub operand_count: u8,
     pub opcode: Opcode,
     pub modes: u8,
     pub encoder: u16,
+    pub flow: FlowControl,
 }
 
 pub(crate) struct RegisterData {
@@ -176,13 +209,17 @@ impl Code {
         self.data().opcode
     }
 
+    pub fn flow_control(self) -> FlowControl {
+        self.data().flow
+    }
+
     pub fn supports_bitness(self, bitness: Bitness) -> bool {
         self.data().modes & (1 << bitness as u8) != 0
     }
 
     pub fn operands(self) -> &'static [OperandSpec] {
         let data = self.data();
-        let start = data.operands as usize;
+        let start = usize::from(data.operands);
         &generated::OPERAND_SPECS[start..start + usize::from(data.operand_count)]
     }
 

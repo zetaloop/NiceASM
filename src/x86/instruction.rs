@@ -300,7 +300,7 @@ impl Instruction {
         self.header.code
     }
 
-    /// Returns the absolute target of a direct near branch or call.
+    /// Returns the target of a direct near branch or call, or the fallback address of `XBEGIN`.
     #[inline]
     pub const fn near_branch_target(&self) -> Option<u64> {
         match self.header.layout.slots[0] {
@@ -309,8 +309,8 @@ impl Instruction {
         }
     }
 
-    /// Returns the absolute address of a RIP- or EIP-relative memory operand.
-    /// For an indirect branch or call, this is the address of the target pointer.
+    /// Returns the effective address of a RIP- or EIP-relative operand, before adding the segment base.
+    /// For an indirect branch or call, the operand locates the target pointer.
     #[inline]
     pub const fn ip_relative_memory_address(&self) -> Option<u64> {
         match self.base {
