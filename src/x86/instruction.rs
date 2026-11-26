@@ -300,6 +300,25 @@ impl Instruction {
         self.header.code
     }
 
+    /// Returns the absolute target of a direct near branch or call.
+    #[inline]
+    pub const fn near_branch_target(&self) -> Option<u64> {
+        match self.header.layout.slots[0] {
+            Slot::Branch => Some(self.values[0]),
+            _ => None,
+        }
+    }
+
+    /// Returns the absolute address of a RIP- or EIP-relative memory operand.
+    /// For an indirect branch or call, this is the address of the target pointer.
+    #[inline]
+    pub const fn ip_relative_memory_address(&self) -> Option<u64> {
+        match self.base {
+            Register::RIP | Register::EIP => Some(self.values[MEMORY_SLOT]),
+            _ => None,
+        }
+    }
+
     #[inline]
     pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + '_ {
         (0..usize::from(self.header.layout.count))
