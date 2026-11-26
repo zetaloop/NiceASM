@@ -364,7 +364,14 @@ impl Iterator for Decoder<'_> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        (self.position < self.data.len()).then(|| self.decode())
+        if self.position >= self.data.len() {
+            return None;
+        }
+        let result = self.decode();
+        if result.is_err() {
+            std::hint::cold_path();
+        }
+        Some(result)
     }
 }
 
