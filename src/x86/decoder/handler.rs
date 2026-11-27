@@ -20,6 +20,7 @@ pub(crate) struct Static(*const ());
 // bind only stores shared static references to Sync parameters.
 unsafe impl Sync for Static {}
 
+#[derive(Clone, Copy)]
 pub(crate) struct Handler<I, P = Static> {
     read: fn(P, &mut Decoder<'_>, I, &mut Instruction) -> Result<(), DecodeError>,
     params: P,

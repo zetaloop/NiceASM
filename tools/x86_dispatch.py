@@ -182,6 +182,7 @@ PREFIXES = {
     0x2E: ("Prefix", 1),
     0x36: ("Prefix", 6),
     0x3E: ("Prefix", 2),
+    **dict.fromkeys(range(0x40, 0x50), ("Rex", None)),
     0x64: ("Prefix", 4),
     0x65: ("Prefix", 5),
     **dict.fromkeys((0x66, 0x67, 0xF2, 0xF3), ("Prefix", 0)),
@@ -262,7 +263,8 @@ def emit(
                 if mp == 0 and op in PREFIXES:
                     raw.append(binding)
                     prefix, segment = PREFIXES[op]
-                    binding = f"Handler::bind::<legacy::{prefix}>(&{segment if segment is not None else '()'})"
+                    if mode == 2 or prefix != "Rex":
+                        binding = f"Handler::bind::<legacy::{prefix}>(&{segment if segment is not None else '()'})"
                 page.append(binding)
             rows.append(tables.setdefault(tuple(page), len(tables)))
         by_mode.append(rows)
@@ -295,19 +297,39 @@ def emit(
         "#[inline(always)]pub(crate)fn extended(mode:usize,map:usize,op:u8)->&'static Handler<u16>{"
         "&EXTENDED[usize::from(EXT_MAPS[mode][map-2][usize::from(op)])]}"
     )
-    ops = sorted(PREFIXES)
-    raw_kinds = [kinds[0][op] for op in ops]
+    groups: dict[tuple[int, tuple[str, ...]], list[int]] = {}
+    for op, variants in zip(
+        sorted(PREFIXES), zip(*alternate, strict=True), strict=True
+    ):
+        groups.setdefault((kinds[0][op], variants), []).append(op)
+    raw_kinds = [kind for kind, _ in groups]
     primary = [0 if op in PREFIXES else kind for op, kind in enumerate(kinds[0])]
     text.append(
-        f"pub(crate) static MODRM:[[u8;256];{len(kinds)}]={[primary, *kinds[1:]]};"
+        "#[inline(always)]pub(crate)fn modrm_kind(map:usize,op:u8)->u8{match map{"
     )
+    for mp, row in enumerate([primary, *kinds[1:]]):
+        values = set(row)
+        if len(values) == 1:
+            text.append(f"{mp}=>{row[0]},")
+        elif values == {0, 1}:
+            flags = ",".join("true" if kind else "false" for kind in row)
+            text.append(
+                f"{mp}=>{{static PRESENT:[bool;256]=[{flags}];u8::from(PRESENT[usize::from(op)])}},"
+            )
+        else:
+            text.append(
+                f"{mp}=>{{static KINDS:[u8;256]={row};KINDS[usize::from(op)]}},"
+            )
+    text.append("_=>unreachable!(),}}")
     text.append("pub(crate) fn raw(mode:usize,op:u8)->(u8,&'static Handler<u16>){")
-    rows = ",".join("[" + ",".join(row) + "]" for row in alternate)
-    text.append(f"static ALT:[[Handler<u16>;{len(ops)}];3]=[{rows}];")
-    text.append(f"static KINDS:[u8;{len(ops)}]={raw_kinds};let ix=match op{{")
-    text.extend(f"{op}=>{i}," for i, op in enumerate(ops))
+    rows = ",".join(
+        "[" + ",".join(row) + "]" for row in zip(*(v for _, v in groups), strict=True)
+    )
+    text.append(f"static ALT:[[Handler<u16>;{len(groups)}];3]=[{rows}];")
+    text.append(f"static KINDS:[u8;{len(groups)}]={raw_kinds};let ix=match op{{")
+    text.extend(f"{alternatives(ops)}=>{i}," for i, ops in enumerate(groups.values()))
     text.append(
-        "_=>return(MODRM[0][usize::from(op)],&PRIMARY[mode][usize::from(op)])};(KINDS[ix],&ALT[mode][ix])}"
+        "_=>return(modrm_kind(0,op),&PRIMARY[mode][usize::from(op)])};(KINDS[ix],&ALT[mode][ix])}"
     )
     text.extend(
         f"static COLUMN_{i}:[u8;{len(v)}]={list(v)};" for v, i in columns.items()

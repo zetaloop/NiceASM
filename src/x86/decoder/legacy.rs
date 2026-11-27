@@ -1,7 +1,7 @@
 use super::{DecodeError, Decoder, Instruction, Register, handler::Decode};
 use crate::x86::{
     Bitness,
-    generated::legacy::{MODRM, SECONDARY, extended, lockable, raw},
+    generated::legacy::{PRIMARY, SECONDARY, extended, lockable, modrm_kind, raw},
 };
 
 #[inline]
@@ -111,11 +111,11 @@ impl Decode<u16> for Escape {
             0x38 | 0x3a => {
                 let map = if op == 0x38 { 2 } else { 3 };
                 let op = d.byte()?;
-                d.read_modrm(MODRM[map][usize::from(op)])?;
+                d.read_modrm(modrm_kind(map, op))?;
                 (extended(d.bitness as usize, map, op), op)
             }
             0x0f => {
-                d.read_modrm(MODRM[4][0])?;
+                d.read_modrm(modrm_kind(4, 0))?;
                 if d.state.r#mod != 3 {
                     d.read_address(inst, 1, Register::INVALID, 1)?;
                 }
@@ -123,7 +123,7 @@ impl Decode<u16> for Escape {
                 (extended(d.bitness as usize, 4, op), op)
             }
             _ => {
-                d.read_modrm(MODRM[1][usize::from(op)])?;
+                d.read_modrm(modrm_kind(1, op))?;
                 (&SECONDARY[d.bitness as usize][usize::from(op)], op)
             }
         };
@@ -156,6 +156,33 @@ impl Decode<u16> for VectorPrefix {
     }
 }
 
+pub(crate) struct Rex;
+
+impl Decode<u16> for Rex {
+    type Params = ();
+
+    #[inline(always)]
+    fn read(
+        _: &(),
+        d: &mut Decoder<'_>,
+        input: u16,
+        inst: &mut Instruction,
+    ) -> Result<(), DecodeError> {
+        let [rex, context] = input.to_le_bytes();
+        let op = d.byte()?;
+        let handler = PRIMARY[Bitness::Bits64 as usize][usize::from(op)];
+        d.state.rex = 1;
+        d.state.rexw = (rex >> 3) & 1;
+        d.state.reg_ext = (rex & 4) << 1;
+        d.state.index_ext = (rex & 2) << 2;
+        d.state.base_ext = (rex & 1) << 3;
+        d.read_modrm(modrm_kind(0, op))?;
+        // A later REX replaces the earlier REX bits and retains the 66 prefix.
+        let context = 2 + (context & 1) + 2 * d.state.rexw;
+        handler.run(d, u16::from_le_bytes([op, context]), inst)
+    }
+}
+
 pub(crate) struct Rex2;
 
 impl Decode<u16> for Rex2 {
@@ -183,7 +210,7 @@ impl Decode<u16> for Rex2 {
         if p >> 7 == 0 {
             raw_opcode(d, input, inst)
         } else {
-            d.read_modrm(MODRM[1][usize::from(op)])?;
+            d.read_modrm(modrm_kind(1, op))?;
             SECONDARY[d.bitness as usize][usize::from(op)].run(d, input, inst)
         }
     }
@@ -197,22 +224,23 @@ impl Decoder<'_> {
 
     #[inline(always)]
     fn primary_prefixed(&mut self, inst: &mut Instruction, osz: u8) -> Result<(), DecodeError> {
-        // The high byte selects a prefix context: none, REX, or REX2, then W and 66.
-        let mut context = osz;
-        let mut op = self.byte()?;
-        if self.bitness == Bitness::Bits64 {
-            while op & 0xf0 == 0x40 {
-                self.state.rex = 1;
-                self.state.rexw = (op >> 3) & 1;
-                context = 2 + osz + 2 * self.state.rexw;
-                self.state.reg_ext = (op & 4) << 1;
-                self.state.index_ext = (op & 2) << 2;
-                self.state.base_ext = (op & 1) << 3;
-                op = self.byte()?;
-            }
+        let op = self.byte()?;
+        if self.bitness == Bitness::Bits64 && op & 0xf0 == 0x40 {
+            return Rex::read(&(), self, u16::from_le_bytes([op, osz]), inst);
         }
-        self.read_modrm(MODRM[0][usize::from(op)])?;
-        self.primary_map[usize::from(op)].run(self, u16::from_le_bytes([op, context]), inst)
+        self.primary_opcode(op, osz, inst)
+    }
+
+    #[inline(always)]
+    fn primary_opcode(
+        &mut self,
+        op: u8,
+        context: u8,
+        inst: &mut Instruction,
+    ) -> Result<(), DecodeError> {
+        let handler = self.primary_map[usize::from(op)];
+        self.read_modrm(modrm_kind(0, op))?;
+        handler.run(self, u16::from_le_bytes([op, context]), inst)
     }
 
     #[inline]
