@@ -26,6 +26,21 @@ class Form(NamedTuple):
 type Tests = tuple[tuple[str, tuple[int, ...]], ...]
 
 
+class Target[Op, P](NamedTuple):
+    operation: Op
+    params: P
+
+
+def target_rows[O, P](
+    cases: Iterable[tuple[Target[O, P], Tests]],
+) -> tuple[tuple[Target[O, P], ...], tuple[tuple[int, Tests], ...]]:
+    numbers = {}
+    rows = tuple(
+        (numbers.setdefault(target, len(numbers)), tests) for target, tests in cases
+    )
+    return tuple(numbers), rows
+
+
 def alternatives(values: Iterable[int]) -> str:
     parts = []
     for _, group in groupby(enumerate(sorted(values)), lambda item: item[1] - item[0]):

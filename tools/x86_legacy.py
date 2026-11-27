@@ -8,7 +8,7 @@ from typing import Any, NamedTuple
 
 from . import x86_layout
 from .x86_emit import Emitter
-from .x86_encoding import Encodings, Tests, alternatives, modrm_kinds
+from .x86_encoding import Encodings, Target, Tests, alternatives, modrm_kinds
 from .x86_operands import MANDATORY_REP, flags, pattern_calls
 
 DOMAINS = {
@@ -467,9 +467,10 @@ def dispatch(
             ]
             terms, rows = indices(rules, domains)
             block = tuple(dict.fromkeys(n for n in rows if n))
-            if block not in blocks:
-                blocks[block] = len(pool)
-                pool.extend(forms[n - 1] for n in block)
+            targets = tuple(Target(reader(forms[n - 1]), forms[n - 1]) for n in block)
+            if targets not in blocks:
+                blocks[targets] = len(pool)
+                pool.extend(targets)
             if not block:
                 fn = "invalid"
             else:
@@ -479,7 +480,7 @@ def dispatch(
                 for k, m in terms:
                     term = column(expr[k], m, columns)
                     key = f"({key})*{max(m) + 1}+{term}" if key else term
-                readers_used = {reader(forms[n - 1]) for n in block}
+                readers_used = {target.operation for target in targets}
                 read = (
                     f"read_{next(iter(readers_used))}"
                     if len(readers_used) == 1
@@ -526,7 +527,7 @@ def dispatch(
                     text.append(f"{read}(d,f,op,inst)")
                     text.append("}")
                 fn = selectors[sig]
-            head = f"Head {{base:{blocks[block]},read:{fn},modrm:{kind}}}"
+            head = f"Head {{base:{blocks[targets]},read:{fn},modrm:{kind}}}"
             if mp == 0 and op in prefixes:
                 opcodes[head].append(op)
                 handler, parameter = prefixes[op]
@@ -549,7 +550,7 @@ def dispatch(
         "fn invalid(_: &mut Decoder<'_>,_:u16,_:u8,_:&mut Instruction)->Result<(),DecodeError>{Err(DecodeError::InvalidInstruction)}"
     )
     text.append(f"static FORMS:[Form;{len(pool)}]=[")
-    for form in pool:
+    for read, form in pool:
         registers = [
             s.register for s in form.slots if s.field in ("R", "B", "Rm", "Op", "Fixed")
         ]
@@ -559,7 +560,7 @@ def dispatch(
             any(s.field in ("Memory", "Moffs") for s in form.slots),
         )
         text.append(
-            f"Form {{header:Header {{code:Code::{form.code},layout:{layout}}},reader:{reader(form)},regs:[{','.join('Register::' + r for r in registers)}]}},"
+            f"Form {{header:Header {{code:Code::{form.code},layout:{layout}}},reader:{read},regs:[{','.join('Register::' + r for r in registers)}]}},"
         )
     text.append("];")
     text.append(

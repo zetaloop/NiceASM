@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import x86_layout
-from .x86_encoding import PREFIX, Encodings, Tests, modrm_kinds, opcode_pages
+from .x86_encoding import PREFIX, Encodings, Target, Tests, modrm_kinds, opcode_pages
 from .x86_operands import ADDRESS_INDEX, pattern_calls
 
 type Policy = tuple[str, str]
@@ -228,7 +228,7 @@ def generate(
     shapes: dict[Reader, int] = {}
     forms = []
     codes = sorted(views)
-    numbers = {code: i + 1 for i, code in enumerate(codes)}
+    targets: dict[str, Target[int, int]] = {}
     for code in codes:
         v = views[code]
         props = []
@@ -249,21 +249,25 @@ def generate(
                 assert role == "B"
                 role = "Rm"
             props.append((role, (next(iter(low), p64), p64)))
-        shape = shapes.setdefault(
-            (tuple(props), signatures[code], v.tail, v.index, v.flags), len(shapes)
+        target = Target(
+            shapes.setdefault(
+                (tuple(props), signatures[code], v.tail, v.index, v.flags), len(shapes)
+            ),
+            len(forms) + 1,
         )
+        targets[code] = target
         prefixes = set.intersection(*v.prefix.values())
         if not prefixes:
             raise ValueError(f"Missing common prefix: {code}")
         banks_rs = ", ".join(f"Register::{b}" for b in banks)
         forms.append(
-            f"Form {{ code: Code::{code}, banks: [{banks_rs}], shape: {shape}, tail: {v.tail}, prefix: {min(prefixes)}, group: {v.group}, flags: {v.flags}, index: Register::{v.index} }}"
+            f"Form {{ code: Code::{code}, banks: [{banks_rs}], shape: {target.operation}, tail: {v.tail}, prefix: {min(prefixes)}, group: {v.group}, flags: {v.flags}, index: Register::{v.index} }}"
         )
     text.append(f"pub(crate) static FORMS: [Form;{len(forms)}]=[{','.join(forms)}];")
     emit_shapes(text, shapes)
-    emit_dispatch(text, enc, pages, numbers)
+    emit_dispatch(text, enc, pages, targets)
     output.write_text("\n".join(text))
-    return numbers
+    return {code: target.params for code, target in targets.items()}
 
 
 def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
@@ -339,19 +343,21 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
     text.append('_=>unreachable!("invalid operand layout"), } Ok(()) }')
 
 
-def emit_dispatch(text: list[str], enc: Encodings, pages: dict, numbers: dict) -> None:
+def emit_dispatch(
+    text: list[str], enc: Encodings, pages: dict, targets: dict[str, Target[int, int]]
+) -> None:
     nodes: dict[tuple[str, tuple[int, ...]], int] = {}
     decisions = []
     edges = []
 
     @cache
-    def choose(rules: frozenset[tuple[int, Tests]]) -> int:
+    def choose(rules: frozenset[tuple[Target[int, int], Tests]]) -> int:
         if not rules:
             return 0
         keys = {k for _, ts in rules for k, _ in ts}
         if not keys:
             (value,) = {v for v, _ in rules}
-            return value
+            return value.params
         name = next(k for k in DOMAINS if k in keys)
         branches = tuple(
             choose(
@@ -366,7 +372,7 @@ def emit_dispatch(text: list[str], enc: Encodings, pages: dict, numbers: dict) -
         if len(set(branches)) == 1:
             return branches[0]
         if (name, branches) not in nodes:
-            nodes[name, branches] = len(numbers) + 1 + len(decisions)
+            nodes[name, branches] = len(targets) + 1 + len(decisions)
             decisions.append((name, len(edges)))
             edges.extend(branches)
         return nodes[name, branches]
@@ -383,7 +389,7 @@ def emit_dispatch(text: list[str], enc: Encodings, pages: dict, numbers: dict) -
             entries = pages.get((space, mp, op), {})
             for k, row in enumerate(rows):
                 target = choose(
-                    frozenset((numbers[c], t) for c, t in entries.get(k, ()))
+                    frozenset((targets[c], t) for c, t in entries.get(k, ()))
                 )
                 row.append(
                     f"Head {{ target:{target}, modrm:{str(kind == 1).lower()} }}"

@@ -11,10 +11,12 @@ from . import x86_forms, x86_layout, x86_legacy, x86_operands, x86_vex
 from .x86_encoding import (
     PREFIX,
     Encodings,
+    Target,
     Tests,
     alternatives,
     modrm_kinds,
     opcode_pages,
+    target_rows,
 )
 from .x86_operands import ADDRESS_INDEX, pattern_calls
 
@@ -600,7 +602,7 @@ def generate(
 
     handlers: dict[tuple[str, ...], int] = {}
     writers: dict[str, int] = {}
-    entries: dict[int, str] = {}
+    entries: dict[int, Target[str, tuple[str, int]]] = {}
     pair_parameters: dict[str, int] = {}
     triple_parameters: dict[str, int] = {}
     starts: dict[tuple[int, ...], int] = {}
@@ -632,9 +634,7 @@ def generate(
                 code, layout, read = pairs[inum]
                 parameters = pair_parameters
             parameter = parameters.setdefault(layout, len(parameters))
-            entries[inum] = (
-                f"Entry {{code:Code::{code},parameter:{parameter},decode:{read}}}"
-            )
+            entries[inum] = Target(read, (code, parameter))
             continue
         record_attributes = record.attributes or ()
         source = pattern_calls(record)
@@ -746,8 +746,8 @@ def generate(
             )
             text.extend(body)
             text.append("}")
-        entries[inum] = (
-            f"Entry {{ code: Code::{names[base]}, parameter: {variant_index}, decode: decode_{handlers[shape]} }}"
+        entries[inum] = Target(
+            f"decode_{handlers[shape]}", (names[base], variant_index)
         )
     text.append(
         f"pub(crate) static VECTOR_PAIRS:[VectorPair;{len(pair_parameters)}]=[{','.join(pair_parameters)}];"
@@ -758,10 +758,10 @@ def generate(
     text.append(f"static CODE_OFFSETS: [u16; {len(offsets)}] = {offsets};")
 
     selectors = ["|_, first| first"]
-    ordered: list[str] = []
+    ordered: list[Target[str, tuple[str, int]]] = []
 
     @cache
-    def block(targets: tuple[str, ...]) -> int:
+    def block(targets: tuple[Target[str, tuple[str, int]], ...]) -> int:
         first = len(ordered) + 1
         ordered.extend(targets)
         return first
@@ -804,9 +804,7 @@ def generate(
                 group = groups[mapping.map_id, op, key]
                 first = selector = 0
                 if group:
-                    targets = tuple(dict.fromkeys(entries[i] for i, _ in group))
-                    slots = {t: n for n, t in enumerate(targets)}
-                    rows = tuple((slots[entries[i]], t) for i, t in group)
+                    targets, rows = target_rows((entries[i], t) for i, t in group)
                     first = block(targets)
                     selector = select(
                         x86_forms.compact(rows) if len(targets) < len(group) else rows
@@ -818,7 +816,10 @@ def generate(
         f"pub(crate) static SELECT:[fn(&Decoder<'_>,u16)->u16;{len(selectors)}]=[{','.join(selectors)}];"
     )
     text.append(f"pub(crate) static ENTRIES: [Entry; {len(ordered)}] = [")
-    text.extend(f"{entry}," for entry in ordered)
+    text.extend(
+        f"Entry{{code:Code::{code},parameter:{row},decode:{fn}}},"
+        for fn, (code, row) in ordered
+    )
     text.append("];")
 
     output.write_text("\n".join(text))
