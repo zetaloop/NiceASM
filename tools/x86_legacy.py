@@ -1,14 +1,13 @@
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import cache
 from itertools import product
-from math import prod
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import x86_layout
+from . import x86_dispatch, x86_layout
 from .x86_emit import Emitter
-from .x86_encoding import Encodings, Target, Tests, alternatives, modrm_kinds
+from .x86_encoding import Encodings, Target, alternatives, modrm_kinds
 from .x86_operands import MANDATORY_REP, flags, pattern_calls
 
 DOMAINS = {
@@ -18,7 +17,6 @@ DOMAINS = {
     "Repeat": 4,
     "Lock": 2,
     "AddressOverride": 2,
-    "Rex": 3,
     "B": 2,
     "B4": 2,
 }
@@ -51,6 +49,34 @@ class Form(NamedTuple):
     tail: Tail
     prefix: Prefix
     trailing_opcode: bool
+
+
+class Reader(NamedTuple):
+    slots: tuple[tuple[str, int, int], ...]
+    tail: Tail
+    prefix: Prefix
+    trailing_opcode: bool
+
+    @property
+    def opcode(self) -> bool:
+        return any(field == "Op" for field, _, _ in self.slots)
+
+    @property
+    def decoder(self) -> bool:
+        return bool(
+            self.tail.immediate
+            or self.tail.second
+            or self.tail.displacement
+            or self.prefix.no_rip
+            or self.prefix.hints
+            or any(
+                field not in ("Fixed", "One", "Op") or (field == "Op" and mask > 7)
+                for field, mask, _ in self.slots
+            )
+        )
+
+
+REGISTER_FIELDS = {"R", "B", "Rm", "Op", "Fixed"}
 
 
 def generate(
@@ -329,7 +355,7 @@ def generate(
         "use crate::x86::{Code,Register,Instruction,DecodeError};",
         "use crate::x86::instruction::Header;",
         "use crate::x86::metadata::OperandLayout;",
-        "use crate::x86::decoder::{Decoder,legacy::{self, Form, Head}};",
+        "use crate::x86::decoder::{Decoder,legacy,handler::{Decode,Handler}};",
         f"pub(crate) fn lockable(code:Code)->bool {{matches!(code,{'|'.join('Code::' + code for code in sorted(lockable))})}}",
     ]
     for row, b in banks.items():
@@ -337,240 +363,77 @@ def generate(
             f"static REGISTERS_{b}:[Register;{len(row)}]=[{','.join('Register::' + r for r in row)}];"
         )
     expr = {
-        "Lane": "d.state.mode*2 + d.state.osz + d.state.rexw*2",
+        "Context": "(input>>8)as u8",
         "Mod": "d.state.r#mod",
         "Reg": "d.state.reg",
         "Rm": "d.state.rm",
         "Repeat": "inst.repeat_prefix()",
         "Lock": "u8::from(inst.has_lock())",
         "AddressOverride": "d.state.asz",
-        "Rex": "d.state.rex + 2*d.state.rex2",
         "B": "(d.state.base_ext >> 3) & 1",
         "B4": "d.state.base_ext >> 4",
         **{names[k]: f"u8::from(d.options.{v})" for k, v in options.items()},
     }
-    domains = {k: tuple(range(n)) for k, n in dict(Lane=8, **axes).items()}
+    domains = {k: tuple(range(n)) for k, n in axes.items()}
     domains["Repeat"] = (0, 2, 3)
-    dispatch(text, pages, list(refs), enc, patterns, domains, expr, signatures)
+    maps = {p.map_info.map_id: p.map_info for p in patterns}
+    kinds = [modrm_kinds(enc, maps[i]) for i in range(len(maps))]
+    targets, banks_by_reader = operand_targets(refs, signatures)
+    shapes = x86_dispatch.emit(text, pages, targets, kinds, domains, expr)
+    emit_readers(text, shapes, banks_by_reader)
     numbers = emitter.emit(text)
     output.write_text("\n".join(text))
     return numbers
 
 
-def indices(
-    rules: list[tuple[int, Tests]], domains: dict[str, tuple[int, ...]]
-) -> tuple[list[tuple[str, list[int]]], list[int]]:
-    keys = {k for _, ts in rules for k, _ in ts}
-    axes = [(k, vs) for k, vs in domains.items() if k in keys]
-    sizes = [len(vs) for _, vs in axes]
-    rows = [0] * prod(sizes)
-    strides = [prod(sizes[i + 1 :]) for i in range(len(sizes))]
-    for form, ts in rules:
-        conditions = dict(ts)
-        positions = [
-            (
-                tuple(vs.index(v) for v in conditions[k])
-                if k in conditions
-                else range(len(vs))
-            )
-            for k, vs in axes
-        ]
-        for pos in product(*positions):
-            index = sum(p * s for p, s in zip(pos, strides, strict=True))
-            if rows[index] not in (0, form):
-                raise ValueError(f"Overlapping forms: {rows[index]}, {form}")
-            rows[index] = form
-    terms = []
-    # An axis can distinguish two values only if some combination of the other fields distinguishes them.
-    for i, (k, vs) in enumerate(axes):
-        step = prod(sizes[i + 1 :])
-        width = sizes[i] * step
-        groups = {}
-        mapping = [0] * (max(vs) + 1)
-        for n, v in enumerate(vs):
-            column = tuple(
-                value
-                for start in range(n * step, len(rows), width)
-                for value in rows[start : start + step]
-            )
-            mapping[v] = groups.setdefault(column, len(groups))
-        rows = [
-            n
-            for start in range(0, len(rows) // sizes[i], step)
-            for column in groups
-            for n in column[start : start + step]
-        ]
-        sizes[i] = len(groups)
-        if len(groups) > 1:
-            terms.append((k, mapping))
-    return terms, rows
-
-
-def column(source: str, mapping: list[int], columns: dict[bytes, int]) -> str:
-    if mapping == list(range(len(mapping))):
-        return f"usize::from({source})"
-    if max(mapping) == 1:
-        ones = [i for i, v in enumerate(mapping) if v]
-        return f"usize::from(matches!({source},{alternatives(ones)}))"
-    index = columns.setdefault(bytes(mapping), len(columns))
-    return f"usize::from(COLUMN_{index}[usize::from({source})])"
-
-
-def dispatch(
-    text: list[str],
-    pages: dict,
-    forms: list[Form],
-    enc: Encodings,
-    patterns: list[Any],
-    domains: dict,
-    expr: dict,
-    signatures: dict[str, x86_layout.Shape],
-) -> None:
-    shapes = {}
-
-    def reader(form: Form) -> int:
-        shape = (
+def operand_targets(forms: Iterable[Form], signatures: dict[str, x86_layout.Shape]):
+    specs = []
+    banks = defaultdict(set)
+    for form in forms:
+        reader = Reader(
             tuple((s.field, s.mask, s.table) for s in form.slots),
             form.tail,
             form.prefix._replace(lock=False),
             form.trailing_opcode,
         )
-
-        return shapes.setdefault(shape, len(shapes))
-
-    selectors = {}
-    columns: dict[bytes, int] = {}
-    blocks = {}
-    pool = []
-    prefixes = {
-        0x0F: ("escape", 0),
-        0x26: ("prefix", 3),
-        0x2E: ("prefix", 1),
-        0x36: ("prefix", 6),
-        0x3E: ("prefix", 2),
-        0x64: ("prefix", 4),
-        0x65: ("prefix", 5),
-        **dict.fromkeys((0x66, 0x67, 0xF2, 0xF3), ("prefix", 0)),
-        0xF0: ("lock", 0),
-        **dict.fromkeys((0x62, 0x8F, 0xC4, 0xC5), ("vector_prefix", 0)),
-        0xD5: ("rex2", 0),
-    }
-    opcodes = defaultdict(list)
-    for mp in sorted({m for m, o in pages}):
-        mapping = next(p.map_info for p in patterns if p.map_info.map_id == mp)
-        heads = []
-        for op, kind in enumerate(modrm_kinds(enc, mapping)):
-            rules = [
-                (idx, (*tests, ("Lane", (lane,))))
-                for lane, branches in pages.get((mp, op), {}).items()
-                for idx, tests in branches
-            ]
-            terms, rows = indices(rules, domains)
-            block = tuple(dict.fromkeys(n for n in rows if n))
-            targets = tuple(Target(reader(forms[n - 1]), forms[n - 1]) for n in block)
-            if targets not in blocks:
-                blocks[targets] = len(pool)
-                pool.extend(targets)
-            if not block:
-                fn = "invalid"
-            else:
-                offsets = {n: i for i, n in enumerate(block)}
-                ids = tuple(offsets.get(n) for n in rows)
-                key = ""
-                for k, m in terms:
-                    term = column(expr[k], m, columns)
-                    key = f"({key})*{max(m) + 1}+{term}" if key else term
-                readers_used = {target.operation for target in targets}
-                read = (
-                    f"read_{next(iter(readers_used))}"
-                    if len(readers_used) == 1
-                    else "READERS[usize::from(f.reader)]"
-                )
-                direct = ""
-                if len(readers_used) > 1 and all(
-                    k in ("Lane", "Rex") for k, _ in terms
-                ):
-                    reachable = set()
-                    for lane, rex in product(range(4, 8), range(2)):
-                        if lane >= 6 and not rex:
-                            continue
-                        ix = 0
-                        for k, m in terms:
-                            ix = ix * (max(m) + 1) + m[lane if k == "Lane" else rex]
-                        reachable.add(rows[ix])
-                    if len(reachable) == 1 and 0 not in reachable:
-                        (target,) = reachable
-                        direct = f"if d.state.mode==2 && d.state.rex2==0 {{return read_{reader(forms[target - 1])}(d,&FORMS[usize::from(base)+{offsets[target]}],op,inst);}}"
-                sig = key, ids, read, direct
-                if sig not in selectors:
-                    name = f"select_{len(selectors)}"
-                    selectors[sig] = name
-                    args = "d:&mut Decoder<'_>,base:u16,op:u8,inst:&mut Instruction"
-                    text.append(f"fn {name}({args})->Result<(),DecodeError>{{")
-                    if direct:
-                        text.append(direct)
-                    if key:
-                        if ids == tuple(range(len(block))):
-                            text.append(f"let i={key};")
-                        else:
-                            values = [len(block) if i is None else i for i in ids]
-                            width = "u8" if max(values) <= 255 else "u16"
-                            text.append(f"const IDS:[{width};{len(ids)}]={values};")
-                            text.append(f"let i=usize::from(IDS[{key}]);")
-                            if None in ids:
-                                text.append(
-                                    f"if i=={len(block)} {{return Err(DecodeError::InvalidInstruction);}}"
-                                )
-                        text.append("let f=&FORMS[usize::from(base)+i];")
-                    else:
-                        text.append("let f=&FORMS[usize::from(base)];")
-                    text.append(f"{read}(d,f,op,inst)")
-                    text.append("}")
-                fn = selectors[sig]
-            head = f"Head {{base:{blocks[targets]},read:{fn},modrm:{kind}}}"
-            if mp == 0 and op in prefixes:
-                opcodes[head].append(op)
-                handler, parameter = prefixes[op]
-                head = f"Head {{base:{parameter},read:legacy::{handler},modrm:0}}"
-            heads.append(head + ",")
-        text.extend([f"static MAP_{mp}:[Head;256]=[", *heads, "];"])
-    text.extend(
-        f"static COLUMN_{index}:[u8;{len(values)}]={list(values)};"
-        for values, index in columns.items()
-    )
-    maps = sorted({m for m, _ in pages})
-    assert maps == list(range(len(maps)))
-    text.append(
-        f"pub(crate) static MAPS:[&[Head;256];{len(maps)}]=[{','.join(f'&MAP_{m}' for m in maps)}];"
-    )
-    text.append("pub(crate) fn opcode(op:u8)->&'static Head {match op {")
-    text.extend(f"{alternatives(values)}=>&{head}," for head, values in opcodes.items())
-    text.append("_=>&MAP_0[usize::from(op)],}}")
-    text.append(
-        "fn invalid(_: &mut Decoder<'_>,_:u16,_:u8,_:&mut Instruction)->Result<(),DecodeError>{Err(DecodeError::InvalidInstruction)}"
-    )
-    text.append(f"static FORMS:[Form;{len(pool)}]=[")
-    for read, form in pool:
-        registers = [
-            s.register for s in form.slots if s.field in ("R", "B", "Rm", "Op", "Fixed")
-        ]
-        registers += ["INVALID"] * (3 - len(registers))
-        layout = x86_layout.layout(
+        registers = tuple(s.register for s in form.slots if s.field in REGISTER_FIELDS)
+        banks[reader].add(registers)
+        layout = x86_layout.resolved(
             signatures[form.code],
             any(s.field in ("Memory", "Moffs") for s in form.slots),
         )
-        text.append(
-            f"Form {{header:Header {{code:Code::{form.code},layout:{layout}}},reader:{read},regs:[{','.join('Register::' + r for r in registers)}]}},"
+        specs.append(Target(reader, (form.code, x86_layout.name(layout), registers)))
+
+    # A reader only needs arguments for register groups that vary independently.
+    refs, sources = {}, {}
+    for reader, groups in banks.items():
+        columns = {}
+        names = []
+        positions = []
+        for i, values in enumerate(zip(*sorted(groups), strict=True)):
+            if len(set(values)) == 1:
+                names.append(values[0])
+            else:
+                if values not in columns:
+                    columns[values] = len(positions)
+                    positions.append(i)
+                names.append(columns[values])
+        refs[reader] = names
+        sources[reader] = positions
+    return [
+        Target(
+            reader,
+            x86_dispatch.Params(code, layout, tuple(regs[i] for i in sources[reader])),
         )
-    text.append("];")
-    text.append(
-        f"static READERS:[legacy::Reader;{len(shapes)}]=[{','.join(f'read_{i}' for i in range(len(shapes)))}];"
-    )
-    readers(text, shapes)
+        for reader, (code, layout, regs) in specs
+    ], refs
 
 
-def readers(text: list[str], shapes: dict) -> None:
-    for (slots, tail, prefix, trailing_opcode), idx in shapes.items():
+def emit_readers(
+    text: list[str], shapes: dict[Reader, int], banks: dict[Reader, list[str | int]]
+) -> None:
+    for reader, idx in shapes.items():
+        slots, tail, prefix, trailing_opcode = reader
         body = []
         values = []
         checks = []
@@ -590,8 +453,9 @@ def readers(text: list[str], shapes: dict) -> None:
             and not any(table for _, _, table in slots)
         )
         for i, (role, mask, tab) in enumerate(slots):
-            if role in ("R", "B", "Rm", "Op", "Fixed"):
-                reg = f"form.regs[{reg_slot}]"
+            if role in REGISTER_FIELDS:
+                bank = banks[reader][reg_slot]
+                reg = f"bank{bank}" if isinstance(bank, int) else f"Register::{bank}"
                 if role != "Fixed":
                     low, ext = {
                         "R": ("decoder.state.reg", "reg_ext"),
@@ -650,21 +514,16 @@ def readers(text: list[str], shapes: dict) -> None:
             body.append(f"let imm={raw}{' as u64' if ty != 'u64' else ''};")
         if tail.second:
             body.append("let imm2=decoder.legacy_second()?;")
-        opcode = "op" if "Op" in roles else "_"
-        uses_decoder = (
-            size
-            or tail.displacement
-            or prefix.no_rip
-            or prefix.hints
-            or any(
-                role not in ("Fixed", "One", "Op") or (role == "Op" and mask > 7)
-                for role, mask, _ in slots
-            )
+        args = ["decoder:&mut Decoder<'_>"] if reader.decoder else []
+        args.extend(["instruction:&mut Instruction", "header:Header"])
+        args.extend(
+            f"bank{b}:Register"
+            for b in dict.fromkeys(banks[reader])
+            if isinstance(b, int)
         )
-        decoder = "decoder" if uses_decoder else "_"
-        text.append(
-            f"fn read_{idx}({decoder}:&mut Decoder<'_>,form:&Form,{opcode}:u8,instruction:&mut Instruction)->Result<(),DecodeError>{{"
-        )
+        if reader.opcode:
+            args.append("op:u8")
+        text.append(f"fn read_{idx}({','.join(args)})->Result<(),DecodeError>{{")
         text.extend(body)
         text.extend(values)
         text.extend(checks)
@@ -678,7 +537,7 @@ def readers(text: list[str], shapes: dict) -> None:
             )
         if prefix.mandatory_repeat:
             text.append("instruction.set_repeat_prefix(0);")
-        text.append("instruction.header=form.header;")
+        text.append("instruction.header=header;")
         if "Rm" in roles:
             text.append(f"instruction.set_memory_operand({roles.index('Rm')},memory);")
         if last_address:

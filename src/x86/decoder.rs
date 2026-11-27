@@ -6,6 +6,7 @@ use super::generated::{
 };
 use super::{Bitness, Code, Instruction, Register};
 
+pub(crate) mod handler;
 pub(crate) mod legacy;
 mod operands;
 pub(crate) use operands::{VectorPair, VectorTriple, read_vector_pair, read_vector_triple};
@@ -72,6 +73,7 @@ pub struct ConstantOffsets {
 }
 
 pub struct Decoder<'a> {
+    primary_map: &'static [handler::Handler<u16>; 256],
     data: &'a [u8],
     position: usize,
     window: &'a [u8],
@@ -102,6 +104,7 @@ const DISTINCT_DESTINATION: u16 = 1 << 4;
 impl<'a> Decoder<'a> {
     pub fn new(bitness: Bitness, data: &'a [u8], ip: u64) -> Self {
         Self {
+            primary_map: super::generated::legacy::PRIMARY[bitness as usize],
             data,
             position: 0,
             window: &[],
