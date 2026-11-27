@@ -11,6 +11,9 @@ pub(crate) trait Decode<I = ()> {
     ) -> Result<(), DecodeError>;
 }
 
+pub(crate) type Read<I, P> =
+    fn(&P, &mut Decoder<'_>, I, &mut Instruction) -> Result<(), DecodeError>;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Static(*const ());
 
@@ -47,6 +50,13 @@ impl<I> Handler<I> {
 }
 
 impl<I, P: Copy + Sync> Handler<I, P> {
+    pub(crate) const fn with<D: Decode<I, Params = P>>(params: P) -> Self {
+        Self {
+            read: |p, d, input, inst| D::read(&p, d, input, inst),
+            params,
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn run(
         &self,

@@ -224,6 +224,8 @@ def generate(
         "use crate::x86::{Code, Register, DecodeError, Instruction};",
         "use crate::x86::metadata::OperandLayout;",
         "use crate::x86::vex::{Form, Field, low, Decision, Axis, Head};",
+        "use crate::x86::decoder::{Decoder,handler::{Decode,Read}};",
+        "struct Layout<const N:usize>;",
     ]
     shapes: dict[Reader, int] = {}
     forms = []
@@ -332,15 +334,27 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             body.append(
                 "if !form.distinct(instruction,d.bitness()){return Err(DecodeError::InvalidInstruction);}"
             )
-        readers.append(f"{s} => {{ {' '.join(body)} }},")
+        decoder = (
+            "d"
+            if tail
+            or roles & {"R", "N", "B", "Rm", "Memory"}
+            or "Form::DISTINCT" in flags
+            else "_"
+        )
+        readers.append(
+            f"impl Decode for Layout<{s}>{{type Params=Form;#[inline(always)]"
+            f"fn read(form:&Form,{decoder}:&mut Decoder<'_>,_:(),instruction:&mut Instruction)"
+            f"->Result<(),DecodeError>{{{' '.join(body)}Ok(())}}}}"
+        )
     text.append(
         f"pub(crate) static FIELDS: [&[(Field,u8,u8)];{len(bindings)}]=[{','.join(bindings)}];"
     )
     text.append(
-        "pub(crate) fn operands(d:&mut crate::x86::Decoder<'_>,form:&Form,instruction:&mut Instruction)->Result<(),DecodeError>{match form.shape {"
+        f"pub(crate) static READERS:[Read<(),Form>;{len(shapes)}]=["
+        + ",".join(f"Layout::<{s}>::read" for s in shapes.values())
+        + "];"
     )
     text.extend(readers)
-    text.append('_=>unreachable!("invalid operand layout"), } Ok(()) }')
 
 
 def emit_dispatch(

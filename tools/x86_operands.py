@@ -302,7 +302,7 @@ def families(
             forms[inum] = (
                 code,
                 f"VectorTriple {{ banks: [{banks}], controls: [{', '.join(map(rust_control, controls))}] }}",
-                f"read_vector_triple::<{str(memory).lower()},{str(distinct).lower()},{tail}>",
+                f"Triple<{str(memory).lower()},{str(distinct).lower()},{tail}>",
             )
     pair_forms = {}
     for (code, reg_slot), rows in pairs.items():
@@ -326,5 +326,5 @@ def families(
         rr, er, mm, bc = (rust_control(next(iter(opts), None)) for opts in modes)
         pair = f"VectorPair {{ banks: [Register::{reg_banks.pop()}, Register::{next(iter(rm_banks), 'INVALID')}], controls: [[{rr},{er}],[{mm},{bc}]] }}"
         for inum, _, _, _, tail in rows:
-            pair_forms[inum] = code, pair, f"read_vector_pair::<{tail},{reg_slot}>"
+            pair_forms[inum] = code, pair, f"Pair<{tail},{reg_slot}>"
     return forms, pair_forms

@@ -9,7 +9,7 @@ use super::{Bitness, Code, Instruction, Register};
 pub(crate) mod handler;
 pub(crate) mod legacy;
 mod operands;
-pub(crate) use operands::{VectorPair, VectorTriple, read_vector_pair, read_vector_triple};
+pub(crate) use operands::{EvexForm, Pair, Triple, VectorPair, VectorTriple};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeError {
@@ -83,12 +83,6 @@ pub struct Decoder<'a> {
     pub(super) state: State,
     offsets: ConstantOffsets,
     pub options: DecoderOptions,
-}
-
-pub(crate) struct Entry {
-    pub code: Code,
-    pub parameter: u16,
-    pub decode: fn(&mut Decoder<'_>, &Entry, &mut Instruction) -> Result<(), DecodeError>,
 }
 
 pub(crate) struct Opcode {
@@ -301,7 +295,7 @@ impl<'a> Decoder<'a> {
         let entry = ENTRIES
             .get(index.wrapping_sub(1) as usize)
             .ok_or(DecodeError::InvalidInstruction)?;
-        (entry.decode)(self, entry, instruction)
+        entry.run(self, (), instruction)
     }
 
     #[inline(always)]

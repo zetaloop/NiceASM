@@ -1,4 +1,4 @@
-use super::{Code, DecodeError, Decoder, Entry, Instruction, Register};
+use super::{Code, DecodeError, Decoder, Instruction, Register, handler::Decode};
 use crate::x86::instruction::VectorControl;
 use crate::x86::metadata::OperandLayout;
 use crate::x86::{
@@ -20,36 +20,60 @@ pub(crate) struct VectorPair {
     pub controls: [[VectorControl; 2]; 2],
 }
 
-pub(crate) fn read_vector_pair<const TAIL: usize, const REG: usize>(
-    decoder: &mut Decoder<'_>,
-    entry: &Entry,
-    instruction: &mut Instruction,
-) -> Result<(), DecodeError> {
-    let form = &VECTOR_PAIRS[usize::from(entry.parameter)];
-    let memory = decoder.state.r#mod != 3;
-    let control = form.controls[usize::from(memory)][usize::from(decoder.state.bcrc)];
-    decoder.read_vector::<2, false, TAIL, REG>(
-        instruction,
-        entry.code,
-        &form.banks,
-        control,
-        memory,
-    )
+#[derive(Clone, Copy)]
+pub(crate) struct EvexForm {
+    pub code: Code,
+    pub row: u16,
 }
 
-pub(crate) fn read_vector_triple<const MEMORY: bool, const DISTINCT: bool, const TAIL: usize>(
-    decoder: &mut Decoder<'_>,
-    entry: &Entry,
-    instruction: &mut Instruction,
-) -> Result<(), DecodeError> {
-    let form = &VECTOR_TRIPLES[usize::from(entry.parameter)];
-    decoder.read_vector::<3, DISTINCT, TAIL, 0>(
-        instruction,
-        entry.code,
-        &form.banks,
-        form.controls[usize::from(decoder.state.bcrc)],
-        MEMORY,
-    )
+pub(crate) struct Pair<const TAIL: usize, const REG: usize>;
+
+impl<const TAIL: usize, const REG: usize> Decode for Pair<TAIL, REG> {
+    type Params = EvexForm;
+
+    #[inline(always)]
+    fn read(
+        params: &EvexForm,
+        decoder: &mut Decoder<'_>,
+        _: (),
+        instruction: &mut Instruction,
+    ) -> Result<(), DecodeError> {
+        let form = &VECTOR_PAIRS[usize::from(params.row)];
+        let memory = decoder.state.r#mod != 3;
+        let control = form.controls[usize::from(memory)][usize::from(decoder.state.bcrc)];
+        decoder.read_vector::<2, false, TAIL, REG>(
+            instruction,
+            params.code,
+            &form.banks,
+            control,
+            memory,
+        )
+    }
+}
+
+pub(crate) struct Triple<const MEMORY: bool, const DISTINCT: bool, const TAIL: usize>;
+
+impl<const MEMORY: bool, const DISTINCT: bool, const TAIL: usize> Decode
+    for Triple<MEMORY, DISTINCT, TAIL>
+{
+    type Params = EvexForm;
+
+    #[inline(always)]
+    fn read(
+        params: &EvexForm,
+        decoder: &mut Decoder<'_>,
+        _: (),
+        instruction: &mut Instruction,
+    ) -> Result<(), DecodeError> {
+        let form = &VECTOR_TRIPLES[usize::from(params.row)];
+        decoder.read_vector::<3, DISTINCT, TAIL, 0>(
+            instruction,
+            params.code,
+            &form.banks,
+            form.controls[usize::from(decoder.state.bcrc)],
+            MEMORY,
+        )
+    }
 }
 
 impl Decoder<'_> {
@@ -247,7 +271,7 @@ impl Decoder<'_> {
     ) -> Result<(), DecodeError> {
         self.read_modrm(u8::from(head.modrm))?;
         let form = head.identify(&self.state)?;
-        vex::operands(self, form, instruction)
+        vex::READERS[usize::from(form.shape)](form, self, (), instruction)
     }
 
     pub(crate) fn bitness(&self) -> Bitness {

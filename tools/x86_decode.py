@@ -152,7 +152,7 @@ def code_choice(
     offsets: list[int],
 ) -> tuple[list[str], int]:
     if set(choices.values()) == {1}:
-        return ["let code = entry.code;"], 0
+        return ["let code = params.code;"], 0
     # Inputs outside the selector's domain do not require a variant or a test.
     for axis, index, length in (
         (1, "decoder.state.eosz", 4),
@@ -169,7 +169,7 @@ def code_choice(
             if set(row.values()) == {0, 1}:
                 return [
                     f"if matches!({index}, {alternatives(invalid)}) {{ return Err(DecodeError::InvalidInstruction); }}",
-                    "let code = entry.code;",
+                    "let code = params.code;",
                 ], 0
             bias = 0 if invalid else 1
             table = tuple(row.get(k, bias) - bias for k in range(length))
@@ -177,13 +177,13 @@ def code_choice(
                 starts[table] = len(offsets)
                 offsets.extend(table)
             lines = [
-                f"let offset = CODE_OFFSETS[usize::from(entry.parameter) + usize::from({index})];"
+                f"let offset = CODE_OFFSETS[usize::from(params.row) + usize::from({index})];"
             ]
             if invalid:
                 lines.append(
                     "let offset = offset.checked_sub(1).ok_or(DecodeError::InvalidInstruction)?;"
                 )
-            lines.append("let code = Code(entry.code.0 + offset);")
+            lines.append("let code = Code(params.code.0 + offset);")
             return lines, starts[table]
     raise AssertionError("Context does not determine the encoding")
 
@@ -440,7 +440,8 @@ def generate(
         "use crate::x86::Instruction;",
         "use crate::x86::instruction::VectorControl;",
         "use crate::x86::metadata::OperandLayout;",
-        "use crate::x86::decoder::{Decoder, Entry, Opcode, DecodeError, VectorTriple, VectorPair, read_vector_triple, read_vector_pair};",
+        "use crate::x86::decoder::{Decoder, Opcode, DecodeError, EvexForm, Pair, Triple, VectorPair, VectorTriple, handler::{Decode,Handler}};",
+        "struct Reader<const N:usize>;",
         "#[derive(Default)]",
         "pub(crate) struct State {",
         "pub pp: u8,",
@@ -741,13 +742,14 @@ def generate(
         if shape not in handlers:
             handlers[shape] = len(handlers)
             text.append(
-                f"fn decode_{handlers[shape]}(decoder: &mut Decoder<'_>, entry: &Entry, "
+                f"impl Decode for Reader<{handlers[shape]}>{{type Params=EvexForm;"
+                "#[inline(always)]fn read(params:&EvexForm, decoder:&mut Decoder<'_>, _:(), "
                 "instruction: &mut Instruction) -> Result<(), DecodeError> {"
             )
             text.extend(body)
-            text.append("}")
+            text.append("}}")
         entries[inum] = Target(
-            f"decode_{handlers[shape]}", (names[base], variant_index)
+            f"Reader<{handlers[shape]}>", (names[base], variant_index)
         )
     text.append(
         f"pub(crate) static VECTOR_PAIRS:[VectorPair;{len(pair_parameters)}]=[{','.join(pair_parameters)}];"
@@ -815,10 +817,12 @@ def generate(
     text.append(
         f"pub(crate) static SELECT:[fn(&Decoder<'_>,u16)->u16;{len(selectors)}]=[{','.join(selectors)}];"
     )
-    text.append(f"pub(crate) static ENTRIES: [Entry; {len(ordered)}] = [")
+    text.append(
+        f"pub(crate) static ENTRIES: [Handler<(),EvexForm>; {len(ordered)}] = ["
+    )
     text.extend(
-        f"Entry{{code:Code::{code},parameter:{row},decode:{fn}}},"
-        for fn, (code, row) in ordered
+        f"Handler::with::<{reader}>(EvexForm{{code:Code::{code},row:{row}}}),"
+        for reader, (code, row) in ordered
     )
     text.append("];")
 
