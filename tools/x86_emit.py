@@ -1,6 +1,8 @@
 from collections import defaultdict
 from typing import Any, NamedTuple
 
+from .x86_relative import RelativeForms
+
 
 class Operand(NamedTuple):
     field: str
@@ -20,13 +22,19 @@ class Encoding(NamedTuple):
 class Emitter:
     def __init__(self, banks: dict[tuple[str, ...], int]) -> None:
         self.banks = banks
+        self.relative = RelativeForms()
         self.forms: dict[str, Encoding] = {}
         self.unsupported: set[str] = set()
         self.prefixes: dict[str, dict[tuple[int, bool, bool], set[int]]] = defaultdict(
             lambda: defaultdict(set)
         )
 
-    def add(self, p: Any, form: Any, mode: int, osz: int, w: int, rex: int) -> None:
+    def add(
+        self, p: Any, form: Any, mode: int, osz: int, w: int, asz: int, rex: int
+    ) -> None:
+        if any(s.field == "Branch" for s in form.slots):
+            self.relative.add(p, form, mode, osz, w, asz, rex)
+            return
         if p.map_info.map_id or form.code in self.unsupported:
             return
         pred = p.constraints
@@ -63,6 +71,7 @@ class Emitter:
         shapes = {}
         sizes = {}
         data = []
+        encodings = {}
         bank_fields = {"R", "B", "Rm", "Op", "Fixed"}
         codes = sorted(self.forms.keys() - self.unsupported)
         bank_count = max(
@@ -105,10 +114,13 @@ class Emitter:
                 | int(any(s.field == "Moffs" for s in form.operands)) << 3
                 | int(rex == {True}) << 4
             )
-            data.append(
-                f"Encoding {{ banks: [{','.join('Register::' + r for r in regs)}], shape:{shape}, size:{size}, imm:{form.immediate}, digit:{form.digit}, flags:{flags} }}"
-            )
-            numbers[code] = len(data)
+            key = tuple(regs), shape, size, form.immediate, form.digit, flags
+            if key not in encodings:
+                encodings[key] = len(data) + 1
+                data.append(
+                    f"Encoding {{ banks: [{','.join('Register::' + r for r in regs)}], shape:{shape}, size:{size}, imm:{form.immediate}, digit:{form.digit}, flags:{flags} }}"
+                )
+            numbers[code] = encodings[key]
         text.extend(
             [
                 "use crate::x86::{Bitness,EncodeError};",
@@ -160,4 +172,4 @@ class Emitter:
                     )
             text.append("},")
         text.append('_=>unreachable!("invalid operand layout"), } Ok(f) }')
-        return numbers
+        return numbers | self.relative.emit(text, len(data))

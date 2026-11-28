@@ -90,13 +90,12 @@ impl Fields {
 }
 
 pub(super) fn encode(
-    idx: usize,
+    form: &Encoding,
     bits: Bitness,
     inst: &Instruction,
     ip: u64,
     out: &mut Vec<u8>,
 ) -> Result<usize, EncodeError> {
-    let form = &legacy::ENCODINGS[idx];
     let f = legacy::fields(form, bits, inst)?;
     let modifiers = inst.modifiers();
     if (modifiers.lock && (form.flags & Encoding::LOCK == 0 || !f.memory))
@@ -120,7 +119,7 @@ pub(super) fn encode(
     ) {
         return Err(EncodeError::Address);
     }
-    let segment = super::segment_byte(inst.segment(), bits)?;
+    let segment = super::segment_byte(inst.segment(), bits, 0)?;
     let mut mr = 0xc0 | (f.b & 7);
     let mut b = f.b | f.op;
     let mut x = 0;

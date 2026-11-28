@@ -341,7 +341,7 @@ def generate(
                 by_form = defaultdict(list)
                 for rex in rexes:
                     form = project(p.ii, mode, osz, w, asz, rex, p.map_info.opcpos < 0)
-                    emitter.add(p, form, mode, osz, w, rex)
+                    emitter.add(p, form, mode, osz, w, asz, rex)
                     by_form[refs.setdefault(form, len(refs) + 1)].append(rex)
                 for idx, available in by_form.items():
                     tests = dict(rest, AddressOverride=(asz,))

@@ -1,10 +1,11 @@
 use std::fmt;
 
 pub(crate) mod legacy;
+pub(crate) mod relative;
 
 use super::{
     Bitness, Encoding, Instruction, Memory, Modifiers, Register,
-    generated::vex,
+    generated::{legacy as forms, vex},
     vex::{Field, Form},
 };
 
@@ -183,13 +184,13 @@ impl Address {
     }
 }
 
-fn segment_byte(segment: Register, bits: Bitness) -> Result<Option<u8>, EncodeError> {
+fn segment_byte(segment: Register, bits: Bitness, hints: u8) -> Result<Option<u8>, EncodeError> {
     Ok(match segment {
         Register::INVALID => None,
         Register::FS => Some(0x64),
         Register::GS => Some(0x65),
-        Register::CS if bits != Bitness::Bits64 => Some(0x2e),
-        Register::DS if bits != Bitness::Bits64 => Some(0x3e),
+        Register::CS if bits != Bitness::Bits64 || hints & 1 != 0 => Some(0x2e),
+        Register::DS if bits != Bitness::Bits64 || hints & 2 != 0 => Some(0x3e),
         Register::ES if bits != Bitness::Bits64 => Some(0x26),
         Register::SS if bits != Bitness::Bits64 => Some(0x36),
         _ => return Err(EncodeError::Modifiers),
@@ -225,10 +226,15 @@ pub fn encode(
     if !code.supports_bitness(bits) {
         return Err(EncodeError::Bitness);
     }
-    if code.encoding() == Encoding::Legacy {
-        return legacy::encode(usize::from(id), bits, instruction, ip, output);
+    let id = usize::from(id);
+    if let Some(form) = forms::ENCODINGS.get(id) {
+        return legacy::encode(form, bits, instruction, ip, output);
     }
-    let form = &vex::FORMS[usize::from(id)];
+    let id = id - forms::ENCODINGS.len();
+    if let Some(form) = forms::BRANCHES.get(id) {
+        return relative::encode(form, bits, instruction, ip, output);
+    }
+    let form = &vex::FORMS[id - forms::BRANCHES.len()];
     if instruction.modifiers() != Modifiers::default() {
         return Err(EncodeError::Modifiers);
     }
@@ -299,7 +305,7 @@ pub fn encode(
     } else {
         (0xc0 | b & 7, 0)
     };
-    let segment = segment_byte(instruction.segment(), bits)?;
+    let segment = segment_byte(instruction.segment(), bits, 0)?;
     let pp = form.prefix | ((!n & 15) << 3);
     let short =
         opcode.encoding == Encoding::Vex && opcode.map == 1 && pp & 128 == 0 && b < 8 && x == 0;

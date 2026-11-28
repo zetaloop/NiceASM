@@ -208,6 +208,9 @@ def definitions(
         reverse=True,
     )
     binding_names = ild_eosz.get_eosz_binding_nts(agi)
+    address_sizes: dict[int, list[dict[str, int]]] = defaultdict(list)
+    for indices, value in ild_nt.gen_nt_seq_lookup(agi, ["ASZ_NONTERM"], "EASZ").values:
+        address_sizes[indices["MODE"]].append(dict(indices, EASZ=int(value, 0)))
     mask_lookups = {
         name
         for name, info in agi.generator_dict.items()
@@ -258,6 +261,10 @@ def definitions(
             (indices, eosz)
             for indices, eosz in size_table(sequence)
             if matches(record.ipattern.bits, dict(indices, EOSZ=eosz))
+            and any(
+                matches(record.ipattern.bits, address)
+                for address in address_sizes[indices["MODE"]]
+            )
         )
 
     form_sizes: dict[str, set[int]] = {}

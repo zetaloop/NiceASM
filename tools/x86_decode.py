@@ -827,4 +827,5 @@ def generate(
     text.append("];")
 
     output.write_text("\n".join(text))
-    return vex | legacy
+    offset = max(legacy.values())
+    return legacy | {code: offset + index for code, index in vex.items()}
