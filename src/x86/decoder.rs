@@ -1,4 +1,4 @@
-use std::{fmt, iter::FusedIterator, ops::Range};
+use std::{fmt, iter::FusedIterator, mem::MaybeUninit, ops::Range};
 
 use super::generated::{
     decode::{self, ENTRIES, State},
@@ -124,20 +124,34 @@ impl<'a> Decoder<'a> {
     }
 
     pub fn decode(&mut self) -> Result<Instruction, DecodeError> {
-        let mut instruction = Instruction::default();
-        self.read_instruction(&mut instruction)
-            .map(|()| instruction)
+        *self.read_result(&mut MaybeUninit::uninit())
+    }
+
+    // Keeping the writer out of line lets decode() forward its return slot.
+    #[inline(never)]
+    fn read_result<'r>(
+        &mut self,
+        output: &'r mut MaybeUninit<Result<Instruction, DecodeError>>,
+    ) -> &'r Result<Instruction, DecodeError> {
+        let result = output.write(Ok(self.start_instruction()));
+        if let Ok(instruction) = result
+            && let Err(error) = self.read_instruction(instruction)
+        {
+            *result = Err(error);
+        }
+        result
     }
 
     /// Decodes the next instruction into `instruction`.
     ///
     /// On error, the destination's contents are unspecified. The decoder advances as in [`Self::decode`].
     pub fn decode_out(&mut self, instruction: &mut Instruction) -> Result<(), DecodeError> {
+        *instruction = self.start_instruction();
         self.read_instruction(instruction)
     }
 
     #[inline(always)]
-    fn read_instruction(&mut self, instruction: &mut Instruction) -> Result<(), DecodeError> {
+    fn start_instruction(&mut self) -> Instruction {
         let remaining = &self.data[self.position..];
         self.window = &remaining[..remaining.len().min(15)];
         self.length = 0;
@@ -147,8 +161,13 @@ impl<'a> Decoder<'a> {
             easz: self.bitness as u8 + 1,
             ..State::default()
         };
-        *instruction = Instruction::default();
+        let mut instruction = Instruction::default();
         instruction.set_address_size_bits(self.state.easz);
+        instruction
+    }
+
+    #[inline(always)]
+    fn read_instruction(&mut self, instruction: &mut Instruction) -> Result<(), DecodeError> {
         let result = self.primary(instruction);
         self.position += usize::from(self.length);
         result
