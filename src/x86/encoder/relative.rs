@@ -1,4 +1,4 @@
-use crate::x86::{Bitness, EncodeError, Instruction, Modifiers, generated::legacy};
+use crate::x86::{Bitness, EncodeError, Instruction, generated::legacy};
 
 pub(crate) struct Branch {
     pub contexts: u32,
@@ -25,13 +25,7 @@ pub(super) fn encode(
     ip: u64,
     out: &mut Vec<u8>,
 ) -> Result<usize, EncodeError> {
-    let modifiers = inst.modifiers();
-    if modifiers
-        != (Modifiers {
-            repeat: modifiers.repeat,
-            ..Modifiers::default()
-        })
-    {
+    if inst.has_evex_modifiers() || inst.has_lock() {
         return Err(EncodeError::Modifiers);
     }
     // Each mode has two address sizes, each with the three repeat-prefix choices.

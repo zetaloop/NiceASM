@@ -247,6 +247,11 @@ def definitions(
         "crw": "ConditionalReadWrite",
     }
 
+    spaces = {pattern.ii.inum: pattern.vv for pattern in encodings.patterns}
+    no_rex = dict.fromkeys(
+        ("REX", "REXW", "REX2", "REXR", "REXX", "REXB", "REXR4", "REXX4", "REXB4"), 0
+    )
+
     @cache
     def size_table(sequence: tuple[str, ...]) -> list[tuple[dict[str, int], int]]:
         table = ild_nt.gen_nt_seq_lookup(agi, list(sequence), "EOSZ")
@@ -257,10 +262,17 @@ def definitions(
         sequence = tuple(
             ild_eosz.get_eosz_nt_seq(record.ipattern_input.split(), binding_names)
         )
+        legacy = spaces.get(record.inum) == 0
         return tuple(
             (indices, eosz)
             for indices, eosz in size_table(sequence)
-            if matches(record.ipattern.bits, dict(indices, EOSZ=eosz))
+            if not (legacy and indices["MODE"] != 2 and indices.get("REXW"))
+            and matches(
+                record.ipattern.bits,
+                (no_rex if legacy and indices["MODE"] != 2 else {})
+                | indices
+                | {"EOSZ": eosz},
+            )
             and any(
                 matches(record.ipattern.bits, address)
                 for address in address_sizes[indices["MODE"]]
@@ -277,11 +289,21 @@ def definitions(
                     eosz for _, eosz in contexts(record)
                 )
 
+    no_r4 = dict.fromkeys(("REXR4", "REXX4", "REXB4", "REX2", "VEXDEST4"), 0)
+
     @cache
-    def register_values(name: str, eosz: int, mode: int) -> frozenset[str]:
+    def lookup_registers(
+        name: str, eosz: int, mode: int, easz: int, r4: bool
+    ) -> frozenset[str]:
         result: set[str] = set()
         info = agi.generator_dict[name]
-        values = {"EOSZ": eosz, "MODE": mode}
+        values = (
+            no_rex | {"VEXDEST3": 1, "VEXDEST4": 0}
+            if mode != 2
+            else {}
+            if r4
+            else no_r4
+        ) | {"EOSZ": eosz, "MODE": mode, "EASZ": easz}
         for rule in info.parser_output.instructions:
             if not matches(rule.ipattern.bits, values):
                 continue
@@ -291,14 +313,31 @@ def definitions(
                         result.add(operand.bits.removeprefix("XED_REG_"))
                     elif operand.type == "nt_lookup_fn":
                         result.update(
-                            register_values(operand.lookupfn_name, eosz, mode)
+                            lookup_registers(
+                                operand.lookupfn_name, eosz, mode, easz, r4
+                            )
                         )
                 elif operand.is_ntluf():
-                    result.update(register_values(operand.lookupfn_name, eosz, mode))
+                    result.update(
+                        lookup_registers(operand.lookupfn_name, eosz, mode, easz, r4)
+                    )
             for bit in rule.ipattern.bits:
                 if bit.is_nonterminal():
-                    result.update(register_values(bit.nonterminal_name(), eosz, mode))
+                    result.update(
+                        lookup_registers(bit.nonterminal_name(), eosz, mode, easz, r4)
+                    )
         return frozenset(result - {"INVALID", "ERROR"})
+
+    def register_values(
+        name: str, eosz: int, mode: int, opcode: Opcode
+    ) -> frozenset[str]:
+        r4 = opcode.space == 2 or (opcode.space == 0 and opcode.map <= 1)
+        return frozenset().union(
+            *(
+                lookup_registers(name, eosz, mode, easz, r4)
+                for easz in ((2, 3) if mode == 2 else (1, 2))
+            )
+        )
 
     def width_code(operand: Any) -> str | None:
         if operand.oc2:
@@ -321,7 +360,9 @@ def definitions(
                 return True
         return False
 
-    def operands(record: Any, eosz: int, mode: int) -> tuple[Operand, ...]:
+    def operands(
+        record: Any, eosz: int, mode: int, opcode: Opcode
+    ) -> tuple[Operand, ...]:
         result: list[Operand] = []
         for operand in specs[record.inum]:
             code = width_code(operand)
@@ -339,7 +380,9 @@ def definitions(
                 if operand.type == "reg":
                     registers = frozenset([operand.bits.removeprefix("XED_REG_")])
                 else:
-                    registers = register_values(operand.lookupfn_name, eosz, mode)
+                    registers = register_values(
+                        operand.lookupfn_name, eosz, mode, opcode
+                    )
                 if not registers:
                     raise ValueError(f"Empty register set: {record.iform_enum}")
             else:
@@ -372,7 +415,7 @@ def definitions(
             )
         return tuple(result)
 
-    def code_name(record: Any, eosz: int, mode: int) -> str:
+    def code_name(record: Any, eosz: int, mode: int, opcode: Opcode) -> str:
         name = record.iform_enum
         if not scalable_operands(record):
             return identifier(name)
@@ -386,7 +429,7 @@ def definitions(
                     continue
                 base = operand.lookupfn_name_base.replace("VGPR", "GPR")
                 if part in {base, base + (operand.oc2 or "")}:
-                    regs = register_values(operand.lookupfn_name, eosz, mode)
+                    regs = register_values(operand.lookupfn_name, eosz, mode, opcode)
                     if len(regs) == 1:
                         parts[index] = next(iter(regs))
                         changed = True
@@ -446,8 +489,8 @@ def definitions(
             mnemonic = mnemonic.split("_", 1)[1]
         flow = flow_control(record)
         for mode, eosz in {(v["MODE"], s) for v, s in contexts(record)}:
-            args = operands(record, eosz, mode)
-            label = code_name(record, eosz, mode)
+            args = operands(record, eosz, mode, opcode)
+            label = code_name(record, eosz, mode, opcode)
             if optional:
                 label = mnemonic + label.removeprefix(record.iclass)
             form = Form(opcode, wiring, label)

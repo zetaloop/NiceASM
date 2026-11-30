@@ -4,7 +4,7 @@ pub(crate) mod legacy;
 pub(crate) mod relative;
 
 use super::{
-    Bitness, Encoding, Instruction, Memory, Modifiers, Register,
+    Bitness, Encoding, Instruction, Memory, Register,
     generated::{legacy as forms, vex},
     vex::{Field, Form},
 };
@@ -235,7 +235,7 @@ pub fn encode(
         return relative::encode(form, bits, instruction, ip, output);
     }
     let form = &vex::FORMS[id - forms::BRANCHES.len()];
-    if instruction.modifiers() != Modifiers::default() {
+    if instruction.has_any_modifiers() {
         return Err(EncodeError::Modifiers);
     }
     let bindings = vex::FIELDS[usize::from(form.shape)];

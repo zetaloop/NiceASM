@@ -27,6 +27,7 @@ class Slot(NamedTuple):
     register: str = "INVALID"
     mask: int = 0
     table: int = 0
+    addr_size: bool = False
 
 
 class Tail(NamedTuple):
@@ -194,7 +195,7 @@ def generate(
             for code in set(variants[p.ii.inum].values()):
                 if repeat_kinds.setdefault(code, kind) != kind:
                     raise ValueError(f"Conflicting repeat kind on {code}")
-    emitter = Emitter(banks, repeat_kinds)
+    emitter = Emitter(banks, repeat_kinds, enc.repeated, option_names)
     lockable = {
         code
         for p in enc.patterns
@@ -249,11 +250,16 @@ def generate(
         slots = []
         for j, o in enumerate(args):
             if o.name.startswith("REG"):
-                s = (
-                    binding(o.lookupfn_name, mode, size, address, rex)
-                    if o.is_ntluf()
-                    else Slot("Fixed", o.bits.removeprefix("XED_REG_"))
-                )
+                if o.is_ntluf():
+                    s = binding(o.lookupfn_name, mode, size, address, rex)
+                    alt = 5 - address if mode == 2 else 3 - address
+                    if (
+                        binding(o.lookupfn_name, mode, size, alt, rex).register
+                        != s.register
+                    ):
+                        s = s._replace(addr_size=True)
+                else:
+                    s = Slot("Fixed", o.bits.removeprefix("XED_REG_"))
                 if s.field == "B" and (code, j) in paired:
                     s = s._replace(field="Rm")
             elif o.name in ("MEM0", "AGEN"):
@@ -343,7 +349,9 @@ def generate(
             pred.get("OSZ", range(2)),
             pred.get("REXW", range(2)),
         ):
-            if mode != 2 and w:
+            if mode != 2 and (
+                w or any(0 not in pred.get(k, (0,)) for k in ("REX2", "REXB", "REXB4"))
+            ):
                 continue
             lane = mode * 2 + osz + w * 2
             # Only 64-bit mode can have REX/REX2. W=1 already implies one of them.
@@ -355,14 +363,13 @@ def generate(
             if not rexes:
                 continue
             for asz in pred.get("ASZ", range(2)):
-                if context((), mode, osz, w, asz, 0)["EASZ"] not in pred.get(
-                    "EASZ", (1, 2, 3)
-                ):
+                easz = context((), mode, osz, w, asz, 0)["EASZ"]
+                if easz not in pred.get("EASZ", (1, 2, 3)):
                     continue
                 by_form = defaultdict(list)
                 for rex in rexes:
                     form = project(p.ii, mode, osz, w, asz, rex, p.map_info.opcpos < 0)
-                    emitter.add(p, form, mode, osz, w, asz, rex)
+                    emitter.add(p, form, mode, osz, w, easz, asz, rex)
                     by_form[refs.setdefault(form, len(refs) + 1)].append(rex)
                 for idx, available in by_form.items():
                     tests = dict(rest, AddressOverride=(asz,))
