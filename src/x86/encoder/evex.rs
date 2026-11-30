@@ -156,7 +156,7 @@ pub(super) fn encode(
     let memory = mem.is_some();
 
     let raw = inst.raw_flags();
-    let raw_mask = ((raw >> MASK) & 15) as u8;
+    let aaa = ((raw >> MASK) & 7) as u8;
     let z = ((raw >> ZEROING) & 1) as u8;
     let bcast = ((raw >> BROADCAST) & 1) as u8;
     let sae = ((raw >> SAE) & 1) as u8;
@@ -169,9 +169,8 @@ pub(super) fn encode(
             if nf != 0 || dfv != 0 {
                 return Err(EncodeError::Modifiers);
             }
-            let aaa = raw_mask.saturating_sub(1);
             match form.flags & 7 {
-                0 if raw_mask != 0 || z != 0 => return Err(EncodeError::Modifiers),
+                0 if aaa != 0 || z != 0 => return Err(EncodeError::Modifiers),
                 1 if z != 0 => return Err(EncodeError::Modifiers),
                 2 if z != 0 && (memory || aaa == 0) => return Err(EncodeError::Modifiers),
                 3 if z != 0 && aaa == 0 => return Err(EncodeError::Modifiers),
@@ -221,7 +220,7 @@ pub(super) fn encode(
         }
         1 => {
             if bits != Bitness::Bits64
-                || raw_mask != 0
+                || aaa != 0
                 || z != 0
                 || bcast != 0
                 || sae != 0
@@ -244,7 +243,7 @@ pub(super) fn encode(
         }
         _ => {
             if bits != Bitness::Bits64
-                || raw_mask != 0
+                || aaa != 0
                 || z != 0
                 || bcast != 0
                 || sae != 0

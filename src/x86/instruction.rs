@@ -168,8 +168,7 @@ const SEGMENTS: [Register; 7] = [
     Register::GS,
     Register::SS,
 ];
-const MASKS: [Register; 8] = [
-    Register::K0,
+const MASKS: [Register; 7] = [
     Register::K1,
     Register::K2,
     Register::K3,
@@ -364,7 +363,7 @@ impl Instruction {
             2 => Repeat::Repne,
             _ => Repeat::None,
         };
-        let mask = ((self.flags >> MASK) & 15) as usize;
+        let mask = ((self.flags >> MASK) & 7) as usize;
         let rounding = match (self.flags >> ROUNDING) & 7 {
             1 => Some(Rounding::Nearest),
             2 => Some(Rounding::Down),
@@ -403,13 +402,14 @@ impl Instruction {
             Repeat::Repne => 2,
         };
         let rounding = modifiers.rounding.map_or(0, |rounding| rounding as u32 + 1);
+        let sae = modifiers.suppress_exceptions || modifiers.rounding.is_some();
         self.flags = (self.flags & MEMORY_FLAGS)
             | u32::from(modifiers.lock)
             | (repeat << REPEAT)
             | (mask << MASK)
             | (u32::from(modifiers.zeroing) << ZEROING)
             | (u32::from(modifiers.broadcast) << BROADCAST)
-            | (u32::from(modifiers.suppress_exceptions) << SAE)
+            | (u32::from(sae) << SAE)
             | (rounding << ROUNDING)
             | (u32::from(modifiers.no_flags) << NO_FLAGS)
             | (u32::from(modifiers.default_flags) << DEFAULT_FLAGS);

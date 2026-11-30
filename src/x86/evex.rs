@@ -122,8 +122,7 @@ impl Form {
                     4 if mask == 0 || z != 0 => return Err(DecodeError::InvalidInstruction),
                     _ => {}
                 }
-                let mods =
-                    (u32::from(mask + u8::from(mask != 0)) << MASK) | (u32::from(z) << ZEROING);
+                let mods = (u32::from(mask) << MASK) | (u32::from(z) << ZEROING);
                 if memory {
                     if self.scales[usize::from(b)] == 0 || (vl != 3 && state.vl != vl) {
                         return Err(DecodeError::InvalidInstruction);
