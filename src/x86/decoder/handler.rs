@@ -15,15 +15,15 @@ pub(crate) type Read<I, P> =
     fn(&P, &mut Decoder<'_>, I, &mut Instruction) -> Result<(), DecodeError>;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Static(*const ());
+struct Static(*const ());
 
 // bind only stores shared static references to Sync parameters.
 unsafe impl Sync for Static {}
 
 #[derive(Clone, Copy)]
-pub(crate) struct Handler<I, P = Static> {
-    read: fn(P, &mut Decoder<'_>, I, &mut Instruction) -> Result<(), DecodeError>,
-    params: P,
+pub(crate) struct Handler<I> {
+    read: fn(Static, &mut Decoder<'_>, I, &mut Instruction) -> Result<(), DecodeError>,
+    params: Static,
 }
 
 impl<I> Handler<I> {
@@ -47,15 +47,6 @@ impl<I> Handler<I> {
             input,
             instruction,
         )
-    }
-}
-
-impl<I, P: Copy + Sync> Handler<I, P> {
-    pub(crate) const fn with<D: Decode<I, Params = P>>(params: P) -> Self {
-        Self {
-            read: |p, d, input, inst| D::read(&p, d, input, inst),
-            params,
-        }
     }
 
     #[inline(always)]

@@ -1,5 +1,6 @@
 mod decoder;
 mod encoder;
+mod evex;
 mod generated;
 mod instruction;
 mod metadata;

@@ -45,13 +45,10 @@ impl Decode<u16> for Prefix {
     ) -> Result<(), DecodeError> {
         let op = input as u8;
         match op {
-            0x66 => {
-                d.state.osz = 1;
-                d.state.prefix66 = 1;
-            }
+            0x66 => d.state.osz = 1,
             0x67 => {
                 d.state.asz = 1;
-                d.asz_nonterm()?;
+                d.state.easz = if d.bitness == Bitness::Bits32 { 1 } else { 2 };
                 inst.set_address_size_bits(d.state.easz);
             }
             0xf2 | 0xf3 => {
@@ -111,7 +108,6 @@ impl Decode<u16> for Lock {
 #[inline]
 fn after_prefix(d: &mut Decoder<'_>, inst: &mut Instruction) -> Result<(), DecodeError> {
     d.state.rex = 0;
-    d.state.rexw = 0;
     d.state.reg_ext = 0;
     d.state.index_ext = 0;
     d.state.base_ext = 0;
@@ -194,13 +190,13 @@ impl Decode<u16> for Rex {
         let op = d.byte()?;
         let handler = PRIMARY[Bitness::Bits64 as usize][usize::from(op)];
         d.state.rex = 1;
-        d.state.rexw = (rex >> 3) & 1;
+        let rexw = (rex >> 3) & 1;
         d.state.reg_ext = (rex & 4) << 1;
         d.state.index_ext = (rex & 2) << 2;
         d.state.base_ext = (rex & 1) << 3;
         d.read_modrm(modrm_kind(0, op))?;
         // A later REX replaces the earlier REX bits and retains the 66 prefix.
-        let context = 2 + (context & 1) + 2 * d.state.rexw;
+        let context = 2 + (context & 1) + 2 * rexw;
         handler.run(d, u16::from_le_bytes([op, context]), inst)
     }
 }
@@ -222,13 +218,12 @@ impl Decode<u16> for Rex2 {
             return Err(DecodeError::InvalidInstruction);
         }
         let p = d.byte()?;
-        d.state.rex2 = 1;
-        d.state.rexw = (p >> 3) & 1;
+        let rexw = (p >> 3) & 1;
         d.state.reg_ext = ((p & 4) << 1) | ((p & 0x40) >> 2);
         d.state.index_ext = ((p & 2) << 2) | ((p & 0x20) >> 1);
         d.state.base_ext = ((p & 1) << 3) | (p & 0x10);
         let op = d.byte()?;
-        let input = u16::from_le_bytes([op, 6 + d.state.osz + 2 * d.state.rexw]);
+        let input = u16::from_le_bytes([op, 6 + d.state.osz + 2 * rexw]);
         if p >> 7 == 0 {
             raw_opcode(d, input, inst)
         } else {

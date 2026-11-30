@@ -8,10 +8,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from . import x86_layout
-from .x86_decode import generate as generate_decoder
-from .x86_encoding import Encodings, Form, Opcode, register_fields
-from .x86_operands import pattern_calls
+from . import x86_evex, x86_layout, x86_legacy, x86_vex
+from .x86_encoding import Encodings, Form, Opcode, pattern_calls, register_fields
 
 type View = tuple[Form, int, int]
 
@@ -640,17 +638,46 @@ def emit(
     names = ["INVALID", *sorted(codes)]
     signatures = x86_layout.signatures(codes)
     output.mkdir(parents=True, exist_ok=True)
-    encoders = generate_decoder(
-        agi,
+    dec_dyn = importlib.import_module("dec_dyn")
+
+    @cache
+    def table_for(name: str):
+        return dec_dyn._gen_cdict(agi, name, encodings.state_space)
+
+    vex = x86_vex.generate(
         encodings,
-        names,
-        register_ids,
         variants,
         specs,
         fields,
+        register_ids,
+        table_for,
         signatures,
-        output / "decode.rs",
+        output / "vex.rs",
     )
+    legacy = x86_legacy.generate(
+        agi,
+        encodings,
+        variants,
+        specs,
+        fields,
+        register_ids,
+        table_for,
+        signatures,
+        output / "legacy.rs",
+    )
+    x86_evex.generate(
+        agi,
+        encodings,
+        variants,
+        specs,
+        fields,
+        register_ids,
+        table_for,
+        signatures,
+        output / "evex.rs",
+    )
+    offset = max(legacy.values())
+    encoders = legacy | {code: offset + index for code, index in vex.items()}
     mnemonics = [
         "INVALID",
         *sorted({code.mnemonic for code in codes.values()} - {"INVALID"}),
@@ -662,7 +689,7 @@ def emit(
     text = [
         "use super::metadata::{Access, CodeData, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, RegisterData, Slot};",
         "use super::{Error, Instruction, Operand};",
-        "pub(crate) mod decode;",
+        "pub(crate) mod evex;",
         "pub(crate) mod legacy;",
         "pub(crate) mod vex;",
         identifiers("Code", names, names),

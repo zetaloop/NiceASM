@@ -1,6 +1,5 @@
 use std::fmt;
 
-use super::generated::decode::State;
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
 use super::{Bitness, Code, OperandKind, Register};
@@ -147,13 +146,13 @@ impl std::error::Error for Error {}
 
 const LOCK: u32 = 1;
 const REPEAT: u32 = 1;
-const MASK: u32 = 3;
-const ZEROING: u32 = 7;
-const BROADCAST: u32 = 8;
-const SAE: u32 = 9;
-const ROUNDING: u32 = 10;
-const NO_FLAGS: u32 = 13;
-const DEFAULT_FLAGS: u32 = 14;
+pub(super) const MASK: u32 = 3;
+pub(super) const ZEROING: u32 = 7;
+pub(super) const BROADCAST: u32 = 8;
+pub(super) const SAE: u32 = 9;
+pub(super) const ROUNDING: u32 = 10;
+pub(super) const NO_FLAGS: u32 = 13;
+pub(super) const DEFAULT_FLAGS: u32 = 14;
 const SCALE: u32 = 18;
 const ADDRESS_SIZE: u32 = 20;
 const DISPLACEMENT_SIZE: u32 = 22;
@@ -197,45 +196,6 @@ pub struct Instruction {
     pub(super) header: Header,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct VectorControl {
-    pub scale: u8,
-    modifiers: u8,
-}
-
-impl VectorControl {
-    pub(crate) const fn new(scale: u8, broadcast: bool, sae: bool, rounding: bool) -> Self {
-        Self {
-            scale,
-            modifiers: broadcast as u8 | ((sae as u8) << 1) | ((rounding as u8) << 2),
-        }
-    }
-}
-
-impl State {
-    #[inline]
-    pub(super) fn mask_flags(&self) -> u32 {
-        (u32::from(self.mask + u8::from(self.mask != 0)) << MASK)
-            | (u32::from(self.zeroing) << ZEROING)
-    }
-
-    #[inline]
-    pub(super) fn broadcast_flag(&self) -> u32 {
-        u32::from(self.bcast != 0 && self.bcrc != 0 && self.r#mod != 3) << BROADCAST
-    }
-
-    #[inline]
-    pub(super) fn rounding_flags(&self) -> u32 {
-        (u32::from(self.sae != 0) << SAE) | (u32::from(self.roundc) << ROUNDING)
-    }
-
-    #[inline]
-    pub(super) fn apx_flags(&self) -> u32 {
-        (u32::from(self.nf != 0 && self.evvspace == 1) << NO_FLAGS)
-            | (u32::from(self.dfv) << DEFAULT_FLAGS)
-    }
-}
-
 impl Instruction {
     #[inline]
     pub(super) fn decoded(&mut self, code: Code, layout: OperandLayout, flags: u32) {
@@ -266,28 +226,6 @@ impl Instruction {
         self.index = index;
         self.values[MEMORY_SLOT] = displacement as u64;
         self.flags |= (u32::from(scale) << SCALE) | (u32::from(bytes) << DISPLACEMENT_SIZE);
-    }
-
-    #[inline]
-    pub(super) fn decoded_vector(
-        &mut self,
-        state: &State,
-        code: Code,
-        layout: OperandLayout,
-        control: VectorControl,
-    ) {
-        let rounding = if control.modifiers & 4 != 0 {
-            state.llrc + 1
-        } else {
-            0
-        };
-        self.decoded(
-            code,
-            layout,
-            state.mask_flags()
-                | (u32::from(control.modifiers & 3) << BROADCAST)
-                | (u32::from(rounding) << ROUNDING),
-        );
     }
 
     /// Constructs a fixed encoding form from its explicit operands.

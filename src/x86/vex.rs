@@ -1,6 +1,6 @@
+use super::decoder::State;
 use super::generated::{
     OPERAND_SLOTS,
-    decode::State,
     vex::{DECISIONS, EDGES, FORMS},
 };
 use super::{Bitness, Code, DecodeError, Instruction, Operand, Register};

@@ -7,8 +7,16 @@ from pathlib import Path
 from typing import Any
 
 from . import x86_layout
-from .x86_encoding import PREFIX, Encodings, Target, Tests, modrm_kinds, opcode_pages
-from .x86_operands import ADDRESS_INDEX, pattern_calls
+from .x86_encoding import (
+    ADDRESS_INDEX,
+    PREFIX,
+    Encodings,
+    Target,
+    Tests,
+    modrm_kinds,
+    opcode_pages,
+    pattern_calls,
+)
 
 type Policy = tuple[str, str]
 type Slot = tuple[str, Policy]

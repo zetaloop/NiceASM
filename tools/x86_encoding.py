@@ -9,6 +9,21 @@ from typing import Any, NamedTuple
 # XED prefix identifiers to the pp bits in VEX, XOP and EVEX.
 PREFIX = (0, 1, 3, 2)
 
+ADDRESS_INDEX = {
+    "MODRM": "INVALID",
+    "VMODRM_XMM": "XMM0",
+    "VMODRM_YMM": "YMM0",
+    "UISA_VMODRM_XMM": "XMM0",
+    "UISA_VMODRM_YMM": "YMM0",
+    "UISA_VMODRM_ZMM": "ZMM0",
+}
+
+
+def pattern_calls(record: Any) -> tuple[str, ...]:
+    return tuple(
+        bit.nonterminal_name() for bit in record.ipattern.bits if bit.is_nonterminal()
+    )
+
 
 class Opcode(NamedTuple):
     space: int

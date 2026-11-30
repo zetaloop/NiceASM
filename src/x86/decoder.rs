@@ -1,15 +1,34 @@
 use std::{fmt, iter::FusedIterator, mem::MaybeUninit, ops::Range};
 
-use super::generated::{
-    decode::{self, ENTRIES, State},
-    vex,
-};
-use super::{Bitness, Code, Instruction, Register};
+use super::generated::{evex, vex};
+use super::{Bitness, Instruction, Register};
 
 pub(crate) mod handler;
 pub(crate) mod legacy;
 mod operands;
-pub(crate) use operands::{EvexForm, Pair, Triple, VectorPair, VectorTriple};
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub mode: u8,
+    pub easz: u8,
+    pub osz: u8,
+    pub asz: u8,
+    pub rex: u8,
+    pub rep: u8,
+    pub hint: u8,
+    pub vl: u8,
+    pub vvvv: u8,
+    pub r#mod: u8,
+    pub reg: u8,
+    pub rm: u8,
+    pub sib: u8,
+    pub reg_ext: u8,
+    pub base_ext: u8,
+    pub index_ext: u8,
+    pub vector_rm_ext: u8,
+    pub ubit: u8,
+    pub p2: u8,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeError {
@@ -84,16 +103,6 @@ pub struct Decoder<'a> {
     offsets: ConstantOffsets,
     pub options: DecoderOptions,
 }
-
-pub(crate) struct Opcode {
-    pub index: u16,
-    pub select: u16,
-}
-
-const GATHER: u16 = 1 << 1;
-const EVEX_MASK: u16 = 1 << 2;
-const DISTINCT_REGISTERS: u16 = 1 << 3;
-const DISTINCT_DESTINATION: u16 = 1 << 4;
 
 impl<'a> Decoder<'a> {
     pub fn new(bitness: Bitness, data: &'a [u8], ip: u64) -> Self {
@@ -202,60 +211,44 @@ impl<'a> Decoder<'a> {
         Ok(byte)
     }
 
-    fn value(&mut self, width: u8) -> Result<u64, DecodeError> {
-        Ok(match width {
-            0 => 0,
-            8 => u64::from(self.byte()?),
-            16 => u64::from(u16::from_le_bytes(self.read()?)),
-            32 => u64::from(u32::from_le_bytes(self.read()?)),
-            64 => u64::from_le_bytes(self.read()?),
-            _ => return Err(DecodeError::InvalidInstruction),
-        })
-    }
-
-    fn apx(&self) -> bool {
+    #[inline]
+    pub(crate) fn apx(&self) -> bool {
         self.bitness == Bitness::Bits64 && self.options.apx
     }
 
     fn extended(&mut self, first: u8, instruction: &mut Instruction) -> Result<(), DecodeError> {
-        if self.state.rex != 0 || self.state.prefix66 != 0 || self.state.rep != 0 {
+        if self.state.rex != 0 || self.state.osz != 0 || self.state.rep != 0 {
             return Err(DecodeError::InvalidInstruction);
         }
         if first == 0x62 {
             return self.evex(instruction);
         }
-        if first == 0xc5 {
+        let (space, map, pp, vl, w) = if first == 0xc5 {
             let p0 = self.byte()?;
-            self.state.vexvalid = 1;
-            self.state.map = 1;
             self.state.reg_ext = (!p0 >> 4) & 8;
             self.state.vvvv = (!p0 >> 3) & 15;
-            self.state.vl = (p0 >> 2) & 1;
-            self.state.pp = p0 & 3;
+            (1, 1, p0 & 3, (p0 >> 2) & 1, 0)
         } else {
             let [p0, p1] = self.read()?;
             let long = self.bitness == Bitness::Bits64;
             self.state.reg_ext = (!p0 >> 4) & 8;
             self.state.index_ext = (!p0 >> 3) & 8;
             self.state.base_ext = if long { (!p0 >> 2) & 8 } else { 0 };
-            self.state.rexw = p1 >> 7;
             self.state.vvvv = (!p1 >> 3) & 15;
-            self.state.pp = p1 & 3;
-            self.state.vexvalid = if first == 0x8f {
+            let space = if first == 0x8f {
                 // AMD APM vol. 3, table 1-18: encoded R/X must be one outside 64-bit mode; B is ignored.
-                if self.bitness != Bitness::Bits64 && p0 & 0xc0 != 0xc0 {
+                if !long && p0 & 0xc0 != 0xc0 {
                     return Err(DecodeError::InvalidInstruction);
                 }
                 3
             } else {
                 1
             };
-            self.state.map = p0 & 31;
-            self.state.vl = (p1 >> 2) & 1;
-        }
-        let key = (self.state.pp << 2) | (self.state.vl << 1) | self.state.rexw;
-        let page = vex::page(self.state.vexvalid, self.state.map, key)
-            .ok_or(DecodeError::InvalidInstruction)?;
+            (space, p0 & 31, p1 & 3, (p1 >> 2) & 1, p1 >> 7)
+        };
+        self.state.vl = vl;
+        let key = (pp << 2) | (vl << 1) | w;
+        let page = vex::page(space, map, key).ok_or(DecodeError::InvalidInstruction)?;
         let op = self.byte()?;
         self.vex(vex::opcode(page, op), instruction)
     }
@@ -273,48 +266,35 @@ impl<'a> Decoder<'a> {
         }
         let map = p0 & if apx { 7 } else { 15 };
         let key = ((p1 & 3) << 1) | (p1 >> 7);
-        let page = decode::page(2, map, key).ok_or(DecodeError::InvalidInstruction)?;
+        let page = evex::page(2, map, key).ok_or(DecodeError::InvalidInstruction)?;
         let [op, modrm, ..] = *rest else {
             return Err(self.truncated());
         };
         self.length += 2;
-        let opcode = decode::opcode(page, op);
-        self.state.vexvalid = 2;
+        let head = evex::opcode(page, op);
         self.state.reg_ext = ((!p0 >> 4) & 8) | if long { !p0 & 16 } else { 0 };
         self.state.index_ext = (!p0 >> 3) & 8;
-        self.state.base_ext = if long { (!p0 >> 2) & 8 } else { 0 };
-        self.state.vector_rm_ext = self.state.base_ext | (self.state.index_ext << 1);
-        self.state.rexw = p1 >> 7;
-        self.state.osz = u8::from(p1 & 3 == 1);
+        self.state.base_ext = if long {
+            ((!p0 >> 2) & 8) | if apx { (p0 & 8) << 1 } else { 0 }
+        } else {
+            0
+        };
+        self.state.vector_rm_ext = (self.state.base_ext & 8) | (self.state.index_ext << 1);
         self.state.vvvv = ((!p1 >> 3) & 15) | ((!p2 & 8) << 1);
         self.state.ubit = (p1 >> 2) & 1;
-        self.state.zeroing = p2 >> 7;
-        self.state.llrc = (p2 >> 5) & 3;
-        self.state.vl = self.state.llrc;
-        self.state.bcrc = (p2 >> 4) & 1;
-        self.state.mask = p2 & 7;
-        if apx {
-            self.state.base_ext |= (p0 & 8) << 1;
-            self.state.nd = self.state.bcrc;
-            self.state.nf = (p2 >> 2) & 1;
-            if map == 4 {
-                self.state.scc = p2 & 15;
-            }
-        }
-        self.osz_nonterm()?;
+        self.state.vl = (p2 >> 5) & 3;
+        self.state.p2 = p2;
         self.modrm(modrm, true)?;
-        if self.state.llrc == 3 && (self.state.r#mod != 3 || self.state.bcrc == 0) {
+        let memory = self.state.r#mod != 3;
+        if self.state.vl == 3 && (memory || p2 & 0x10 == 0) {
             return Err(DecodeError::InvalidInstruction);
         }
-        if self.state.r#mod != 3 && self.apx() {
+        if memory && apx {
             self.state.index_ext |= (self.state.ubit ^ 1) << 4;
             self.state.ubit = 1;
         }
-        let index = decode::SELECT[usize::from(opcode.select)](self, opcode.index);
-        let entry = ENTRIES
-            .get(index.wrapping_sub(1) as usize)
-            .ok_or(DecodeError::InvalidInstruction)?;
-        entry.run(self, (), instruction)
+        let form = head.identify(&self.state)?;
+        evex::READERS[usize::from(form.shape)](form, self, (), instruction)
     }
 
     #[inline(always)]
@@ -340,57 +320,6 @@ impl<'a> Decoder<'a> {
     pub(super) fn next_ip(&self) -> u64 {
         self.ip().wrapping_add(u64::from(self.length))
     }
-
-    pub(super) fn immediate<const EXPLICIT: bool>(&mut self) -> Result<(), DecodeError> {
-        let width = self.state.imm_width;
-        if width != 0 {
-            let start = self.length;
-            let value = self.value(width)?;
-            if EXPLICIT {
-                self.offsets.immediate = start..self.length;
-            }
-            self.state.esrc = (value as u8) >> 4;
-            self.state.uimm0 = if self.state.imm0signed != 0 {
-                sign_extend(value, width) as u64
-            } else {
-                value
-            };
-        }
-        Ok(())
-    }
-
-    pub(super) fn validate_registers(
-        &self,
-        flags: u16,
-        instruction: &Instruction,
-        slots: &[usize],
-    ) -> Result<(), DecodeError> {
-        let mut registers = slots.iter().map(|&i| instruction.registers[i]);
-        let first = registers.next();
-        let second = registers.next();
-        let third = registers.next();
-        if flags & GATHER != 0 {
-            let index = instruction.index.enclosing(self.bitness);
-            if first.is_some_and(|register| register.enclosing(self.bitness) == index)
-                || (flags & EVEX_MASK == 0
-                    && (second.is_some_and(|register| register.enclosing(self.bitness) == index)
-                        || first.zip(second).is_some_and(|(a, b)| {
-                            a.enclosing(self.bitness) == b.enclosing(self.bitness)
-                        })))
-            {
-                return Err(DecodeError::InvalidInstruction);
-            }
-        }
-        if flags & (DISTINCT_REGISTERS | DISTINCT_DESTINATION) != 0
-            && (first.zip(second).is_some_and(|(a, b)| a == b)
-                || first.zip(third).is_some_and(|(a, b)| a == b)
-                || (flags & DISTINCT_REGISTERS != 0
-                    && second.zip(third).is_some_and(|(a, b)| a == b)))
-        {
-            return Err(DecodeError::InvalidInstruction);
-        }
-        Ok(())
-    }
 }
 
 impl Iterator for Decoder<'_> {
@@ -410,17 +339,3 @@ impl Iterator for Decoder<'_> {
 }
 
 impl FusedIterator for Decoder<'_> {}
-
-fn sign_extend(value: u64, width: u8) -> i64 {
-    ((value << (64 - width)) as i64) >> (64 - width)
-}
-
-impl State {
-    pub(super) fn disp8_scale(&self) -> i64 {
-        if self.nelem == 0 {
-            1
-        } else {
-            (i64::from(self.nelem) * i64::from(self.element_size)) >> 3
-        }
-    }
-}

@@ -7,8 +7,23 @@ from typing import Any, NamedTuple
 
 from . import x86_dispatch, x86_layout
 from .x86_emit import Emitter
-from .x86_encoding import Encodings, Target, alternatives, modrm_kinds
-from .x86_operands import pattern_calls
+from .x86_encoding import Encodings, Target, alternatives, modrm_kinds, pattern_calls
+
+OPTIONS = {
+    "P4": "pause",
+    "LZCNT": "lzcnt",
+    "TZCNT": "tzcnt",
+    "MPXMODE": "mpx",
+    "CET": "cet",
+    "CLDEMOTE": "cldemote",
+    "PREFETCHIT": "prefetchit",
+    "PREFETCHRST": "prefetchrst",
+    "WBNOINVD": "wbnoinvd",
+    "IBHF": "ibhf",
+    "NO_APX": "apx",
+    "MODEP5": "pentium",
+    "MODE_SHORT_UD0": "short_ud0",
+}
 
 DOMAINS = {
     "Mod": 4,
@@ -87,7 +102,6 @@ def generate(
     fields: dict[str, str],
     ids: dict[str, int],
     table: Callable[[str], Any],
-    option_names: dict[str, str],
     signatures: dict[str, x86_layout.Shape],
     output: Path,
 ) -> dict[str, int]:
@@ -195,7 +209,7 @@ def generate(
             for code in set(variants[p.ii.inum].values()):
                 if repeat_kinds.setdefault(code, kind) != kind:
                     raise ValueError(f"Conflicting repeat kind on {code}")
-    emitter = Emitter(banks, repeat_kinds, enc.repeated, option_names)
+    emitter = Emitter(banks, repeat_kinds, enc.repeated, OPTIONS)
     lockable = {
         code
         for p in enc.patterns
@@ -220,9 +234,7 @@ def generate(
     refs = {}
     pages = defaultdict(lambda: defaultdict(set))
     options = {
-        k: v
-        for k, v in option_names.items()
-        if any(k in p.constraints for p in patterns)
+        k: v for k, v in OPTIONS.items() if any(k in p.constraints for p in patterns)
     }
     names = {
         "MOD": "Mod",
