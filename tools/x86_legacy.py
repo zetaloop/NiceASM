@@ -407,7 +407,7 @@ def generate(
         "use crate::x86::{Code,Register,Instruction,DecodeError};",
         "use crate::x86::instruction::Header;",
         "use crate::x86::metadata::OperandLayout;",
-        "use crate::x86::decoder::{Decoder,legacy,handler::{Decode,Handler}};",
+        "use crate::x86::decoder::{Decoder,legacy::{self,Entry,Handler}};",
         f"pub(crate) fn lockable(code:Code)->bool {{matches!(code,{'|'.join('Code::' + code for code in sorted(lockable))})}}",
         f"pub(crate) fn repeatable(code:Code,rep:u8,lock:bool,memory:bool)->bool {{match code {{{''.join(repeat_arms)}_=>false}}}}",
     ]

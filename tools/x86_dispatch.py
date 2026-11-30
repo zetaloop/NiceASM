@@ -100,15 +100,18 @@ def emit_family(
     rows: list[tuple[Params, ...]],
     readers: list[Reader],
 ) -> None:
+    if len(rows) > 256:
+        raise ValueError(f"Family {number} exceeds u8 row index: {len(rows)}")
     name = f"Family{number}"
     variants = rows[0]
     banks = max(len(p.banks) for p in variants)
     names = ["headers", *(f"bank{i}" for i in range(banks))]
     types = ["Header", *["Register"] * banks]
     values = [[p.fields(banks) for p in row] for row in rows]
-    fields, access = [], []
+    fields, access, local_consts = [], [], []
     objects: list[list[str]] = [[] for _ in rows]
     indexed = False
+    single = len(rows) == 1
     for i, (field, ty) in enumerate(zip(names, types, strict=True)):
         groups = [[variant[i] for variant in row] for row in values]
         if all(v == groups[0][0] for group in groups for v in group):
@@ -116,13 +119,23 @@ def emit_family(
             continue
         varies = any(len(set(group)) != 1 for group in groups)
         indexed |= varies
-        fields.append(f"{field}:" + (f"[{ty};{len(variants)}]" if varies else ty))
-        access.append(f"p.{field}" + ("[j]" if varies else ""))
-        for obj, group in zip(objects, groups, strict=True):
-            obj.append(f"{field}:" + (f"[{','.join(group)}]" if varies else group[0]))
-    text.append(f"struct {name}{{{','.join(fields)}}}")
-    params = ",".join(f"{name}{{{','.join(obj)}}}" for obj in objects)
-    text.append(f"static PARAMS_{number}:[{name};{len(rows)}]=[{params}];")
+        if single:
+            const_name = field.upper()
+            local_consts.append(
+                f"const {const_name}:[{ty};{len(variants)}]=[{','.join(groups[0])}];"
+            )
+            access.append(f"{const_name}[j]")
+        else:
+            fields.append(f"{field}:" + (f"[{ty};{len(variants)}]" if varies else ty))
+            access.append(f"p.{field}" + ("[j]" if varies else ""))
+            for obj, group in zip(objects, groups, strict=True):
+                obj.append(
+                    f"{field}:" + (f"[{','.join(group)}]" if varies else group[0])
+                )
+    if fields:
+        text.append(f"struct {name}{{{','.join(fields)}}}")
+        params = ",".join(f"{name}{{{','.join(obj)}}}" for obj in objects)
+        text.append(f"static PARAMS_{number}:[{name};{len(rows)}]=[{params}];")
 
     calls = {}
     for idx, p in zip(family.readers, variants, strict=True):
@@ -134,13 +147,17 @@ def emit_family(
         calls[idx] = f"read_{idx}({','.join(args)})"
     decoder = "d" if family.decoder or any(readers[i].decoder for i in calls) else "_"
     input_arg = (
-        "input" if family.context or any(readers[i].opcode for i in calls) else "_"
+        "input"
+        if fields or family.context or any(readers[i].opcode for i in calls)
+        else "_"
     )
     text.append(
-        f"impl Decode<u16> for {name}{{type Params=Self;#[inline(always)]"
-        f"fn read({'p' if fields else '_'}:&Self,{decoder}:&mut Decoder<'_>,"
-        f"{input_arg}:u16,inst:&mut Instruction)->Result<(),DecodeError>{{"
+        f"fn family_{number}({decoder}:&mut Decoder<'_>,"
+        f"{input_arg}:u32,inst:&mut Instruction)->Result<(),DecodeError>{{"
     )
+    text.extend(local_consts)
+    if fields:
+        text.append(f"let p=&PARAMS_{number}[usize::from((input>>16)as u8)];")
     invalid = "return Err(DecodeError::InvalidInstruction);"
     if family.guard:
         text.append(f"if {family.guard}{{{invalid}}}")
@@ -173,22 +190,22 @@ def emit_family(
             )
             text.append(f"{pattern}=>{call},")
         text.append("}")
-    text.append("}}")
+    text.append("}")
 
 
 PREFIXES = {
-    0x0F: ("Escape", None),
-    0x26: ("Prefix", 3),
-    0x2E: ("Prefix", 1),
-    0x36: ("Prefix", 6),
-    0x3E: ("Prefix", 2),
-    **dict.fromkeys(range(0x40, 0x50), ("Rex", None)),
-    0x64: ("Prefix", 4),
-    0x65: ("Prefix", 5),
-    **dict.fromkeys((0x66, 0x67, 0xF2, 0xF3), ("Prefix", 0)),
-    0xF0: ("Lock", None),
-    **dict.fromkeys((0x62, 0x8F, 0xC4, 0xC5), ("VectorPrefix", None)),
-    0xD5: ("Rex2", None),
+    0x0F: ("escape", 0),
+    0x26: ("prefix", 3),
+    0x2E: ("prefix", 1),
+    0x36: ("prefix", 6),
+    0x3E: ("prefix", 2),
+    **dict.fromkeys(range(0x40, 0x50), ("rex", 0)),
+    0x64: ("prefix", 4),
+    0x65: ("prefix", 5),
+    **dict.fromkeys((0x66, 0x67, 0xF2, 0xF3), ("prefix", 0)),
+    0xF0: ("lock", 0),
+    **dict.fromkeys((0x62, 0x8F, 0xC4, 0xC5), ("vector_prefix", 0)),
+    0xD5: ("rex2", 0),
 }
 
 
@@ -202,7 +219,8 @@ def emit(
 ) -> dict[Reader, int]:
     shapes, columns = {}, {}
     families: dict[Family, tuple[int, dict[tuple[Params, ...], int]]] = {}
-    tables: dict[tuple[str, ...], int] = {}
+    handler_ids: dict[str, int] = {"legacy::invalid": 0}
+    tables: dict[tuple[int, ...], int] = {}
     by_mode = []
     alternate = []
     for mode in range(3):
@@ -233,7 +251,8 @@ def emit(
                             rules.append(
                                 (specs[n - 1], (*remaining, ("Context", (ctx,))))
                             )
-                binding = "Handler::bind::<legacy::Invalid>(&())"
+                modrm = 0 if mp == 4 else kinds[mp][op]
+                entry = modrm << 24
                 if rules:
                     targets, numbered = target_rows(rules)
                     guard, key, grid, used = select(
@@ -258,14 +277,20 @@ def emit(
                         "Context" in used,
                     )
                     number, objects = families.setdefault(family, (len(families), {}))
-                    i = objects.setdefault(tuple(t.params for t in group), len(objects))
-                    binding = f"Handler::bind::<Family{number}>(&PARAMS_{number}[{i}])"
+                    row = objects.setdefault(
+                        tuple(t.params for t in group), len(objects)
+                    )
+                    hid = handler_ids.setdefault(f"family_{number}", len(handler_ids))
+                    entry = (modrm << 24) | (row << 16) | hid
                 if mp == 0 and op in PREFIXES:
-                    raw.append(binding)
+                    raw.append(entry)
                     prefix, segment = PREFIXES[op]
-                    if mode == 2 or prefix != "Rex":
-                        binding = f"Handler::bind::<legacy::{prefix}>(&{segment if segment is not None else '()'})"
-                page.append(binding)
+                    if mode == 2 or prefix != "rex":
+                        hid = handler_ids.setdefault(
+                            f"legacy::{prefix}", len(handler_ids)
+                        )
+                        entry = (segment << 16) | hid
+                page.append(entry)
             rows.append(tables.setdefault(tuple(page), len(tables)))
         by_mode.append(rows)
         alternate.append(raw)
@@ -273,18 +298,23 @@ def emit(
     readers = list(shapes)
     for family, (number, objects) in families.items():
         emit_family(text, number, family, list(objects), readers)
+    text.append(
+        f"pub(crate) static HANDLERS:[Handler;{len(handler_ids)}]=[{','.join(handler_ids)}];"
+    )
     # The primary and 0F maps dispatch directly. Sparse extension maps share their bindings.
     pages_by_id = list(tables)
     for n in dict.fromkeys(n for mode in by_mode for n in mode[:2]):
-        text.append(f"static MAP_{n}:[Handler<u16>;256]=[{','.join(pages_by_id[n])}];")
+        entries = ",".join(f"Entry({v})" for v in pages_by_id[n])
+        text.append(f"static MAP_{n}:[Entry;256]=[{entries}];")
     for mp, name in enumerate(("PRIMARY", "SECONDARY")):
         rows = ",".join(f"&MAP_{mode[mp]}" for mode in by_mode)
-        text.append(f"pub(crate) static {name}:[&[Handler<u16>;256];3]=[{rows}];")
+        text.append(f"pub(crate) static {name}:[&[Entry;256];3]=[{rows}];")
     sparse = dict.fromkeys(n for mode in by_mode for n in mode[2:])
-    pool = dict.fromkeys(binding for n in sparse for binding in pages_by_id[n])
+    pool = dict.fromkeys(entry for n in sparse for entry in pages_by_id[n])
     indices = {value: i for i, value in enumerate(pool)}
     ty = "u8" if len(pool) <= 256 else "u16"
-    text.append(f"static EXTENDED:[Handler<u16>;{len(pool)}]=[{','.join(pool)}];")
+    ext_entries = ",".join(f"Entry({v})" for v in pool)
+    text.append(f"static EXTENDED:[Entry;{len(pool)}]=[{ext_entries}];")
     for n in sparse:
         text.append(
             f"static EXT_{n}:[{ty};256]={[indices[v] for v in pages_by_id[n]]};"
@@ -294,43 +324,23 @@ def emit(
     )
     text.append(f"static EXT_MAPS:[[&[{ty};256];{len(kinds) - 2}];3]=[{rows}];")
     text.append(
-        "#[inline(always)]pub(crate)fn extended(mode:usize,map:usize,op:u8)->&'static Handler<u16>{"
-        "&EXTENDED[usize::from(EXT_MAPS[mode][map-2][usize::from(op)])]}"
+        "#[inline(always)]pub(crate)fn extended(mode:usize,map:usize,op:u8)->Entry{"
+        "EXTENDED[usize::from(EXT_MAPS[mode][map-2][usize::from(op)])]}"
     )
-    groups: dict[tuple[int, tuple[str, ...]], list[int]] = {}
+    groups: dict[tuple[int, ...], list[int]] = {}
     for op, variants in zip(
         sorted(PREFIXES), zip(*alternate, strict=True), strict=True
     ):
-        groups.setdefault((kinds[0][op], variants), []).append(op)
-    raw_kinds = [kind for kind, _ in groups]
-    primary = [0 if op in PREFIXES else kind for op, kind in enumerate(kinds[0])]
-    text.append(
-        "#[inline(always)]pub(crate)fn modrm_kind(map:usize,op:u8)->u8{match map{"
-    )
-    for mp, row in enumerate([primary, *kinds[1:]]):
-        values = set(row)
-        if len(values) == 1:
-            text.append(f"{mp}=>{row[0]},")
-        elif values == {0, 1}:
-            flags = ",".join("true" if kind else "false" for kind in row)
-            text.append(
-                f"{mp}=>{{static PRESENT:[bool;256]=[{flags}];u8::from(PRESENT[usize::from(op)])}},"
-            )
-        else:
-            text.append(
-                f"{mp}=>{{static KINDS:[u8;256]={row};KINDS[usize::from(op)]}},"
-            )
-    text.append("_=>unreachable!(),}}")
-    text.append("pub(crate) fn raw(mode:usize,op:u8)->(u8,&'static Handler<u16>){")
+        groups.setdefault(variants, []).append(op)
+    text.append("pub(crate) fn raw(mode:usize,op:u8)->Entry{")
     rows = ",".join(
-        "[" + ",".join(row) + "]" for row in zip(*(v for _, v in groups), strict=True)
+        "[" + ",".join(f"Entry({v})" for v in row) + "]"
+        for row in zip(*groups, strict=True)
     )
-    text.append(f"static ALT:[[Handler<u16>;{len(groups)}];3]=[{rows}];")
-    text.append(f"static KINDS:[u8;{len(groups)}]={raw_kinds};let ix=match op{{")
+    text.append(f"static ALT:[[Entry;{len(groups)}];3]=[{rows}];")
+    text.append("let ix=match op{")
     text.extend(f"{alternatives(ops)}=>{i}," for i, ops in enumerate(groups.values()))
-    text.append(
-        "_=>return(modrm_kind(0,op),&PRIMARY[mode][usize::from(op)])};(KINDS[ix],&ALT[mode][ix])}"
-    )
+    text.append("_=>return PRIMARY[mode][usize::from(op)]};ALT[mode][ix]}")
     text.extend(
         f"static COLUMN_{i}:[u8;{len(v)}]={list(v)};" for v, i in columns.items()
     )

@@ -92,7 +92,7 @@ pub struct ConstantOffsets {
 }
 
 pub struct Decoder<'a> {
-    primary_map: &'static [handler::Handler<u16>; 256],
+    primary_map: &'static [legacy::Entry; 256],
     data: &'a [u8],
     position: usize,
     window: &'a [u8],
