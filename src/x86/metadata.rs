@@ -170,23 +170,6 @@ impl OperandSpec {
     }
 }
 
-pub(crate) struct CodeData {
-    pub mnemonic: Mnemonic,
-    pub isa_set: IsaSet,
-    pub operands: u16,
-    pub operand_count: u8,
-    pub opcode: Opcode,
-    pub modes: u8,
-    pub encoder: u16,
-    pub flow: FlowControl,
-}
-
-pub(crate) struct RegisterData {
-    pub class: RegisterClass,
-    pub widths: [u16; 3],
-    pub enclosing: [Register; 2],
-}
-
 impl Code {
     #[inline]
     pub(crate) fn forms(self) -> &'static [OperandLayout; 2] {
@@ -194,56 +177,47 @@ impl Code {
     }
 
     pub fn mnemonic(self) -> Mnemonic {
-        self.data().mnemonic
+        generated::MNEMONICS[self.0 as usize]
     }
 
     pub fn isa_set(self) -> IsaSet {
-        self.data().isa_set
+        generated::ISA_SETS[self.0 as usize]
     }
 
     pub fn encoding(self) -> Encoding {
-        self.data().opcode.encoding
+        self.opcode().encoding
     }
 
     pub fn opcode(self) -> Opcode {
-        self.data().opcode
+        generated::OPCODES[self.0 as usize]
     }
 
     pub fn flow_control(self) -> FlowControl {
-        self.data().flow
+        generated::FLOWS[self.0 as usize]
     }
 
     pub fn supports_bitness(self, bitness: Bitness) -> bool {
-        self.data().modes & (1 << bitness as u8) != 0
+        generated::MODES[self.0 as usize] & (1 << bitness as u8) != 0
     }
 
     pub fn operands(self) -> &'static [OperandSpec] {
-        let data = self.data();
-        let start = usize::from(data.operands);
-        &generated::OPERAND_SPECS[start..start + usize::from(data.operand_count)]
-    }
-
-    #[inline]
-    pub(crate) fn data(self) -> &'static CodeData {
-        &generated::CODES[self.0 as usize]
+        let (start, count) = generated::OPERAND_LISTS[self.0 as usize];
+        let start = usize::from(start);
+        &generated::OPERAND_SPECS[start..start + usize::from(count)]
     }
 }
 
 impl Register {
     pub fn class(self) -> RegisterClass {
-        self.data().class
+        generated::REGISTER_CLASSES[self.0 as usize]
     }
 
     pub fn bit_size(self, bitness: Bitness) -> Option<u16> {
-        let width = self.data().widths[bitness as usize];
+        let width = generated::REGISTER_WIDTHS[self.0 as usize][bitness as usize];
         (width != 0).then_some(width)
     }
 
     pub fn enclosing(self, bitness: Bitness) -> Self {
-        self.data().enclosing[usize::from(bitness == Bitness::Bits64)]
-    }
-
-    fn data(self) -> &'static RegisterData {
-        &generated::REGISTERS[self.0 as usize]
+        generated::REGISTER_ENCLOSING[self.0 as usize][usize::from(bitness == Bitness::Bits64)]
     }
 }

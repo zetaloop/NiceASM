@@ -161,15 +161,22 @@ def identifiers(name: str, names: list[str], displays: list[str]) -> str:
         f"pub const {identifier(value)}: Self = Self({index});"
         for index, value in enumerate(names)
     )
-    strings = ", ".join(json.dumps(value) for value in displays)
+    joined = "".join(displays)
+    offset_bits = 16 if len(joined.encode()) < (1 << 16) else 32
+    offsets = [0]
+    for value in displays:
+        offsets.append(offsets[-1] + len(value.encode()))
+    offset_list = ", ".join(map(str, offsets))
     return f"""
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct {name}(pub(crate) u{bits});
 impl {name} {{
     {constants}
     pub fn name(self) -> &'static str {{
-        static NAMES: [&str; {len(names)}] = [{strings}];
-        NAMES[self.0 as usize]
+        const TEXT: &str = {json.dumps(joined)};
+        static OFFSETS: [u{offset_bits}; {len(offsets)}] = [{offset_list}];
+        let index = self.0 as usize;
+        &TEXT[OFFSETS[index] as usize..OFFSETS[index + 1] as usize]
     }}
     pub fn all() -> impl ExactSizeIterator<Item = Self> {{
         (0..{len(names)}).map(|index| Self(index as u{bits}))
@@ -692,7 +699,7 @@ def emit(
         *sorted({code.isa_set for code in codes.values()} - {"INVALID"}),
     ]
     text = [
-        "use super::metadata::{Access, CodeData, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, RegisterData, Slot};",
+        "use super::metadata::{Access, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, Slot};",
         "use super::{Error, Instruction, Operand};",
         "pub(crate) mod evex;",
         "pub(crate) mod legacy;",
@@ -706,7 +713,9 @@ def emit(
         identifiers("Mnemonic", mnemonics, [name.lower() for name in mnemonics]),
         identifiers("IsaSet", isa_sets, isa_sets),
     ]
-    register_rows = []
+    reg_classes = []
+    reg_widths = []
+    reg_enclosing = []
     for register in registers:
         if register.width == "NA":
             widths = [0, 0, 0]
@@ -716,14 +725,23 @@ def emit(
         else:
             widths = [int(register.width)] * 3
         enclosing32 = register.max_enclosing_reg_32 or register.max_enclosing_reg
-        register_rows.append(
-            f"RegisterData {{ class: RegisterClass::{identifier(register.rtype)}, widths: {widths}, "
-            f"enclosing: [Register::{enclosing32}, Register::{register.max_enclosing_reg}] }}"
+        reg_classes.append(f"RegisterClass::{identifier(register.rtype)}")
+        reg_widths.append(str(widths))
+        reg_enclosing.append(
+            f"[Register::{enclosing32}, Register::{register.max_enclosing_reg}]"
         )
-    text.append(
-        f"pub(crate) static REGISTERS: [RegisterData; {len(register_rows)}] = ["
-        + ",\n".join(register_rows)
-        + "];"
+    text.extend(
+        [
+            f"pub(crate) static REGISTER_CLASSES: [RegisterClass; {len(registers)}] = ["
+            + ", ".join(reg_classes)
+            + "];",
+            f"pub(crate) static REGISTER_WIDTHS: [[u16; 3]; {len(registers)}] = ["
+            + ", ".join(reg_widths)
+            + "];",
+            f"pub(crate) static REGISTER_ENCLOSING: [[Register; 2]; {len(registers)}] = ["
+            + ", ".join(reg_enclosing)
+            + "];",
+        ]
     )
     constants: list[int] = []
     register_sets: list[frozenset[str]] = [frozenset()]
@@ -731,10 +749,15 @@ def emit(
     spec_rows: list[str] = []
     alternatives: dict[tuple[Operand, ...], int] = {}
     operand_rows: list[str] = []
-    code_rows = [
-        "CodeData { mnemonic: Mnemonic::INVALID, isa_set: IsaSet::INVALID, operands: 0, "
-        "operand_count: 0, opcode: Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }, modes: 0, encoder: 0, flow: FlowControl::Invalid }"
+    mnemonic_rows = ["Mnemonic::INVALID"]
+    isa_rows = ["IsaSet::INVALID"]
+    flow_rows = ["FlowControl::Invalid"]
+    opcode_rows = [
+        "Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }"
     ]
+    mode_rows = ["0"]
+    encoder_rows = ["0"]
+    operand_list_rows = ["(0, 0)"]
     value_slots = 0
     operand_slots = max(len(code.operands) for code in codes.values())
     register_slots = max(
@@ -780,13 +803,16 @@ def emit(
                     f"OperandSpec {{ first: {alternatives[forms]}, count: {len(forms)} }}"
                 )
         encoding = ("Legacy", "Vex", "Evex", "Xop")[code.opcode.space]
-        code_rows.append(
-            f"CodeData {{ mnemonic: Mnemonic::{identifier(code.mnemonic)}, "
-            f"isa_set: IsaSet::{identifier(code.isa_set)}, operands: {sequences[code.operands]}, "
-            f"operand_count: {len(code.operands)}, opcode: Opcode {{ encoding: Encoding::{encoding}, "
-            f"map: {code.opcode.map}, byte: {code.opcode.byte}, variable_bits: {code.opcode.variable_bits} }}, "
-            f"modes: {code.modes}, encoder: {encoders.get(name, 0)}, flow: FlowControl::{code.flow} }}"
+        mnemonic_rows.append(f"Mnemonic::{identifier(code.mnemonic)}")
+        isa_rows.append(f"IsaSet::{identifier(code.isa_set)}")
+        flow_rows.append(f"FlowControl::{code.flow}")
+        opcode_rows.append(
+            f"Opcode {{ encoding: Encoding::{encoding}, map: {code.opcode.map}, "
+            f"byte: {code.opcode.byte}, variable_bits: {code.opcode.variable_bits} }}"
         )
+        mode_rows.append(str(code.modes))
+        encoder_rows.append(str(encoders.get(name, 0)))
+        operand_list_rows.append(f"({sequences[code.operands]}, {len(code.operands)})")
     words = (len(registers) + 63) // 64
     bitmaps = []
     for group in register_sets:
@@ -795,6 +821,7 @@ def emit(
             index = register_ids[register]
             bitmap[index // 64] |= 1 << (index % 64)
         bitmaps.append(str(bitmap))
+    count = len(names)
     text.extend(
         [
             f"pub(crate) const OPERAND_SLOTS: usize = {operand_slots};",
@@ -810,8 +837,24 @@ def emit(
             f"pub(crate) static OPERAND_SPECS: [OperandSpec; {len(spec_rows)}] = ["
             + ",\n".join(spec_rows)
             + "];",
-            f"pub(crate) static CODES: [CodeData; {len(code_rows)}] = ["
-            + ",\n".join(code_rows)
+            f"pub(crate) static MNEMONICS: [Mnemonic; {count}] = ["
+            + ", ".join(mnemonic_rows)
+            + "];",
+            f"pub(crate) static ISA_SETS: [IsaSet; {count}] = ["
+            + ", ".join(isa_rows)
+            + "];",
+            f"pub(crate) static FLOWS: [FlowControl; {count}] = ["
+            + ", ".join(flow_rows)
+            + "];",
+            f"pub(crate) static OPCODES: [Opcode; {count}] = ["
+            + ",\n".join(opcode_rows)
+            + "];",
+            f"pub(crate) static MODES: [u8; {count}] = [" + ", ".join(mode_rows) + "];",
+            f"pub(crate) static ENCODERS: [u16; {count}] = ["
+            + ", ".join(encoder_rows)
+            + "];",
+            f"pub(crate) static OPERAND_LISTS: [(u16, u8); {count}] = ["
+            + ", ".join(operand_list_rows)
             + "];",
         ]
     )

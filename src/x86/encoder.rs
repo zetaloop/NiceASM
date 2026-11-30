@@ -6,7 +6,7 @@ pub(crate) mod relative;
 
 use super::{
     Bitness, Encoding, Instruction, Memory, Register,
-    generated::{evex as evex_forms, legacy as forms, vex},
+    generated::{ENCODERS, evex as evex_forms, legacy as forms, vex},
     vex::{Field, Form},
 };
 
@@ -228,9 +228,7 @@ pub fn encode(
     output: &mut Vec<u8>,
 ) -> Result<usize, EncodeError> {
     let code = instruction.code();
-    let id = code
-        .data()
-        .encoder
+    let id = ENCODERS[code.0 as usize]
         .checked_sub(1)
         .ok_or(EncodeError::InvalidCode)?;
     if !code.supports_bitness(bits) {
