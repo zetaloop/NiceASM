@@ -236,7 +236,11 @@ def generate(
         "struct Layout<const N:usize>;",
     ]
     shapes: dict[Reader, int] = {}
-    forms = []
+    bank_pool: dict[str, int] = {"INVALID": 0}
+    form_pool: dict[str, int] = {}
+    leaf_codes: list[str] = []
+    leaf_forms: list[int] = []
+    encoder_forms: dict[str, int] = {}
     codes = sorted(views)
     targets: dict[str, Target[int, int]] = {}
     for code in codes:
@@ -248,9 +252,9 @@ def generate(
                 assert slot in v.memory
                 props.append(("Memory", ("All", "All")))
                 continue
-            ((role, bank),) = {(r, b) for r, b, _ in options.values()}
-            if bank != "INVALID":
-                banks[slot] = bank
+            ((role, bname),) = {(r, b) for r, b, _ in options.values()}
+            if bname != "INVALID":
+                banks[slot] = bname
             low = {t for m, (_, _, t) in options.items() if m != 2}
             if len(low) > 1:
                 raise ValueError(code)
@@ -259,25 +263,42 @@ def generate(
                 assert role == "B"
                 role = "Rm"
             props.append((role, (next(iter(low), p64), p64)))
-        target = Target(
-            shapes.setdefault(
-                (tuple(props), signatures[code], v.tail, v.index, v.flags), len(shapes)
-            ),
-            len(forms) + 1,
+        shape_id = shapes.setdefault(
+            (tuple(props), signatures[code], v.tail, v.index, v.flags), len(shapes)
         )
-        targets[code] = target
+        targets[code] = Target(shape_id, len(leaf_codes) + 1)
         prefixes = set.intersection(*v.prefix.values())
         if not prefixes:
             raise ValueError(f"Missing common prefix: {code}")
-        banks_rs = ", ".join(f"Register::{b}" for b in banks)
-        forms.append(
-            f"Form {{ code: Code::{code}, banks: [{banks_rs}], shape: {target.operation}, tail: {v.tail}, prefix: {min(prefixes)}, group: {v.group}, flags: {v.flags}, index: Register::{v.index} }}"
+        bank_ids = [bank_pool.setdefault(b, len(bank_pool)) for b in banks]
+        banks_bits = sum(b << (i * 4) for i, b in enumerate(bank_ids))
+        idx_id = bank_pool.setdefault(v.index, len(bank_pool))
+        form_str = (
+            f"Form {{ banks: {banks_bits}, index: {idx_id}, shape: {shape_id}, "
+            f"tail: {v.tail}, prefix: {min(prefixes)}, group: {v.group}, flags: {v.flags} }}"
         )
-    text.append(f"pub(crate) static FORMS: [Form;{len(forms)}]=[{','.join(forms)}];")
+        form_id = form_pool.setdefault(form_str, len(form_pool))
+        leaf_codes.append(f"Code::{code}")
+        leaf_forms.append(form_id)
+        encoder_forms[code] = form_id + 1
+    if len(bank_pool) > 8 or len(form_pool) > 256:
+        raise ValueError(
+            f"VEX pool overflow: banks={len(bank_pool)} forms={len(form_pool)}"
+        )
+    padded_banks = list(bank_pool) + ["INVALID"] * (8 - len(bank_pool))
+    banks_rs = ",".join(f"Register::{b}" for b in padded_banks)
+    text.extend(
+        [
+            f"pub(crate) static BANKS: [Register; 8]=[{banks_rs}];",
+            f"pub(crate) static FORMS: [Form;{len(form_pool)}]=[{','.join(form_pool)}];",
+            f"pub(crate) static LEAF_CODES: [Code;{len(leaf_codes)}]=[{','.join(leaf_codes)}];",
+            f"pub(crate) static LEAF_FORMS: [u8;{len(leaf_forms)}]={leaf_forms};",
+        ]
+    )
     emit_shapes(text, shapes)
     emit_dispatch(text, enc, pages, targets)
     output.write_text("\n".join(text))
-    return {code: target.params for code, target in targets.items()}
+    return encoder_forms
 
 
 def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
@@ -310,7 +331,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
                 body.append(f"instruction.values[0] = u64::from({value});")
                 continue
             if role == "Fixed":
-                body.append(f"instruction.registers[{i}] = form.banks[{i}];")
+                body.append(f"instruction.registers[{i}] = form.bank({i});")
                 continue
             source = {"R": "reg", "N": "vvvv", "B": "rm", "Rm": "rm", "S": "suffix"}[
                 role
@@ -331,13 +352,13 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
                 if high == low
                 else f"if d.state.mode==2 {{ {policies[high]} }} else {{ {policies[low]} }}"
             )
-            line = f"instruction.registers[{i}] = Register(form.banks[{i}].0 + u16::from({val}));"
+            line = f"instruction.registers[{i}] = Register(form.bank({i}).0 + u16::from({val}));"
             body.append(f"if !memory {{ {line} }}" if role == "Rm" else line)
         bindings.append(f"&[{','.join(operands)}]")
         layout = x86_layout.layout(
             signature, "memory" if "Rm" in roles else "Memory" in roles
         )
-        body.append(f"instruction.decoded(form.code,{layout},0);")
+        body.append(f"instruction.decoded(code,{layout},0);")
         if "Form::DISTINCT" in flags:
             body.append(
                 "if !form.distinct(instruction,d.bitness()){return Err(DecodeError::InvalidInstruction);}"
@@ -349,16 +370,21 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             or "Form::DISTINCT" in flags
             else "_"
         )
+        form_arg = (
+            "form"
+            if roles & {"R", "N", "B", "Rm", "S", "Fixed"} or "Form::DISTINCT" in flags
+            else "_"
+        )
         readers.append(
-            f"impl Decode for Layout<{s}>{{type Params=Form;#[inline(always)]"
-            f"fn read(form:&Form,{decoder}:&mut Decoder<'_>,_:(),instruction:&mut Instruction)"
+            f"impl Decode<Code> for Layout<{s}>{{type Params=Form;#[inline(always)]"
+            f"fn read({form_arg}:&Form,{decoder}:&mut Decoder<'_>,code:Code,instruction:&mut Instruction)"
             f"->Result<(),DecodeError>{{{' '.join(body)}Ok(())}}}}"
         )
     text.append(
         f"pub(crate) static FIELDS: [&[(Field,u8,u8)];{len(bindings)}]=[{','.join(bindings)}];"
     )
     text.append(
-        f"pub(crate) static READERS:[Read<(),Form>;{len(shapes)}]=["
+        f"pub(crate) static READERS:[Read<Code,Form>;{len(shapes)}]=["
         + ",".join(f"Layout::<{s}>::read" for s in shapes.values())
         + "];"
     )
@@ -413,9 +439,9 @@ def emit_dispatch(
                 target = choose(
                     frozenset((targets[c], t) for c, t in entries.get(k, ()))
                 )
-                row.append(
-                    f"Head {{ target:{target}, modrm:{str(kind == 1).lower()} }}"
-                )
+                if target >= 0x8000:
+                    raise ValueError(f"VEX target overflow: {target}")
+                row.append(f"Head({(int(kind == 1) << 15) | target})")
         maps[space, mp] = rows
     opcode_pages(text, "Head", maps)
     text.append(f"pub(crate) static EDGES:[u16;{len(edges)}]={edges};")

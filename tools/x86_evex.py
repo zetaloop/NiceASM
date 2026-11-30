@@ -396,8 +396,16 @@ def generate(
         "struct Layout<const N: usize>;",
     ]
     shapes: dict[Reader, int] = {}
-    forms = []
+    bank_pool: dict[str, int] = {"INVALID": 0}
+    form_pool: dict[str, int] = {}
+    leaf_codes: list[str] = []
+    leaf_forms: list[int] = []
+    encoder_forms: dict[str, int] = {}
     targets: dict[str, Target[int, int]] = {}
+
+    def scale_code(sc: int) -> int:
+        assert sc == 0 or (sc <= 64 and sc & (sc - 1) == 0), sc
+        return 0 if sc == 0 else sc.bit_length()
 
     for code in sorted(views):
         v = views[code]
@@ -418,8 +426,7 @@ def generate(
         shape_id = shapes.setdefault(
             (tuple(props), signatures[code], v.gather or v.distinct), len(shapes)
         )
-        target = Target(shape_id, len(forms) + 1)
-        targets[code] = target
+        targets[code] = Target(shape_id, len(leaf_codes) + 1)
 
         common_pw = set.intersection(*v.prefixes.values())
         if not common_pw:
@@ -468,18 +475,38 @@ def generate(
             if enabled:
                 flag_parts.append(f"Form::{name}")
         flags_rs = " | ".join(flag_parts) or "0"
-        banks_rs = ", ".join(f"Register::{b}" for b in banks)
-        forms.append(
-            f"Form {{ code: Code::{code}, banks: [{banks_rs}], index: Register::{v.index}, "
-            f"flags: {flags_rs}, scales: [{v.scales[0]}, {v.scales[1]}], shape: {shape_id}, "
+        bank_ids = [bank_pool.setdefault(b, len(bank_pool)) for b in banks]
+        banks_bits = sum(b << (i * 4) for i, b in enumerate(bank_ids))
+        idx_id = bank_pool.setdefault(v.index, len(bank_pool))
+        scales_byte = scale_code(v.scales[0]) | (scale_code(v.scales[1]) << 4)
+        form_str = (
+            f"Form {{ flags: {flags_rs}, banks: {banks_bits}, index: {idx_id}, "
+            f"scales: {scales_byte}, shape: {shape_id}, "
             f"prefix: {prefix}, group: {group}, ctrl: {ctrl} }}"
         )
+        form_id = form_pool.setdefault(form_str, len(form_pool))
+        leaf_codes.append(f"Code::{code}")
+        leaf_forms.append(form_id)
+        encoder_forms[code] = form_id + 1
 
-    text.append(f"pub(crate) static FORMS: [Form; {len(forms)}] = [{','.join(forms)}];")
+    if len(bank_pool) > 16 or len(shapes) > 256 or len(form_pool) > 65535:
+        raise ValueError(
+            f"EVEX pool overflow: banks={len(bank_pool)} shapes={len(shapes)} forms={len(form_pool)}"
+        )
+    padded_banks = list(bank_pool) + ["INVALID"] * (16 - len(bank_pool))
+    banks_rs = ",".join(f"Register::{b}" for b in padded_banks)
+    text.extend(
+        [
+            f"pub(crate) static BANKS: [Register; 16] = [{banks_rs}];",
+            f"pub(crate) static FORMS: [Form; {len(form_pool)}] = [{','.join(form_pool)}];",
+            f"pub(crate) static LEAF_CODES: [Code; {len(leaf_codes)}] = [{','.join(leaf_codes)}];",
+            f"pub(crate) static LEAF_FORMS: [u16; {len(leaf_forms)}] = {leaf_forms};",
+        ]
+    )
     emit_shapes(text, shapes)
     emit_dispatch(text, pages, targets)
     output.write_text("\n".join(text))
-    return {code: target.params for code, target in targets.items()}
+    return encoder_forms
 
 
 def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
@@ -492,7 +519,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         has_mem = "Memory" in slots
         body = ["let memory = d.state.r#mod != 3;"]
         if has_mem or has_rm:
-            addr = f"d.read_address(instruction, i64::from(form.scales[usize::from((d.state.p2 >> 4) & 1)]), form.index, {tail})?;"
+            addr = f"d.read_address(instruction, i64::from(form.scale((d.state.p2 >> 4) & 1)), form.index_bank(), {tail})?;"
             body.append(f"if memory {{ {addr} }}" if has_rm else addr)
 
         regs = []
@@ -511,7 +538,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
                 body.append(f"instruction.values[0] = {imm_expr};")
                 continue
             if role == "Fixed":
-                regs.append(f"instruction.registers[{i}] = form.banks[{i}];")
+                regs.append(f"instruction.registers[{i}] = form.bank({i});")
                 continue
             if role == "AddrR":
                 regs.append(
@@ -533,21 +560,21 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
                 "MaskB": "d.state.rm",
                 "MaskRm": "d.state.rm",
             }[role]
-            line = f"instruction.registers[{i}] = Register(form.banks[{i}].0 + u16::from({val}));"
+            line = f"instruction.registers[{i}] = Register(form.bank({i}).0 + u16::from({val}));"
             regs.append(f"if !memory {{ {line} }}" if role.endswith("Rm") else line)
 
         body.append("let mods = form.check(&d.state, d.apx(), memory)?;")
         body.extend(regs)
 
         layout = x86_layout.layout(signature, "memory" if has_rm else has_mem)
-        body.append(f"instruction.decoded(form.code, {layout}, mods);")
+        body.append(f"instruction.decoded(code, {layout}, mods);")
         if check_distinct:
             body.append(
                 "if !form.distinct(instruction, d.bitness()) { return Err(DecodeError::InvalidInstruction); }"
             )
         readers.append(
-            f"impl Decode for Layout<{s}> {{ type Params = Form; #[inline(always)] "
-            f"fn read(form: &Form, d: &mut Decoder<'_>, _: (), instruction: &mut Instruction) "
+            f"impl Decode<Code> for Layout<{s}> {{ type Params = Form; #[inline(always)] "
+            f"fn read(form: &Form, d: &mut Decoder<'_>, code: Code, instruction: &mut Instruction) "
             f"-> Result<(), DecodeError> {{ {' '.join(body)} Ok(()) }} }}"
         )
 
@@ -555,7 +582,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         f"pub(crate) static FIELDS: [&[Field]; {len(bindings)}] = [{','.join(bindings)}];"
     )
     text.append(
-        f"pub(crate) static READERS: [Read<(), Form>; {len(shapes)}] = ["
+        f"pub(crate) static READERS: [Read<Code, Form>; {len(shapes)}] = ["
         + ",".join(f"Layout::<{s}>::read" for s in shapes.values())
         + "];"
     )

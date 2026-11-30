@@ -788,7 +788,7 @@ def emit(
         output / "evex.rs",
     )
     vex_offset = max(legacy.values())
-    evex_offset = vex_offset + len(vex)
+    evex_offset = vex_offset + max(vex.values())
     encoders = (
         legacy
         | {code: vex_offset + index for code, index in vex.items()}

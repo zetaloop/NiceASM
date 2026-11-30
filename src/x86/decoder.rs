@@ -293,8 +293,8 @@ impl<'a> Decoder<'a> {
             self.state.index_ext |= (self.state.ubit ^ 1) << 4;
             self.state.ubit = 1;
         }
-        let form = head.identify(&self.state)?;
-        evex::READERS[usize::from(form.shape)](form, self, (), instruction)
+        let (code, form) = head.identify(&self.state)?;
+        evex::READERS[usize::from(form.shape)](form, self, code, instruction)
     }
 
     #[inline(always)]

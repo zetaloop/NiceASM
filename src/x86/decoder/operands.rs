@@ -133,12 +133,12 @@ impl Decoder<'_> {
 
     pub(super) fn vex(
         &mut self,
-        head: &Head,
+        head: Head,
         instruction: &mut Instruction,
     ) -> Result<(), DecodeError> {
-        self.read_modrm(u8::from(head.modrm))?;
-        let form = head.identify(&self.state)?;
-        vex::READERS[usize::from(form.shape)](form, self, (), instruction)
+        self.read_modrm((head.0 >> 15) as u8)?;
+        let (code, form) = head.identify(&self.state)?;
+        vex::READERS[usize::from(form.shape)](form, self, code, instruction)
     }
 
     pub(crate) fn bitness(&self) -> Bitness {

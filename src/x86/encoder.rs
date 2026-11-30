@@ -279,7 +279,7 @@ pub fn encode(
                 suffix |= value as u32;
             }
             Field::Fixed => {
-                if instruction.registers[i] != form.banks[i] {
+                if instruction.registers[i] != form.bank(i) {
                     return Err(EncodeError::Operands);
                 }
             }
@@ -289,7 +289,7 @@ pub fn encode(
                 } else {
                     small.min(8)
                 };
-                let v = number(instruction.registers[i], form.banks[i], count)
+                let v = number(instruction.registers[i], form.bank(i), count)
                     .ok_or(EncodeError::Operands)?;
                 match field {
                     Field::R => r = v,
@@ -319,7 +319,7 @@ pub fn encode(
                 bits,
                 size,
                 m,
-                form.index,
+                form.index_bank(),
                 form.flags & Form::SIB != 0,
                 16,
                 1,

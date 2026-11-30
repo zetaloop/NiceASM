@@ -1,7 +1,7 @@
 use super::decoder::State;
 use super::generated::{
     OPERAND_SLOTS,
-    vex::{DECISIONS, EDGES, FORMS},
+    vex::{BANKS, DECISIONS, EDGES, FORMS, LEAF_CODES, LEAF_FORMS},
 };
 use super::{Bitness, Code, DecodeError, Instruction, Operand, Register};
 
@@ -34,17 +34,14 @@ pub(crate) struct Decision {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Head {
-    pub target: u16,
-    pub modrm: bool,
-}
+pub(crate) struct Head(pub u16);
 
 impl Head {
     #[inline]
-    pub(crate) fn identify(self, state: &State) -> Result<&'static Form, DecodeError> {
-        let mut id = usize::from(self.target);
-        while id > FORMS.len() {
-            let test = &DECISIONS[id - FORMS.len() - 1];
+    pub(crate) fn identify(self, state: &State) -> Result<(Code, &'static Form), DecodeError> {
+        let mut id = usize::from(self.0 & 0x7fff);
+        while id > LEAF_CODES.len() {
+            let test = &DECISIONS[id - LEAF_CODES.len() - 1];
             let n = match test.axis {
                 Axis::Mode => state.mode,
                 Axis::Memory => u8::from(state.r#mod != 3),
@@ -56,21 +53,19 @@ impl Head {
             };
             id = usize::from(EDGES[usize::from(test.start) + usize::from(n)]);
         }
-        id.checked_sub(1)
-            .map(|i| &FORMS[i])
-            .ok_or(DecodeError::InvalidInstruction)
+        let leaf = id.checked_sub(1).ok_or(DecodeError::InvalidInstruction)?;
+        Ok((LEAF_CODES[leaf], &FORMS[usize::from(LEAF_FORMS[leaf])]))
     }
 }
 
 pub(crate) struct Form {
-    pub code: Code,
-    pub banks: [Register; 4],
+    pub banks: u16,
+    pub index: u8,
     pub shape: u8,
     pub tail: u8,
     pub prefix: u8,
     pub group: u8,
     pub flags: u8,
-    pub index: Register,
 }
 
 impl Form {
@@ -78,6 +73,16 @@ impl Form {
     pub(crate) const SIB: u8 = 2;
     pub(crate) const DISTINCT: u8 = 4;
     pub(crate) const IMMEDIATE: u8 = 8;
+
+    #[inline(always)]
+    pub(crate) fn bank(&self, slot: usize) -> Register {
+        BANKS[usize::from((self.banks >> (slot << 2)) & 7)]
+    }
+
+    #[inline(always)]
+    pub(crate) fn index_bank(&self) -> Register {
+        BANKS[usize::from(self.index & 7)]
+    }
 
     pub(crate) fn distinct(&self, instruction: &Instruction, bits: Bitness) -> bool {
         if self.flags & Self::DISTINCT == 0 {

@@ -1,5 +1,5 @@
 use super::decoder::State;
-use super::generated::evex::{DECISIONS, EDGES, FORMS};
+use super::generated::evex::{BANKS, DECISIONS, EDGES, FORMS, LEAF_CODES, LEAF_FORMS};
 use super::instruction::{BROADCAST, DEFAULT_FLAGS, MASK, NO_FLAGS, ROUNDING, SAE, ZEROING};
 use super::{Bitness, Code, DecodeError, Instruction, Register};
 
@@ -48,10 +48,10 @@ pub(crate) struct Head(pub u16);
 
 impl Head {
     #[inline]
-    pub(crate) fn identify(self, state: &State) -> Result<&'static Form, DecodeError> {
+    pub(crate) fn identify(self, state: &State) -> Result<(Code, &'static Form), DecodeError> {
         let mut id = usize::from(self.0);
-        while id > FORMS.len() {
-            let test = &DECISIONS[id - FORMS.len() - 1];
+        while id > LEAF_CODES.len() {
+            let test = &DECISIONS[id - LEAF_CODES.len() - 1];
             let n = match test.axis {
                 Axis::Mode => state.mode,
                 Axis::Reg => state.reg,
@@ -63,18 +63,16 @@ impl Head {
             };
             id = usize::from(EDGES[usize::from(test.start) + usize::from(n)]);
         }
-        id.checked_sub(1)
-            .map(|i| &FORMS[i])
-            .ok_or(DecodeError::InvalidInstruction)
+        let leaf = id.checked_sub(1).ok_or(DecodeError::InvalidInstruction)?;
+        Ok((LEAF_CODES[leaf], &FORMS[usize::from(LEAF_FORMS[leaf])]))
     }
 }
 
 pub(crate) struct Form {
-    pub code: Code,
-    pub banks: [Register; 4],
-    pub index: Register,
     pub flags: u16,
-    pub scales: [u8; 2],
+    pub banks: u16,
+    pub index: u8,
+    pub scales: u8,
     pub shape: u8,
     pub prefix: u8,
     pub group: u8,
@@ -91,6 +89,22 @@ impl Form {
     pub(crate) const R4_APX: u16 = 1 << 9;
     pub(crate) const GATHER: u16 = 1 << 10;
     pub(crate) const DISTINCT: u16 = 1 << 11;
+
+    #[inline(always)]
+    pub(crate) fn bank(&self, slot: usize) -> Register {
+        BANKS[usize::from((self.banks >> (slot << 2)) & 15)]
+    }
+
+    #[inline(always)]
+    pub(crate) fn index_bank(&self) -> Register {
+        BANKS[usize::from(self.index & 15)]
+    }
+
+    #[inline(always)]
+    pub(crate) const fn scale(&self, b: u8) -> u8 {
+        let s = (self.scales >> (b << 2)) & 15;
+        if s == 0 { 0 } else { 1 << (s - 1) }
+    }
 
     #[inline]
     pub(crate) fn check(&self, state: &State, apx: bool, memory: bool) -> Result<u32, DecodeError> {
@@ -124,7 +138,7 @@ impl Form {
                 }
                 let mods = (u32::from(mask) << MASK) | (u32::from(z) << ZEROING);
                 if memory {
-                    if self.scales[usize::from(b)] == 0 || (vl != 3 && state.vl != vl) {
+                    if self.scale(b) == 0 || (vl != 3 && state.vl != vl) {
                         return Err(DecodeError::InvalidInstruction);
                     }
                     Ok(mods | (u32::from(b) << BROADCAST))
@@ -150,7 +164,7 @@ impl Form {
                     || state.vl != 0
                     || b != nd
                     || mask & 3 != 0
-                    || (memory && self.scales[usize::from(b)] == 0)
+                    || (memory && self.scale(b) == 0)
                     || (!memory && !reg_ok)
                 {
                     return Err(DecodeError::InvalidInstruction);
@@ -170,7 +184,7 @@ impl Form {
                     || state.vl != 0
                     || b != nd
                     || (state.p2 & 15) != (self.group & 15)
-                    || (memory && self.scales[usize::from(b)] == 0)
+                    || (memory && self.scale(b) == 0)
                     || (!memory && !reg_ok)
                 {
                     return Err(DecodeError::InvalidInstruction);

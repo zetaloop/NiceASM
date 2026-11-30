@@ -86,9 +86,8 @@ def opcode_pages(
     text: list[str], ty: str, maps: dict[tuple[int, int], list[list[str]]]
 ) -> None:
     blocks: dict[tuple[str, ...], int] = {}
-    tables = []
+    raw_maps = []
     for (space, mapping), pages in maps.items():
-        name = f"MAP_{space}_{mapping}"
         directory = [
             [
                 blocks.setdefault(tuple(row[i : i + 16]), len(blocks))
@@ -96,18 +95,23 @@ def opcode_pages(
             ]
             for row in pages
         ]
-        text.append(f"static {name}:[[u16;16];{len(pages)}]={directory};")
+        raw_maps.append((space, mapping, directory))
+    idx_ty = "u8" if len(blocks) <= 256 else "u16"
+    tables = []
+    for space, mapping, directory in raw_maps:
+        name = f"MAP_{space}_{mapping}"
+        text.append(f"static {name}:[[{idx_ty};16];{len(directory)}]={directory};")
         tables.append(f"({space},{mapping})=>&{name},")
     text.append(f"static BLOCKS:[[{ty};16];{len(blocks)}]=[")
     text.extend(f"[{','.join(block)}]," for block in blocks)
     text.extend(
         [
             "];",
-            "pub(crate) fn page(space:u8,map:u8,prefix:u8)->Option<&'static [u16;16]>{let pages=match(space,map){",
+            f"pub(crate) fn page(space:u8,map:u8,prefix:u8)->Option<&'static [{idx_ty};16]>{{let pages=match(space,map){{",
             *tables,
             "_=>return None,};Some(&pages[usize::from(prefix)])}",
-            f"pub(crate) fn opcode(page:&[u16;16],op:u8)->&'static {ty}{{",
-            "&BLOCKS[usize::from(page[usize::from(op>>4)])][usize::from(op&15)]}",
+            f"#[inline(always)]pub(crate) fn opcode(page:&[{idx_ty};16],op:u8)->{ty}{{",
+            "BLOCKS[usize::from(page[usize::from(op>>4)])][usize::from(op&15)]}",
         ]
     )
 
