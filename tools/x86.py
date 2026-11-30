@@ -773,6 +773,7 @@ def emit(
         register_ids,
         table_for,
         signatures,
+        names,
         output / "legacy.rs",
     )
     evex = x86_evex.generate(

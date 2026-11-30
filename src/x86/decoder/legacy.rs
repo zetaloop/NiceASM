@@ -1,8 +1,14 @@
 use super::{DecodeError, Decoder, Instruction, Register};
 use crate::x86::{
-    Bitness,
-    generated::legacy::{HANDLERS, PRIMARY, SECONDARY, extended, lockable, raw, repeatable},
+    Bitness, Code,
+    generated::legacy::{HANDLERS, PREFIX_FLAGS, PRIMARY, SECONDARY, extended, raw},
 };
+
+#[inline]
+fn prefix_flags(code: Code) -> u8 {
+    let i = code.0 as usize;
+    (PREFIX_FLAGS[i >> 1] >> ((i & 1) << 2)) & 15
+}
 
 pub(crate) type Handler = fn(&mut Decoder<'_>, u32, &mut Instruction) -> Result<(), DecodeError>;
 
@@ -76,7 +82,12 @@ pub(crate) fn prefix(
             let rep = d.state.rep;
             if rep != 0 {
                 d.state.rep = 0;
-                if repeatable(inst.code(), rep, inst.has_lock(), d.state.r#mod != 3) {
+                if repeat_allowed(
+                    prefix_flags(inst.code()) & 7,
+                    rep,
+                    inst.has_lock(),
+                    d.state.r#mod != 3,
+                ) {
                     inst.set_repeat_prefix(rep);
                 }
             }
@@ -105,7 +116,7 @@ pub(crate) fn prefix(
 pub(crate) fn lock(d: &mut Decoder<'_>, _: u32, inst: &mut Instruction) -> Result<(), DecodeError> {
     inst.set_lock();
     after_prefix(d, inst)?;
-    if d.state.r#mod == 3 || !lockable(inst.code()) {
+    if d.state.r#mod == 3 || prefix_flags(inst.code()) & 8 == 0 {
         return Err(DecodeError::InvalidInstruction);
     }
     Ok(())

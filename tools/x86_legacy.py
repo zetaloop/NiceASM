@@ -103,6 +103,7 @@ def generate(
     ids: dict[str, int],
     table: Callable[[str], Any],
     signatures: dict[str, x86_layout.Shape],
+    all_codes: list[str],
     output: Path,
 ) -> dict[str, int]:
     def rule(name: str, state: dict):
@@ -391,25 +392,18 @@ def generate(
                         (idx, tuple(sorted(tests.items())))
                     )
 
-    repeat_arms = []
-    for kind, cond in (
-        (1, "true"),
-        (2, "rep==3"),
-        (3, "rep==2"),
-        (4, "lock"),
-        (5, "memory"),
-        (6, "memory&&rep==3"),
-    ):
-        group = sorted(c for c, k in repeat_kinds.items() if k == kind)
-        if group:
-            repeat_arms.append(f"{'|'.join('Code::' + c for c in group)}=>{cond},")
+    nibbles = [(int(c in lockable) << 3) | repeat_kinds.get(c, 0) for c in all_codes]
+    if len(nibbles) & 1:
+        nibbles.append(0)
+    packed_flags = [
+        nibbles[i] | (nibbles[i + 1] << 4) for i in range(0, len(nibbles), 2)
+    ]
     text = [
         "use crate::x86::{Code,Register,Instruction,DecodeError};",
         "use crate::x86::instruction::Header;",
         "use crate::x86::metadata::OperandLayout;",
         "use crate::x86::decoder::{Decoder,legacy::{self,Entry,Handler}};",
-        f"pub(crate) fn lockable(code:Code)->bool {{matches!(code,{'|'.join('Code::' + code for code in sorted(lockable))})}}",
-        f"pub(crate) fn repeatable(code:Code,rep:u8,lock:bool,memory:bool)->bool {{match code {{{''.join(repeat_arms)}_=>false}}}}",
+        f"pub(crate) static PREFIX_FLAGS:[u8;{len(packed_flags)}]={packed_flags};",
     ]
     for row, b in banks.items():
         text.append(
