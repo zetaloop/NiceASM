@@ -390,7 +390,7 @@ def generate(
     text = [
         "use crate::x86::{Code, Register, DecodeError, Instruction};",
         "use crate::x86::metadata::OperandLayout;",
-        "use crate::x86::evex::{Form, Decision, Axis, Head, no_rsp};",
+        "use crate::x86::evex::{Field, Form, Decision, Axis, Head, no_rsp};",
         "use crate::x86::vex::low;",
         "use crate::x86::decoder::{Decoder, handler::{Decode, Read}};",
         "struct Layout<const N: usize>;",
@@ -421,8 +421,10 @@ def generate(
         target = Target(shape_id, len(forms) + 1)
         targets[code] = target
 
-        if not set.intersection(*v.prefixes.values()):
+        common_pw = set.intersection(*v.prefixes.values())
+        if not common_pw:
             raise ValueError(f"Missing common EVEX prefix: {code}")
+        prefix = min(common_pw)
         reg_digit = min(v.fixed_regs) if v.fixed_regs else 0
         group = (reg_digit << 4) | v.scc
 
@@ -470,7 +472,7 @@ def generate(
         forms.append(
             f"Form {{ code: Code::{code}, banks: [{banks_rs}], index: Register::{v.index}, "
             f"flags: {flags_rs}, scales: [{v.scales[0]}, {v.scales[1]}], shape: {shape_id}, "
-            f"group: {group}, ctrl: {ctrl} }}"
+            f"prefix: {prefix}, group: {group}, ctrl: {ctrl} }}"
         )
 
     text.append(f"pub(crate) static FORMS: [Form; {len(forms)}] = [{','.join(forms)}];")
@@ -481,8 +483,10 @@ def generate(
 
 
 def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
+    bindings = []
     readers = []
     for (slots, signature, check_distinct), s in shapes.items():
+        bindings.append("&[" + ",".join(f"Field::{r}" for r in slots) + "]")
         tail = sum(IMM_TAILS.get(role, 0) for role in slots)
         has_rm = any(role.endswith("Rm") for role in slots)
         has_mem = "Memory" in slots
@@ -547,6 +551,9 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             f"-> Result<(), DecodeError> {{ {' '.join(body)} Ok(()) }} }}"
         )
 
+    text.append(
+        f"pub(crate) static FIELDS: [&[Field]; {len(bindings)}] = [{','.join(bindings)}];"
+    )
     text.append(
         f"pub(crate) static READERS: [Read<(), Form>; {len(shapes)}] = ["
         + ",".join(f"Layout::<{s}>::read" for s in shapes.values())

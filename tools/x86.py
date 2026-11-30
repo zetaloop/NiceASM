@@ -665,7 +665,7 @@ def emit(
         signatures,
         output / "legacy.rs",
     )
-    x86_evex.generate(
+    evex = x86_evex.generate(
         agi,
         encodings,
         variants,
@@ -676,8 +676,13 @@ def emit(
         signatures,
         output / "evex.rs",
     )
-    offset = max(legacy.values())
-    encoders = legacy | {code: offset + index for code, index in vex.items()}
+    vex_offset = max(legacy.values())
+    evex_offset = vex_offset + len(vex)
+    encoders = (
+        legacy
+        | {code: vex_offset + index for code, index in vex.items()}
+        | {code: evex_offset + index for code, index in evex.items()}
+    )
     mnemonics = [
         "INVALID",
         *sorted({code.mnemonic for code in codes.values()} - {"INVALID"}),

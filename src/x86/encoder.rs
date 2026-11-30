@@ -1,17 +1,18 @@
 use std::fmt;
 
+pub(crate) mod evex;
 pub(crate) mod legacy;
 pub(crate) mod relative;
 
 use super::{
     Bitness, Encoding, Instruction, Memory, Register,
-    generated::{legacy as forms, vex},
+    generated::{evex as evex_forms, legacy as forms, vex},
     vex::{Field, Form},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodeError {
-    UnsupportedCode,
+    InvalidCode,
     Bitness,
     Operands,
     Modifiers,
@@ -23,7 +24,7 @@ pub enum EncodeError {
 impl fmt::Display for EncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::UnsupportedCode => "no encoder for this instruction",
+            Self::InvalidCode => "invalid instruction code",
             Self::Bitness => "instruction unavailable in this mode",
             Self::Operands => "operands do not fit the encoding",
             Self::Modifiers => "modifiers do not fit the encoding",
@@ -73,6 +74,7 @@ impl Address {
         vsib: Register,
         force_sib: bool,
         gprs: u8,
+        disp_scale: i64,
     ) -> Result<Self, EncodeError> {
         let none = Register::INVALID;
         let long = bits == Bitness::Bits64;
@@ -146,12 +148,15 @@ impl Address {
         };
         let full = if size == Bitness::Bits16 { 2 } else { 4 };
         let d = m.displacement;
+        let scaled = (d % disp_scale == 0)
+            .then(|| i8::try_from(d / disp_scale).ok())
+            .flatten();
         let width = match m.displacement_size {
             0 if absolute => full,
             0 if d == 0 && !need_disp => 0,
-            0 if i8::try_from(d).is_ok() => 1,
+            0 if scaled.is_some() => 1,
             0 => full,
-            1 if !absolute && i8::try_from(d).is_ok() => 1,
+            1 if !absolute && scaled.is_some() => 1,
             n if n == full => full,
             _ => return Err(EncodeError::Displacement),
         };
@@ -165,6 +170,11 @@ impl Address {
                 return Err(EncodeError::Displacement);
             }
         }
+        let disp = if width == 1 {
+            scaled.expect("validated disp8") as u8 as u64
+        } else {
+            d as u64
+        };
         let mode = if absolute || width == 0 {
             0
         } else if width == 1 {
@@ -178,7 +188,7 @@ impl Address {
             b,
             x,
             width,
-            disp: d as u64,
+            disp,
             relative,
         })
     }
@@ -222,7 +232,7 @@ pub fn encode(
         .data()
         .encoder
         .checked_sub(1)
-        .ok_or(EncodeError::UnsupportedCode)?;
+        .ok_or(EncodeError::InvalidCode)?;
     if !code.supports_bitness(bits) {
         return Err(EncodeError::Bitness);
     }
@@ -234,7 +244,16 @@ pub fn encode(
     if let Some(form) = forms::BRANCHES.get(id) {
         return relative::encode(form, bits, instruction, ip, output);
     }
-    let form = &vex::FORMS[id - forms::BRANCHES.len()];
+    let id = id - forms::BRANCHES.len();
+    let Some(form) = vex::FORMS.get(id) else {
+        return evex::encode(
+            &evex_forms::FORMS[id - vex::FORMS.len()],
+            bits,
+            instruction,
+            ip,
+            output,
+        );
+    };
     if instruction.has_any_modifiers() {
         return Err(EncodeError::Modifiers);
     }
@@ -297,7 +316,17 @@ pub fn encode(
         return Err(EncodeError::Address);
     }
     let address = mem
-        .map(|m| Address::new(bits, size, m, form.index, form.flags & Form::SIB != 0, 16))
+        .map(|m| {
+            Address::new(
+                bits,
+                size,
+                m,
+                form.index,
+                form.flags & Form::SIB != 0,
+                16,
+                1,
+            )
+        })
         .transpose()?;
     let (mr, x) = if let Some(a) = &address {
         b = a.b << 3;

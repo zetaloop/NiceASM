@@ -330,12 +330,20 @@ impl Instruction {
         self.flags & LOCK != 0
     }
 
+    pub(super) const fn has_legacy_modifiers(&self) -> bool {
+        self.flags & 7 != 0
+    }
+
     pub(super) const fn has_evex_modifiers(&self) -> bool {
         self.flags & 0x0003_fff8 != 0
     }
 
     pub(super) const fn has_any_modifiers(&self) -> bool {
         self.flags & 0x0003_ffff != 0
+    }
+
+    pub(super) const fn raw_flags(&self) -> u32 {
+        self.flags
     }
 
     pub(super) fn set_lock(&mut self) {

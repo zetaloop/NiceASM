@@ -3,6 +3,31 @@ use super::generated::evex::{DECISIONS, EDGES, FORMS};
 use super::instruction::{BROADCAST, DEFAULT_FLAGS, MASK, NO_FLAGS, ROUNDING, SAE, ZEROING};
 use super::{Bitness, Code, DecodeError, Instruction, Register};
 
+#[derive(Clone, Copy)]
+pub(crate) enum Field {
+    R,
+    RCheck,
+    AddrR,
+    N,
+    NNoRsp,
+    VecB,
+    VecBCheck,
+    VecRm,
+    GprB,
+    GprBNoRsp,
+    GprRm,
+    MaskB,
+    MaskRm,
+    Memory,
+    Fixed,
+    UImm8,
+    SImm8,
+    SImm16,
+    SImm32,
+    UImm32,
+    ImmOne,
+}
+
 pub(crate) enum Axis {
     Mode,
     Reg,
@@ -51,6 +76,7 @@ pub(crate) struct Form {
     pub flags: u16,
     pub scales: [u8; 2],
     pub shape: u8,
+    pub prefix: u8,
     pub group: u8,
     pub ctrl: u8,
 }
