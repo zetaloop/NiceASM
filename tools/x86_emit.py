@@ -20,8 +20,11 @@ class Encoding(NamedTuple):
 
 
 class Emitter:
-    def __init__(self, banks: dict[tuple[str, ...], int]) -> None:
+    def __init__(
+        self, banks: dict[tuple[str, ...], int], repeats: dict[str, int]
+    ) -> None:
         self.banks = banks
+        self.repeats = repeats
         self.relative = RelativeForms()
         self.forms: dict[str, Encoding] = {}
         self.unsupported: set[str] = set()
@@ -114,11 +117,12 @@ class Emitter:
                 | int(any(s.field == "Moffs" for s in form.operands)) << 3
                 | int(rex == {True}) << 4
             )
-            key = tuple(regs), shape, size, form.immediate, form.digit, flags
+            repeat = self.repeats.get(code, 0)
+            key = tuple(regs), shape, size, form.immediate, form.digit, repeat, flags
             if key not in encodings:
                 encodings[key] = len(data) + 1
                 data.append(
-                    f"Encoding {{ banks: [{','.join('Register::' + r for r in regs)}], shape:{shape}, size:{size}, imm:{form.immediate}, digit:{form.digit}, flags:{flags} }}"
+                    f"Encoding {{ banks: [{','.join('Register::' + r for r in regs)}], shape:{shape}, size:{size}, imm:{form.immediate}, digit:{form.digit}, repeat:{repeat}, flags:{flags} }}"
                 )
             numbers[code] = encodings[key]
         text.extend(

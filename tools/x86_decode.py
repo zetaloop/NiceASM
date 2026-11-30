@@ -445,6 +445,7 @@ def generate(
         "#[derive(Default)]",
         "pub(crate) struct State {",
         "pub pp: u8,",
+        "pub rep: u8,",
         "pub vvvv: u8,",
         "pub sib: u8,",
         "pub reg_ext: u8,",

@@ -218,7 +218,7 @@ impl<'a> Decoder<'a> {
     }
 
     fn extended(&mut self, first: u8, instruction: &mut Instruction) -> Result<(), DecodeError> {
-        if self.state.rex != 0 || self.state.prefix66 != 0 || instruction.repeat_prefix() != 0 {
+        if self.state.rex != 0 || self.state.prefix66 != 0 || self.state.rep != 0 {
             return Err(DecodeError::InvalidInstruction);
         }
         if first == 0x62 {

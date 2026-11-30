@@ -254,7 +254,7 @@ def emit(
                         key,
                         slots,
                         reads,
-                        bool(used - {"Context", "Lock", "Repeat"}),
+                        any("d." in expr[k] for k in used),
                         "Context" in used,
                     )
                     number, objects = families.setdefault(family, (len(families), {}))

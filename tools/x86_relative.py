@@ -63,8 +63,9 @@ class RelativeForms:
             head.append(mod << 6 | reg << 3 | rm)
         hints = sum(1 << (hint - 1) for hint in form.prefix.hints)
         choices = self.forms[form.code]
+        mpx = "MPX_PREFIX_ABLE" in (p.ii.attributes or ())
         for rep in pred.get("REP", (0, 2, 3)):
-            visible = 0 if form.prefix.mandatory_repeat else rep
+            visible = 2 if mpx and rep == 2 else 0
             key = mode, asz, visible, form.tail.wrap
             option = Head(
                 bytes(head),

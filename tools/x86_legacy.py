@@ -8,7 +8,7 @@ from typing import Any, NamedTuple
 from . import x86_dispatch, x86_layout
 from .x86_emit import Emitter
 from .x86_encoding import Encodings, Target, alternatives, modrm_kinds
-from .x86_operands import MANDATORY_REP, flags, pattern_calls
+from .x86_operands import pattern_calls
 
 DOMAINS = {
     "Mod": 4,
@@ -38,7 +38,6 @@ class Tail(NamedTuple):
 
 class Prefix(NamedTuple):
     lock: bool
-    mandatory_repeat: bool
     no_rip: bool
     hints: tuple[int, ...]
 
@@ -133,7 +132,6 @@ def generate(
         return None
 
     banks: dict[tuple[str, ...], int] = {}
-    emitter = Emitter(banks)
 
     @cache
     def binding(name: str, mode: int, eosz: int, easz: int, rex: int) -> Slot:
@@ -173,6 +171,30 @@ def generate(
         return Slot(field, "INVALID", mask, banks.setdefault(key, len(banks) + 1))
 
     patterns = [p for p in enc.patterns if p.vv == 0]
+    repeated_reps: dict[str, set[int]] = defaultdict(set)
+    for p in patterns:
+        if p.ii.inum in enc.repeated:
+            for code in set(variants[p.ii.inum].values()):
+                repeated_reps[code].update(p.constraints.get("REP", ()))
+    repeat_kinds: dict[str, int] = {
+        code: 1 if 2 in reps else 2 for code, reps in repeated_reps.items()
+    }
+    for p in patterns:
+        attrs = set(p.ii.attributes or ())
+        kind = (
+            3
+            if "MPX_PREFIX_ABLE" in attrs
+            else (4 if p.ii.iclass != "XCHG" else 5)
+            if "HLE_ACQ_ABLE" in attrs
+            else 6
+            if "HLE_REL_ABLE" in attrs
+            else 0
+        )
+        if kind:
+            for code in set(variants[p.ii.inum].values()):
+                if repeat_kinds.setdefault(code, kind) != kind:
+                    raise ValueError(f"Conflicting repeat kind on {code}")
+    emitter = Emitter(banks, repeat_kinds)
     lockable = {
         code
         for p in enc.patterns
@@ -290,7 +312,6 @@ def generate(
                 hints.append(hint)
         prefix = Prefix(
             code in lockable,
-            bool(flags(r) & MANDATORY_REP) and i not in enc.repeated,
             "NO_RIP_REL" in (r.attributes or ()),
             tuple(hints),
         )
@@ -351,12 +372,25 @@ def generate(
                         (idx, tuple(sorted(tests.items())))
                     )
 
+    repeat_arms = []
+    for kind, cond in (
+        (1, "true"),
+        (2, "rep==3"),
+        (3, "rep==2"),
+        (4, "lock"),
+        (5, "memory"),
+        (6, "memory&&rep==3"),
+    ):
+        group = sorted(c for c, k in repeat_kinds.items() if k == kind)
+        if group:
+            repeat_arms.append(f"{'|'.join('Code::' + c for c in group)}=>{cond},")
     text = [
         "use crate::x86::{Code,Register,Instruction,DecodeError};",
         "use crate::x86::instruction::Header;",
         "use crate::x86::metadata::OperandLayout;",
         "use crate::x86::decoder::{Decoder,legacy,handler::{Decode,Handler}};",
         f"pub(crate) fn lockable(code:Code)->bool {{matches!(code,{'|'.join('Code::' + code for code in sorted(lockable))})}}",
+        f"pub(crate) fn repeatable(code:Code,rep:u8,lock:bool,memory:bool)->bool {{match code {{{''.join(repeat_arms)}_=>false}}}}",
     ]
     for row, b in banks.items():
         text.append(
@@ -367,7 +401,7 @@ def generate(
         "Mod": "d.state.r#mod",
         "Reg": "d.state.reg",
         "Rm": "d.state.rm",
-        "Repeat": "inst.repeat_prefix()",
+        "Repeat": "d.state.rep",
         "Lock": "u8::from(inst.has_lock())",
         "AddressOverride": "d.state.asz",
         "B": "(d.state.base_ext >> 3) & 1",
@@ -535,8 +569,6 @@ def emit_readers(
             text.append(
                 f"if matches!(decoder.state.hint,{alternatives(prefix.hints)}) {{instruction.set_segment_index(decoder.state.hint);}}"
             )
-        if prefix.mandatory_repeat:
-            text.append("instruction.set_repeat_prefix(0);")
         text.append("instruction.header=header;")
         if "Rm" in roles:
             text.append(f"instruction.set_memory_operand({roles.index('Rm')},memory);")

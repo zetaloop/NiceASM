@@ -1,5 +1,8 @@
 use super::{Address, EncodeError, number, register_size};
-use crate::x86::{Bitness, Instruction, Modifiers, Register, Repeat, generated::legacy};
+use crate::x86::{
+    Bitness, Instruction, Modifiers, Register, Repeat, decoder::legacy::repeat_allowed,
+    generated::legacy,
+};
 
 pub(crate) struct Encoding {
     pub banks: [Register; legacy::BANK_COUNT],
@@ -7,6 +10,7 @@ pub(crate) struct Encoding {
     pub size: u8,
     pub imm: i8,
     pub digit: u8,
+    pub repeat: u8,
     pub flags: u8,
 }
 
@@ -98,7 +102,9 @@ pub(super) fn encode(
 ) -> Result<usize, EncodeError> {
     let f = legacy::fields(form, bits, inst)?;
     let modifiers = inst.modifiers();
+    let rep = inst.repeat_prefix();
     if (modifiers.lock && (form.flags & Encoding::LOCK == 0 || !f.memory))
+        || (rep != 0 && !repeat_allowed(form.repeat, rep, modifiers.lock, f.memory))
         || modifiers
             != (Modifiers {
                 lock: modifiers.lock,

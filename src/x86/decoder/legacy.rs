@@ -1,8 +1,21 @@
 use super::{DecodeError, Decoder, Instruction, Register, handler::Decode};
 use crate::x86::{
     Bitness,
-    generated::legacy::{PRIMARY, SECONDARY, extended, lockable, modrm_kind, raw},
+    generated::legacy::{PRIMARY, SECONDARY, extended, lockable, modrm_kind, raw, repeatable},
 };
+
+#[inline]
+pub(crate) fn repeat_allowed(kind: u8, rep: u8, lock: bool, memory: bool) -> bool {
+    match kind {
+        1 => true,
+        2 => rep == 3,
+        3 => rep == 2,
+        4 => lock,
+        5 => memory,
+        6 => memory && rep == 3,
+        _ => false,
+    }
+}
 
 #[inline]
 fn raw_opcode(d: &mut Decoder<'_>, input: u16, inst: &mut Instruction) -> Result<(), DecodeError> {
@@ -42,9 +55,18 @@ impl Decode<u16> for Prefix {
                 inst.set_address_size_bits(d.state.easz);
             }
             0xf2 | 0xf3 => {
-                if !d.options.pentium || inst.repeat_prefix() == 0 {
-                    inst.set_repeat_prefix(op & 3);
+                if !d.options.pentium || d.state.rep == 0 {
+                    d.state.rep = op & 3;
                 }
+                after_prefix(d, inst)?;
+                let rep = d.state.rep;
+                if rep != 0 {
+                    d.state.rep = 0;
+                    if repeatable(inst.code(), rep, inst.has_lock(), d.state.r#mod != 3) {
+                        inst.set_repeat_prefix(rep);
+                    }
+                }
+                return Ok(());
             }
             _ => {
                 if d.bitness != Bitness::Bits64 || matches!(segment, 4 | 5) {

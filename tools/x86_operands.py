@@ -5,8 +5,6 @@ from functools import cache
 from itertools import product
 from typing import Any
 
-MANDATORY_REP = 1 << 6
-
 type Control = tuple[int, bool, bool, bool]
 
 ADDRESS_INDEX = {
@@ -35,16 +33,7 @@ def flags(record: Any) -> int:
         "NO_SRC_DEST_MATCH",
         "NO_RIP_REL",
     )
-    mandatory_rep = any(
-        bit.is_operand_decider()
-        and bit.token == "REP"
-        and bit.test == "eq"
-        and bit.requirement
-        for bit in record.ipattern.bits
-    )
-    return sum(1 << i for i, name in enumerate(names) if name in attrs) | (
-        MANDATORY_REP if mandatory_rep else 0
-    )
+    return sum(1 << i for i, name in enumerate(names) if name in attrs)
 
 
 def families(
