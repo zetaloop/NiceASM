@@ -91,6 +91,17 @@ def matches(bits: Any, values: dict[str, int]) -> bool:
     return True
 
 
+def domain_matches(bits: Any, allowed: dict[str, tuple[int, ...]]) -> bool:
+    for bit in bits:
+        if bit.is_operand_decider() and bit.token in allowed:
+            req = bit.requirement
+            vals = allowed[bit.token]
+            ok = (req in vals) if bit.test == "eq" else any(v != req for v in vals)
+            if not ok:
+                return False
+    return True
+
+
 def load(source: Path, output: Path) -> Any:
     generator = importlib.import_module("generator")
     map_info = importlib.import_module("map_info_rdr")
@@ -294,23 +305,29 @@ def definitions(
                     eosz for _, eosz in contexts(record)
                 )
 
-    no_r4 = dict.fromkeys(("REXR4", "REXX4", "REXB4", "REX2", "VEXDEST4"), 0)
+    reg_constraint_keys = (
+        "SRM",
+        "REG",
+        "RM",
+        "REXR",
+        "REXR4",
+        "REXB",
+        "REXB4",
+        "REXX",
+        "VEXDEST210",
+        "VEXDEST3",
+        "VEXDEST4",
+    )
 
     @cache
     def lookup_registers(
-        name: str, eosz: int, mode: int, easz: int, r4: bool
+        name: str, env_items: tuple[tuple[str, tuple[int, ...]], ...]
     ) -> frozenset[str]:
+        env = dict(env_items)
         result: set[str] = set()
         info = agi.generator_dict[name]
-        values = (
-            no_rex | {"VEXDEST3": 1, "VEXDEST4": 0}
-            if mode != 2
-            else {}
-            if r4
-            else no_r4
-        ) | {"EOSZ": eosz, "MODE": mode, "EASZ": easz}
         for rule in info.parser_output.instructions:
-            if not matches(rule.ipattern.bits, values):
+            if not domain_matches(rule.ipattern.bits, env):
                 continue
             for operand in rule.operands:
                 if operand.name == "OUTREG":
@@ -318,31 +335,89 @@ def definitions(
                         result.add(operand.bits.removeprefix("XED_REG_"))
                     elif operand.type == "nt_lookup_fn":
                         result.update(
-                            lookup_registers(
-                                operand.lookupfn_name, eosz, mode, easz, r4
-                            )
+                            lookup_registers(operand.lookupfn_name, env_items)
                         )
                 elif operand.is_ntluf():
-                    result.update(
-                        lookup_registers(operand.lookupfn_name, eosz, mode, easz, r4)
-                    )
+                    result.update(lookup_registers(operand.lookupfn_name, env_items))
             for bit in rule.ipattern.bits:
                 if bit.is_nonterminal():
-                    result.update(
-                        lookup_registers(bit.nonterminal_name(), eosz, mode, easz, r4)
-                    )
+                    result.update(lookup_registers(bit.nonterminal_name(), env_items))
         return frozenset(result - {"INVALID", "ERROR"})
 
     def register_values(
-        name: str, eosz: int, mode: int, opcode: Opcode
+        name: str,
+        pred: dict[str, Any],
+        indices: dict[str, int],
+        eosz: int,
+        mode: int,
+        opcode: Opcode,
     ) -> frozenset[str]:
-        r4 = opcode.space == 2 or (opcode.space == 0 and opcode.map <= 1)
-        return frozenset().union(
-            *(
-                lookup_registers(name, eosz, mode, easz, r4)
-                for easz in ((2, 3) if mode == 2 else (1, 2))
-            )
+        easz_vals = tuple(
+            sorted(set(pred.get("EASZ", (1, 2, 3))) & ({2, 3} if mode == 2 else {1, 2}))
         )
+        if not easz_vals:
+            return frozenset()
+        base: dict[str, set[int]] = {
+            "VEXVALID": {opcode.space},
+            "MODE": {mode},
+            "SMODE": {mode},
+            "EOSZ": {eosz},
+            "EASZ": set(easz_vals),
+        }
+        for k in reg_constraint_keys:
+            if k in pred:
+                base[k] = set(pred[k])
+
+        regimes: list[dict[str, set[int]]] = []
+        if mode != 2:
+            regimes.append(
+                {k: {0} for k in no_rex} | {"VEXDEST3": {1}, "VEXDEST4": {0}}
+            )
+        elif opcode.space != 0:
+            r_env: dict[str, set[int]] = {"REX": {0}, "REX2": {0}}
+            if opcode.space != 2:
+                r_env.update({k: {0} for k in ("REXR4", "REXX4", "REXB4", "VEXDEST4")})
+            regimes.append(r_env)
+        else:
+            w_set = (
+                {indices["REXW"]}
+                if "REXW" in indices
+                else set(pred.get("REXW", (0, 1)))
+            )
+            if (
+                0 in w_set
+                and 0 in pred.get("REX", (0, 1))
+                and 0 in pred.get("REX2", (0, 1))
+            ):
+                regimes.append({k: {0} for k in no_rex})
+            if 1 in pred.get("REX", (0, 1)) and 0 in pred.get("REX2", (0, 1)):
+                regimes.append(
+                    {
+                        "REX": {1},
+                        "REX2": {0},
+                        "REXR4": {0},
+                        "REXX4": {0},
+                        "REXB4": {0},
+                    }
+                )
+            if opcode.map <= 1 and 1 in pred.get("REX2", (0, 1)):
+                regimes.append({"REX": {0}, "REX2": {1}})
+
+        out: set[str] = set()
+        for reg_env in regimes:
+            merged: dict[str, tuple[int, ...]] = {}
+            possible = True
+            for k in base.keys() | reg_env.keys():
+                vals = base.get(k, reg_env.get(k, set())) & reg_env.get(
+                    k, base.get(k, set())
+                )
+                if not vals:
+                    possible = False
+                    break
+                merged[k] = tuple(sorted(vals))
+            if possible:
+                out.update(lookup_registers(name, tuple(sorted(merged.items()))))
+        return frozenset(out)
 
     def width_code(operand: Any) -> str | None:
         if operand.oc2:
@@ -366,7 +441,12 @@ def definitions(
         return False
 
     def operands(
-        record: Any, eosz: int, mode: int, opcode: Opcode
+        record: Any,
+        pred: dict[str, Any],
+        indices: dict[str, int],
+        eosz: int,
+        mode: int,
+        opcode: Opcode,
     ) -> tuple[Operand, ...]:
         result: list[Operand] = []
         for operand in specs[record.inum]:
@@ -386,7 +466,7 @@ def definitions(
                     registers = frozenset([operand.bits.removeprefix("XED_REG_")])
                 else:
                     registers = register_values(
-                        operand.lookupfn_name, eosz, mode, opcode
+                        operand.lookupfn_name, pred, indices, eosz, mode, opcode
                     )
                 if not registers:
                     raise ValueError(f"Empty register set: {record.iform_enum}")
@@ -420,7 +500,14 @@ def definitions(
             )
         return tuple(result)
 
-    def code_name(record: Any, eosz: int, mode: int, opcode: Opcode) -> str:
+    def code_name(
+        record: Any,
+        pred: dict[str, Any],
+        indices: dict[str, int],
+        eosz: int,
+        mode: int,
+        opcode: Opcode,
+    ) -> str:
         name = record.iform_enum
         if not scalable_operands(record):
             return identifier(name)
@@ -434,7 +521,9 @@ def definitions(
                     continue
                 base = operand.lookupfn_name_base.replace("VGPR", "GPR")
                 if part in {base, base + (operand.oc2 or "")}:
-                    regs = register_values(operand.lookupfn_name, eosz, mode, opcode)
+                    regs = register_values(
+                        operand.lookupfn_name, {}, indices, eosz, mode, opcode
+                    )
                     if len(regs) == 1:
                         parts[index] = next(iter(regs))
                         changed = True
@@ -470,11 +559,7 @@ def definitions(
     records = {p.ii.inum: p for p in encodings.patterns}
     members: dict[View, Definition] = {}
     views: dict[int, dict[tuple[int, int], Form]] = defaultdict(dict)
-    # A register and a memory view must be selected by the same non-address
-    # fields, with all the other operands in the same positions.
-    candidates: dict[tuple, dict[bool, set[tuple[View, int]]]] = defaultdict(
-        lambda: defaultdict(set)
-    )
+    pending_candidates: set[tuple[View, int, tuple[str, ...], bool, int]] = set()
     for i, pattern in records.items():
         record = pattern.ii
         opcode = encodings.opcodes[i]
@@ -493,38 +578,56 @@ def definitions(
         if mnemonic.startswith(("REP_", "REPE_", "REPNE_")):
             mnemonic = mnemonic.split("_", 1)[1]
         flow = flow_control(record)
-        for mode, eosz in {(v["MODE"], s) for v, s in contexts(record)}:
-            args = operands(record, eosz, mode, opcode)
-            label = code_name(record, eosz, mode, opcode)
+        mod = set(pattern.constraints.get("MOD", ()))
+        rm_slot: tuple[bool, int] | None = None
+        if mod == {3} and "RM" in wiring:
+            rm_slot = (True, wiring.index("RM"))
+        elif mod and mod <= {0, 1, 2} and "MEM0" in wiring:
+            rm_slot = (False, wiring.index("MEM0"))
+        for indices, eosz in contexts(record):
+            mode = indices["MODE"]
+            args = operands(record, pattern.constraints, indices, eosz, mode, opcode)
+            label = code_name(record, pattern.constraints, indices, eosz, mode, opcode)
             if optional:
                 label = mnemonic + label.removeprefix(record.iclass)
             form = Form(opcode, wiring, label)
-            views[i][mode, eosz] = form
+            if views[i].setdefault((mode, eosz), form) != form:
+                raise ValueError(f"Conflicting form label on {i}: {form}")
             view = (form, mode, eosz)
             current = Definition(
                 mnemonic, record.isa_set, opcode, args, 1 << mode, flow
             )
-            if members.setdefault(view, current) != current:
-                raise ValueError(f"Conflicting instruction definitions: {view}")
-            mod = set(pattern.constraints.get("MOD", ()))
-            if mod == {3} and "RM" in wiring:
-                slot = wiring.index("RM")
-            elif mod and mod <= {0, 1, 2} and "MEM0" in wiring:
-                slot = wiring.index("MEM0")
+            if view not in members:
+                members[view] = current
             else:
-                continue
-            key = (
-                opcode,
-                mnemonic,
-                record.isa_set,
-                flow,
-                mode,
-                eosz,
-                slot,
-                wiring[:slot] + wiring[slot + 1 :],
-                args[:slot] + args[slot + 1 :],
-            )
-            candidates[key][mod == {3}].add((view, i))
+                prev = members[view]
+                if replace(prev, operands=current.operands) != current:
+                    raise ValueError(f"Conflicting instruction definitions: {view}")
+                prev.operands = join_operands(prev.operands, current.operands)
+            if rm_slot is not None:
+                pending_candidates.add((view, i, wiring, rm_slot[0], rm_slot[1]))
+
+    # A register and a memory view must be selected by the same non-address
+    # fields, with all the other operands in the same positions.
+    candidates: dict[tuple, dict[bool, set[tuple[View, int]]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
+    for view, i, wiring, is_reg, slot in pending_candidates:
+        _, mode, eosz = view
+        defn = members[view]
+        args = defn.operands
+        key = (
+            defn.opcode,
+            defn.mnemonic,
+            defn.isa_set,
+            defn.flow,
+            mode,
+            eosz,
+            slot,
+            wiring[:slot] + wiring[slot + 1 :],
+            args[:slot] + args[slot + 1 :],
+        )
+        candidates[key][is_reg].add((view, i))
 
     pairs: dict[View, View] = {}
     for choices in candidates.values():
@@ -811,7 +914,7 @@ def emit(
             f"byte: {code.opcode.byte}, variable_bits: {code.opcode.variable_bits} }}"
         )
         mode_rows.append(str(code.modes))
-        encoder_rows.append(str(encoders.get(name, 0)))
+        encoder_rows.append(str(encoders[name]))
         operand_list_rows.append(f"({sequences[code.operands]}, {len(code.operands)})")
     words = (len(registers) + 63) // 64
     bitmaps = []
