@@ -549,7 +549,7 @@ def emit_readers(
                     "Imm2": "u64::from(imm2)",
                     "One": "1",
                     "Absolute": "disp as u64",
-                    "Far": "(imm<<32) | u64::from(disp as u32)",
+                    "Far": f"(imm<<32) | u64::from(disp as u{tail.displacement * 8})",
                     "Branch": {
                         0: "",
                         1: "u64::from(decoder.next_ip().wrapping_add_signed(disp) as u16)",
