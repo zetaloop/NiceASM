@@ -94,6 +94,23 @@ pub struct Modifiers {
     pub default_flags: u8,
 }
 
+impl Modifiers {
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            lock: false,
+            repeat: Repeat::None,
+            mask: None,
+            zeroing: false,
+            broadcast: None,
+            suppress_exceptions: false,
+            rounding: None,
+            no_flags: false,
+            default_flags: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Memory {
     pub base: Register,
@@ -110,36 +127,91 @@ pub struct Memory {
 
 impl Default for Memory {
     fn default() -> Self {
-        Self {
-            base: Register::INVALID,
-            index: Register::INVALID,
-            scale: 1,
-            displacement: 0,
-            segment: Register::INVALID,
-            address_size: None,
-            displacement_size: 0,
-            size: 0,
-        }
+        Self::EMPTY
     }
 }
 
 impl Memory {
+    const EMPTY: Self = Self {
+        base: Register::INVALID,
+        index: Register::INVALID,
+        scale: 1,
+        displacement: 0,
+        segment: Register::INVALID,
+        address_size: None,
+        displacement_size: 0,
+        size: 0,
+    };
+
     #[inline]
-    pub fn new(base: Register, displacement: i64) -> Self {
+    pub const fn new(base: Register, displacement: i64) -> Self {
         Self {
             base,
             displacement,
-            ..Self::default()
+            ..Self::EMPTY
         }
     }
 
     #[inline]
-    pub fn rip(address: u64) -> Self {
+    pub const fn indexed(base: Register, index: Register, scale: u8, displacement: i64) -> Self {
+        Self {
+            base,
+            index,
+            scale,
+            displacement,
+            ..Self::EMPTY
+        }
+    }
+
+    #[inline]
+    pub const fn absolute(address: u64) -> Self {
+        Self {
+            displacement: address as i64,
+            ..Self::EMPTY
+        }
+    }
+
+    #[inline]
+    pub const fn rip(address: u64) -> Self {
         Self {
             base: Register::RIP,
             displacement: address as i64,
-            ..Self::default()
+            ..Self::EMPTY
         }
+    }
+
+    #[inline]
+    pub const fn eip(address: u32) -> Self {
+        Self {
+            base: Register::EIP,
+            displacement: address as i64,
+            ..Self::EMPTY
+        }
+    }
+
+    #[inline]
+    pub const fn with_index(mut self, index: Register, scale: u8) -> Self {
+        self.index = index;
+        self.scale = scale;
+        self
+    }
+
+    #[inline]
+    pub const fn with_segment(mut self, segment: Register) -> Self {
+        self.segment = segment;
+        self
+    }
+
+    #[inline]
+    pub const fn with_address_size(mut self, address_size: Option<Bitness>) -> Self {
+        self.address_size = address_size;
+        self
+    }
+
+    #[inline]
+    pub const fn with_displacement_size(mut self, displacement_size: u8) -> Self {
+        self.displacement_size = displacement_size;
+        self
     }
 
     #[inline]
@@ -149,47 +221,47 @@ impl Memory {
     }
 
     #[inline]
-    pub fn byte(base: Register, displacement: i64) -> Self {
+    pub const fn byte(base: Register, displacement: i64) -> Self {
         Self::new(base, displacement).with_size(1)
     }
 
     #[inline]
-    pub fn word(base: Register, displacement: i64) -> Self {
+    pub const fn word(base: Register, displacement: i64) -> Self {
         Self::new(base, displacement).with_size(2)
     }
 
     #[inline]
-    pub fn dword(base: Register, displacement: i64) -> Self {
+    pub const fn dword(base: Register, displacement: i64) -> Self {
         Self::new(base, displacement).with_size(4)
     }
 
     #[inline]
-    pub fn fword(base: Register, displacement: i64) -> Self {
+    pub const fn fword(base: Register, displacement: i64) -> Self {
         Self::new(base, displacement).with_size(6)
     }
 
     #[inline]
-    pub fn qword(base: Register, displacement: i64) -> Self {
+    pub const fn qword(base: Register, displacement: i64) -> Self {
         Self::new(base, displacement).with_size(8)
     }
 
     #[inline]
-    pub fn tbyte(base: Register, displacement: i64) -> Self {
+    pub const fn tbyte(base: Register, displacement: i64) -> Self {
         Self::new(base, displacement).with_size(10)
     }
 
     #[inline]
-    pub fn xmmword(base: Register, displacement: i64) -> Self {
+    pub const fn xmmword(base: Register, displacement: i64) -> Self {
         Self::new(base, displacement).with_size(16)
     }
 
     #[inline]
-    pub fn ymmword(base: Register, displacement: i64) -> Self {
+    pub const fn ymmword(base: Register, displacement: i64) -> Self {
         Self::new(base, displacement).with_size(32)
     }
 
     #[inline]
-    pub fn zmmword(base: Register, displacement: i64) -> Self {
+    pub const fn zmmword(base: Register, displacement: i64) -> Self {
         Self::new(base, displacement).with_size(64)
     }
 }
