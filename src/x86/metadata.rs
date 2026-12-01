@@ -13,6 +13,90 @@ impl Bitness {
     }
 }
 
+/// The 4-bit x86 architectural condition code (`0..=15`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Condition {
+    Overflow = 0,
+    NoOverflow = 1,
+    Below = 2,
+    AboveOrEqual = 3,
+    Equal = 4,
+    NotEqual = 5,
+    BelowOrEqual = 6,
+    Above = 7,
+    Sign = 8,
+    NoSign = 9,
+    Parity = 10,
+    NoParity = 11,
+    Less = 12,
+    GreaterOrEqual = 13,
+    LessOrEqual = 14,
+    Greater = 15,
+}
+
+impl Condition {
+    pub const O: Self = Self::Overflow;
+    pub const NO: Self = Self::NoOverflow;
+    pub const B: Self = Self::Below;
+    pub const C: Self = Self::Below;
+    pub const NAE: Self = Self::Below;
+    pub const NB: Self = Self::AboveOrEqual;
+    pub const NC: Self = Self::AboveOrEqual;
+    pub const AE: Self = Self::AboveOrEqual;
+    pub const Z: Self = Self::Equal;
+    pub const E: Self = Self::Equal;
+    pub const NZ: Self = Self::NotEqual;
+    pub const NE: Self = Self::NotEqual;
+    pub const BE: Self = Self::BelowOrEqual;
+    pub const NA: Self = Self::BelowOrEqual;
+    pub const NBE: Self = Self::Above;
+    pub const A: Self = Self::Above;
+    pub const S: Self = Self::Sign;
+    pub const NS: Self = Self::NoSign;
+    pub const P: Self = Self::Parity;
+    pub const PE: Self = Self::Parity;
+    pub const NP: Self = Self::NoParity;
+    pub const PO: Self = Self::NoParity;
+    pub const L: Self = Self::Less;
+    pub const NGE: Self = Self::Less;
+    pub const NL: Self = Self::GreaterOrEqual;
+    pub const GE: Self = Self::GreaterOrEqual;
+    pub const LE: Self = Self::LessOrEqual;
+    pub const NG: Self = Self::LessOrEqual;
+    pub const NLE: Self = Self::Greater;
+    pub const G: Self = Self::Greater;
+
+    pub const ALL: [Self; 16] = [
+        Self::Overflow,
+        Self::NoOverflow,
+        Self::Below,
+        Self::AboveOrEqual,
+        Self::Equal,
+        Self::NotEqual,
+        Self::BelowOrEqual,
+        Self::Above,
+        Self::Sign,
+        Self::NoSign,
+        Self::Parity,
+        Self::NoParity,
+        Self::Less,
+        Self::GreaterOrEqual,
+        Self::LessOrEqual,
+        Self::Greater,
+    ];
+
+    #[inline]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn invert(self) -> Self {
+        Self::ALL[(self as usize) ^ 1]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Encoding {
     Legacy,
@@ -176,27 +260,31 @@ impl Code {
         &generated::OPERAND_FORMS[usize::from(generated::FORM_IDS[self.0 as usize])]
     }
 
-    pub fn mnemonic(self) -> Mnemonic {
+    pub const fn mnemonic(self) -> Mnemonic {
         generated::MNEMONICS[self.0 as usize]
     }
 
-    pub fn isa_set(self) -> IsaSet {
+    pub const fn condition(self) -> Option<Condition> {
+        self.mnemonic().condition()
+    }
+
+    pub const fn isa_set(self) -> IsaSet {
         generated::ISA_SETS[self.0 as usize]
     }
 
-    pub fn encoding(self) -> Encoding {
+    pub const fn encoding(self) -> Encoding {
         self.opcode().encoding
     }
 
-    pub fn opcode(self) -> Opcode {
+    pub const fn opcode(self) -> Opcode {
         generated::OPCODES[self.0 as usize]
     }
 
-    pub fn flow_control(self) -> FlowControl {
+    pub const fn flow_control(self) -> FlowControl {
         generated::FLOWS[self.0 as usize]
     }
 
-    pub fn supports_bitness(self, bitness: Bitness) -> bool {
+    pub const fn supports_bitness(self, bitness: Bitness) -> bool {
         generated::MODES[self.0 as usize] & (1 << bitness as u8) != 0
     }
 

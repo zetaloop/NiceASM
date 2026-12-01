@@ -802,8 +802,59 @@ def emit(
         "INVALID",
         *sorted({code.isa_set for code in codes.values()} - {"INVALID"}),
     ]
+    mnemonic_set = set(mnemonics)
+    cond_arms = []
+    fcmov_conds = {
+        "Overflow": (),
+        "NoOverflow": (),
+        "Below": ("FCMOVB",),
+        "AboveOrEqual": ("FCMOVNB",),
+        "Equal": ("FCMOVE",),
+        "NotEqual": ("FCMOVNE",),
+        "BelowOrEqual": ("FCMOVBE",),
+        "Above": ("FCMOVNBE",),
+        "Sign": (),
+        "NoSign": (),
+        "Parity": ("FCMOVU",),
+        "NoParity": ("FCMOVNU",),
+        "Less": (),
+        "GreaterOrEqual": (),
+        "LessOrEqual": (),
+        "Greater": (),
+    }
+    for suffix, variant in (
+        ("O", "Overflow"),
+        ("NO", "NoOverflow"),
+        ("B", "Below"),
+        ("NB", "AboveOrEqual"),
+        ("Z", "Equal"),
+        ("NZ", "NotEqual"),
+        ("BE", "BelowOrEqual"),
+        ("NBE", "Above"),
+        ("S", "Sign"),
+        ("NS", "NoSign"),
+        ("P", "Parity"),
+        ("NP", "NoParity"),
+        ("L", "Less"),
+        ("NL", "GreaterOrEqual"),
+        ("LE", "LessOrEqual"),
+        ("NLE", "Greater"),
+    ):
+        group = [
+            f"Self::{m}"
+            for m in (
+                *(
+                    f"{p}{suffix}"
+                    for p in ("J", "CMOV", "CFCMOV", "SET", "CCMP", "CTEST")
+                ),
+                f"CMP{suffix}XADD",
+                *fcmov_conds[variant],
+            )
+            if m in mnemonic_set
+        ]
+        cond_arms.append(f"{' | '.join(group)} => Some(Condition::{variant}),")
     text = [
-        "use super::metadata::{Access, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, Slot};",
+        "use super::metadata::{Access, Condition, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, Slot};",
         "use super::{Error, Instruction, Operand};",
         "pub(crate) mod evex;",
         "pub(crate) mod legacy;",
@@ -815,6 +866,9 @@ def emit(
         ),
         identifiers("RegisterClass", classes, classes),
         identifiers("Mnemonic", mnemonics, [name.lower() for name in mnemonics]),
+        "impl Mnemonic { pub const fn condition(self) -> Option<Condition> { match self { "
+        + " ".join(cond_arms)
+        + " _ => None } } }",
         identifiers("IsaSet", isa_sets, isa_sets),
     ]
     reg_classes = []

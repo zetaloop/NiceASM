@@ -2,7 +2,7 @@ use std::fmt;
 
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
-use super::{Bitness, Code, OperandKind, Register};
+use super::{Bitness, Code, Condition, OperandKind, Register};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Repeat {
@@ -235,6 +235,11 @@ impl Instruction {
 
     pub const fn code(&self) -> Code {
         self.header.code
+    }
+
+    #[inline]
+    pub const fn condition(&self) -> Option<Condition> {
+        self.header.code.condition()
     }
 
     /// Returns the target of a direct near branch or call, or the fallback address of `XBEGIN`.
