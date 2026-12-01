@@ -247,6 +247,25 @@ def definitions(
                     operand.name == "IMM0"
                     and any(candidate.name == "PTR" for candidate in record.operands)
                 )
+                or (
+                    operand.visibility == "IMPLICIT"
+                    and operand.bits == "XED_REG_ST0"
+                    and (
+                        any(candidate.name == "MEM0" for candidate in record.operands)
+                        or record.iclass
+                        in {
+                            "FCOM",
+                            "FCOMP",
+                            "FLD",
+                            "FST",
+                            "FSTP",
+                            "FSTPNCE",
+                            "FUCOM",
+                            "FUCOMP",
+                            "FXCH",
+                        }
+                    )
+                )
             )
         )
         for info in agi.generator_list
@@ -477,9 +496,12 @@ def definitions(
                     kind = "Address"
                 elif operand.name.startswith("IMM"):
                     kind = "Immediate"
-                    if operand.name == "IMM0" and "SE_IMM8" in pattern_calls(record):
+                    calls = pattern_calls(record)
+                    if operand.name == "IMM0" and "SE_IMM8" in calls:
                         size = element_size = 4
-                    if operand.bits.startswith("0x"):
+                    if operand.name == "IMM0" and "ONE" in calls:
+                        constant = 1
+                    elif operand.bits.startswith("0x"):
                         constant = int(operand.bits, 0)
                 elif operand.name in {"RELBR", "ABSBR"}:
                     kind = "Branch"
@@ -571,12 +593,28 @@ def definitions(
             else o.name
             for o in specs[i]
         )
-        mnemonic = record.iclass
+        mnemonic = str(record.iclass)
         if "LOCKED" in (record.attributes or ()):
             mnemonic = mnemonic.removesuffix("_LOCK")
         optional = mnemonic != record.iclass or i in encodings.repeated
         if mnemonic.startswith(("REP_", "REPE_", "REPNE_")):
             mnemonic = mnemonic.split("_", 1)[1]
+        elif record.iform_enum.endswith("_ZU") and (
+            disasm := getattr(record, "disasm_intel", None)
+        ):
+            mnemonic = str(disasm).upper()
+        else:
+            mnemonic = {
+                "BEXTR_XOP": "BEXTR",
+                "CMPSD_XMM": "CMPSD",
+                "MOVSD_XMM": "MOVSD",
+                "MOV_CR": "MOV",
+                "MOV_DR": "MOV",
+                "PEXTRW_SSE4": "PEXTRW",
+                "SYSCALL_AMD": "SYSCALL",
+                "SYSRET_AMD": "SYSRET",
+                "VPEXTRW_C5": "VPEXTRW",
+            }.get(mnemonic, mnemonic)
         flow = flow_control(record)
         mod = set(pattern.constraints.get("MOD", ()))
         rm_slot: tuple[bool, int] | None = None
@@ -845,7 +883,7 @@ def emit(
             for m in (
                 *(
                     f"{p}{suffix}"
-                    for p in ("J", "CMOV", "CFCMOV", "SET", "CCMP", "CTEST")
+                    for p in ("J", "CMOV", "CFCMOV", "SET", "SETZU", "CCMP", "CTEST")
                 ),
                 f"CMP{suffix}XADD",
                 *fcmov_conds[variant],
