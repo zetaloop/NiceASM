@@ -1,4 +1,4 @@
-use std::fmt;
+use core::fmt;
 
 use super::assembler::{self, AssembleError};
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
@@ -269,7 +269,7 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl core::error::Error for Error {}
 
 const LOCK: u32 = 1;
 const REPEAT: u32 = 1;

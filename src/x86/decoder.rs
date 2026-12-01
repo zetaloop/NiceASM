@@ -1,4 +1,4 @@
-use std::{fmt, iter::FusedIterator, mem::MaybeUninit, ops::Range};
+use core::{fmt, hint, iter::FusedIterator, mem::MaybeUninit, ops::Range};
 
 use super::generated::{evex, vex};
 use super::{Bitness, Instruction, Register};
@@ -45,7 +45,7 @@ impl fmt::Display for DecodeError {
     }
 }
 
-impl std::error::Error for DecodeError {}
+impl core::error::Error for DecodeError {}
 
 #[derive(Debug, Clone, Copy)]
 pub struct DecoderOptions {
@@ -332,7 +332,7 @@ impl Iterator for Decoder<'_> {
         }
         let result = self.decode();
         if result.is_err() {
-            std::hint::cold_path();
+            hint::cold_path();
         }
         Some(result)
     }

@@ -1,4 +1,5 @@
-use std::{fmt, iter::StepBy, ops::Range};
+use alloc::{vec, vec::Vec};
+use core::{fmt, iter::StepBy, mem, ops::Range};
 
 use super::assembler::{self, AssembleError};
 use super::encoder::{
@@ -150,7 +151,7 @@ impl fmt::Display for BlockError {
     }
 }
 
-impl std::error::Error for BlockError {}
+impl core::error::Error for BlockError {}
 
 #[derive(Clone, Copy)]
 enum EntryTarget {
@@ -1392,7 +1393,7 @@ impl Block {
                 }
             }
 
-            std::mem::swap(&mut offsets, &mut next_offsets);
+            mem::swap(&mut offsets, &mut next_offsets);
             if !changed {
                 break;
             }

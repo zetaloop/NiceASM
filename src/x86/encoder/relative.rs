@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use crate::x86::{Bitness, Code, EncodeError, Instruction, generated::legacy};
 
 #[derive(Clone, Copy)]

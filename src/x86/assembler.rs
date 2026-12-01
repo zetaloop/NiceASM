@@ -1,4 +1,5 @@
-use std::fmt;
+use alloc::vec::Vec;
+use core::fmt;
 
 use super::encoder::{EncodeError, encode_into};
 use super::generated::{
@@ -31,7 +32,7 @@ impl fmt::Display for AssembleError {
     }
 }
 
-impl std::error::Error for AssembleError {}
+impl core::error::Error for AssembleError {}
 
 impl From<Error> for AssembleError {
     #[inline]

@@ -1,4 +1,5 @@
-use std::fmt;
+use alloc::vec::Vec;
+use core::fmt;
 
 pub(crate) mod evex;
 pub(crate) mod legacy;
@@ -34,7 +35,7 @@ impl fmt::Display for EncodeError {
         })
     }
 }
-impl std::error::Error for EncodeError {}
+impl core::error::Error for EncodeError {}
 
 fn number(reg: Register, bank: Register, count: u8) -> Option<u8> {
     let n = reg.0.checked_sub(bank.0)?;
