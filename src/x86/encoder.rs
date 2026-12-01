@@ -5,7 +5,7 @@ pub(crate) mod legacy;
 pub(crate) mod relative;
 
 use super::{
-    Bitness, Encoding, Instruction, Memory, Register,
+    Bitness, Code, Encoding, Instruction, Memory, Register,
     generated::{ENCODERS, evex as evex_forms, legacy as forms, vex},
     vex::{Field, Form},
 };
@@ -218,6 +218,12 @@ fn displacement(base: Register, target: u64, next_ip: u64) -> Result<u64, Encode
         ),
         _ => target,
     })
+}
+
+#[inline]
+pub(super) fn branch_form(code: Code) -> Option<&'static relative::Branch> {
+    let id = usize::from(ENCODERS[code.0 as usize].checked_sub(1)?);
+    forms::BRANCHES.get(id.checked_sub(forms::ENCODINGS.len())?)
 }
 
 /// Appends the encoding at `ip` and returns its byte length. An error leaves `output` unchanged.

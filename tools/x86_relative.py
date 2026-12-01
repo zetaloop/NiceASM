@@ -112,12 +112,72 @@ class RelativeForms:
                         f"osz:{str(bool(h.osz)).lower()}, repeat:{h.repeat}, hints:{h.hints} }}"
                     )
             numbers[code] = offset + forms[group] + 1
+
+        ccs = (
+            "O",
+            "NO",
+            "B",
+            "NB",
+            "Z",
+            "NZ",
+            "BE",
+            "NBE",
+            "S",
+            "NS",
+            "P",
+            "NP",
+            "L",
+            "NL",
+            "LE",
+            "NLE",
+        )
+        jcc_short = ",".join(f"Code::J{cc}_RELBRB" for cc in ccs)
+        step_arms = [
+            "Code::JMP_RELBRB => BranchStep::Widen(JMP_NEAR[bits as usize]),",
+            "Code::JMP_RELBR16 => BranchStep::Widen(Code::JMP_RELBR32),",
+            "Code::XBEGIN_RELBR16 => BranchStep::Widen(Code::XBEGIN_RELBR32),",
+        ]
+        handled = {
+            "JMP_RELBRB",
+            "JMP_RELBR16",
+            "XBEGIN_RELBR16",
+        }
+        for cc in ccs:
+            step_arms.append(
+                f"Code::J{cc}_RELBRB => BranchStep::Widen([Code::J{cc}_RELBR16,Code::J{cc}_RELBR32,Code::J{cc}_RELBRD][bits as usize]),"
+            )
+            step_arms.append(
+                f"Code::J{cc}_RELBR16 => BranchStep::Widen(Code::J{cc}_RELBR32),"
+            )
+            handled.update((f"J{cc}_RELBRB", f"J{cc}_RELBR16"))
+        short_loops = sorted(
+            c
+            for c in self.forms
+            if c.startswith(("JCXZ_", "JECXZ_", "JRCXZ_", "LOOP_", "LOOPE_", "LOOPNE_"))
+        )
+        terminals = sorted(
+            c
+            for c in self.forms
+            if c.endswith(("_RELBR32", "_RELBRD")) or c == "CALL_NEAR_RELBR16"
+        )
+        unhandled = set(self.forms) - handled - set(short_loops) - set(terminals)
+        if unhandled:
+            raise ValueError(f"Unhandled relative branch forms: {sorted(unhandled)}")
+        step_arms.append(
+            f"{'|'.join('Code::' + c for c in short_loops)} => BranchStep::ShortLoop,"
+        )
+        step_arms.append("_ => BranchStep::Terminal,")
+
         text.extend(
             [
-                "use crate::x86::encoder::relative::{Branch,Head};",
+                "use crate::x86::encoder::relative::{Branch,BranchStep,Head};",
                 f"pub(crate) const HEAD_BYTES:usize={width};",
                 f"pub(crate) static BRANCHES:[Branch;{len(rows)}]=[{','.join(rows)}];",
                 f"pub(crate) static HEADS:[Head;{len(heads)}]=[{','.join(heads)}];",
+                f"pub(crate) static JCC_SHORT:[Code;16]=[{jcc_short}];",
+                "pub(crate) const JMP_NEAR:[Code;3]=[Code::JMP_RELBR16,Code::JMP_RELBR32,Code::JMP_RELBRD];",
+                "pub(crate) const CALL_NEAR:[Code;3]=[Code::CALL_NEAR_RELBR16,Code::CALL_NEAR_RELBR32,Code::CALL_NEAR_RELBRD];",
+                f"pub(crate) fn branch_step(code:Code,bits:Bitness)->BranchStep{{match code{{{''.join(step_arms)}}}}}",
             ]
         )
         return numbers

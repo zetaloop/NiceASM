@@ -1,3 +1,4 @@
+mod block;
 mod decoder;
 mod encoder;
 mod evex;
@@ -6,6 +7,7 @@ mod instruction;
 mod metadata;
 mod vex;
 
+pub use block::{Block, BlockError, BlockErrorKind, BlockLayout, Label, Target};
 pub use decoder::{ConstantOffsets, DecodeError, Decoder, DecoderOptions};
 pub use encoder::{EncodeError, encode};
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};

@@ -158,7 +158,7 @@ const ADDRESS_SIZE: u32 = 20;
 const DISPLACEMENT_SIZE: u32 = 22;
 const SEGMENT: u32 = 26;
 const MEMORY_FLAGS: u32 = 0x1ffc_0000;
-const MEMORY_SLOT: usize = VALUE_SLOTS - 1;
+pub(super) const MEMORY_SLOT: usize = VALUE_SLOTS - 1;
 const SEGMENTS: [Register; 7] = [
     Register::INVALID,
     Register::CS,
@@ -225,6 +225,17 @@ impl Instruction {
         self.index = index;
         self.values[MEMORY_SLOT] = displacement as u64;
         self.flags |= (u32::from(scale) << SCALE) | (u32::from(bytes) << DISPLACEMENT_SIZE);
+    }
+
+    #[inline]
+    pub(super) fn branch(code: Code) -> Self {
+        Self {
+            header: Header {
+                code,
+                layout: OperandLayout::B,
+            },
+            ..Self::default()
+        }
     }
 
     /// Constructs a fixed encoding form from its explicit operands.
