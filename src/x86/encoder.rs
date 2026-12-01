@@ -284,8 +284,8 @@ pub(crate) fn encode_into(
     let mut mem = None;
     for (i, &(field, small, large)) in bindings.iter().enumerate() {
         match field {
-            Field::Memory => mem = Some(instruction.memory()),
-            Field::Rm if instruction.memory_operand(i) => mem = Some(instruction.memory()),
+            Field::Memory => mem = Some(instruction.address()),
+            Field::Rm if instruction.memory_operand(i) => mem = Some(instruction.address()),
             Field::Imm | Field::Imm4 => {
                 let value = instruction.values[0];
                 let max = match field {

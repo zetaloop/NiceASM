@@ -194,7 +194,7 @@ pub(crate) fn select_into(
     let has_evex_mods = template.has_evex_modifiers();
     let has_legacy_mods = template.has_legacy_modifiers();
     let need_size_check =
-        mem_operand.is_some_and(|m| m.size == 0) || modifiers.broadcast == Some(Broadcast::Auto);
+        mem_operand.is_some_and(|m| m.size == 0 || m.broadcast == Some(Broadcast::Auto));
 
     let mut mode_matched = false;
     let mut layout_matched = false;
@@ -204,7 +204,7 @@ pub(crate) fn select_into(
     let mut best_score = (u8::MAX, usize::MAX);
     let mut best_code = Code::INVALID;
     let mut best_len = 0usize;
-    let mut first_size_sig: Option<(u16, u8)> = None;
+    let mut first_size_sig = None;
     let mut cand_buf = [0u8; 15];
 
     for raw_id in start..end {
@@ -241,29 +241,21 @@ pub(crate) fn select_into(
             continue;
         }
 
-        let mut size_sig = (0u16, 0u8);
-        if let Some(mem) = mem_operand {
-            let (unbroadcast, broadcast) = code.memory_sizes();
-            let expected = if modifiers.broadcast.is_some() {
-                if broadcast == 0 {
+        let size_sig = if let Some(mem) = mem_operand {
+            match mem.shape(code) {
+                Ok(shape) => shape,
+                Err(Error::MemorySize) => {
+                    size_rejected = true;
+                    continue;
+                }
+                Err(_) => {
                     record_error(&mut best_err, EncodeError::Modifiers);
                     continue;
                 }
-                broadcast
-            } else {
-                unbroadcast
-            };
-            if mem.size != 0 && mem.size != expected {
-                size_rejected = true;
-                continue;
             }
-            let ratio = if modifiers.broadcast.is_some() {
-                (unbroadcast / broadcast) as u8
-            } else {
-                0
-            };
-            size_sig = (expected, ratio);
-        }
+        } else {
+            (0, None)
+        };
 
         template.header = Header {
             code,
@@ -299,7 +291,6 @@ pub(crate) fn select_into(
             code: best_code,
             layout: input_layout,
         };
-        template.clear_broadcast_kind();
         return Ok((template, best_len));
     }
 
@@ -322,6 +313,7 @@ pub(crate) fn select_into(
             let forms = code.forms();
             if (forms[0] != input_layout && forms[1] != input_layout)
                 || !classes_fit(raw_id, &reg_bits)
+                || !mem_operand.is_some_and(|m| m.shape(code) == Err(Error::MemorySize))
             {
                 continue;
             }

@@ -222,13 +222,7 @@ impl Formatter {
             }
         }
         let has_mem_op = mem_slot.is_some();
-        let mem_val = if has_mem_op {
-            let (unb, bc) = code.memory_sizes();
-            let sz = if mods.broadcast.is_some() { bc } else { unb };
-            Some(inst.memory().with_size(sz))
-        } else {
-            None
-        };
+        let mem_val = has_mem_op.then(|| inst.memory());
 
         if !has_mem_op && inst.segment() != Register::INVALID {
             out.write_str(inst.segment().name())?;
@@ -358,7 +352,7 @@ impl Formatter {
                 }
             }
             Syntax::Att => {
-                self.write_att_mnemonic(inst, code, mnem, fmt_flags, is_moffs64, has_mem_op, out)?;
+                self.write_att_mnemonic(inst, code, mnem, fmt_flags, is_moffs64, mem_val, out)?;
             }
         }
 
@@ -439,21 +433,6 @@ impl Formatter {
                         out,
                         &mut symbols,
                     )?;
-                    if slots[idx] == Slot::Memory
-                        && let Some(bcast) = mods.broadcast
-                        && let Some(n) = bcast
-                            .count()
-                            .or_else(|| code.broadcast().and_then(Broadcast::count))
-                    {
-                        out.write_str(match n {
-                            2 => "{1to2}",
-                            4 => "{1to4}",
-                            8 => "{1to8}",
-                            16 => "{1to16}",
-                            32 => "{1to32}",
-                            _ => "",
-                        })?;
-                    }
                     if idx == 0 {
                         if let Some(mask) = mods.mask {
                             out.write_str(if self.syntax == Syntax::Att {
@@ -482,7 +461,7 @@ impl Formatter {
         mnem: Mnemonic,
         fmt_flags: u8,
         is_moffs64: bool,
-        has_mem_op: bool,
+        memory: Option<Memory>,
         out: &mut impl fmt::Write,
     ) -> fmt::Result {
         if code == Code::MOV_GPR64_IMM64 {
@@ -556,7 +535,7 @@ impl Formatter {
                 let sfx = if code == Code::CALL_NEAR_RELBR16
                     || (inst.header.layout.slots[0] == Slot::Register
                         && inst.registers[0].bit_size(self.bitness) == Some(16))
-                    || (has_mem_op && code.memory_sizes().0 == 2)
+                    || memory.is_some_and(|m| m.size == 2)
                 {
                     "callw"
                 } else if self.bitness == Bitness::Bits64 {
@@ -624,7 +603,7 @@ impl Formatter {
 
         out.write_str(mnem.name())?;
 
-        if has_mem_op {
+        if let Some(mem) = memory {
             let unb = code.memory_sizes().0;
             if fmt_flags & FMT_X87_INT != 0 {
                 let sfx = match unb {
@@ -650,9 +629,9 @@ impl Formatter {
                     2 => Some('w'),
                     4 => Some('l'),
                     8 => Some('q'),
-                    16 if inst.modifiers().broadcast.is_none() => Some('x'),
-                    32 if inst.modifiers().broadcast.is_none() => Some('y'),
-                    64 if inst.modifiers().broadcast.is_none() => Some('z'),
+                    16 if mem.broadcast.is_none() => Some('x'),
+                    32 if mem.broadcast.is_none() => Some('y'),
+                    64 if mem.broadcast.is_none() => Some('z'),
                     _ => None,
                 };
                 if let Some(ch) = sfx {
@@ -731,8 +710,12 @@ impl Formatter {
                 }
             }
             Slot::Memory => {
-                let mem = mem_val.unwrap_or_else(|| inst.memory());
-                self.write_memory(mem, fmt_flags, is_moffs64, out, symbols)
+                let mem = mem_val.expect("memory operand");
+                self.write_memory(mem, fmt_flags, is_moffs64, out, symbols)?;
+                if let Some(n) = mem.broadcast.and_then(Broadcast::count) {
+                    write!(out, "{{1to{n}}}")?;
+                }
+                Ok(())
             }
         }
     }

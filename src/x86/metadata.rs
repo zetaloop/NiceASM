@@ -277,11 +277,13 @@ impl Code {
     }
 
     #[inline]
-    pub(crate) fn broadcast(self) -> Option<Broadcast> {
-        let (unbroadcast, broadcast) = self.memory_sizes();
-        (broadcast != 0 && unbroadcast > broadcast)
-            .then(|| Broadcast::from_count((unbroadcast / broadcast) as u8))
-            .flatten()
+    pub(crate) fn memory_shape(self, broadcast: bool) -> (u16, Option<Broadcast>) {
+        let (normal, element) = self.memory_sizes();
+        if broadcast && element != 0 {
+            (element, Broadcast::from_count((normal / element) as u8))
+        } else {
+            (normal, None)
+        }
     }
 
     pub const fn mnemonic(self) -> Mnemonic {

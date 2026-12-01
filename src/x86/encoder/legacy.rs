@@ -180,7 +180,7 @@ pub(super) fn encode(
     {
         return Err(EncodeError::Modifiers);
     }
-    let memory = f.memory.then(|| inst.memory());
+    let memory = f.memory.then(|| inst.address());
     let allowed = match (form.extra >> 3) & 7 {
         1 => 0b110,
         2 if f.memory => 0b110,

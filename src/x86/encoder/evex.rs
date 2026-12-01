@@ -1,11 +1,9 @@
 use super::{Address, EncodeError, displacement, number, register_size, segment_byte};
 use crate::x86::{
-    Bitness, Broadcast, Instruction, Register,
+    Bitness, Instruction, Register,
     evex::{Field, Form},
     generated::evex,
-    instruction::{
-        BROADCAST, BROADCAST_KIND, DEFAULT_FLAGS, MASK, NO_FLAGS, ROUNDING, SAE, ZEROING,
-    },
+    instruction::{BROADCAST, DEFAULT_FLAGS, MASK, NO_FLAGS, ROUNDING, SAE, ZEROING},
 };
 
 fn bank_count(bank: Register, gprs: u8) -> u8 {
@@ -41,9 +39,9 @@ pub(super) fn encode(
     for (i, &field) in bindings.iter().enumerate() {
         let slot_bank = form.bank(i);
         match field {
-            Field::Memory => mem = Some(inst.memory()),
+            Field::Memory => mem = Some(inst.address()),
             Field::VecRm | Field::GprRm | Field::MaskRm if inst.memory_operand(i) => {
-                mem = Some(inst.memory());
+                mem = Some(inst.address());
             }
             Field::Fixed => {
                 if inst.registers[i] != slot_bank {
@@ -187,14 +185,6 @@ pub(super) fn encode(
                     } else {
                         EncodeError::Modifiers
                     });
-                }
-                if bcast != 0 {
-                    let raw_kind = (raw >> BROADCAST_KIND) & 7;
-                    if raw_kind != 0
-                        && Broadcast::from_raw_kind(raw_kind).count() != Some(form.scale(0) / sc)
-                    {
-                        return Err(EncodeError::Modifiers);
-                    }
                 }
                 (def_ll, bcast, i64::from(sc))
             } else {

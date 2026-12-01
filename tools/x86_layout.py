@@ -80,8 +80,9 @@ def emit(names: list[str], signatures: dict[str, Shape]) -> str:
             "}",
             f"pub(crate) static OPERAND_FORMS:[[OperandLayout;2];{len(rows)}]=[{','.join(rows)}];",
             f"pub(crate) static FORM_IDS:[u8;{len(ids)}]={ids};",
-            "pub(super) fn construct(code:Code, operands:&[Operand])->Result<Instruction,Error>{",
+            "pub(super) fn construct(code:Code, operands:&[Operand],flags:u32)->Result<Instruction,Error>{",
             "let sig=FORM_IDS[usize::from(code.0)]; let mut inst=Instruction::default();",
+            "inst.decoded(code,OperandLayout::EMPTY,flags);",
             "let layout=match (sig,operands) {",
         ]
     )
@@ -100,7 +101,7 @@ def emit(names: list[str], signatures: dict[str, Shape]) -> str:
                 if s == "Register":
                     body.append(f"inst.registers[{i}]=*v{i};")
                 elif s == "Memory":
-                    body.append(f"inst.set_memory_for(code,*v{i})?;")
+                    body.append(f"inst.set_sized_memory(*v{i})?;")
                 else:
                     body.append(f"inst.values[{int(s == 'Immediate2')}]=*v{i};")
         text.append(
@@ -109,7 +110,7 @@ def emit(names: list[str], signatures: dict[str, Shape]) -> str:
     text.extend(
         [
             "_=>return Err(if usize::from(OPERAND_FORMS[usize::from(sig)][0].count)==operands.len(){Error::OperandKind}else{Error::OperandCount}),",
-            "}; inst.decoded(code,layout,0); Ok(inst) }",
+            "}; inst.header.layout=layout; Ok(inst) }",
         ]
     )
     return "\n".join(text)
