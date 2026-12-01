@@ -226,12 +226,25 @@ pub(super) fn branch_form(code: Code) -> Option<&'static relative::Branch> {
     forms::BRANCHES.get(id.checked_sub(forms::ENCODINGS.len())?)
 }
 
+#[inline]
 /// Appends the encoding at `ip` and returns its byte length. An error leaves `output` unchanged.
 pub fn encode(
     bits: Bitness,
     instruction: &Instruction,
     ip: u64,
     output: &mut Vec<u8>,
+) -> Result<usize, EncodeError> {
+    let mut buf = [0u8; 15];
+    let len = encode_into(bits, instruction, ip, &mut buf)?;
+    output.extend_from_slice(&buf[..len]);
+    Ok(len)
+}
+
+pub(crate) fn encode_into(
+    bits: Bitness,
+    instruction: &Instruction,
+    ip: u64,
+    output: &mut [u8; 15],
 ) -> Result<usize, EncodeError> {
     let code = instruction.code();
     let id = ENCODERS[code.0 as usize]
@@ -359,36 +372,45 @@ pub fn encode(
     } else {
         0
     };
-    output.reserve(len);
+    let mut n = 0;
     if let Some(seg) = segment {
-        output.push(seg);
+        output[n] = seg;
+        n += 1;
     }
     if bits != size {
-        output.push(0x67);
+        output[n] = 0x67;
+        n += 1;
     }
     if short {
-        output.extend_from_slice(&[0xc5, (!r & 8) << 4 | pp]);
+        output[n] = 0xc5;
+        output[n + 1] = (!r & 8) << 4 | pp;
+        n += 2;
     } else {
-        output.extend_from_slice(&[
-            if opcode.encoding == Encoding::Xop {
-                0x8f
-            } else {
-                0xc4
-            },
-            (!r & 8) << 4 | (!x & 1) << 6 | (!b & 8) << 2 | opcode.map,
-            pp,
-        ]);
+        output[n] = if opcode.encoding == Encoding::Xop {
+            0x8f
+        } else {
+            0xc4
+        };
+        output[n + 1] = (!r & 8) << 4 | (!x & 1) << 6 | (!b & 8) << 2 | opcode.map;
+        output[n + 2] = pp;
+        n += 3;
     }
-    output.push(opcode.byte);
+    output[n] = opcode.byte;
+    n += 1;
     if form.flags & Form::MODRM != 0 {
-        output.push(mr | ((r & 7) << 3));
+        output[n] = mr | ((r & 7) << 3);
+        n += 1;
     }
     if let Some(a) = address {
         if let Some(sib) = a.sib {
-            output.push(sib);
+            output[n] = sib;
+            n += 1;
         }
-        output.extend_from_slice(&disp.to_le_bytes()[..usize::from(a.width)]);
+        let disp_len = usize::from(a.width);
+        output[n..n + disp_len].copy_from_slice(&disp.to_le_bytes()[..disp_len]);
+        n += disp_len;
     }
-    output.extend_from_slice(&suffix.to_le_bytes()[..usize::from(form.tail)]);
+    let tail_len = usize::from(form.tail);
+    output[n..n + tail_len].copy_from_slice(&suffix.to_le_bytes()[..tail_len]);
     Ok(len)
 }

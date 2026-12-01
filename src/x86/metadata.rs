@@ -1,3 +1,4 @@
+use super::Broadcast;
 use super::generated::{self, Code, IsaSet, Mnemonic, Register, RegisterClass};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -254,10 +255,33 @@ impl OperandSpec {
     }
 }
 
+impl Mnemonic {
+    #[inline]
+    pub fn codes(self) -> impl ExactSizeIterator<Item = Code> {
+        let index = self.0 as usize;
+        let start = generated::MNEMONIC_OFFSETS[index];
+        let end = generated::MNEMONIC_OFFSETS[index + 1];
+        (start..end).map(Code)
+    }
+}
+
 impl Code {
     #[inline]
     pub(crate) fn forms(self) -> &'static [OperandLayout; 2] {
         &generated::OPERAND_FORMS[usize::from(generated::FORM_IDS[self.0 as usize])]
+    }
+
+    #[inline]
+    pub(crate) const fn memory_sizes(self) -> (u16, u16) {
+        generated::MEMORY_SIZE_PAIRS[generated::MEMORY_SIZES[self.0 as usize] as usize]
+    }
+
+    #[inline]
+    pub(crate) fn broadcast(self) -> Option<Broadcast> {
+        let (unbroadcast, broadcast) = self.memory_sizes();
+        (broadcast != 0 && unbroadcast > broadcast)
+            .then(|| Broadcast::from_count((unbroadcast / broadcast) as u8))
+            .flatten()
     }
 
     pub const fn mnemonic(self) -> Mnemonic {

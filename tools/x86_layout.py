@@ -100,7 +100,7 @@ def emit(names: list[str], signatures: dict[str, Shape]) -> str:
                 if s == "Register":
                     body.append(f"inst.registers[{i}]=*v{i};")
                 elif s == "Memory":
-                    body.append(f"inst.set_memory(*v{i})?;")
+                    body.append(f"inst.set_memory_for(code,*v{i})?;")
                 else:
                     body.append(f"inst.values[{int(s == 'Immediate2')}]=*v{i};")
         text.append(

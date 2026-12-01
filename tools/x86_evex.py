@@ -76,7 +76,7 @@ def generate(
     table: Callable[[str], Any],
     signatures: dict[str, x86_layout.Shape],
     output: Path,
-) -> dict[str, int]:
+) -> tuple[dict[str, int], dict[str, tuple[int, int]]]:
     def apply(name: str, state: dict[str, int]) -> bool:
         info = agi.generator_dict[name].parser_output
         t = table(name)
@@ -401,6 +401,7 @@ def generate(
     leaf_codes: list[str] = []
     leaf_forms: list[int] = []
     encoder_forms: dict[str, int] = {}
+    evex_scales: dict[str, tuple[int, int]] = {}
     targets: dict[str, Target[int, int]] = {}
 
     def scale_code(sc: int) -> int:
@@ -488,6 +489,8 @@ def generate(
         leaf_codes.append(f"Code::{code}")
         leaf_forms.append(form_id)
         encoder_forms[code] = form_id + 1
+        if v.space == 0:
+            evex_scales[code] = (v.scales[0], v.scales[1])
 
     if len(bank_pool) > 16 or len(shapes) > 256 or len(form_pool) > 65535:
         raise ValueError(
@@ -506,7 +509,7 @@ def generate(
     emit_shapes(text, shapes)
     emit_dispatch(text, pages, targets)
     output.write_text("\n".join(text))
-    return encoder_forms
+    return encoder_forms, evex_scales
 
 
 def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:

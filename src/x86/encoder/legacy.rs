@@ -169,7 +169,7 @@ pub(super) fn encode(
     bits: Bitness,
     inst: &Instruction,
     ip: u64,
-    out: &mut Vec<u8>,
+    out: &mut [u8; 15],
 ) -> Result<usize, EncodeError> {
     let f = legacy::fields(form, bits, inst)?;
     let lock = inst.has_lock();
@@ -345,6 +345,6 @@ pub(super) fn encode(
         let rel = super::displacement(relative, displacement, ip.wrapping_add(n as u64))? as u32;
         buf[disp_pos..disp_pos + 4].copy_from_slice(&rel.to_le_bytes());
     }
-    out.extend_from_slice(&buf[..n]);
+    out[..n].copy_from_slice(&buf[..n]);
     Ok(n)
 }

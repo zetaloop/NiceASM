@@ -34,6 +34,8 @@ class Definition:
     operands: tuple[Operand, ...]
     modes: int
     flow: str
+    default_modes: int = 0
+    undocumented: bool = True
 
 
 def flow_control(record: Any) -> str:
@@ -622,7 +624,24 @@ def definitions(
             rm_slot = (True, wiring.index("RM"))
         elif mod and mod <= {0, 1, 2} and "MEM0" in wiring:
             rm_slot = (False, wiring.index("MEM0"))
-        for indices, eosz in contexts(record):
+        ctxs = contexts(record)
+        default_eosz = {
+            m: min(
+                (idx.get("OSZ", 0), idx.get("REXW", 0), sz)
+                for idx, sz in ctxs
+                if idx["MODE"] == m
+            )[2]
+            for m in {idx["MODE"] for idx, _ in ctxs}
+        }
+        undoc = (
+            "UNDOCUMENTED" in (record.attributes or ())
+            or (mnemonic == "NOP" and opcode.map == 1 and opcode.byte == 0x18)
+            or (
+                mnemonic == "PREFETCHW"
+                and set(pattern.constraints.get("REG", ())) == {3}
+            )
+        )
+        for indices, eosz in ctxs:
             mode = indices["MODE"]
             args = operands(record, pattern.constraints, indices, eosz, mode, opcode)
             label = code_name(record, pattern.constraints, indices, eosz, mode, opcode)
@@ -632,16 +651,34 @@ def definitions(
             if views[i].setdefault((mode, eosz), form) != form:
                 raise ValueError(f"Conflicting form label on {i}: {form}")
             view = (form, mode, eosz)
+            def_mode = (1 << mode) if eosz == default_eosz[mode] else 0
             current = Definition(
-                mnemonic, record.isa_set, opcode, args, 1 << mode, flow
+                mnemonic,
+                record.isa_set,
+                opcode,
+                args,
+                1 << mode,
+                flow,
+                def_mode,
+                undoc,
             )
             if view not in members:
                 members[view] = current
             else:
                 prev = members[view]
-                if replace(prev, operands=current.operands) != current:
+                if (
+                    replace(
+                        prev,
+                        operands=current.operands,
+                        default_modes=current.default_modes,
+                        undocumented=current.undocumented,
+                    )
+                    != current
+                ):
                     raise ValueError(f"Conflicting instruction definitions: {view}")
                 prev.operands = join_operands(prev.operands, current.operands)
+                prev.default_modes |= current.default_modes
+                prev.undocumented &= current.undocumented
             if rm_slot is not None:
                 pending_candidates.add((view, i, wiring, rm_slot[0], rm_slot[1]))
 
@@ -698,7 +735,12 @@ def definitions(
             args = list(left.operands)
             args[slot] = replace(args[slot], memory=right.operands[slot])
             family = (reg[0], mem[0])
-            member = replace(left, operands=tuple(args))
+            member = replace(
+                left,
+                operands=tuple(args),
+                default_modes=left.default_modes | right.default_modes,
+                undocumented=left.undocumented and right.undocumented,
+            )
             owner[reg] = owner[mem] = family
         if family not in groups:
             groups[family] = replace(member)
@@ -707,6 +749,8 @@ def definitions(
                 groups[family].operands, member.operands
             )
             groups[family].modes |= member.modes
+            groups[family].default_modes |= member.default_modes
+            groups[family].undocumented &= member.undocumented
 
     labels = {}
     spellings: dict[str, list[tuple[Form, ...]]] = defaultdict(list)
@@ -783,7 +827,45 @@ def emit(
         "INVALID",
         *sorted({reg.rtype.upper() for reg in registers} - {"INVALID"}),
     ]
-    names = ["INVALID", *sorted(codes)]
+    mnemonics = [
+        "INVALID",
+        *sorted({code.mnemonic for code in codes.values()} - {"INVALID"}),
+    ]
+    mnemonic_ids = {name: index for index, name in enumerate(mnemonics)}
+    documented_mnemonics = {
+        code.mnemonic for code in codes.values() if not code.undocumented
+    }
+
+    def skip_code(code: Definition) -> bool:
+        return code.undocumented and code.mnemonic in documented_mnemonics
+
+    def code_tier(code: Definition) -> int:
+        return (0, 1, 3, 2)[code.opcode.space]
+
+    def imm_widths(code: Definition) -> tuple[int, ...]:
+        return tuple(op.bits for op in code.operands if op.kind == "Immediate")
+
+    names = [
+        "INVALID",
+        *sorted(
+            codes,
+            key=lambda name: (
+                mnemonic_ids[codes[name].mnemonic],
+                code_tier(codes[name]),
+                int(skip_code(codes[name])),
+                imm_widths(codes[name]),
+                codes[name].opcode.map,
+                codes[name].opcode.byte,
+                name,
+            ),
+        ),
+    ]
+    mnemonic_counts = [0] * len(mnemonics)
+    for name in names[1:]:
+        mnemonic_counts[mnemonic_ids[codes[name].mnemonic]] += 1
+    mnemonic_offsets = [1]
+    for cnt in mnemonic_counts:
+        mnemonic_offsets.append(mnemonic_offsets[-1] + cnt)
     signatures = x86_layout.signatures(codes)
     output.mkdir(parents=True, exist_ok=True)
     dec_dyn = importlib.import_module("dec_dyn")
@@ -814,7 +896,7 @@ def emit(
         names,
         output / "legacy.rs",
     )
-    evex = x86_evex.generate(
+    evex, evex_scales = x86_evex.generate(
         agi,
         encodings,
         variants,
@@ -832,10 +914,6 @@ def emit(
         | {code: vex_offset + index for code, index in vex.items()}
         | {code: evex_offset + index for code, index in evex.items()}
     )
-    mnemonics = [
-        "INVALID",
-        *sorted({code.mnemonic for code in codes.values()} - {"INVALID"}),
-    ]
     isa_sets = [
         "INVALID",
         *sorted({code.isa_set for code in codes.values()} - {"INVALID"}),
@@ -939,6 +1017,12 @@ def emit(
             + "];",
         ]
     )
+    if len(classes) > 32:
+        raise ValueError(f"RegisterClass mask overflow: {len(classes)}")
+    class_ids = {name: i for i, name in enumerate(classes)}
+    reg_class_bits = {
+        reg.name: 1 << class_ids[identifier(reg.rtype)] for reg in registers
+    }
     constants: list[int] = []
     register_sets: list[frozenset[str]] = [frozenset()]
     sequences: dict[tuple[Operand, ...], int] = {(): 0}
@@ -952,6 +1036,7 @@ def emit(
         "Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }"
     ]
     mode_rows = ["0"]
+    select_rows = ["1"]
     encoder_rows = ["0"]
     operand_list_rows = ["(0, 0)"]
     value_slots = 0
@@ -962,6 +1047,10 @@ def emit(
         for index, operand in enumerate(code.operands)
         if operand.kind == "Register"
     )
+    mem_pairs: dict[tuple[int, int], int] = {(0, 0): 0}
+    memory_size_rows = ["0"]
+    class_masks: dict[tuple[int, ...], int] = {(0,) * operand_slots: 0}
+    reg_class_rows = ["0"]
     for name in names[1:]:
         code = codes[name]
         value_slots = max(
@@ -998,6 +1087,24 @@ def emit(
                 spec_rows.append(
                     f"OperandSpec {{ first: {alternatives[forms]}, count: {len(forms)} }}"
                 )
+        base_mem = 0
+        slot_masks = [0] * operand_slots
+        for index, operand in enumerate(code.operands):
+            if operand.kind == "Memory":
+                base_mem = operand.bits // 8
+            elif operand.memory is not None:
+                base_mem = operand.memory.bits // 8
+            if operand.kind == "Register":
+                mask = 0
+                for reg_name in operand.registers:
+                    mask |= reg_class_bits[reg_name]
+                slot_masks[index] = mask
+        sc0, sc1 = evex_scales.get(name, (0, 0))
+        mem_pair = (base_mem or sc0, sc1)
+        memory_size_rows.append(str(mem_pairs.setdefault(mem_pair, len(mem_pairs))))
+        reg_class_rows.append(
+            str(class_masks.setdefault(tuple(slot_masks), len(class_masks)))
+        )
         encoding = ("Legacy", "Vex", "Evex", "Xop")[code.opcode.space]
         mnemonic_rows.append(f"Mnemonic::{identifier(code.mnemonic)}")
         isa_rows.append(f"IsaSet::{identifier(code.isa_set)}")
@@ -1007,8 +1114,16 @@ def emit(
             f"byte: {code.opcode.byte}, variable_bits: {code.opcode.variable_bits} }}"
         )
         mode_rows.append(str(code.modes))
+        non_default = (code.modes & ~code.default_modes) & 7
+        select_rows.append(
+            str(int(skip_code(code)) | (non_default << 1) | (code_tier(code) << 4))
+        )
         encoder_rows.append(str(encoders[name]))
         operand_list_rows.append(f"({sequences[code.operands]}, {len(code.operands)})")
+    if len(mem_pairs) > 256 or len(class_masks) > 256:
+        raise ValueError(
+            f"Lookup palette overflow: mem_pairs={len(mem_pairs)} class_masks={len(class_masks)}"
+        )
     words = (len(registers) + 63) // 64
     bitmaps = []
     for group in register_sets:
@@ -1023,6 +1138,18 @@ def emit(
             f"pub(crate) const OPERAND_SLOTS: usize = {operand_slots};",
             f"pub(crate) const REGISTER_SLOTS: usize = {register_slots};",
             f"pub(crate) const VALUE_SLOTS: usize = {value_slots};",
+            f"pub(crate) static MEMORY_SIZE_PAIRS: [(u16, u16); {len(mem_pairs)}] = ["
+            + ", ".join(f"({a}, {b})" for a, b in mem_pairs)
+            + "];",
+            f"pub(crate) static MEMORY_SIZES: [u8; {count}] = ["
+            + ", ".join(memory_size_rows)
+            + "];",
+            f"pub(crate) static REG_CLASS_MASKS: [[u32; {operand_slots}]; {len(class_masks)}] = ["
+            + ", ".join(str(list(m)) for m in class_masks)
+            + "];",
+            f"pub(crate) static REG_CLASS_IDS: [u8; {count}] = ["
+            + ", ".join(reg_class_rows)
+            + "];",
             f"pub(crate) static REGISTER_SETS: [[u64; {words}]; {len(bitmaps)}] = ["
             + ",\n".join(bitmaps)
             + "];",
@@ -1044,6 +1171,12 @@ def emit(
             + "];",
             f"pub(crate) static OPCODES: [Opcode; {count}] = ["
             + ",\n".join(opcode_rows)
+            + "];",
+            f"pub(crate) static MNEMONIC_OFFSETS: [u16; {len(mnemonic_offsets)}] = ["
+            + ", ".join(map(str, mnemonic_offsets))
+            + "];",
+            f"pub(crate) static SELECT_FLAGS: [u8; {count}] = ["
+            + ", ".join(select_rows)
             + "];",
             f"pub(crate) static MODES: [u8; {count}] = [" + ", ".join(mode_rows) + "];",
             f"pub(crate) static ENCODERS: [u16; {count}] = ["

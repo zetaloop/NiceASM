@@ -1,8 +1,9 @@
 use std::fmt;
 
+use super::assembler::{self, AssembleError};
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
-use super::{Bitness, Code, Condition, OperandKind, Register};
+use super::{Bitness, Code, Condition, Mnemonic, OperandKind, Register};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Repeat {
@@ -20,13 +21,73 @@ pub enum Rounding {
     Zero,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Broadcast {
+    Auto,
+    OneTo2,
+    OneTo4,
+    OneTo8,
+    OneTo16,
+    OneTo32,
+}
+
+impl Broadcast {
+    #[inline]
+    pub const fn count(self) -> Option<u8> {
+        match self {
+            Self::Auto => None,
+            Self::OneTo2 => Some(2),
+            Self::OneTo4 => Some(4),
+            Self::OneTo8 => Some(8),
+            Self::OneTo16 => Some(16),
+            Self::OneTo32 => Some(32),
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn from_count(count: u8) -> Option<Self> {
+        match count {
+            2 => Some(Self::OneTo2),
+            4 => Some(Self::OneTo4),
+            8 => Some(Self::OneTo8),
+            16 => Some(Self::OneTo16),
+            32 => Some(Self::OneTo32),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn raw_kind(self) -> u32 {
+        match self {
+            Self::Auto => 0,
+            Self::OneTo2 => 1,
+            Self::OneTo4 => 2,
+            Self::OneTo8 => 3,
+            Self::OneTo16 => 4,
+            Self::OneTo32 => 5,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn from_raw_kind(raw: u32) -> Self {
+        match raw {
+            1 => Self::OneTo2,
+            2 => Self::OneTo4,
+            3 => Self::OneTo8,
+            4 => Self::OneTo16,
+            5 => Self::OneTo32,
+            _ => Self::Auto,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Modifiers {
     pub lock: bool,
     pub repeat: Repeat,
     pub mask: Option<Register>,
     pub zeroing: bool,
-    pub broadcast: bool,
+    pub broadcast: Option<Broadcast>,
     pub suppress_exceptions: bool,
     pub rounding: Option<Rounding>,
     pub no_flags: bool,
@@ -43,6 +104,8 @@ pub struct Memory {
     pub segment: Register,
     pub address_size: Option<Bitness>,
     pub displacement_size: u8,
+    /// Accessed memory width in bytes, or `0` to infer from the instruction.
+    pub size: u16,
 }
 
 impl Default for Memory {
@@ -55,17 +118,79 @@ impl Default for Memory {
             segment: Register::INVALID,
             address_size: None,
             displacement_size: 0,
+            size: 0,
         }
     }
 }
 
 impl Memory {
+    #[inline]
     pub fn new(base: Register, displacement: i64) -> Self {
         Self {
             base,
             displacement,
             ..Self::default()
         }
+    }
+
+    #[inline]
+    pub fn rip(address: u64) -> Self {
+        Self {
+            base: Register::RIP,
+            displacement: address as i64,
+            ..Self::default()
+        }
+    }
+
+    #[inline]
+    pub const fn with_size(mut self, size: u16) -> Self {
+        self.size = size;
+        self
+    }
+
+    #[inline]
+    pub fn byte(base: Register, displacement: i64) -> Self {
+        Self::new(base, displacement).with_size(1)
+    }
+
+    #[inline]
+    pub fn word(base: Register, displacement: i64) -> Self {
+        Self::new(base, displacement).with_size(2)
+    }
+
+    #[inline]
+    pub fn dword(base: Register, displacement: i64) -> Self {
+        Self::new(base, displacement).with_size(4)
+    }
+
+    #[inline]
+    pub fn fword(base: Register, displacement: i64) -> Self {
+        Self::new(base, displacement).with_size(6)
+    }
+
+    #[inline]
+    pub fn qword(base: Register, displacement: i64) -> Self {
+        Self::new(base, displacement).with_size(8)
+    }
+
+    #[inline]
+    pub fn tbyte(base: Register, displacement: i64) -> Self {
+        Self::new(base, displacement).with_size(10)
+    }
+
+    #[inline]
+    pub fn xmmword(base: Register, displacement: i64) -> Self {
+        Self::new(base, displacement).with_size(16)
+    }
+
+    #[inline]
+    pub fn ymmword(base: Register, displacement: i64) -> Self {
+        Self::new(base, displacement).with_size(32)
+    }
+
+    #[inline]
+    pub fn zmmword(base: Register, displacement: i64) -> Self {
+        Self::new(base, displacement).with_size(64)
     }
 }
 
@@ -120,6 +245,7 @@ pub enum Error {
     OperandCount,
     OperandIndex,
     OperandKind,
+    MemorySize,
     Scale,
     DisplacementSize,
     Segment,
@@ -133,6 +259,7 @@ impl fmt::Display for Error {
             Self::OperandCount => "incorrect operand count",
             Self::OperandIndex => "operand index out of bounds",
             Self::OperandKind => "incorrect operand kind",
+            Self::MemorySize => "incorrect memory operand size",
             Self::Scale => "invalid index scale",
             Self::DisplacementSize => "invalid displacement size",
             Self::Segment => "invalid segment register",
@@ -157,6 +284,7 @@ const SCALE: u32 = 18;
 const ADDRESS_SIZE: u32 = 20;
 const DISPLACEMENT_SIZE: u32 = 22;
 const SEGMENT: u32 = 26;
+pub(super) const BROADCAST_KIND: u32 = 29;
 const MEMORY_FLAGS: u32 = 0x1ffc_0000;
 pub(super) const MEMORY_SLOT: usize = VALUE_SLOTS - 1;
 const SEGMENTS: [Register; 7] = [
@@ -244,6 +372,29 @@ impl Instruction {
         super::generated::construct(code, operands)
     }
 
+    /// Selects the shortest canonical encoding form matching `mnemonic` and `operands` in `bitness`.
+    #[inline]
+    pub fn assemble(
+        bitness: Bitness,
+        mnemonic: Mnemonic,
+        operands: &[Operand],
+    ) -> Result<Self, AssembleError> {
+        Self::assemble_with(bitness, mnemonic, operands, Modifiers::default())
+    }
+
+    /// Selects the shortest canonical encoding form matching `mnemonic`, `operands`, and `modifiers` in `bitness`.
+    #[inline]
+    pub fn assemble_with(
+        bitness: Bitness,
+        mnemonic: Mnemonic,
+        operands: &[Operand],
+        modifiers: Modifiers,
+    ) -> Result<Self, AssembleError> {
+        let mut buf = [0u8; 15];
+        assembler::select_into(bitness, mnemonic, operands, modifiers, None, &mut buf)
+            .map(|(inst, _)| inst)
+    }
+
     pub const fn code(&self) -> Code {
         self.header.code
     }
@@ -314,7 +465,7 @@ impl Instruction {
     fn get_operand(&self, index: usize, slot: Slot) -> Operand {
         match slot {
             Slot::Register => Operand::Register(self.registers[index]),
-            Slot::Memory => Operand::Memory(self.memory()),
+            Slot::Memory => Operand::Memory(self.sized_memory()),
             Slot::Immediate => Operand::Immediate(self.values[0]),
             Slot::Immediate2 => Operand::Immediate(self.values[1]),
             Slot::Branch => Operand::Branch(self.values[0]),
@@ -329,7 +480,9 @@ impl Instruction {
     fn store_operand(&mut self, index: usize, slot: Slot, operand: Operand) -> Result<(), Error> {
         match (slot, operand) {
             (Slot::Register, Operand::Register(reg)) => self.registers[index] = reg,
-            (Slot::Memory, Operand::Memory(memory)) => self.set_memory(memory)?,
+            (Slot::Memory, Operand::Memory(memory)) => {
+                self.set_memory_for(self.header.code, memory)?;
+            }
             (Slot::Immediate, Operand::Immediate(value))
             | (Slot::Branch, Operand::Branch(value)) => self.values[0] = value,
             (Slot::Immediate2, Operand::Immediate(value)) => self.values[1] = value,
@@ -387,12 +540,20 @@ impl Instruction {
             4 => Some(Rounding::Zero),
             _ => None,
         };
+        let broadcast = (self.flags & (1 << BROADCAST) != 0).then(|| {
+            let raw = (self.flags >> BROADCAST_KIND) & 7;
+            if raw != 0 {
+                Broadcast::from_raw_kind(raw)
+            } else {
+                self.header.code.broadcast().unwrap_or(Broadcast::Auto)
+            }
+        });
         Modifiers {
             lock: self.has_lock(),
             repeat,
             mask: mask.checked_sub(1).map(|index| MASKS[index]),
             zeroing: self.flags & (1 << ZEROING) != 0,
-            broadcast: self.flags & (1 << BROADCAST) != 0,
+            broadcast,
             suppress_exceptions: self.flags & (1 << SAE) != 0,
             rounding,
             no_flags: self.flags & (1 << NO_FLAGS) != 0,
@@ -417,6 +578,20 @@ impl Instruction {
             Repeat::Rep => 3,
             Repeat::Repne => 2,
         };
+        let (broadcast, broadcast_kind) = match modifiers.broadcast {
+            None => (0, 0),
+            Some(b) => {
+                let kind = if b == Broadcast::Auto
+                    || (self.header.code != Code::INVALID
+                        && self.header.code.broadcast() == Some(b))
+                {
+                    0
+                } else {
+                    b.raw_kind()
+                };
+                (1, kind)
+            }
+        };
         let rounding = modifiers.rounding.map_or(0, |rounding| rounding as u32 + 1);
         let sae = modifiers.suppress_exceptions || modifiers.rounding.is_some();
         self.flags = (self.flags & MEMORY_FLAGS)
@@ -424,12 +599,18 @@ impl Instruction {
             | (repeat << REPEAT)
             | (mask << MASK)
             | (u32::from(modifiers.zeroing) << ZEROING)
-            | (u32::from(modifiers.broadcast) << BROADCAST)
+            | (broadcast << BROADCAST)
             | (u32::from(sae) << SAE)
             | (rounding << ROUNDING)
             | (u32::from(modifiers.no_flags) << NO_FLAGS)
-            | (u32::from(modifiers.default_flags) << DEFAULT_FLAGS);
+            | (u32::from(modifiers.default_flags) << DEFAULT_FLAGS)
+            | (broadcast_kind << BROADCAST_KIND);
         Ok(())
+    }
+
+    #[inline]
+    pub(super) fn clear_broadcast_kind(&mut self) {
+        self.flags &= !(7 << BROADCAST_KIND);
     }
 
     pub const fn address_size(&self) -> Option<Bitness> {
@@ -479,7 +660,28 @@ impl Instruction {
             segment: self.segment(),
             address_size: self.address_size(),
             displacement_size: ((self.flags >> DISPLACEMENT_SIZE) & 15) as u8,
+            size: 0,
         }
+    }
+
+    fn sized_memory(&self) -> Memory {
+        let (unbroadcast, broadcast) = self.header.code.memory_sizes();
+        let size = if self.flags & (1 << BROADCAST) != 0 {
+            broadcast
+        } else {
+            unbroadcast
+        };
+        self.memory().with_size(size)
+    }
+
+    pub(super) fn set_memory_for(&mut self, code: Code, memory: Memory) -> Result<(), Error> {
+        if memory.size != 0 && code != Code::INVALID {
+            let (unbroadcast, broadcast) = code.memory_sizes();
+            if memory.size != unbroadcast && (broadcast == 0 || memory.size != broadcast) {
+                return Err(Error::MemorySize);
+            }
+        }
+        self.set_memory(memory)
     }
 
     pub(super) fn set_memory(&mut self, memory: Memory) -> Result<(), Error> {

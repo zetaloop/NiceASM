@@ -41,24 +41,38 @@ impl Plan {
         self.len
     }
 
-    pub(crate) fn write(&self, opcode: u8, out: &mut Vec<u8>) {
-        out.reserve(usize::from(self.len));
+    pub(crate) fn write_into(&self, opcode: u8, out: &mut [u8; 15]) -> usize {
+        let mut n = 0;
         if let Some(seg) = self.segment {
-            out.push(seg);
+            out[n] = seg;
+            n += 1;
         }
         if self.rep != 0 {
-            out.push(0xf0 | self.rep);
+            out[n] = 0xf0 | self.rep;
+            n += 1;
         }
         if self.head.osz {
-            out.push(0x66);
+            out[n] = 0x66;
+            n += 1;
         }
         if self.address {
-            out.push(0x67);
+            out[n] = 0x67;
+            n += 1;
         }
         let mut bytes = self.head.bytes;
         bytes[usize::from(self.head.opcode)] = opcode;
-        out.extend_from_slice(&bytes[..usize::from(self.head.len)]);
-        out.extend_from_slice(&self.delta.to_le_bytes()[..usize::from(self.head.width)]);
+        let head_len = usize::from(self.head.len);
+        out[n..n + head_len].copy_from_slice(&bytes[..head_len]);
+        n += head_len;
+        let disp_len = usize::from(self.head.width);
+        out[n..n + disp_len].copy_from_slice(&self.delta.to_le_bytes()[..disp_len]);
+        n + disp_len
+    }
+
+    pub(crate) fn write(&self, opcode: u8, out: &mut Vec<u8>) {
+        let mut buf = [0u8; 15];
+        let n = self.write_into(opcode, &mut buf);
+        out.extend_from_slice(&buf[..n]);
     }
 }
 
@@ -173,10 +187,9 @@ pub(super) fn encode(
     bits: Bitness,
     inst: &Instruction,
     ip: u64,
-    out: &mut Vec<u8>,
+    out: &mut [u8; 15],
 ) -> Result<usize, EncodeError> {
     let code = inst.code();
     let chosen = plan(form, bits, code, inst, ip, inst.values[0])?;
-    chosen.write(code.opcode().byte, out);
-    Ok(usize::from(chosen.len()))
+    Ok(chosen.write_into(code.opcode().byte, out))
 }
