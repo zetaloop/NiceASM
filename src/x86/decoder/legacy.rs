@@ -5,7 +5,7 @@ use crate::x86::{
 };
 
 #[inline]
-fn prefix_flags(code: Code) -> u8 {
+pub(crate) fn prefix_flags(code: Code) -> u8 {
     let i = code.0 as usize;
     (PREFIX_FLAGS[i >> 1] >> ((i & 1) << 2)) & 15
 }

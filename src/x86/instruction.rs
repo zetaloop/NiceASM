@@ -774,3 +774,10 @@ impl Instruction {
         Ok(())
     }
 }
+
+impl fmt::Display for Instruction {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        super::Formatter::intel(Bitness::Bits64).write(self, f)
+    }
+}

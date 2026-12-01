@@ -36,6 +36,8 @@ class Definition:
     flow: str
     default_modes: int = 0
     undocumented: bool = True
+    fmt_flags: int = 0
+    plain_modes: int = 0
 
 
 def flow_control(record: Any) -> str:
@@ -294,15 +296,18 @@ def definitions(
         table = ild_nt.gen_nt_seq_lookup(agi, list(sequence), "EOSZ")
         return [(indices, int(value, 0)) for indices, value in table.values]
 
-    @cache
-    def contexts(record: Any) -> tuple[tuple[dict[str, int], int], ...]:
+    def sizes(record: Any) -> list[tuple[dict[str, int], int]]:
         sequence = tuple(
             ild_eosz.get_eosz_nt_seq(record.ipattern_input.split(), binding_names)
         )
+        return size_table(sequence)
+
+    @cache
+    def contexts(record: Any) -> tuple[tuple[dict[str, int], int], ...]:
         legacy = spaces.get(record.inum) == 0
         return tuple(
             (indices, eosz)
-            for indices, eosz in size_table(sequence)
+            for indices, eosz in sizes(record)
             if not (legacy and indices["MODE"] != 2 and indices.get("REXW"))
             and matches(
                 record.ipattern.bits,
@@ -626,19 +631,59 @@ def definitions(
             rm_slot = (False, wiring.index("MEM0"))
         ctxs = contexts(record)
         default_eosz = {
-            m: min(
-                (idx.get("OSZ", 0), idx.get("REXW", 0), sz)
-                for idx, sz in ctxs
-                if idx["MODE"] == m
-            )[2]
-            for m in {idx["MODE"] for idx, _ in ctxs}
+            idx["MODE"]: sz
+            for idx, sz in sizes(record)
+            if not idx.get("OSZ", 0) and not idx.get("REXW", 0)
         }
+        if opcode.space:
+            default_eosz = {
+                m: min(
+                    (idx.get("OSZ", 0), idx.get("REXW", 0), sz)
+                    for idx, sz in ctxs
+                    if idx["MODE"] == m
+                )[2]
+                for m in {idx["MODE"] for idx, _ in ctxs}
+            }
         undoc = (
             "UNDOCUMENTED" in (record.attributes or ())
             or (mnemonic == "NOP" and opcode.map == 1 and opcode.byte == 0x18)
             or (
                 mnemonic == "PREFETCHW"
                 and set(pattern.constraints.get("REG", ())) == {3}
+            )
+        )
+        calls = set(pattern_calls(record))
+        no_ptr = any(o.name == "AGEN" for o in record.operands) or mnemonic in {
+            "LGDT",
+            "LIDT",
+            "SGDT",
+            "SIDT",
+        }
+        fmt_flags = (
+            int(bool(calls & {"SIMM8", "SE_IMM8", "SIMMz"}))
+            | (int("EVAPX_SCC" in calls) << 1)
+            | (int(no_ptr) << 2)
+            | (int("MEMDISPv" in calls) << 3)
+            | (int(mnemonic in {"ENTER", "BOUND"}) << 4)
+            | (int(mnemonic.startswith("FI")) << 5)
+            | (
+                int(
+                    mnemonic
+                    in {
+                        "FADD",
+                        "FMUL",
+                        "FCOM",
+                        "FCOMP",
+                        "FSUB",
+                        "FSUBR",
+                        "FDIV",
+                        "FDIVR",
+                        "FLD",
+                        "FST",
+                        "FSTP",
+                    }
+                )
+                << 6
             )
         )
         for indices, eosz in ctxs:
@@ -661,6 +706,10 @@ def definitions(
                 flow,
                 def_mode,
                 undoc,
+                fmt_flags,
+                (1 << mode)
+                if def_mode or not indices.get("OSZ") or indices.get("REXW")
+                else 0,
             )
             if view not in members:
                 members[view] = current
@@ -672,6 +721,8 @@ def definitions(
                         operands=current.operands,
                         default_modes=current.default_modes,
                         undocumented=current.undocumented,
+                        fmt_flags=current.fmt_flags,
+                        plain_modes=current.plain_modes,
                     )
                     != current
                 ):
@@ -679,6 +730,8 @@ def definitions(
                 prev.operands = join_operands(prev.operands, current.operands)
                 prev.default_modes |= current.default_modes
                 prev.undocumented &= current.undocumented
+                prev.fmt_flags |= current.fmt_flags
+                prev.plain_modes |= current.plain_modes
             if rm_slot is not None:
                 pending_candidates.add((view, i, wiring, rm_slot[0], rm_slot[1]))
 
@@ -740,6 +793,8 @@ def definitions(
                 operands=tuple(args),
                 default_modes=left.default_modes | right.default_modes,
                 undocumented=left.undocumented and right.undocumented,
+                fmt_flags=left.fmt_flags | right.fmt_flags,
+                plain_modes=left.plain_modes | right.plain_modes,
             )
             owner[reg] = owner[mem] = family
         if family not in groups:
@@ -751,6 +806,8 @@ def definitions(
             groups[family].modes |= member.modes
             groups[family].default_modes |= member.default_modes
             groups[family].undocumented &= member.undocumented
+            groups[family].fmt_flags |= member.fmt_flags
+            groups[family].plain_modes |= member.plain_modes
 
     labels = {}
     spellings: dict[str, list[tuple[Form, ...]]] = defaultdict(list)
@@ -896,7 +953,7 @@ def emit(
         names,
         output / "legacy.rs",
     )
-    evex, evex_scales = x86_evex.generate(
+    evex, tuple_sizes = x86_evex.generate(
         agi,
         encodings,
         variants,
@@ -1099,8 +1156,8 @@ def emit(
                 for reg_name in operand.registers:
                     mask |= reg_class_bits[reg_name]
                 slot_masks[index] = mask
-        sc0, sc1 = evex_scales.get(name, (0, 0))
-        mem_pair = (base_mem or sc0, sc1)
+        normal, broadcast = tuple_sizes.get(name, (0, 0))
+        mem_pair = (base_mem or normal, broadcast)
         memory_size_rows.append(str(mem_pairs.setdefault(mem_pair, len(mem_pairs))))
         reg_class_rows.append(
             str(class_masks.setdefault(tuple(slot_masks), len(class_masks)))
@@ -1124,6 +1181,74 @@ def emit(
         raise ValueError(
             f"Lookup palette overflow: mem_pairs={len(mem_pairs)} class_masks={len(class_masks)}"
         )
+    mem_buckets: dict[tuple, set[int]] = defaultdict(set)
+    mem_keys_by_code: dict[str, list[tuple]] = {}
+    for name in names[1:]:
+        code = codes[name]
+        if not any(
+            op.kind == "Memory" or op.memory is not None for op in code.operands
+        ):
+            continue
+        base_mem = 0
+        for op in code.operands:
+            if op.kind == "Memory":
+                base_mem = op.bits // 8
+            elif op.memory is not None:
+                base_mem = op.memory.bits // 8
+        unb = base_mem or tuple_sizes.get(name, (0, 0))[0]
+        mem_slots = tuple(
+            "Memory" if (op.kind == "Memory" or op.memory is not None) else op.kind
+            for op in code.operands
+        )
+        mem_rc = tuple(
+            0
+            if (op.kind != "Register" or op.memory is not None)
+            else sum(reg_class_bits[r] for r in op.registers)
+            for op in code.operands
+        )
+        tier = code_tier(code)
+        for mode in range(3):
+            if code.modes & (1 << mode):
+                key = (code.mnemonic, tier, mode, mem_slots, mem_rc)
+                mem_buckets[key].add(unb)
+                mem_keys_by_code.setdefault(name, []).append(key)
+    fmt_rows = ["0"]
+    gpr_classes = sum(
+        1 << index for cls, index in class_ids.items() if cls.startswith("GPR")
+    )
+    plain_modes: dict[tuple, int] = defaultdict(int)
+    for code in codes.values():
+        plain_modes[code.mnemonic, code.opcode] |= code.plain_modes
+    implicit_sizes: dict[int, list[str]] = defaultdict(list)
+    for name in names[1:]:
+        code = codes[name]
+        modes = code.modes & ~code.plain_modes if code.opcode.space == 0 else 0
+        if code.mnemonic not in {"PUSHA", "POPA", "PUSHF", "POPF", "IRET"}:
+            modes &= plain_modes[code.mnemonic, code.opcode]
+        if modes and not any(
+            (
+                op.registers
+                and any(reg_class_bits[r] & gpr_classes for r in op.registers)
+            )
+            or (
+                op.kind == "Memory"
+                and op.bits in {8, 16, 32, 48, 64, 80, 128, 256, 512}
+            )
+            for op in code.operands
+        ):
+            implicit_sizes[modes].append("Code::" + name)
+        att_mem_suffix = (
+            code.fmt_flags & 0x60 == 0
+            and code.mnemonic not in {"MOVSX", "MOVZX", "MOVSXD", "CALL_FAR", "JMP_FAR"}
+            and any(len(mem_buckets[k]) > 1 for k in mem_keys_by_code.get(name, ()))
+        )
+        fmt_rows.append(str(code.fmt_flags | (int(att_mem_suffix) << 7)))
+    text.append(
+        "pub(crate) fn implicit_osz(code:Code, bits:super::Bitness)->bool { let modes:u8=match code{"
+    )
+    for modes, group in implicit_sizes.items():
+        text.append(f"{' | '.join(group)}=>{modes},")
+    text.append("_=>0 }; modes & (1 << bits as u8) != 0 }")
     words = (len(registers) + 63) // 64
     bitmaps = []
     for group in register_sets:
@@ -1138,6 +1263,9 @@ def emit(
             f"pub(crate) const OPERAND_SLOTS: usize = {operand_slots};",
             f"pub(crate) const REGISTER_SLOTS: usize = {register_slots};",
             f"pub(crate) const VALUE_SLOTS: usize = {value_slots};",
+            f"pub(crate) static FMT_FLAGS: [u8; {count}] = ["
+            + ", ".join(fmt_rows)
+            + "];",
             f"pub(crate) static MEMORY_SIZE_PAIRS: [(u16, u16); {len(mem_pairs)}] = ["
             + ", ".join(f"({a}, {b})" for a, b in mem_pairs)
             + "];",

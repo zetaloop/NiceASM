@@ -3,6 +3,7 @@ mod block;
 mod decoder;
 mod encoder;
 mod evex;
+mod formatter;
 mod generated;
 mod instruction;
 mod metadata;
@@ -15,6 +16,7 @@ pub use block::{
 };
 pub use decoder::{ConstantOffsets, DecodeError, Decoder, DecoderOptions};
 pub use encoder::{EncodeError, encode};
+pub use formatter::{Formatted, Formatter, Symbol, SymbolKind, Syntax};
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};
 pub use instruction::{
     Broadcast, Error, Instruction, Memory, Modifiers, Operand, Repeat, Rounding,

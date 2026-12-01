@@ -1,0 +1,912 @@
+use core::fmt;
+
+use super::decoder::legacy::prefix_flags;
+use super::generated::{FMT_FLAGS, implicit_osz};
+use super::metadata::Slot;
+use super::{
+    Bitness, Broadcast, Code, FlowControl, Instruction, Memory, Mnemonic, Register, Repeat,
+    Rounding,
+};
+
+const FMT_IMM_SIGNED: u8 = 1 << 0;
+const FMT_EVAPX_SCC: u8 = 1 << 1;
+const FMT_NO_PTR: u8 = 1 << 2;
+const FMT_MOFFS: u8 = 1 << 3;
+const FMT_ATT_KEEP_ORDER: u8 = 1 << 4;
+const FMT_X87_INT: u8 = 1 << 5;
+const FMT_X87_FP: u8 = 1 << 6;
+const FMT_ATT_MEM_SUFFIX: u8 = 1 << 7;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Syntax {
+    #[default]
+    Intel,
+    Att,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SymbolKind {
+    Branch,
+    Memory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Symbol<'a> {
+    pub name: &'a str,
+    pub offset: i64,
+}
+
+impl<'a> Symbol<'a> {
+    #[inline]
+    pub const fn new(name: &'a str) -> Self {
+        Self { name, offset: 0 }
+    }
+
+    #[inline]
+    pub const fn with_offset(name: &'a str, offset: i64) -> Self {
+        Self { name, offset }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Formatted<'a> {
+    formatter: Formatter,
+    instruction: &'a Instruction,
+}
+
+impl fmt::Debug for Formatted<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl fmt::Display for Formatted<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.formatter.write(self.instruction, f)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Formatter {
+    bitness: Bitness,
+    syntax: Syntax,
+    next_ip: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+enum Item {
+    Op(usize),
+    Sae,
+}
+
+#[inline]
+fn no_symbols(_: u64, _: SymbolKind) -> Option<Symbol<'static>> {
+    None
+}
+
+const fn ptr_keyword(size: u16) -> Option<&'static str> {
+    match size {
+        1 => Some("byte ptr "),
+        2 => Some("word ptr "),
+        4 => Some("dword ptr "),
+        6 => Some("fword ptr "),
+        8 => Some("qword ptr "),
+        10 => Some("tbyte ptr "),
+        16 => Some("xmmword ptr "),
+        32 => Some("ymmword ptr "),
+        64 => Some("zmmword ptr "),
+        _ => None,
+    }
+}
+
+const fn width_char(bits: u16) -> char {
+    match bits {
+        8 => 'b',
+        16 => 'w',
+        32 => 'l',
+        64 => 'q',
+        _ => '\0',
+    }
+}
+
+#[inline]
+fn write_hex(out: &mut impl fmt::Write, mut val: u64) -> fmt::Result {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 18];
+    let mut i = 18usize;
+    loop {
+        i -= 1;
+        buf[i] = HEX[(val & 15) as usize];
+        val >>= 4;
+        if val == 0 {
+            break;
+        }
+    }
+    buf[i - 1] = b'x';
+    buf[i - 2] = b'0';
+    let s = core::str::from_utf8(&buf[i - 2..]).unwrap_or("");
+    out.write_str(s)
+}
+
+fn write_sym(out: &mut impl fmt::Write, sym: Symbol<'_>, spaced: bool) -> fmt::Result {
+    out.write_str(sym.name)?;
+    if sym.offset > 0 {
+        out.write_str(if spaced { " + " } else { "+" })?;
+        write_hex(out, sym.offset as u64)?;
+    } else if sym.offset < 0 {
+        out.write_str(if spaced { " - " } else { "-" })?;
+        write_hex(out, sym.offset.unsigned_abs())?;
+    }
+    Ok(())
+}
+
+impl Formatter {
+    #[inline]
+    pub const fn new(bitness: Bitness, syntax: Syntax) -> Self {
+        Self {
+            bitness,
+            syntax,
+            next_ip: None,
+        }
+    }
+
+    #[inline]
+    pub const fn intel(bitness: Bitness) -> Self {
+        Self::new(bitness, Syntax::Intel)
+    }
+
+    #[inline]
+    pub const fn att(bitness: Bitness) -> Self {
+        Self::new(bitness, Syntax::Att)
+    }
+
+    /// Formats numeric IP-relative memory operands as displacements from `next_ip`.
+    /// Without a position or a symbol, the formatter displays their resolved address.
+    #[inline]
+    pub const fn with_next_ip(mut self, next_ip: u64) -> Self {
+        self.next_ip = Some(next_ip);
+        self
+    }
+
+    #[inline]
+    pub const fn bitness(&self) -> Bitness {
+        self.bitness
+    }
+
+    #[inline]
+    pub const fn syntax(&self) -> Syntax {
+        self.syntax
+    }
+
+    #[inline]
+    pub const fn display<'a>(&self, instruction: &'a Instruction) -> Formatted<'a> {
+        Formatted {
+            formatter: *self,
+            instruction,
+        }
+    }
+
+    #[inline]
+    pub fn write(&self, instruction: &Instruction, output: &mut impl fmt::Write) -> fmt::Result {
+        self.write_with(instruction, output, no_symbols)
+    }
+
+    pub fn write_with<'s, F>(
+        &self,
+        inst: &Instruction,
+        out: &mut impl fmt::Write,
+        mut symbols: F,
+    ) -> fmt::Result
+    where
+        F: FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
+    {
+        let code = inst.code();
+        let raw_id = code.0 as usize;
+        if code == Code::INVALID || raw_id >= FMT_FLAGS.len() {
+            return out.write_str("invalid");
+        }
+
+        let fmt_flags = FMT_FLAGS[raw_id];
+        let mnem = code.mnemonic();
+        let mods = inst.modifiers();
+        let op_count = usize::from(inst.header.layout.count);
+        let slots = &inst.header.layout.slots[..op_count];
+
+        let mut mem_slot: Option<usize> = None;
+        for (i, &s) in slots.iter().enumerate() {
+            if s == Slot::Memory {
+                mem_slot = Some(i);
+                break;
+            }
+        }
+        let has_mem_op = mem_slot.is_some();
+        let mem_val = if has_mem_op {
+            let (unb, bc) = code.memory_sizes();
+            let sz = if mods.broadcast.is_some() { bc } else { unb };
+            Some(inst.memory().with_size(sz))
+        } else {
+            None
+        };
+
+        if !has_mem_op && inst.segment() != Register::INVALID {
+            out.write_str(inst.segment().name())?;
+            out.write_char(' ')?;
+        }
+
+        let need_asz_prefix = !matches!(mnem, Mnemonic::JCXZ | Mnemonic::JECXZ | Mnemonic::JRCXZ)
+            && match mem_val {
+                None => true,
+                Some(m) => m.base == Register::INVALID && m.index == Register::INVALID,
+            };
+        if need_asz_prefix
+            && let Some(asz) = inst.address_size()
+            && asz != self.bitness
+        {
+            out.write_str(match asz {
+                Bitness::Bits16 => "addr16 ",
+                Bitness::Bits32 => "addr32 ",
+                Bitness::Bits64 => "addr64 ",
+            })?;
+        }
+
+        let sized = implicit_osz(code, self.bitness);
+        let sized_name = sized
+            && matches!(
+                mnem,
+                Mnemonic::CALL_NEAR
+                    | Mnemonic::CALL_FAR
+                    | Mnemonic::JMP_FAR
+                    | Mnemonic::PUSHA
+                    | Mnemonic::POPA
+                    | Mnemonic::PUSHF
+                    | Mnemonic::POPF
+            );
+        let att_suffix = self.syntax == Syntax::Att
+            && (matches!(
+                mnem,
+                Mnemonic::IRET | Mnemonic::RET_NEAR | Mnemonic::RET_FAR
+            ) || mnem == Mnemonic::PUSH && slots.first() == Some(&Slot::Immediate));
+        if sized && !sized_name && !att_suffix {
+            out.write_str(if self.bitness == Bitness::Bits16 {
+                "data32 "
+            } else {
+                "data16 "
+            })?;
+        }
+
+        let rkind = prefix_flags(code) & 7;
+        if matches!(rkind, 4..=6) {
+            match mods.repeat {
+                Repeat::Repne => out.write_str("xacquire ")?,
+                Repeat::Rep => out.write_str("xrelease ")?,
+                Repeat::None => {}
+            }
+        }
+        if mods.lock {
+            out.write_str("lock ")?;
+        }
+        if !matches!(rkind, 4..=6) {
+            let zf_rep = op_count == 0
+                && matches!(
+                    mnem,
+                    Mnemonic::CMPSB
+                        | Mnemonic::CMPSW
+                        | Mnemonic::CMPSD
+                        | Mnemonic::CMPSQ
+                        | Mnemonic::SCASB
+                        | Mnemonic::SCASW
+                        | Mnemonic::SCASD
+                        | Mnemonic::SCASQ
+                );
+            match (rkind, mods.repeat) {
+                (3, Repeat::Repne) => out.write_str("bnd ")?,
+                (_, Repeat::Rep) if zf_rep => out.write_str("repe ")?,
+                (_, Repeat::Rep) => out.write_str("rep ")?,
+                (_, Repeat::Repne) => out.write_str("repne ")?,
+                _ => {}
+            }
+        }
+        if mods.no_flags {
+            out.write_str("{nf} ")?;
+        }
+
+        let is_moffs64 = fmt_flags & FMT_MOFFS != 0
+            && self.bitness == Bitness::Bits64
+            && inst.address_size() != Some(Bitness::Bits32);
+
+        match self.syntax {
+            Syntax::Intel => {
+                let name = if code == Code::MOV_GPR64_IMM64 || is_moffs64 {
+                    "movabs"
+                } else {
+                    match mnem {
+                        Mnemonic::CALL_NEAR => "call",
+                        Mnemonic::CALL_FAR => {
+                            if slots.first() == Some(&Slot::FarBranch) {
+                                "call"
+                            } else {
+                                "call far"
+                            }
+                        }
+                        Mnemonic::JMP_FAR => {
+                            if slots.first() == Some(&Slot::FarBranch) {
+                                "jmp"
+                            } else {
+                                "jmp far"
+                            }
+                        }
+                        Mnemonic::RET_NEAR => "ret",
+                        Mnemonic::RET_FAR => {
+                            if matches!(code, Code::RET_FAR_64 | Code::RET_FAR_IMMW_64) {
+                                "retfq"
+                            } else {
+                                "retf"
+                            }
+                        }
+                        _ => mnem.name(),
+                    }
+                };
+                out.write_str(name)?;
+                if sized_name {
+                    out.write_char(if self.bitness == Bitness::Bits16 {
+                        'd'
+                    } else {
+                        'w'
+                    })?;
+                }
+            }
+            Syntax::Att => {
+                self.write_att_mnemonic(inst, code, mnem, fmt_flags, is_moffs64, has_mem_op, out)?;
+            }
+        }
+
+        if fmt_flags & FMT_EVAPX_SCC != 0 || mods.default_flags != 0 {
+            out.write_str(" {dfv=")?;
+            let mut sep = false;
+            for (flag_name, bit) in [("of", 8u8), ("sf", 4), ("zf", 2), ("cf", 1)] {
+                if mods.default_flags & bit != 0 {
+                    if sep {
+                        out.write_char(',')?;
+                    }
+                    out.write_str(flag_name)?;
+                    sep = true;
+                }
+            }
+            out.write_char('}')?;
+        }
+
+        let has_sae = mods.rounding.is_some() || mods.suppress_exceptions;
+        if op_count == 0 && !has_sae {
+            return Ok(());
+        }
+
+        let mut items = [Item::Sae; 6];
+        let mut item_len = 0usize;
+        let first_imm = slots
+            .iter()
+            .position(|&s| matches!(s, Slot::Immediate | Slot::Immediate2))
+            .unwrap_or(op_count);
+        for idx in 0..first_imm {
+            items[item_len] = Item::Op(idx);
+            item_len += 1;
+        }
+        if has_sae {
+            items[item_len] = Item::Sae;
+            item_len += 1;
+        }
+        for idx in first_imm..op_count {
+            items[item_len] = Item::Op(idx);
+            item_len += 1;
+        }
+        if self.syntax == Syntax::Att && fmt_flags & FMT_ATT_KEEP_ORDER == 0 {
+            items[..item_len].reverse();
+        }
+
+        out.write_char(' ')?;
+        for (pos, &item) in items[..item_len].iter().enumerate() {
+            if pos > 0 {
+                out.write_str(", ")?;
+            }
+            match item {
+                Item::Sae => {
+                    out.write_str(match mods.rounding {
+                        Some(Rounding::Nearest) => "{rn-sae}",
+                        Some(Rounding::Down) => "{rd-sae}",
+                        Some(Rounding::Up) => "{ru-sae}",
+                        Some(Rounding::Zero) => "{rz-sae}",
+                        None => "{sae}",
+                    })?;
+                }
+                Item::Op(idx) => {
+                    if self.syntax == Syntax::Att
+                        && idx == 0
+                        && matches!(
+                            code.flow_control(),
+                            FlowControl::IndirectBranch | FlowControl::IndirectCall
+                        )
+                    {
+                        out.write_char('*')?;
+                    }
+                    self.write_operand(
+                        inst,
+                        idx,
+                        slots[idx],
+                        mem_val,
+                        fmt_flags,
+                        is_moffs64,
+                        out,
+                        &mut symbols,
+                    )?;
+                    if slots[idx] == Slot::Memory
+                        && let Some(bcast) = mods.broadcast
+                        && let Some(n) = bcast
+                            .count()
+                            .or_else(|| code.broadcast().and_then(Broadcast::count))
+                    {
+                        out.write_str(match n {
+                            2 => "{1to2}",
+                            4 => "{1to4}",
+                            8 => "{1to8}",
+                            16 => "{1to16}",
+                            32 => "{1to32}",
+                            _ => "",
+                        })?;
+                    }
+                    if idx == 0 {
+                        if let Some(mask) = mods.mask {
+                            out.write_str(if self.syntax == Syntax::Att {
+                                " {%"
+                            } else {
+                                " {"
+                            })?;
+                            out.write_str(mask.name())?;
+                            out.write_char('}')?;
+                        }
+                        if mods.zeroing {
+                            out.write_str("{z}")?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_att_mnemonic(
+        &self,
+        inst: &Instruction,
+        code: Code,
+        mnem: Mnemonic,
+        fmt_flags: u8,
+        is_moffs64: bool,
+        has_mem_op: bool,
+        out: &mut impl fmt::Write,
+    ) -> fmt::Result {
+        if code == Code::MOV_GPR64_IMM64 {
+            return out.write_str("movabsq");
+        }
+        if is_moffs64 {
+            out.write_str("movabs")?;
+            return out.write_char(width_char(code.memory_sizes().0 * 8));
+        }
+        match code {
+            Code::FSUB_X87_ST0 => return out.write_str("fsubr"),
+            Code::FSUBR_X87_ST0 => return out.write_str("fsub"),
+            Code::FSUBP_X87_ST0 => return out.write_str("fsubrp"),
+            Code::FSUBRP_X87_ST0 => return out.write_str("fsubp"),
+            Code::FDIV_X87_ST0 => return out.write_str("fdivr"),
+            Code::FDIVR_X87_ST0 => return out.write_str("fdiv"),
+            Code::FDIVP_X87_ST0 => return out.write_str("fdivrp"),
+            Code::FDIVRP_X87_ST0 => return out.write_str("fdivp"),
+            _ => {}
+        }
+
+        let op_count = inst.header.layout.count;
+        match mnem {
+            Mnemonic::CBW => return out.write_str("cbtw"),
+            Mnemonic::CWDE => return out.write_str("cwtl"),
+            Mnemonic::CDQE => return out.write_str("cltq"),
+            Mnemonic::CWD => return out.write_str("cwtd"),
+            Mnemonic::CDQ => return out.write_str("cltd"),
+            Mnemonic::CQO => return out.write_str("cqto"),
+            Mnemonic::IRET => return out.write_str("iretw"),
+            Mnemonic::IRETD => return out.write_str("iretl"),
+            Mnemonic::IRETQ => return out.write_str("iretq"),
+            Mnemonic::PUSHA => return out.write_str("pushaw"),
+            Mnemonic::PUSHAD => return out.write_str("pushal"),
+            Mnemonic::POPA => return out.write_str("popaw"),
+            Mnemonic::POPAD => return out.write_str("popal"),
+            Mnemonic::PUSHF => return out.write_str("pushfw"),
+            Mnemonic::PUSHFD => return out.write_str("pushfl"),
+            Mnemonic::PUSHFQ => return out.write_str("pushfq"),
+            Mnemonic::POPF => return out.write_str("popfw"),
+            Mnemonic::POPFD => return out.write_str("popfl"),
+            Mnemonic::POPFQ => return out.write_str("popfq"),
+            Mnemonic::SYSRET64 => return out.write_str("sysretq"),
+            Mnemonic::MOVSD if op_count == 0 => return out.write_str("movsl"),
+            Mnemonic::CMPSD if op_count == 0 => return out.write_str("cmpsl"),
+            Mnemonic::STOSD => return out.write_str("stosl"),
+            Mnemonic::LODSD => return out.write_str("lodsl"),
+            Mnemonic::SCASD => return out.write_str("scasl"),
+            Mnemonic::INSD => return out.write_str("insl"),
+            Mnemonic::OUTSD => return out.write_str("outsl"),
+            Mnemonic::MOVSX | Mnemonic::MOVZX | Mnemonic::MOVSXD => {
+                let dst_bits = inst.registers[0].bit_size(self.bitness).unwrap_or(0);
+                let src_bits = if inst.header.layout.slots[1] == Slot::Register {
+                    inst.registers[1].bit_size(self.bitness).unwrap_or(0)
+                } else {
+                    code.memory_sizes().0 * 8
+                };
+                if mnem == Mnemonic::MOVSXD && dst_bits == src_bits {
+                    return out.write_str("movsxd");
+                }
+                let stem = if mnem == Mnemonic::MOVZX {
+                    "movz"
+                } else {
+                    "movs"
+                };
+                out.write_str(stem)?;
+                out.write_char(width_char(src_bits))?;
+                return out.write_char(width_char(dst_bits));
+            }
+            Mnemonic::CALL_NEAR => {
+                let sfx = if code == Code::CALL_NEAR_RELBR16
+                    || (inst.header.layout.slots[0] == Slot::Register
+                        && inst.registers[0].bit_size(self.bitness) == Some(16))
+                    || (has_mem_op && code.memory_sizes().0 == 2)
+                {
+                    "callw"
+                } else if self.bitness == Bitness::Bits64 {
+                    "callq"
+                } else if self.bitness == Bitness::Bits32 || code == Code::CALL_NEAR_RELBR32 {
+                    "calll"
+                } else {
+                    "callw"
+                };
+                return out.write_str(sfx);
+            }
+            Mnemonic::CALL_FAR | Mnemonic::JMP_FAR => {
+                let stem = if mnem == Mnemonic::CALL_FAR {
+                    "lcall"
+                } else {
+                    "ljmp"
+                };
+                let sfx = match (code, code.memory_sizes().0) {
+                    (Code::CALL_FAR_PTR32_IMMW | Code::JMP_FAR_PTR32_IMMW, _) | (_, 4) => 'w',
+                    (_, 10) => 'q',
+                    _ => 'l',
+                };
+                out.write_str(stem)?;
+                return out.write_char(sfx);
+            }
+            Mnemonic::RET_NEAR | Mnemonic::RET_FAR => {
+                let stem = if mnem == Mnemonic::RET_FAR {
+                    "lret"
+                } else {
+                    "ret"
+                };
+                let sfx = if matches!(
+                    code,
+                    Code::RET_NEAR_16
+                        | Code::RET_NEAR_IMMW_16
+                        | Code::RET_FAR_16
+                        | Code::RET_FAR_IMMW_16
+                ) {
+                    'w'
+                } else if matches!(
+                    code,
+                    Code::RET_NEAR_64
+                        | Code::RET_NEAR_IMMW_64
+                        | Code::RET_FAR_64
+                        | Code::RET_FAR_IMMW_64
+                ) {
+                    'q'
+                } else {
+                    'l'
+                };
+                out.write_str(stem)?;
+                return out.write_char(sfx);
+            }
+            Mnemonic::PUSH if inst.header.layout.slots[0] == Slot::Immediate => {
+                let sfx = match code {
+                    Code::PUSH_IMM16 | Code::PUSH_IMMB_16 => "pushw",
+                    Code::PUSH_IMMB_64 => "pushq",
+                    Code::PUSH_IMM32 if self.bitness == Bitness::Bits64 => "pushq",
+                    _ => "pushl",
+                };
+                return out.write_str(sfx);
+            }
+            _ => {}
+        }
+
+        out.write_str(mnem.name())?;
+
+        if has_mem_op {
+            let unb = code.memory_sizes().0;
+            if fmt_flags & FMT_X87_INT != 0 {
+                let sfx = match unb {
+                    2 => "s",
+                    4 => "l",
+                    8 => "ll",
+                    _ => "",
+                };
+                return out.write_str(sfx);
+            }
+            if fmt_flags & FMT_X87_FP != 0 {
+                let sfx = match unb {
+                    4 => "s",
+                    8 => "l",
+                    10 => "t",
+                    _ => "",
+                };
+                return out.write_str(sfx);
+            }
+            if fmt_flags & FMT_ATT_MEM_SUFFIX != 0 {
+                let sfx = match unb {
+                    1 => Some('b'),
+                    2 => Some('w'),
+                    4 => Some('l'),
+                    8 => Some('q'),
+                    16 if inst.modifiers().broadcast.is_none() => Some('x'),
+                    32 if inst.modifiers().broadcast.is_none() => Some('y'),
+                    64 if inst.modifiers().broadcast.is_none() => Some('z'),
+                    _ => None,
+                };
+                if let Some(ch) = sfx {
+                    return out.write_char(ch);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_operand<'s, F>(
+        &self,
+        inst: &Instruction,
+        idx: usize,
+        slot: Slot,
+        mem_val: Option<Memory>,
+        fmt_flags: u8,
+        is_moffs64: bool,
+        out: &mut impl fmt::Write,
+        symbols: &mut F,
+    ) -> fmt::Result
+    where
+        F: FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
+    {
+        match slot {
+            Slot::Register => {
+                let reg = inst.registers[idx];
+                if self.syntax == Syntax::Att {
+                    out.write_char('%')?;
+                }
+                out.write_str(reg.name())
+            }
+            Slot::Immediate => {
+                let val = inst.values[0];
+                if self.syntax == Syntax::Att {
+                    out.write_char('$')?;
+                }
+                if fmt_flags & FMT_IMM_SIGNED != 0 && (val as i64) < 0 {
+                    out.write_char('-')?;
+                    write_hex(out, (val as i64).unsigned_abs())
+                } else {
+                    write_hex(out, val)
+                }
+            }
+            Slot::Immediate2 => {
+                let val = inst.values[1];
+                if self.syntax == Syntax::Att {
+                    out.write_char('$')?;
+                }
+                write_hex(out, val)
+            }
+            Slot::Branch => {
+                let dest = inst.values[0];
+                if self.syntax == Syntax::Att && inst.code().mnemonic() == Mnemonic::JMPABS {
+                    out.write_char('$')?;
+                }
+                if let Some(sym) = symbols(dest, SymbolKind::Branch) {
+                    write_sym(out, sym, self.syntax == Syntax::Intel)
+                } else {
+                    write_hex(out, dest)
+                }
+            }
+            Slot::FarBranch => {
+                let segment = (inst.values[0] >> 32) as u16;
+                let offset = inst.values[0] as u32;
+                if self.syntax == Syntax::Att {
+                    out.write_char('$')?;
+                    write_hex(out, u64::from(segment))?;
+                    out.write_str(", $")?;
+                    write_hex(out, u64::from(offset))
+                } else {
+                    write_hex(out, u64::from(segment))?;
+                    out.write_char(':')?;
+                    write_hex(out, u64::from(offset))
+                }
+            }
+            Slot::Memory => {
+                let mem = mem_val.unwrap_or_else(|| inst.memory());
+                self.write_memory(mem, fmt_flags, is_moffs64, out, symbols)
+            }
+        }
+    }
+
+    fn write_memory<'s, F>(
+        &self,
+        mem: Memory,
+        fmt_flags: u8,
+        is_moffs64: bool,
+        out: &mut impl fmt::Write,
+        symbols: &mut F,
+    ) -> fmt::Result
+    where
+        F: FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
+    {
+        let eff_asz = mem.address_size.unwrap_or(self.bitness);
+        match self.syntax {
+            Syntax::Intel => {
+                if fmt_flags & FMT_NO_PTR == 0
+                    && let Some(kw) = ptr_keyword(mem.size)
+                {
+                    out.write_str(kw)?;
+                }
+                if mem.segment != Register::INVALID {
+                    out.write_str(mem.segment.name())?;
+                    out.write_char(':')?;
+                }
+                out.write_char('[')?;
+                if matches!(mem.base, Register::RIP | Register::EIP) {
+                    self.write_ip_relative(mem, out, symbols)?;
+                } else if mem.base == Register::INVALID && mem.index == Register::INVALID {
+                    let raw = mem.displacement as u64;
+                    let addr = match eff_asz {
+                        Bitness::Bits16 => raw & 0xffff,
+                        Bitness::Bits32 => raw & 0xffff_ffff,
+                        Bitness::Bits64 => raw,
+                    };
+                    if mem.segment == Register::INVALID
+                        && let Some(sym) = symbols(addr, SymbolKind::Memory)
+                    {
+                        write_sym(out, sym, true)?;
+                    } else if eff_asz == Bitness::Bits64 && !is_moffs64 && mem.displacement < 0 {
+                        out.write_char('-')?;
+                        write_hex(out, mem.displacement.unsigned_abs())?;
+                    } else {
+                        write_hex(out, addr)?;
+                    }
+                } else {
+                    let mut started = false;
+                    if mem.base != Register::INVALID {
+                        out.write_str(mem.base.name())?;
+                        started = true;
+                    }
+                    if mem.index != Register::INVALID {
+                        if started {
+                            out.write_str(" + ")?;
+                        }
+                        out.write_str(mem.index.name())?;
+                        match mem.scale {
+                            2 => out.write_str("*2")?,
+                            4 => out.write_str("*4")?,
+                            8 => out.write_str("*8")?,
+                            _ => {}
+                        }
+                    }
+                    if mem.displacement < 0 {
+                        out.write_str(" - ")?;
+                        write_hex(out, mem.displacement.unsigned_abs())?;
+                    } else if mem.displacement > 0 {
+                        out.write_str(" + ")?;
+                        write_hex(out, mem.displacement as u64)?;
+                    }
+                }
+                out.write_char(']')
+            }
+            Syntax::Att => {
+                if mem.segment != Register::INVALID {
+                    out.write_char('%')?;
+                    out.write_str(mem.segment.name())?;
+                    out.write_char(':')?;
+                }
+                if matches!(mem.base, Register::RIP | Register::EIP) {
+                    self.write_ip_relative(mem, out, symbols)
+                } else if mem.base == Register::INVALID && mem.index == Register::INVALID {
+                    let raw = mem.displacement as u64;
+                    let addr = match eff_asz {
+                        Bitness::Bits16 => raw & 0xffff,
+                        Bitness::Bits32 => raw & 0xffff_ffff,
+                        Bitness::Bits64 => raw,
+                    };
+                    if mem.segment == Register::INVALID
+                        && let Some(sym) = symbols(addr, SymbolKind::Memory)
+                    {
+                        write_sym(out, sym, false)
+                    } else if eff_asz == Bitness::Bits64 && !is_moffs64 && mem.displacement < 0 {
+                        out.write_char('-')?;
+                        write_hex(out, mem.displacement.unsigned_abs())
+                    } else {
+                        write_hex(out, addr)
+                    }
+                } else {
+                    if mem.displacement < 0 {
+                        out.write_char('-')?;
+                        write_hex(out, mem.displacement.unsigned_abs())?;
+                    } else if mem.displacement > 0 {
+                        write_hex(out, mem.displacement as u64)?;
+                    }
+                    out.write_char('(')?;
+                    if mem.base != Register::INVALID {
+                        out.write_char('%')?;
+                        out.write_str(mem.base.name())?;
+                    }
+                    if mem.index != Register::INVALID {
+                        out.write_str(",%")?;
+                        out.write_str(mem.index.name())?;
+                        match mem.scale {
+                            2 => out.write_str(",2")?,
+                            4 => out.write_str(",4")?,
+                            8 => out.write_str(",8")?,
+                            _ => {}
+                        }
+                    }
+                    out.write_char(')')
+                }
+            }
+        }
+    }
+
+    fn write_ip_relative<'s>(
+        &self,
+        mem: Memory,
+        out: &mut impl fmt::Write,
+        symbols: &mut impl FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
+    ) -> fmt::Result {
+        let eip = mem.base == Register::EIP;
+        let target = if eip {
+            u64::from(mem.displacement as u32)
+        } else {
+            mem.displacement as u64
+        };
+        let symbol = symbols(target, SymbolKind::Memory);
+        if symbol.is_none() && self.next_ip.is_none() {
+            return write_hex(out, target);
+        }
+        let intel = self.syntax == Syntax::Intel;
+        if intel {
+            out.write_str(mem.base.name())?;
+        }
+        if let Some(sym) = symbol {
+            if intel {
+                out.write_str(" + ")?;
+            }
+            write_sym(out, sym, intel)?;
+        } else if let Some(next) = self.next_ip {
+            let delta = target.wrapping_sub(next);
+            let disp = if eip {
+                i64::from(delta as i32)
+            } else {
+                delta as i64
+            };
+            if disp != 0 {
+                if disp < 0 {
+                    out.write_str(if intel { " - " } else { "-" })?;
+                } else if intel {
+                    out.write_str(" + ")?;
+                }
+                write_hex(out, disp.unsigned_abs())?;
+            }
+        }
+        if !intel {
+            out.write_str("(%")?;
+            out.write_str(mem.base.name())?;
+            out.write_char(')')?;
+        }
+        Ok(())
+    }
+}

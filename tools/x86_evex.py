@@ -49,7 +49,7 @@ class View:
     mask_modes: set[tuple[bool, int]] = field(default_factory=set)
     vls: set[int] = field(default_factory=set)
     b1_mode: int = 0
-    scales: list[int] = field(default_factory=lambda: [0, 0])
+    sizes: list[int | None] = field(default_factory=lambda: [None, None])
     nd: int = 0
     nfs: set[int] = field(default_factory=set)
     apx_nf: bool = False
@@ -116,13 +116,13 @@ def generate(
         for name in chain:
             if not apply(name, state):
                 raise ValueError(f"Unreachable EVEX tuple rule: {chain} {state}")
-        scale = (
-            (state["NELEM"] * state["ELEMENT_SIZE"]) // 8 if state.get("NELEM") else 1
+        width = (
+            (state["NELEM"] * state["ELEMENT_SIZE"]) // 8 if state.get("NELEM") else 0
         )
         rounding = state.get("ROUNDC", 0)
-        if not 0 < scale <= 64 or rounding not in (0, vl + 1):
+        if not 0 <= width <= 64 or rounding not in (0, vl + 1):
             raise ValueError(f"Unexpected EVEX tuple: {state}")
-        return scale, bool(state.get("SAE")), bool(rounding)
+        return width, bool(state.get("SAE")), bool(rounding)
 
     @cache
     def size(mode: int, osz: int, w: int, force64: bool) -> int:
@@ -335,7 +335,7 @@ def generate(
                         else:
                             vl_val = 3 if fix_ign else next(iter(pred["VL"]))
                             v.vls.add(vl_val)
-                            sc, _, _ = evaluate(
+                            width, _, _ = evaluate(
                                 tup_calls,
                                 mode,
                                 int(pp == 1),
@@ -343,19 +343,19 @@ def generate(
                                 0 if fix_ign else vl_val,
                                 b,
                             )
-                            v.scales[b] = sc
+                            v.sizes[b] = width
                 elif space == 1:
                     v.nd = next(iter(pred["ND"]))
                     v.nfs.update(pred.get("NF", (0, 1)))
                     if "APX_NF" in attrs:
                         v.apx_nf = True
                     if memory:
-                        v.scales[v.nd] = 1
+                        v.sizes[v.nd] = 0
                 else:
                     v.nd = next(iter(pred["ND"]))
                     v.scc = next(iter(pred["SCC"]))
                     if memory:
-                        v.scales[v.nd] = 1
+                        v.sizes[v.nd] = 0
 
                 for slot, o in enumerate(ops):
                     if o.name == "MEM0":
@@ -401,12 +401,15 @@ def generate(
     leaf_codes: list[str] = []
     leaf_forms: list[int] = []
     encoder_forms: dict[str, int] = {}
-    evex_scales: dict[str, tuple[int, int]] = {}
+    tuple_sizes: dict[str, tuple[int, int]] = {}
     targets: dict[str, Target[int, int]] = {}
 
-    def scale_code(sc: int) -> int:
-        assert sc == 0 or (sc <= 64 and sc & (sc - 1) == 0), sc
-        return 0 if sc == 0 else sc.bit_length()
+    def scale_code(width: int | None) -> int:
+        if width is None:
+            return 0
+        scale = width or 1
+        assert scale <= 64 and scale & (scale - 1) == 0, scale
+        return scale.bit_length()
 
     for code in sorted(views):
         v = views[code]
@@ -479,7 +482,7 @@ def generate(
         bank_ids = [bank_pool.setdefault(b, len(bank_pool)) for b in banks]
         banks_bits = sum(b << (i * 4) for i, b in enumerate(bank_ids))
         idx_id = bank_pool.setdefault(v.index, len(bank_pool))
-        scales_byte = scale_code(v.scales[0]) | (scale_code(v.scales[1]) << 4)
+        scales_byte = scale_code(v.sizes[0]) | (scale_code(v.sizes[1]) << 4)
         form_str = (
             f"Form {{ flags: {flags_rs}, banks: {banks_bits}, index: {idx_id}, "
             f"scales: {scales_byte}, shape: {shape_id}, "
@@ -490,7 +493,7 @@ def generate(
         leaf_forms.append(form_id)
         encoder_forms[code] = form_id + 1
         if v.space == 0:
-            evex_scales[code] = (v.scales[0], v.scales[1])
+            tuple_sizes[code] = (v.sizes[0] or 0, v.sizes[1] or 0)
 
     if len(bank_pool) > 16 or len(shapes) > 256 or len(form_pool) > 65535:
         raise ValueError(
@@ -509,7 +512,7 @@ def generate(
     emit_shapes(text, shapes)
     emit_dispatch(text, pages, targets)
     output.write_text("\n".join(text))
-    return encoder_forms, evex_scales
+    return encoder_forms, tuple_sizes
 
 
 def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
