@@ -628,11 +628,14 @@ def definitions(
         else:
             mnemonic = {
                 "BEXTR_XOP": "BEXTR",
+                "CALL_NEAR": "CALL",
                 "CMPSD_XMM": "CMPSD",
                 "MOVSD_XMM": "MOVSD",
                 "MOV_CR": "MOV",
                 "MOV_DR": "MOV",
                 "PEXTRW_SSE4": "PEXTRW",
+                "RET_FAR": "RETF",
+                "RET_NEAR": "RET",
                 "SYSCALL_AMD": "SYSCALL",
                 "SYSRET_AMD": "SYSRET",
                 "VPEXTRW_C5": "VPEXTRW",

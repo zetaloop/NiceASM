@@ -249,7 +249,7 @@ impl Formatter {
         let sized_name = sized
             && matches!(
                 mnem,
-                Mnemonic::CALL_NEAR
+                Mnemonic::CALL
                     | Mnemonic::CALL_FAR
                     | Mnemonic::JMP_FAR
                     | Mnemonic::PUSHA
@@ -258,10 +258,8 @@ impl Formatter {
                     | Mnemonic::POPF
             );
         let att_suffix = self.syntax == Syntax::Att
-            && (matches!(
-                mnem,
-                Mnemonic::IRET | Mnemonic::RET_NEAR | Mnemonic::RET_FAR
-            ) || mnem == Mnemonic::PUSH && slots.first() == Some(&Slot::Immediate));
+            && (matches!(mnem, Mnemonic::IRET | Mnemonic::RET | Mnemonic::RETF)
+                || mnem == Mnemonic::PUSH && slots.first() == Some(&Slot::Immediate));
         if sized && !sized_name && !att_suffix {
             out.write_str(if self.bitness == Bitness::Bits16 {
                 "data32 "
@@ -316,7 +314,6 @@ impl Formatter {
                     "movabs"
                 } else {
                     match mnem {
-                        Mnemonic::CALL_NEAR => "call",
                         Mnemonic::CALL_FAR => {
                             if slots.first() == Some(&Slot::FarBranch) {
                                 "call"
@@ -331,13 +328,10 @@ impl Formatter {
                                 "jmp far"
                             }
                         }
-                        Mnemonic::RET_NEAR => "ret",
-                        Mnemonic::RET_FAR => {
-                            if matches!(code, Code::RET_FAR_64 | Code::RET_FAR_IMMW_64) {
-                                "retfq"
-                            } else {
-                                "retf"
-                            }
+                        Mnemonic::RETF
+                            if matches!(code, Code::RET_FAR_64 | Code::RET_FAR_IMMW_64) =>
+                        {
+                            "retfq"
                         }
                         _ => mnem.name(),
                     }
@@ -531,7 +525,7 @@ impl Formatter {
                 out.write_char(width_char(src_bits))?;
                 return out.write_char(width_char(dst_bits));
             }
-            Mnemonic::CALL_NEAR => {
+            Mnemonic::CALL => {
                 let sfx = if code == Code::CALL_NEAR_RELBR16
                     || (inst.header.layout.slots[0] == Slot::Register
                         && inst.registers[0].bit_size(self.bitness) == Some(16))
@@ -561,8 +555,8 @@ impl Formatter {
                 out.write_str(stem)?;
                 return out.write_char(sfx);
             }
-            Mnemonic::RET_NEAR | Mnemonic::RET_FAR => {
-                let stem = if mnem == Mnemonic::RET_FAR {
+            Mnemonic::RET | Mnemonic::RETF => {
+                let stem = if mnem == Mnemonic::RETF {
                     "lret"
                 } else {
                     "ret"
