@@ -45,14 +45,6 @@ fn write_nops(bitness: Bitness, mut count: usize, out: &mut Vec<u8>) {
     }
 }
 
-const fn ip_mask(bitness: Bitness, base_ip: u64) -> u64 {
-    match bitness {
-        Bitness::Bits16 if base_ip <= 0xffff => 0xffff,
-        Bitness::Bits16 | Bitness::Bits32 => 0xffff_ffff,
-        Bitness::Bits64 => u64::MAX,
-    }
-}
-
 const fn unconditional_terminator(flow: FlowControl) -> bool {
     matches!(
         flow,
@@ -61,12 +53,6 @@ const fn unconditional_terminator(flow: FlowControl) -> bool {
             | FlowControl::Return
             | FlowControl::Exception
     )
-}
-
-const fn valid_call_return(code: Code, exact: bool, cur_ip: u64, len: u8, mask: u64) -> bool {
-    exact
-        || code.0 != Code::CALL_NEAR_RELBR16.0
-        || (cur_ip.wrapping_add(len as u64) & mask) <= 0xffff
 }
 
 /// Strategy for 64-bit direct branches whose targets exceed the signed 32-bit displacement range.
@@ -153,16 +139,10 @@ impl fmt::Display for BlockError {
 
 impl core::error::Error for BlockError {}
 
-#[derive(Clone, Copy)]
-enum EntryTarget {
-    Unique(Label),
-    Ambiguous,
-}
-
 /// Pre-allocated entry labels and original-IP index for splicing or instrumenting a decoded sequence.
 pub struct DecodedMap {
     labels: Vec<Label>,
-    entries: Vec<(u64, EntryTarget)>,
+    entries: Vec<(u64, Label)>,
 }
 
 impl DecodedMap {
@@ -400,6 +380,8 @@ enum BranchWork {
 pub struct Block {
     bitness: Bitness,
     pub far_branch: FarBranch,
+    /// Uses 32-bit label and continuation offsets for a 16-bit block even when its base is below 64 KiB.
+    pub wide_ip: bool,
     pub(crate) bytes: Vec<u8>,
     pub(crate) nodes: Vec<Node>,
     pub(crate) labels: Vec<Option<(u32, u32)>>,
@@ -412,6 +394,7 @@ impl Block {
         Self {
             bitness,
             far_branch: FarBranch::None,
+            wide_ip: false,
             bytes: Vec::new(),
             nodes: Vec::new(),
             labels: Vec::new(),
@@ -420,7 +403,7 @@ impl Block {
         }
     }
 
-    /// Resets the block to empty while retaining its allocated buffers and [`Self::far_branch`] setting.
+    /// Resets the block to empty while retaining its allocated buffers and layout settings.
     pub fn clear(&mut self) {
         self.bytes.clear();
         self.nodes.clear();
@@ -429,78 +412,48 @@ impl Block {
         self.last_terminator_end = None;
     }
 
-    /// Pre-allocates entry labels and indexes architectural entry addresses across `instructions` for custom editing or splicing.
+    /// Pre-allocates entry labels for editing or splicing, indexed by the supplied code-segment offsets.
     pub fn map_decoded(&mut self, instructions: &[(u64, Instruction)]) -> DecodedMap {
-        if instructions.is_empty() {
-            return DecodedMap {
-                labels: Vec::new(),
-                entries: Vec::new(),
-            };
-        }
-        let mask = ip_mask(self.bitness, instructions[0].0);
         let base_lbl = self.labels.len();
         self.labels.resize(base_lbl + instructions.len(), None);
         let labels: Vec<Label> = (base_lbl..base_lbl + instructions.len())
             .map(|id| Label(id as u32))
             .collect();
 
-        if instructions
-            .windows(2)
-            .all(|w| (w[0].0 & mask) < (w[1].0 & mask))
-        {
-            let entries = instructions
-                .iter()
-                .zip(&labels)
-                .map(|(&(orig_ip, _), &lbl)| (orig_ip & mask, EntryTarget::Unique(lbl)))
-                .collect();
-            return DecodedMap { labels, entries };
-        }
-
-        let mut raw: Vec<(u64, Label)> = instructions
+        let mut entries: Vec<_> = instructions
             .iter()
             .zip(&labels)
-            .map(|(&(orig_ip, _), &lbl)| (orig_ip & mask, lbl))
+            .map(|(&(ip, _), &label)| (ip, label))
             .collect();
-        raw.sort_unstable_by_key(|&(ip, _)| ip);
-
-        let mut entries = Vec::with_capacity(raw.len());
-        let mut idx = 0;
-        while idx < raw.len() {
-            let ip = raw[idx].0;
-            let mut end = idx + 1;
-            while end < raw.len() && raw[end].0 == ip {
-                end += 1;
-            }
-            let target = if end - idx == 1 {
-                EntryTarget::Unique(raw[idx].1)
-            } else {
-                EntryTarget::Ambiguous
-            };
-            entries.push((ip, target));
-            idx = end;
+        if !entries.is_sorted_by_key(|&(ip, _)| ip) {
+            entries.sort_unstable_by_key(|&(ip, _)| ip);
         }
-
         DecodedMap { labels, entries }
     }
 
     /// Appends `instruction`, binding its direct branch target through `map` when it matches a mapped entry address.
     pub fn push_mapped(&mut self, map: &DecodedMap, instruction: Instruction) -> &mut Self {
-        if let Some(dest) = instruction.near_branch_target()
-            && let Ok(pos) = map.entries.binary_search_by_key(&dest, |&(k, _)| k)
-        {
-            return match map.entries[pos].1 {
-                EntryTarget::Unique(lbl) => self.push_target(instruction, lbl),
-                EntryTarget::Ambiguous => {
-                    let item = self.next_item();
-                    self.last_terminator_end = None;
-                    self.nodes.push(Node::Error {
-                        item,
-                        target: Some(Target::Address(dest)),
-                        kind: BlockErrorKind::AmbiguousTarget(dest),
-                    });
-                    self
+        if let Some(dest) = instruction.near_branch_target() {
+            let pos = map.entries.partition_point(|&(ip, _)| ip < dest);
+            if let Some(&(ip, label)) = map.entries.get(pos)
+                && ip == dest
+            {
+                if map
+                    .entries
+                    .get(pos + 1)
+                    .is_none_or(|&(next, _)| next != dest)
+                {
+                    return self.push_target(instruction, label);
                 }
-            };
+                let item = self.next_item();
+                self.last_terminator_end = None;
+                self.nodes.push(Node::Error {
+                    item,
+                    target: Some(Target::Address(dest)),
+                    kind: BlockErrorKind::AmbiguousTarget(dest),
+                });
+                return self;
+            }
         }
         self.push(instruction)
     }
@@ -528,11 +481,7 @@ impl Block {
 
     /// Appends a slice of decoded `(ip, Instruction)` pairs, binding internal direct branches to their target instruction's [`Label`].
     pub fn extend_decoded_slice(&mut self, list: &[(u64, Instruction)]) -> Vec<Label> {
-        if list.is_empty() {
-            return Vec::new();
-        }
-        let mask = ip_mask(self.bitness, list[0].0);
-        if list.windows(2).all(|w| (w[0].0 & mask) < (w[1].0 & mask)) {
+        if list.is_sorted_by(|a, b| a.0 < b.0) {
             let base_lbl = self.labels.len();
             self.labels.resize(base_lbl + list.len(), None);
             let labels: Vec<Label> = (base_lbl..base_lbl + list.len())
@@ -541,7 +490,7 @@ impl Block {
             for ((_, inst), &lbl) in list.iter().zip(&labels) {
                 self.place(lbl);
                 if let Some(dest) = inst.near_branch_target()
-                    && let Ok(pos) = list.binary_search_by_key(&dest, |&(k, _)| k & mask)
+                    && let Ok(pos) = list.binary_search_by_key(&dest, |&(k, _)| k)
                 {
                     self.push_target(*inst, labels[pos]);
                     continue;
@@ -561,15 +510,11 @@ impl Block {
 
     /// Appends decoded `(ip, Instruction)` pairs, allocating labels only for instructions targeted by internal branches.
     pub fn push_decoded(&mut self, list: &[(u64, Instruction)]) -> &mut Self {
-        if list.is_empty() {
-            return self;
-        }
-        let mask = ip_mask(self.bitness, list[0].0);
-        if list.windows(2).all(|w| (w[0].0 & mask) < (w[1].0 & mask)) {
+        if list.is_sorted_by(|a, b| a.0 < b.0) {
             let mut slot_labels: Vec<Option<Label>> = Vec::new();
             for (_, inst) in list {
                 if let Some(dest) = inst.near_branch_target()
-                    && let Ok(pos) = list.binary_search_by_key(&dest, |&(k, _)| k & mask)
+                    && let Ok(pos) = list.binary_search_by_key(&dest, |&(k, _)| k)
                 {
                     if slot_labels.is_empty() {
                         slot_labels.resize(list.len(), None);
@@ -585,7 +530,7 @@ impl Block {
                 }
                 if !slot_labels.is_empty()
                     && let Some(dest) = inst.near_branch_target()
-                    && let Ok(pos) = list.binary_search_by_key(&dest, |&(k, _)| k & mask)
+                    && let Ok(pos) = list.binary_search_by_key(&dest, |&(k, _)| k)
                 {
                     self.push_target(*inst, slot_labels[pos].expect("allocated target label"));
                     continue;
@@ -774,15 +719,10 @@ impl Block {
 
     /// Appends a direct near call.
     pub fn call(&mut self, target: impl Into<Target>) -> &mut Self {
-        let item = self.next_item();
-        self.last_terminator_end = None;
-        self.nodes.push(Node::Branch {
-            item,
-            inst: Instruction::branch(legacy::CALL_NEAR[self.bitness as usize]),
-            target: target.into(),
-            exact: false,
-        });
-        self
+        self.push_target(
+            Instruction::branch(legacy::CALL_NEAR[self.bitness as usize]),
+            target,
+        )
     }
 
     /// Appends verbatim bytes into the block.
@@ -1170,7 +1110,11 @@ impl Block {
 
     /// Appends the encoded block at `ip` to `output`. An error leaves `output` unchanged.
     pub fn encode_into(&self, ip: u64, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
-        let mask = ip_mask(self.bitness, ip);
+        let mask = match self.bitness {
+            Bitness::Bits16 if !self.wide_ip && ip <= 0xffff => 0xffff,
+            Bitness::Bits16 | Bitness::Bits32 => 0xffff_ffff,
+            Bitness::Bits64 => u64::MAX,
+        };
         let n = self.nodes.len();
         let mut works = vec![BranchWork::None; n];
         let mut pool: Vec<Target> = Vec::new();
@@ -1263,15 +1207,7 @@ impl Block {
                                     &next_offsets,
                                 );
                                 match relative::plan(form, self.bitness, code, inst, cur_ip, dest) {
-                                    Ok(p)
-                                        if valid_call_return(
-                                            code,
-                                            *exact,
-                                            cur_ip,
-                                            p.len(),
-                                            mask,
-                                        ) =>
-                                    {
+                                    Ok(p) => {
                                         let len = p.len();
                                         if len != prev_len {
                                             changed = true;
@@ -1280,11 +1216,11 @@ impl Block {
                                         cur += u64::from(len);
                                         break;
                                     }
-                                    Ok(_) | Err(EncodeError::Displacement) if *exact => {
+                                    Err(EncodeError::Displacement) if *exact => {
                                         cur += u64::from(prev_len);
                                         break;
                                     }
-                                    Ok(_) | Err(EncodeError::Displacement) => {
+                                    Err(EncodeError::Displacement) => {
                                         match legacy::branch_step(code, self.bitness) {
                                             BranchStep::Widen(wider) => {
                                                 code = wider;
@@ -1400,20 +1336,9 @@ impl Block {
         }
 
         let skip_pool = !pool.is_empty()
-            && match self.last_terminator_end {
-                None => true,
-                Some(term_pos) => self.nodes.iter().any(|node| match node {
-                    Node::Branch {
-                        target: Target::Label(l),
-                        ..
-                    }
-                    | Node::AbsBranch {
-                        target: Target::Label(l),
-                        ..
-                    } => self.labels[l.0 as usize].is_some_and(|pos| pos >= term_pos),
-                    _ => false,
-                }),
-            };
+            && self
+                .last_terminator_end
+                .is_none_or(|end| self.labels.iter().flatten().any(|&pos| pos >= end));
         let pool_bytes = pool.len() * 8;
         let skip_len = if !skip_pool {
             0
@@ -1485,10 +1410,7 @@ impl Block {
                         debug_assert_eq!(written, usize::from(*len));
                     }
                     Node::Branch {
-                        item,
-                        inst,
-                        target,
-                        exact,
+                        item, inst, target, ..
                     } => {
                         let site = BranchSite {
                             item: *item,
@@ -1502,9 +1424,6 @@ impl Block {
                                 let p =
                                     relative::plan(form, self.bitness, code, inst, cur_ip, dest)
                                         .map_err(|e| site.err(e))?;
-                                if !valid_call_return(code, *exact, cur_ip, p.len(), mask) {
-                                    return Err(site.err(EncodeError::Displacement));
-                                }
                                 debug_assert_eq!(p.len(), len);
                                 p.write(code.opcode().byte, output);
                             }

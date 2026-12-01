@@ -124,8 +124,17 @@ impl<'a> Decoder<'a> {
         self.position
     }
 
+    /// Code-segment offset of the next instruction.
     pub const fn ip(&self) -> u64 {
-        self.start_ip.wrapping_add(self.position as u64)
+        self.ip_at(self.position)
+    }
+
+    const fn ip_at(&self, position: usize) -> u64 {
+        let ip = self.start_ip.wrapping_add(position as u64);
+        match self.bitness {
+            Bitness::Bits64 => ip,
+            Bitness::Bits16 | Bitness::Bits32 => ip as u32 as u64,
+        }
     }
 
     pub const fn constant_offsets(&self) -> &ConstantOffsets {
@@ -318,7 +327,7 @@ impl<'a> Decoder<'a> {
     }
 
     pub(super) fn next_ip(&self) -> u64 {
-        self.ip().wrapping_add(u64::from(self.length))
+        self.ip_at(self.position + usize::from(self.length))
     }
 }
 
