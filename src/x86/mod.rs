@@ -7,7 +7,10 @@ mod instruction;
 mod metadata;
 mod vex;
 
-pub use block::{Block, BlockError, BlockErrorKind, BlockLayout, Label, Target};
+pub use block::{
+    Block, BlockError, BlockErrorKind, BlockLayout, DecodedMap, FarBranch, Label, Target, relocate,
+    relocate_into,
+};
 pub use decoder::{ConstantOffsets, DecodeError, Decoder, DecoderOptions};
 pub use encoder::{EncodeError, encode};
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};
