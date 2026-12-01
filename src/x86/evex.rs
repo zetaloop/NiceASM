@@ -20,11 +20,7 @@ pub(crate) enum Field {
     MaskRm,
     Memory,
     Fixed,
-    UImm8,
-    SImm8,
-    SImm16,
-    SImm32,
-    UImm32,
+    Imm,
     ImmOne,
 }
 

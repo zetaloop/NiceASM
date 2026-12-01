@@ -102,8 +102,10 @@ def emit(names: list[str], signatures: dict[str, Shape]) -> str:
                     body.append(f"inst.registers[{i}]=*v{i};")
                 elif s == "Memory":
                     body.append(f"inst.set_sized_memory(*v{i})?;")
+                elif s in {"Immediate", "Immediate2"}:
+                    body.append(f"inst.set_literal({int(s == 'Immediate2')},*v{i});")
                 else:
-                    body.append(f"inst.values[{int(s == 'Immediate2')}]=*v{i};")
+                    body.append(f"inst.values[0]=*v{i};")
         text.append(
             f"({' | '.join(accepted)},[{','.join(pattern)}])=>{{{''.join(body)}OperandLayout::{name(slots)}}},"
         )

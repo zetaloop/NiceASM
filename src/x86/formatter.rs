@@ -665,24 +665,18 @@ impl Formatter {
                 }
                 out.write_str(reg.name())
             }
-            Slot::Immediate => {
-                let val = inst.values[0];
+            Slot::Immediate | Slot::Immediate2 => {
+                let index = usize::from(slot == Slot::Immediate2);
+                let val = inst.values[index];
                 if self.syntax == Syntax::Att {
                     out.write_char('$')?;
                 }
-                if fmt_flags & FMT_IMM_SIGNED != 0 && (val as i64) < 0 {
+                if slot == Slot::Immediate && fmt_flags & FMT_IMM_SIGNED != 0 && (val as i64) < 0 {
                     out.write_char('-')?;
                     write_hex(out, (val as i64).unsigned_abs())
                 } else {
                     write_hex(out, val)
                 }
-            }
-            Slot::Immediate2 => {
-                let val = inst.values[1];
-                if self.syntax == Syntax::Att {
-                    out.write_char('$')?;
-                }
-                write_hex(out, val)
             }
             Slot::Branch => {
                 let dest = inst.values[0];

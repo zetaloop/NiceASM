@@ -291,6 +291,9 @@ pub(crate) fn select_into(
             code: best_code,
             layout: input_layout,
         };
+        for (value, literal) in template.values.iter_mut().zip(best_code.literals()) {
+            *value = literal.value(*value, bitness);
+        }
         return Ok((template, best_len));
     }
 

@@ -7,9 +7,76 @@ pub(crate) mod relative;
 
 use super::{
     Bitness, Code, Encoding, Instruction, Memory, Register,
-    generated::{ENCODERS, evex as evex_forms, legacy as forms, vex},
+    generated::{ENCODER_BITS, ENCODERS, LITERALS, evex as evex_forms, legacy as forms, vex},
     vex::{Field, Form},
 };
+
+pub(crate) struct Literal {
+    pub field: u8,
+    pub widths: [i8; 3],
+}
+
+impl Literal {
+    fn interpret(value: u64, width: i8) -> u64 {
+        let shift = 64 - width.unsigned_abs();
+        let low = value << shift;
+        let signed = ((low as i64) >> shift) as u64;
+        let unsigned = low >> shift;
+        match width < 0 {
+            true if value == unsigned => signed,
+            false if value == signed => unsigned,
+            _ => value,
+        }
+    }
+
+    pub(super) fn unbound(&self, value: u64) -> u64 {
+        let [a, b, c] = self.widths;
+        if a == b && b == c {
+            Self::interpret(value, a)
+        } else {
+            value
+        }
+    }
+
+    pub(super) fn value(&self, value: u64, bits: Bitness) -> u64 {
+        Self::interpret(value, self.widths[bits as usize])
+    }
+
+    fn encode(&self, value: u64, bits: Bitness) -> Result<u64, EncodeError> {
+        let width = self.widths[bits as usize];
+        let shift = 64 - self.field;
+        let field = value << shift;
+        let extended = if width < 0 {
+            ((field as i64) >> shift) as u64
+        } else {
+            field >> shift
+        };
+        if value == extended || Self::interpret(value, width) == extended {
+            Ok(extended)
+        } else {
+            Err(EncodeError::Operands)
+        }
+    }
+}
+
+impl Code {
+    #[inline]
+    fn encoder_index(self) -> Option<usize> {
+        ((ENCODERS[self.0 as usize] as usize) & ((1 << ENCODER_BITS) - 1)).checked_sub(1)
+    }
+
+    #[inline]
+    pub(super) fn literals(self) -> &'static [Literal] {
+        LITERALS[(ENCODERS[self.0 as usize] >> ENCODER_BITS) as usize]
+    }
+}
+
+impl Instruction {
+    #[inline]
+    pub(super) fn encoded_literal(&self, bits: Bitness, index: usize) -> Result<u64, EncodeError> {
+        self.code().literals()[index].encode(self.values[index], bits)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodeError {
@@ -223,7 +290,7 @@ fn displacement(base: Register, target: u64, next_ip: u64) -> Result<u64, Encode
 
 #[inline]
 pub(super) fn branch_form(code: Code) -> Option<&'static relative::Branch> {
-    let id = usize::from(ENCODERS[code.0 as usize].checked_sub(1)?);
+    let id = code.encoder_index()?;
     forms::BRANCHES.get(id.checked_sub(forms::ENCODINGS.len())?)
 }
 
@@ -248,13 +315,10 @@ pub(crate) fn encode_into(
     output: &mut [u8; 15],
 ) -> Result<usize, EncodeError> {
     let code = instruction.code();
-    let id = ENCODERS[code.0 as usize]
-        .checked_sub(1)
-        .ok_or(EncodeError::InvalidCode)?;
+    let id = code.encoder_index().ok_or(EncodeError::InvalidCode)?;
     if !code.supports_bitness(bits) {
         return Err(EncodeError::Bitness);
     }
-    let id = usize::from(id);
     if let Some(form) = forms::ENCODINGS.get(id) {
         return legacy::encode(form, bits, instruction, ip, output);
     }
@@ -286,17 +350,8 @@ pub(crate) fn encode_into(
         match field {
             Field::Memory => mem = Some(instruction.address()),
             Field::Rm if instruction.memory_operand(i) => mem = Some(instruction.address()),
-            Field::Imm | Field::Imm4 => {
-                let value = instruction.values[0];
-                let max = match field {
-                    Field::Imm4 => 15,
-                    _ if form.tail == 1 => 255,
-                    _ => u64::from(u32::MAX),
-                };
-                if value > max {
-                    return Err(EncodeError::Operands);
-                }
-                suffix |= value as u32;
+            Field::Imm => {
+                suffix |= instruction.encoded_literal(bits, 0)? as u32;
             }
             Field::Fixed => {
                 if instruction.registers[i] != form.bank(i) {

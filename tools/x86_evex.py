@@ -519,7 +519,8 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
     bindings = []
     readers = []
     for (slots, signature, check_distinct), s in shapes.items():
-        bindings.append("&[" + ",".join(f"Field::{r}" for r in slots) + "]")
+        fields = ("Imm" if IMM_TAILS.get(role) else role for role in slots)
+        bindings.append("&[" + ",".join(f"Field::{r}" for r in fields) + "]")
         tail = sum(IMM_TAILS.get(role, 0) for role in slots)
         has_rm = any(role.endswith("Rm") for role in slots)
         has_mem = "Memory" in slots

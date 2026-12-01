@@ -104,37 +104,10 @@ pub(super) fn encode(
                     return Err(EncodeError::Operands);
                 }
             }
-            Field::UImm8 => {
-                imm = u64::from(u8::try_from(inst.values[0]).map_err(|_| EncodeError::Operands)?);
-                tail = 1;
-            }
-            Field::UImm32 => {
-                imm = u64::from(u32::try_from(inst.values[0]).map_err(|_| EncodeError::Operands)?);
-                tail = 4;
-            }
-            Field::SImm8 => {
-                let v = inst.values[0];
-                if (v as i8 as i64 as u64) != v {
-                    return Err(EncodeError::Operands);
-                }
-                imm = v;
-                tail = 1;
-            }
-            Field::SImm16 => {
-                let v = inst.values[0];
-                if (v as i16 as i64 as u64) != v {
-                    return Err(EncodeError::Operands);
-                }
-                imm = v;
-                tail = 2;
-            }
-            Field::SImm32 => {
-                let v = inst.values[0];
-                if (v as i32 as i64 as u64) != v {
-                    return Err(EncodeError::Operands);
-                }
-                imm = v;
-                tail = 4;
+            Field::Imm => {
+                let literal = &inst.code().literals()[0];
+                imm = literal.encode(inst.values[0], bits)?;
+                tail = literal.field / 8;
             }
         }
     }

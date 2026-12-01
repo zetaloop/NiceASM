@@ -563,15 +563,20 @@ impl Instruction {
             (Slot::Memory, Operand::Memory(memory)) => {
                 self.set_sized_memory(memory)?;
             }
-            (Slot::Immediate, Operand::Immediate(value))
-            | (Slot::Branch, Operand::Branch(value)) => self.values[0] = value,
-            (Slot::Immediate2, Operand::Immediate(value)) => self.values[1] = value,
+            (Slot::Immediate, Operand::Immediate(value)) => self.set_literal(0, value),
+            (Slot::Immediate2, Operand::Immediate(value)) => self.set_literal(1, value),
+            (Slot::Branch, Operand::Branch(value)) => self.values[0] = value,
             (Slot::FarBranch, Operand::FarBranch { segment, offset }) => {
                 self.values[0] = u64::from(offset) | (u64::from(segment) << 32);
             }
             _ => return Err(Error::OperandKind),
         }
         Ok(())
+    }
+
+    #[inline]
+    pub(super) fn set_literal(&mut self, index: usize, value: u64) {
+        self.values[index] = self.code().literals()[index].unbound(value);
     }
 
     pub(super) const fn has_lock(&self) -> bool {

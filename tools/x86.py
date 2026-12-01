@@ -24,6 +24,7 @@ class Operand:
     constant: int | None
     count: int
     memory: Operand | None = None
+    literal: tuple[int, ...] = ()
 
 
 @dataclass
@@ -485,6 +486,7 @@ def definitions(
             if not element_size and xtype and xtype.dtype in {"INT", "UINT"}:
                 element_size = size
             constant = None
+            literal = ()
             registers: frozenset[str] = frozenset()
             if operand.name.startswith("REG"):
                 kind = "Register"
@@ -510,6 +512,18 @@ def definitions(
                         constant = 1
                     elif operand.bits.startswith("0x"):
                         constant = int(operand.bits, 0)
+                    width = size
+                    if operand.name == "IMM0" and {"SIMM8", "SIMMz"}.intersection(
+                        calls
+                    ):
+                        if any(
+                            width_code(op) in {"v", "spw"}
+                            for op in record.operands
+                            if op.name.startswith(("REG", "MEM"))
+                        ):
+                            width = 8 << eosz
+                        width = -width
+                    literal = tuple(width if m == mode else 0 for m in range(3))
                 elif operand.name in {"RELBR", "ABSBR"}:
                     kind = "Branch"
                 elif operand.name == "PTR":
@@ -525,6 +539,7 @@ def definitions(
                     registers,
                     constant,
                     max(1, operand.multireg) if kind == "Register" else 0,
+                    literal=literal,
                 )
             )
         return tuple(result)
@@ -841,9 +856,12 @@ def join_operands(
         return left
     merged = []
     for a, b in zip(left, right, strict=True):
-        if replace(a, registers=b.registers) != b:
+        if replace(a, registers=b.registers, literal=b.literal) != b or any(
+            x and y and x != y for x, y in zip(a.literal, b.literal, strict=True)
+        ):
             raise ValueError(f"Conflicting operand definitions: {a} / {b}")
-        merged.append(replace(a, registers=a.registers | b.registers))
+        literal = tuple(x or y for x, y in zip(a.literal, b.literal, strict=True))
+        merged.append(replace(a, registers=a.registers | b.registers, literal=literal))
     return tuple(merged)
 
 
@@ -1081,6 +1099,7 @@ def emit(
         reg.name: 1 << class_ids[identifier(reg.rtype)] for reg in registers
     }
     constants: list[int] = []
+    literal_forms: dict[tuple, int] = {(): 0}
     register_sets: list[frozenset[str]] = [frozenset()]
     sequences: dict[tuple[Operand, ...], int] = {(): 0}
     spec_rows: list[str] = []
@@ -1095,6 +1114,7 @@ def emit(
     mode_rows = ["0"]
     select_rows = ["1"]
     encoder_rows = ["0"]
+    encoder_bits = max(encoders.values()).bit_length()
     operand_list_rows = ["(0, 0)"]
     value_slots = 0
     operand_slots = max(len(code.operands) for code in codes.values())
@@ -1117,9 +1137,18 @@ def emit(
                 for operand in code.operands
             ),
         )
-        if code.operands not in sequences:
-            sequences[code.operands] = len(spec_rows)
-            for operand in code.operands:
+        literals = tuple(
+            (op.bits, tuple(w or next(filter(None, op.literal)) for w in op.literal))
+            for op in code.operands
+            if op.literal
+        )
+        literal_form = literal_forms.setdefault(literals, len(literal_forms))
+        operands = tuple(
+            replace(op, literal=()) if op.literal else op for op in code.operands
+        )
+        if operands not in sequences:
+            sequences[operands] = len(spec_rows)
+            for operand in operands:
                 forms = (
                     (operand,)
                     if operand.memory is None
@@ -1175,8 +1204,8 @@ def emit(
         select_rows.append(
             str(int(skip_code(code)) | (non_default << 1) | (code_tier(code) << 4))
         )
-        encoder_rows.append(str(encoders[name]))
-        operand_list_rows.append(f"({sequences[code.operands]}, {len(code.operands)})")
+        encoder_rows.append(str(encoders[name] | (literal_form << encoder_bits)))
+        operand_list_rows.append(f"({sequences[operands]}, {len(operands)})")
     if len(mem_pairs) > 256 or len(class_masks) > 256:
         raise ValueError(
             f"Lookup palette overflow: mem_pairs={len(mem_pairs)} class_masks={len(class_masks)}"
@@ -1258,6 +1287,18 @@ def emit(
             bitmap[index // 64] |= 1 << (index % 64)
         bitmaps.append(str(bitmap))
     count = len(names)
+    encoder_type = next(
+        w for w in (16, 32) if (len(literal_forms) - 1).bit_length() + encoder_bits <= w
+    )
+    literal_rows = [
+        "["
+        + ",".join(
+            f"Literal {{ field:{field}, widths:{list(widths)} }}"
+            for field, widths in form
+        )
+        + "]"
+        for form in literal_forms
+    ]
     text.extend(
         [
             f"pub(crate) const OPERAND_SLOTS: usize = {operand_slots};",
@@ -1282,6 +1323,11 @@ def emit(
             + ",\n".join(bitmaps)
             + "];",
             f"pub(crate) static CONSTANTS: [u64; {len(constants)}] = {constants};",
+            "use super::encoder::Literal;",
+            f"pub(crate) const ENCODER_BITS: u32 = {encoder_bits};",
+            f"pub(crate) static LITERALS: [&[Literal]; {len(literal_rows)}] = [&"
+            + ",&".join(literal_rows)
+            + "];",
             f"pub(crate) static OPERANDS: [OperandInfo; {len(operand_rows)}] = ["
             + ",\n".join(operand_rows)
             + "];",
@@ -1307,7 +1353,7 @@ def emit(
             + ", ".join(select_rows)
             + "];",
             f"pub(crate) static MODES: [u8; {count}] = [" + ", ".join(mode_rows) + "];",
-            f"pub(crate) static ENCODERS: [u16; {count}] = ["
+            f"pub(crate) static ENCODERS: [u{encoder_type}; {count}] = ["
             + ", ".join(encoder_rows)
             + "];",
             f"pub(crate) static OPERAND_LISTS: [(u16, u8); {count}] = ["

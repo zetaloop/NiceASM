@@ -7,7 +7,7 @@ pub(crate) struct Encoding {
     pub banks: [Register; legacy::BANK_COUNT],
     pub shape: u8,
     pub size: u8,
-    pub imm: i8,
+    pub imm: u8,
     pub group: u8,
     pub extra: u8,
     pub flags: u8,
@@ -128,27 +128,7 @@ impl Fields {
         Ok(())
     }
 
-    pub(crate) fn immediate(&mut self, val: u64, width: i8) -> Result<(), EncodeError> {
-        let shift = 64 - 8 * u32::from(width.unsigned_abs());
-        let field = val << shift;
-        if (if width < 0 {
-            ((field as i64) >> shift) as u64
-        } else {
-            field >> shift
-        }) != val
-        {
-            return Err(EncodeError::Operands);
-        }
-        self.imm = val;
-        Ok(())
-    }
-
-    pub(crate) fn second(&mut self, val: u64) -> Result<(), EncodeError> {
-        self.imm2 = u8::try_from(val).map_err(|_| EncodeError::Operands)?;
-        Ok(())
-    }
-
-    pub(crate) fn far(&mut self, val: u64, width: i8) -> Result<(), EncodeError> {
+    pub(crate) fn far(&mut self, val: u64, width: u8) -> Result<(), EncodeError> {
         let offset = val as u32;
         let segment = val >> 32;
         if width == 4 && offset > u32::from(u16::MAX) {
@@ -329,7 +309,7 @@ pub(super) fn encode(
     buf[n..n + 8].copy_from_slice(&displacement.to_le_bytes());
     n += usize::from(width);
     buf[n..n + 8].copy_from_slice(&f.imm.to_le_bytes());
-    n += usize::from(form.imm.unsigned_abs());
+    n += usize::from(form.imm);
     if form.flags & Encoding::IMM2 != 0 {
         buf[n] = f.imm2;
         n += 1;

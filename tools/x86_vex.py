@@ -321,8 +321,9 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
                 f"let tail=d.vex_tail::<{tail},{str('Form::IMMEDIATE' in flags).lower()}>()?;"
             )
         for i, (role, (low, high)) in enumerate(slots):
+            field = "Imm" if role == "Imm4" else role
             operands.append(
-                f"(Field::{role},{8 if low != 'All' else 16},{8 if high != 'All' else 16})"
+                f"(Field::{field},{8 if low != 'All' else 16},{8 if high != 'All' else 16})"
             )
             if role == "Memory":
                 continue

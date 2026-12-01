@@ -14,7 +14,6 @@ pub(crate) enum Field {
     S,
     Memory,
     Imm,
-    Imm4,
     Fixed,
 }
 

@@ -112,7 +112,7 @@ class Emitter:
             not has_rm and len(pred.get("RM", (0,))) != 1
         ):
             raise ValueError(f"Ambiguous fixed ModRM field on {form.code}: {pred}")
-        imm = form.tail.immediate
+        imm = abs(form.tail.immediate)
         if "Far" in roles:
             imm += form.tail.displacement
         elif "Absolute" in roles:
@@ -315,10 +315,10 @@ class Emitter:
                     )
                     value += 1
                 elif field == "Imm":
-                    text.append(f"f.immediate(inst.values[{value}],form.imm)?;")
+                    text.append(f"f.imm=inst.encoded_literal(bits,{value})?;")
                     value += 1
                 elif field == "Imm2":
-                    text.append(f"f.second(inst.values[{value}])?;")
+                    text.append(f"f.imm2=inst.encoded_literal(bits,{value})? as u8;")
                     value += 1
                 elif field == "Far":
                     text.append(f"f.far(inst.values[{value}],form.imm)?;")
