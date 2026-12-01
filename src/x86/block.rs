@@ -1,12 +1,13 @@
 use std::{fmt, iter::StepBy, ops::Range};
 
+use super::assembler::{self, AssembleError};
 use super::encoder::{
     self, EncodeError,
     relative::{self, BranchStep},
 };
 use super::generated::legacy;
 use super::instruction::MEMORY_SLOT;
-use super::{Bitness, Code, Condition, FlowControl, Instruction};
+use super::{Bitness, Code, Condition, FlowControl, Instruction, Mnemonic, Modifiers, Operand};
 
 const NOPS_16: [&[u8]; 6] = [
     &[0x90],
@@ -107,10 +108,21 @@ impl From<u64> for Target {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockErrorKind {
     Encode(EncodeError),
+    Assemble(AssembleError),
     UnboundLabel(Label),
     DuplicateLabel(Label),
     AmbiguousTarget(u64),
     InvalidAlignment(u32),
+}
+
+impl BlockErrorKind {
+    #[inline]
+    const fn from_assemble(err: AssembleError) -> Self {
+        match err {
+            AssembleError::Encode(e) => Self::Encode(e),
+            other => Self::Assemble(other),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +137,7 @@ impl fmt::Display for BlockError {
         write!(f, "block item {}: ", self.index)?;
         match self.kind {
             BlockErrorKind::Encode(err) => fmt::Display::fmt(&err, f),
+            BlockErrorKind::Assemble(err) => fmt::Display::fmt(&err, f),
             BlockErrorKind::UnboundLabel(lbl) => write!(f, "unbound label {}", lbl.0),
             BlockErrorKind::DuplicateLabel(lbl) => write!(f, "duplicate label {}", lbl.0),
             BlockErrorKind::AmbiguousTarget(addr) => {
@@ -661,6 +674,77 @@ impl Block {
         self.add_instruction(instruction, Some(target.into()), true)
     }
 
+    /// Appends an instruction assembled from `(mnemonic, operands)`.
+    #[inline]
+    pub fn emit(&mut self, mnemonic: Mnemonic, operands: &[Operand]) -> &mut Self {
+        self.add_assembled(mnemonic, operands, Modifiers::default(), None)
+    }
+
+    /// Appends an instruction assembled from `(mnemonic, operands, modifiers)`.
+    #[inline]
+    pub fn emit_with(
+        &mut self,
+        mnemonic: Mnemonic,
+        operands: &[Operand],
+        modifiers: Modifiers,
+    ) -> &mut Self {
+        self.add_assembled(mnemonic, operands, modifiers, None)
+    }
+
+    /// Appends an instruction assembled from `(mnemonic, operands)` bound to an explicit branch or IP-relative memory `target`.
+    #[inline]
+    pub fn emit_target(
+        &mut self,
+        mnemonic: Mnemonic,
+        operands: &[Operand],
+        target: impl Into<Target>,
+    ) -> &mut Self {
+        self.add_assembled(
+            mnemonic,
+            operands,
+            Modifiers::default(),
+            Some(target.into()),
+        )
+    }
+
+    /// Appends an instruction assembled from `(mnemonic, operands, modifiers)` bound to an explicit branch or IP-relative memory `target`.
+    #[inline]
+    pub fn emit_with_target(
+        &mut self,
+        mnemonic: Mnemonic,
+        operands: &[Operand],
+        modifiers: Modifiers,
+        target: impl Into<Target>,
+    ) -> &mut Self {
+        self.add_assembled(mnemonic, operands, modifiers, Some(target.into()))
+    }
+
+    /// Appends a direct branch or call mnemonic targeting `target`, starting from its shortest form.
+    #[inline]
+    pub fn branch(&mut self, mnemonic: Mnemonic, target: impl Into<Target>) -> &mut Self {
+        self.branch_with(mnemonic, Modifiers::default(), target)
+    }
+
+    /// Appends a direct branch or call mnemonic with `modifiers` targeting `target`, starting from its shortest form.
+    pub fn branch_with(
+        &mut self,
+        mnemonic: Mnemonic,
+        modifiers: Modifiers,
+        target: impl Into<Target>,
+    ) -> &mut Self {
+        let target = target.into();
+        let probe_addr = match target {
+            Target::Address(addr) => addr,
+            Target::Label(_) => 0,
+        };
+        self.add_assembled(
+            mnemonic,
+            &[Operand::Branch(probe_addr)],
+            modifiers,
+            Some(target),
+        )
+    }
+
     /// Appends a symbolic unconditional jump starting from the shortest form.
     pub fn jmp(&mut self, target: impl Into<Target>) -> &mut Self {
         let item = self.next_item();
@@ -747,6 +831,82 @@ impl Block {
         self
     }
 
+    fn add_assembled(
+        &mut self,
+        mnemonic: Mnemonic,
+        operands: &[Operand],
+        modifiers: Modifiers,
+        explicit_target: Option<Target>,
+    ) -> &mut Self {
+        let item = self.next_item();
+        let mut buf = [0u8; 15];
+        let (instruction, len) = match assembler::select_into(
+            self.bitness,
+            mnemonic,
+            operands,
+            modifiers,
+            None,
+            &mut buf,
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                self.last_terminator_end = None;
+                self.nodes.push(Node::Error {
+                    item,
+                    target: explicit_target,
+                    kind: BlockErrorKind::from_assemble(err),
+                });
+                return self;
+            }
+        };
+
+        if let Some(dest) = instruction.near_branch_target() {
+            let target = explicit_target.unwrap_or(Target::Address(dest));
+            if encoder::branch_form(instruction.code()).is_some() {
+                self.nodes.push(Node::Branch {
+                    item,
+                    inst: instruction,
+                    target,
+                    exact: false,
+                });
+            } else {
+                self.nodes.push(Node::AbsBranch {
+                    item,
+                    inst: instruction,
+                    target,
+                    len: len as u8,
+                });
+            }
+            return self.finish_instruction(&instruction);
+        }
+
+        if let Some(dest) = instruction.ip_relative_memory_address() {
+            let target = explicit_target.unwrap_or(Target::Address(dest));
+            self.nodes.push(Node::RipMem {
+                item,
+                inst: instruction,
+                target,
+                len: len as u8,
+            });
+            return self.finish_instruction(&instruction);
+        }
+
+        if let Some(target) = explicit_target {
+            self.nodes.push(Node::Error {
+                item,
+                target: Some(target),
+                kind: BlockErrorKind::Encode(EncodeError::Operands),
+            });
+            self.last_terminator_end = None;
+            return self;
+        }
+
+        let start = self.bytes.len() as u32;
+        self.bytes.extend_from_slice(&buf[..len]);
+        self.append_fixed(start, len as u32);
+        self.finish_instruction(&instruction)
+    }
+
     fn add_instruction(
         &mut self,
         instruction: Instruction,
@@ -766,10 +926,8 @@ impl Block {
             } else {
                 let mut probe = instruction;
                 probe.values[0] = 0;
-                let mark = self.bytes.len();
-                let res = encoder::encode(self.bitness, &probe, 0, &mut self.bytes);
-                self.bytes.truncate(mark);
-                match res {
+                let mut buf = [0u8; 15];
+                match encoder::encode_into(self.bitness, &probe, 0, &mut buf) {
                     Ok(len) => self.nodes.push(Node::AbsBranch {
                         item,
                         inst: instruction,
@@ -789,10 +947,8 @@ impl Block {
             let target = explicit_target.unwrap_or(Target::Address(dest));
             let mut probe = instruction;
             probe.values[MEMORY_SLOT] = 0;
-            let mark = self.bytes.len();
-            let res = encoder::encode(self.bitness, &probe, 0, &mut self.bytes);
-            self.bytes.truncate(mark);
-            match res {
+            let mut buf = [0u8; 15];
+            match encoder::encode_into(self.bitness, &probe, 0, &mut buf) {
                 Ok(len) => self.nodes.push(Node::RipMem {
                     item,
                     inst: instruction,
