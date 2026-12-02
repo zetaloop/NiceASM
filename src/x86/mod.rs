@@ -9,6 +9,7 @@ mod formatter;
 mod generated;
 mod instruction;
 mod metadata;
+mod stack;
 mod vex;
 
 pub use address::{Address, AddressInput, Mode};

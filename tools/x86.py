@@ -949,6 +949,63 @@ def address_rules(
     )
 
 
+def stack_rules(agi: Any, encodings: Encodings, variants: dict) -> str:
+    widths = {w.name.lower(): w.widths for w in agi.widths_list}
+    rows = defaultdict(dict)
+    for p in encodings.patterns:
+        r = p.ii
+        attrs = set(r.attributes or ())
+        for (mode, eosz), code in variants[r.inum].items():
+            rule = "Other"
+            for o in r.operands:
+                if o.name not in {"MEM0", "MEM1"}:
+                    continue
+                push, pop = "STACKPUSH" + o.name[-1], "STACKPOP" + o.name[-1]
+                if not attrs.intersection((push, pop)):
+                    continue
+                size = int(widths[o.oc2.lower()][eosz]) // 8
+                if r.iclass == "ENTER":
+                    rule = f"Enter({size})"
+                elif r.iclass == "RET_NEAR":
+                    rule = f"Return({size})"
+                elif "FAR_XFER" in attrs or r.category == "RET":
+                    rule = "Replace"
+                else:
+                    rule = f"Adjust({-size if push in attrs else size})"
+            if (
+                r.iclass
+                in {
+                    "LEAVE",
+                    "UIRET",
+                    "ERETS",
+                    "ERETU",
+                    "SYSENTER",
+                    "SYSEXIT",
+                    "SYSCALL",
+                }
+                or r.category == "INTERRUPT"
+            ):
+                rule = "Replace"
+            if rows[code].setdefault(mode, rule) != rule:
+                raise ValueError(f"Conflicting stack sizes: {code} {mode}")
+    groups = defaultdict(list)
+    for code, modes in sorted(rows.items()):
+        rule = next(iter(modes.values()))
+        if len(set(modes.values())) > 1:
+            cases = "".join(
+                f"Bitness::Bits{16 << m}=>{v}," for m, v in modes.items() if v != rule
+            )
+            rule = f"match mode {{{cases}_=>{rule}}}"
+        if rule != "Other":
+            groups[rule].append("Code::" + code)
+    return (
+        "pub(crate) fn stack_rule(code:Code,mode:Bitness)->super::stack::StackRule {"
+        "use super::stack::StackRule::*;match code {"
+        + "".join(f"{'|'.join(group)}=>{rule}," for rule, group in groups.items())
+        + "_=>Other}}"
+    )
+
+
 def emit(
     agi: Any,
     encodings: Encodings,
@@ -1111,7 +1168,7 @@ def emit(
         ]
         cond_arms.append(f"{' | '.join(group)} => Some(Condition::{variant}),")
     text = [
-        "use super::metadata::{Access, Condition, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, Slot};",
+        "use super::metadata::{Access, Bitness, Condition, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, Slot};",
         "use super::{Error, Instruction, Operand};",
         "pub(crate) mod evex;",
         "pub(crate) mod flags;",
@@ -1120,6 +1177,7 @@ def emit(
         identifiers("Code", names, names),
         x86_layout.emit(names, signatures),
         address_rules(encodings, variants, specs, codes),
+        stack_rules(agi, encodings, variants),
         identifiers(
             "Register", register_names, [reg.display_str.lower() for reg in registers]
         ),
