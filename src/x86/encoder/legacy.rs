@@ -160,7 +160,7 @@ pub(super) fn encode(
     {
         return Err(EncodeError::Modifiers);
     }
-    let memory = f.memory.then(|| inst.address());
+    let memory = f.memory.then(|| inst.memory_fields());
     let allowed = match (form.extra >> 3) & 7 {
         1 => 0b110,
         2 if f.memory => 0b110,
@@ -170,9 +170,7 @@ pub(super) fn encode(
     };
     let requested = match (inst.address_size(), f.addr_size) {
         (Some(a), Some(b)) if a != b => return Err(EncodeError::Address),
-        (a, b) => a.or(b).or_else(|| {
-            memory.and_then(|m| register_size(m.base).or_else(|| register_size(m.index)))
-        }),
+        (a, b) => a.or(b).or_else(|| memory.and_then(|m| m.register_size())),
     };
     let size = match requested {
         Some(s) => s,

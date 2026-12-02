@@ -709,7 +709,7 @@ impl Instruction {
         Ok(())
     }
 
-    pub(super) fn address(&self) -> Memory {
+    pub(super) fn memory_fields(&self) -> Memory {
         Memory {
             base: self.base,
             index: self.index,
@@ -728,7 +728,7 @@ impl Instruction {
         Memory {
             size,
             broadcast,
-            ..self.address()
+            ..self.memory_fields()
         }
     }
 

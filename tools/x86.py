@@ -887,6 +887,58 @@ def rm_name(mem: Form, register: Operand) -> str:
     return "_".join(parts)
 
 
+def address_rules(
+    encodings: Encodings, variants: dict, specs: dict, codes: dict[str, Definition]
+) -> str:
+    kinds = {}
+    addr16: set[str] = set()
+    for p in encodings.patterns:
+        i = p.ii.inum
+        ops = specs[i]
+        mem = next((o for o in ops if o.name in {"MEM0", "AGEN"}), None)
+        if mem is None:
+            continue
+        attrs = p.ii.attributes or ()
+        slot = next(
+            (j for j, o in enumerate(ops) if o.lookupfn_name == "A_GPR_R"), None
+        )
+        for (mode, _), code in variants[i].items():
+            if mode == 0 and 1 in p.constraints.get("EASZ", (1, 2, 3)):
+                addr16.add(code)
+            if mem.name == "AGEN":
+                kind = "Unsegmented"
+            elif "INDEX_REG_IS_POINTER" in attrs:
+                kind = "Base"
+            elif "DWORD_INDICES" in attrs:
+                kind = "Vector(4)"
+            elif "QWORD_INDICES" in attrs:
+                kind = "Vector(8)"
+            elif "SPECIAL_AGEN_REQUIRED" in attrs and any(o.oc2 == "tv" for o in ops):
+                kind = "Stride"
+            elif "STACKPOP1" in attrs:
+                dest = codes[code].operands[ops.index(mem)]
+                kind = f"Pop({(dest.memory or dest).bits // 8})"
+            else:
+                kind = "Scalar"
+            if kinds.setdefault(code, (kind, slot)) != (kind, slot):
+                raise ValueError(f"Conflicting address rules: {code}")
+    groups = defaultdict(list)
+    for code, (kind, slot) in sorted(kinds.items()):
+        addr32 = bool(codes[code].modes & 1) and code not in addr16
+        if (kind, slot, addr32) != ("Scalar", None, False):
+            groups[kind, slot, addr32].append(f"Code::{code}")
+    arms = "\n".join(
+        f"{' | '.join(group)} => (Kind::{kind},{'None' if slot is None else f'Some({slot})'},{str(addr32).lower()}),"
+        for (kind, slot, addr32), group in groups.items()
+    )
+    return (
+        "use super::address::Kind;\n"
+        "pub(crate) fn address_rule(code: Code) -> (Kind, Option<usize>, bool) { match code {\n"
+        + arms
+        + "\n_ => (Kind::Scalar, None, false) } }"
+    )
+
+
 def emit(
     agi: Any,
     encodings: Encodings,
@@ -1055,6 +1107,7 @@ def emit(
         "pub(crate) mod vex;",
         identifiers("Code", names, names),
         x86_layout.emit(names, signatures),
+        address_rules(encodings, variants, specs, codes),
         identifiers(
             "Register", register_names, [reg.display_str.lower() for reg in registers]
         ),

@@ -7,6 +7,7 @@ pub(crate) mod relative;
 
 use super::{
     Bitness, Code, Encoding, Instruction, Memory, Register,
+    address::register_size,
     generated::{ENCODER_BITS, ENCODERS, LITERALS, evex as evex_forms, legacy as forms, vex},
     vex::{Field, Form},
 };
@@ -107,21 +108,6 @@ impl core::error::Error for EncodeError {}
 fn number(reg: Register, bank: Register, count: u8) -> Option<u8> {
     let n = reg.0.checked_sub(bank.0)?;
     (n < u16::from(count)).then_some(n as u8)
-}
-
-fn register_size(reg: Register) -> Option<Bitness> {
-    [
-        (Register::AX, 8, Bitness::Bits16),
-        (Register::EAX, 32, Bitness::Bits32),
-        (Register::RAX, 32, Bitness::Bits64),
-    ]
-    .into_iter()
-    .find_map(|(bank, n, bits)| number(reg, bank, n).map(|_| bits))
-    .or(match reg {
-        Register::EIP => Some(Bitness::Bits32),
-        Register::RIP => Some(Bitness::Bits64),
-        _ => None,
-    })
 }
 
 struct Address {
@@ -348,8 +334,8 @@ pub(crate) fn encode_into(
     let mut mem = None;
     for (i, &(field, small, large)) in bindings.iter().enumerate() {
         match field {
-            Field::Memory => mem = Some(instruction.address()),
-            Field::Rm if instruction.memory_operand(i) => mem = Some(instruction.address()),
+            Field::Memory => mem = Some(instruction.memory_fields()),
+            Field::Rm if instruction.memory_operand(i) => mem = Some(instruction.memory_fields()),
             Field::Imm => {
                 suffix |= instruction.encoded_literal(bits, 0)? as u32;
             }
@@ -380,7 +366,7 @@ pub(crate) fn encode_into(
     }
     let size = instruction
         .address_size()
-        .or_else(|| mem.and_then(|m| register_size(m.base).or_else(|| register_size(m.index))))
+        .or_else(|| mem.and_then(Memory::register_size))
         .unwrap_or(bits);
     if matches!(
         (bits, size),
