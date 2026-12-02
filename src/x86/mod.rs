@@ -2,6 +2,7 @@ mod address;
 mod assembler;
 mod block;
 mod decoder;
+mod effects;
 mod encoder;
 mod evex;
 mod flags;
@@ -20,6 +21,7 @@ pub use block::{
     relocate_into,
 };
 pub use decoder::{ConstantOffsets, DecodeError, Decoder, DecoderOptions};
+pub use effects::{RegisterAccess, RegisterBits};
 pub use encoder::{EncodeError, encode};
 pub use flags::FlagEffects;
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind, Syntax};

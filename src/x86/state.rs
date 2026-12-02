@@ -67,21 +67,8 @@ pub struct StateAccess {
 }
 
 impl Effects<'_> {
-    pub(super) fn saved_state(self) -> Option<StateAccess> {
-        use Access::{ConditionalRead, ConditionalWrite, Read, Write};
-        use ComponentMask::{Fixed, Xcr0, Xcr0OrXss};
-        use Mnemonic as M;
-        let (mask, access) = match self.instruction.code().mnemonic() {
-            M::FXSAVE | M::FXSAVE64 => (Fixed(3), Read),
-            M::FXRSTOR | M::FXRSTOR64 => (Fixed(3), Write),
-            M::XSAVE | M::XSAVE64 | M::XSAVEC | M::XSAVEC64 | M::XSAVEOPT | M::XSAVEOPT64 => {
-                (Xcr0, ConditionalRead)
-            }
-            M::XSAVES | M::XSAVES64 => (Xcr0OrXss, ConditionalRead),
-            M::XRSTOR | M::XRSTOR64 => (Xcr0, ConditionalWrite),
-            M::XRSTORS | M::XRSTORS64 => (Xcr0OrXss, ConditionalWrite),
-            _ => return None,
-        };
+    fn saved_state(self) -> Option<StateAccess> {
+        let (mask, access) = super::generated::effects::saved(self.instruction.code().mnemonic())?;
         Some(StateAccess {
             resource: StateResource::ExtendedState(mask),
             access,

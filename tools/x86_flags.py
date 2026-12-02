@@ -22,7 +22,7 @@ SHIFTS = {
 
 def flag_rules(
     enc: Encodings, variants: dict, codes: dict, names: list[str], output: Path
-) -> None:
+) -> dict[tuple[str, int], tuple[int, int, int] | None]:
     positions = {}
     shift = 0
     for name, width in importlib.import_module("flag_gen").flag_set_t.field_pairs:
@@ -91,6 +91,8 @@ def flag_rules(
 
     rules: dict[tuple, int] = {("Plain", 0): 0}
     ids = []
+    images = list(actions)
+    registers = {}
     for name in names:
         modes = {}
         for mode, cases in by_code[name].items():
@@ -103,6 +105,17 @@ def flag_rules(
                 assert rule[0] == cases[False, True][0] == "Plain"
                 rule = ("Repeat", rule[1], cases[False, True][1])
             modes[mode] = rule
+            if rule[0] == "Plain":
+                read, written, cleared, set_bits, undefined, conditional = images[
+                    rule[1]
+                ]
+                registers[name, mode] = (
+                    read,
+                    (written | cleared | set_bits | undefined) & ~conditional,
+                    conditional,
+                )
+            else:
+                registers[name, mode] = None
         common = next(iter(modes.values()), ("Plain", 0))
         if any(rule != common for rule in modes.values()):
             assert all(rule[0] == "Plain" for rule in modes.values())
@@ -119,3 +132,4 @@ def flag_rules(
         f"pub(crate) static RULES:[FlagRule;{len(plans)}]=[{','.join(plans)}];\n"
         f"pub(crate) static IDS:[u8;{len(ids)}]={ids};"
     )
+    return registers

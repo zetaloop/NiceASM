@@ -119,6 +119,10 @@ impl Instruction {
 }
 
 impl Address {
+    pub(super) const fn segment(self) -> Register {
+        self.segment
+    }
+
     /// Selects the VSIB element or tile row. The initial index is zero.
     pub const fn element(mut self, index: usize) -> Self {
         self.element = index;

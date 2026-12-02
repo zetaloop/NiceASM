@@ -387,7 +387,7 @@ pub(crate) struct Header {
 pub struct Instruction {
     pub(super) values: [u64; VALUE_SLOTS],
     pub(super) registers: [Register; REGISTER_SLOTS],
-    base: Register,
+    pub(super) base: Register,
     pub(super) index: Register,
     flags: u32,
     pub(super) header: Header,
@@ -539,18 +539,20 @@ impl Instruction {
         } else {
             forms.first()?
         };
+        Some(self.access(form.access, form.merging, memory))
+    }
+
+    pub(super) fn access(&self, base: Access, merging: bool, memory: bool) -> Access {
         let masked = self.flags & (7 << MASK) != 0;
-        Some(
-            if form.merging && masked && self.flags & (1 << ZEROING) == 0 {
-                if form.kind == OperandKind::Memory && form.access == Access::Write {
-                    Access::ConditionalWrite
-                } else {
-                    Access::ReadConditionalWrite
-                }
+        if merging && masked && self.flags & (1 << ZEROING) == 0 {
+            if memory && base == Access::Write {
+                Access::ConditionalWrite
             } else {
-                form.access
-            },
-        )
+                Access::ReadConditionalWrite
+            }
+        } else {
+            base
+        }
     }
 
     #[inline]

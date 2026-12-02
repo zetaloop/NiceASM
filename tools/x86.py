@@ -8,7 +8,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from . import x86_evex, x86_layout, x86_legacy, x86_vex
+from . import x86_effects, x86_evex, x86_layout, x86_legacy, x86_vex
 from .x86_encoding import Encodings, Form, Opcode, pattern_calls, register_fields
 from .x86_flags import flag_rules
 
@@ -26,7 +26,8 @@ class Operand:
     count: int
     memory: Operand | None = None
     literal: tuple[int, ...] = ()
-    merging: bool = False
+    masking: str = "None"
+    zero_upper: bool = False
 
 
 @dataclass
@@ -279,16 +280,6 @@ def definitions(
         for record in info.parser_output.instructions
         if hasattr(record, "iclass")
     }
-    access = {
-        "r": "Read",
-        "w": "Write",
-        "rw": "ReadWrite",
-        "cr": "ConditionalRead",
-        "cw": "ConditionalWrite",
-        "rcw": "ReadConditionalWrite",
-        "crw": "ConditionalReadWrite",
-    }
-
     spaces = {pattern.ii.inum: pattern.vv for pattern in encodings.patterns}
     no_rex = dict.fromkeys(
         ("REX", "REXW", "REX2", "REXR", "REXX", "REXB", "REXR4", "REXX4", "REXB4"), 0
@@ -536,19 +527,36 @@ def definitions(
             result.append(
                 Operand(
                     kind,
-                    access[operand.rw],
+                    "None" if "NOP" in attrs else x86_effects.ACCESS[operand.rw],
                     size,
                     element_size,
                     registers,
                     constant,
                     max(1, operand.multireg) if kind == "Register" else 0,
                     literal=literal,
-                    merging=(
+                    masking=("Element" if "SIMD_SCALAR" in attrs else "Packed")
+                    if (
                         operand is record.operands[0]
                         and "MASKOP_EVEX" in attrs
                         and "MASK_AS_CONTROL" not in attrs
                         and operand.oc2 != "mskw"
                         and operand.rw in {"w", "rw"}
+                    )
+                    else "None",
+                    zero_upper=(
+                        operand is specs[record.inum][0]
+                        and kind == "Register"
+                        and (
+                            (
+                                opcode.space == 2
+                                and opcode.map == 4
+                                and (
+                                    set(pred.get("ND", ())) == {1}
+                                    or record.iclass.startswith("CFCMOV")
+                                )
+                            )
+                            or (record.category == "CMOV" and size == 32)
+                        )
                     ),
                 )
             )
@@ -1064,8 +1072,29 @@ def emit(
     for cnt in mnemonic_counts:
         mnemonic_offsets.append(mnemonic_offsets[-1] + cnt)
     signatures = x86_layout.signatures(codes)
+    widths_by_name = {}
+    for register in registers:
+        if register.width == "NA":
+            widths = [0, 0, 0]
+        elif "/" in register.width:
+            low, high = map(int, register.width.split("/"))
+            widths = [low, low, high]
+        else:
+            widths = [int(register.width)] * 3
+        widths_by_name[register.name] = widths
     output.mkdir(parents=True, exist_ok=True)
-    flag_rules(encodings, variants, codes, names, output / "flags.rs")
+    flags = flag_rules(encodings, variants, codes, names, output / "flags.rs")
+    x86_effects.registers(
+        agi,
+        encodings,
+        variants,
+        specs,
+        codes,
+        names,
+        widths_by_name,
+        flags,
+        output / "effects.rs",
+    )
     dec_dyn = importlib.import_module("dec_dyn")
 
     @cache
@@ -1171,6 +1200,7 @@ def emit(
         "use super::metadata::{Access, Bitness, Condition, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, Slot};",
         "use super::{Error, Instruction, Operand};",
         "pub(crate) mod evex;",
+        "pub(crate) mod effects;",
         "pub(crate) mod flags;",
         "pub(crate) mod legacy;",
         "pub(crate) mod vex;",
@@ -1192,16 +1222,9 @@ def emit(
     reg_widths = []
     reg_enclosing = []
     for register in registers:
-        if register.width == "NA":
-            widths = [0, 0, 0]
-        elif "/" in register.width:
-            low, high = map(int, register.width.split("/"))
-            widths = [low, low, high]
-        else:
-            widths = [int(register.width)] * 3
         enclosing32 = register.max_enclosing_reg_32 or register.max_enclosing_reg
         reg_classes.append(f"RegisterClass::{identifier(register.rtype)}")
-        reg_widths.append(str(widths))
+        reg_widths.append(str(widths_by_name[register.name]))
         reg_enclosing.append(
             f"[Register::{enclosing32}, Register::{register.max_enclosing_reg}]"
         )
@@ -1294,7 +1317,7 @@ def emit(
                             f"OperandInfo {{ kind: OperandKind::{form.kind}, access: Access::{form.access}, "
                             f"bit_size: {form.bits}, element_size: {form.element_bits}, "
                             f"register_set: {register_sets.index(form.registers)}, constant: {constant}, "
-                            f"register_count: {form.count}, merging: {str(form.merging).lower()} }}"
+                            f"register_count: {form.count}, merging: {str(form.masking != 'None').lower()} }}"
                         )
                 spec_rows.append(
                     f"OperandSpec {{ first: {alternatives[forms]}, count: {len(forms)} }}"

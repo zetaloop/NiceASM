@@ -1,0 +1,356 @@
+use core::ops::Range;
+
+use super::{Access, Bitness, Effects, FlagEffects, Register, generated};
+
+/// Selected bit ranges of a named register, from least to most significant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegisterBits {
+    mask: core::num::NonZeroU64,
+    first: u16,
+    unit: u16,
+}
+
+impl RegisterBits {
+    fn range(r: Range<u16>) -> Self {
+        Self {
+            mask: core::num::NonZeroU64::MIN,
+            first: r.start,
+            unit: r.end - r.start,
+        }
+    }
+
+    fn masked(unit: u16, mask: u64) -> Option<Self> {
+        Some(Self {
+            mask: core::num::NonZeroU64::new(mask)?,
+            first: 0,
+            unit,
+        })
+    }
+
+    pub fn ranges(self) -> impl Iterator<Item = Range<u16>> {
+        let mut mask = self.mask.get();
+        core::iter::from_fn(move || {
+            if mask == 0 {
+                return None;
+            }
+            let start = mask.trailing_zeros();
+            let len = (mask >> start).trailing_ones();
+            mask &= !(u64::MAX >> (64 - len) << start);
+            Some(
+                self.first + start as u16 * self.unit
+                    ..self.first + (start + len) as u16 * self.unit,
+            )
+        })
+    }
+}
+
+/// A named register operand. `bits` is `None` for the entire register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegisterAccess {
+    pub register: Register,
+    pub access: Access,
+    pub bits: Option<RegisterBits>,
+}
+
+impl RegisterAccess {
+    pub(super) fn whole(register: Register, access: Access) -> Self {
+        Self {
+            register,
+            access,
+            bits: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Whole,
+    Bits(u16, u16),
+    Outside(u16, u16),
+}
+
+impl Part {
+    fn access(self, register: Register, width: u16, access: Access) -> Option<RegisterAccess> {
+        let bits = match self {
+            Self::Whole => None,
+            Self::Bits(a, b) => (a != 0 || b != width).then_some(RegisterBits::range(a..b)),
+            Self::Outside(a, b) => {
+                let element_bits = b - a;
+                let mask = (u64::MAX >> (64 - width / element_bits)) & !(1 << (a / element_bits));
+                Some(RegisterBits::masked(element_bits, mask)?)
+            }
+        };
+        Some(RegisterAccess {
+            register,
+            access,
+            bits,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Piece {
+    Read,
+    Write,
+    Upper,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Masking {
+    None,
+    Packed,
+    Element,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Extension {
+    None,
+    Write,
+    Upper,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Span {
+    Whole,
+    Low(u16),
+    High(u16),
+    LowHalf,
+    HighHalf,
+    Lane(u16),
+    Outside(u16),
+}
+
+impl Span {
+    fn at(self, width: u16, selector: u64) -> Part {
+        match self {
+            Self::Whole => Part::Whole,
+            Self::Low(bits) if bits >= width => Part::Whole,
+            Self::Low(bits) => Part::Bits(0, bits),
+            Self::High(start) => Part::Bits(start, width),
+            Self::LowHalf => Part::Bits(0, width / 2),
+            Self::HighHalf => Part::Bits(width / 2, width),
+            Self::Lane(bits) | Self::Outside(bits) => {
+                let start = (selector as u16 & (width / bits - 1)) * bits;
+                if matches!(self, Self::Lane(_)) {
+                    Part::Bits(start, start + bits)
+                } else {
+                    Part::Outside(start, start + bits)
+                }
+            }
+        }
+    }
+}
+
+pub(crate) struct FieldLayout {
+    pub slot: u8,
+    pub member: u8,
+    pub count: u8,
+    pub bank: Register,
+    pub read: Span,
+    pub write: Span,
+    pub extension: Extension,
+    pub masking: Masking,
+    pub element: u16,
+}
+
+pub(crate) struct SavedRegister {
+    pub register: Register,
+    pub components: u32,
+    pub bits: Option<Range<u16>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    Operand(u8),
+    Enclosing(u8),
+    Field(u16, Piece),
+    Base,
+    Index,
+    Segment(u8),
+    Reg(Register),
+    Upper(Register),
+    Status(u8),
+    Saved(u8),
+    Stack,
+    Frame,
+    DataSegment,
+    Mask,
+    Mxcsr,
+    Flags,
+}
+
+impl Effects<'_> {
+    pub(crate) fn address_size(self) -> Bitness {
+        self.instruction.address_size().unwrap_or(self.mode.code)
+    }
+
+    fn field(self, index: u16, piece: Piece, base: Access) -> Option<RegisterAccess> {
+        let f = &generated::effects::FIELDS[usize::from(index)];
+        let i = self.instruction;
+        let r = i.registers[usize::from(f.slot)];
+        let register = if f.count == 1 {
+            r
+        } else {
+            Register(r.0 - ((r.0 - f.bank.0) % u16::from(f.count)) + u16::from(f.member))
+        };
+        let access = i.access(base, f.masking != Masking::None, false);
+        let dest = if f.extension == Extension::None {
+            register
+        } else {
+            register.enclosing(self.mode.code)
+        };
+        let width = register.bit_size(self.mode.code).unwrap_or(0);
+        let mut rpart = f.read.at(width, i.values[0]);
+        let mut wpart = f.write.at(width, i.values[0]);
+        let merge = access == Access::ReadConditionalWrite && !base.may_read();
+        let read = match access {
+            _ if merge => Access::ConditionalRead,
+            Access::ConditionalRead | Access::ConditionalReadWrite => Access::ConditionalRead,
+            _ => Access::Read,
+        };
+        let write = match access {
+            Access::ConditionalWrite | Access::ReadConditionalWrite => Access::ConditionalWrite,
+            _ => Access::Write,
+        };
+        let mut conditional_end = width;
+        if f.masking == Masking::Element && write == Access::ConditionalWrite {
+            conditional_end = f.element;
+            wpart = Part::Bits(0, conditional_end);
+            if merge {
+                rpart = wpart;
+            }
+        }
+        let combined = access.may_read() && dest == register && rpart == wpart && !merge;
+        let upper = dest != register
+            && f.extension == Extension::Upper
+            && write == Access::ConditionalWrite;
+        match piece {
+            Piece::Read if access.may_read() => {
+                rpart.access(register, width, if combined { access } else { read })
+            }
+            Piece::Write if !combined && access.may_write() => {
+                if dest == register || upper {
+                    wpart.access(register, width, write)
+                } else {
+                    Some(RegisterAccess::whole(dest, write))
+                }
+            }
+            Piece::Upper if upper => {
+                let end = dest.bit_size(self.mode.code)?;
+                Part::Bits(conditional_end, end).access(dest, end, Access::Write)
+            }
+            _ => None,
+        }
+    }
+
+    /// Iterates the roles of the explicit and implicit named registers, including address inputs.
+    #[inline]
+    pub fn registers(self) -> impl Iterator<Item = RegisterAccess> {
+        let mut flags = None;
+        generated::effects::registers(self)
+            .iter()
+            .filter_map(move |&(source, access)| self.resolve(source, access, &mut flags))
+    }
+
+    fn status_register(self) -> Register {
+        if self.mode.code == Bitness::Bits64 {
+            Register::RFLAGS
+        } else {
+            Register::EFLAGS
+        }
+    }
+
+    #[inline]
+    fn resolve(
+        self,
+        s: Source,
+        mut a: Access,
+        flags: &mut Option<FlagEffects>,
+    ) -> Option<RegisterAccess> {
+        let i = self.instruction;
+        let r = match s {
+            Source::Operand(n) => i.registers[usize::from(n)],
+            Source::Enclosing(n) => i.registers[usize::from(n)].enclosing(self.mode.code),
+            Source::Base => i.base,
+            Source::Index => i.index,
+            Source::Segment(_) | Source::DataSegment if self.mode.code == Bitness::Bits64 => {
+                match i.segment() {
+                    r @ (Register::FS | Register::GS) => r,
+                    _ => return None,
+                }
+            }
+            Source::Segment(n) => i.address(usize::from(n), self.mode)?.segment(),
+            Source::DataSegment => match i.segment() {
+                Register::INVALID => Register::DS,
+                r => r,
+            },
+            Source::Reg(r) => r,
+            Source::Status(mask) => {
+                return Some(RegisterAccess {
+                    register: self.status_register(),
+                    bits: RegisterBits::masked(
+                        1,
+                        generated::effects::MASKS[usize::from(mask)].into(),
+                    ),
+                    access: a,
+                });
+            }
+            Source::Upper(r) => {
+                let register = r.enclosing(self.mode.code);
+                return Some(RegisterAccess {
+                    register,
+                    access: a,
+                    bits: Some(RegisterBits::range(
+                        r.bit_size(self.mode.code).unwrap()
+                            ..register.bit_size(self.mode.code).unwrap(),
+                    )),
+                });
+            }
+            Source::Stack => [Register::SP, Register::ESP, Register::RSP][self.mode.stack as usize],
+            Source::Frame => [Register::BP, Register::EBP, Register::RBP][self.mode.stack as usize],
+            Source::Mask => i.modifiers().mask?,
+            Source::Mxcsr => {
+                if i.modifiers().suppress_exceptions {
+                    a = Access::Read
+                }
+                Register::MXCSR
+            }
+            Source::Field(row, piece) => return self.field(row, piece, a),
+            Source::Saved(n) => return Self::component(n, a, u64::MAX),
+            Source::Flags => {
+                let f = flags.get_or_insert_with(|| self.flags());
+                let mask = match a {
+                    Access::Read => f.read,
+                    Access::Write => f.modified() & !f.conditional,
+                    Access::ConditionalWrite => f.conditional,
+                    _ => unreachable!(),
+                };
+                return Some(RegisterAccess {
+                    register: self.status_register(),
+                    access: a,
+                    bits: Some(RegisterBits::masked(1, mask.into())?),
+                });
+            }
+        };
+        (r != Register::INVALID).then(|| RegisterAccess::whole(r, a))
+    }
+
+    fn component(index: u8, access: Access, mask: u64) -> Option<RegisterAccess> {
+        let saved = &generated::effects::SAVED[usize::from(index)];
+        (mask & u64::from(saved.components) != 0).then(|| RegisterAccess {
+            register: saved.register,
+            access,
+            bits: saved.bits.clone().map(RegisterBits::range),
+        })
+    }
+
+    /// Named registers in selected save/restore components. Component numbers follow CPUID leaf 0DH.
+    pub fn saved_registers(self, components: u64) -> impl Iterator<Item = RegisterAccess> {
+        generated::effects::registers(self)
+            .iter()
+            .filter_map(move |&(s, a)| match s {
+                Source::Saved(n) => Self::component(n, a, components),
+                _ => None,
+            })
+    }
+}
