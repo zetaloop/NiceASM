@@ -1,0 +1,63 @@
+# Each entry replaces the roles of the listed bits in XED's FLAGS record.
+# The keys are XED instruction classes. Unlisted bits retain their source roles.
+
+[flags]
+# Intel SDM vol. 2, SBB, BLSI, BEXTR: Flags Affected.
+"SBB SBB_LOCK" = { af = "written" }
+BLSI = { cf = "written" }
+BEXTR = { "of cf" = "cleared" }
+
+# Intel SDM vol. 2, PTEST and VTESTPD/VTESTPS: Operation.
+"VPTEST VTESTPD VTESTPS" = { "of sf af pf" = "cleared" }
+
+# Intel SDM vol. 2, CLRSSBSY, RSTORSSP, TESTUI; AMD APM vol. 3, MCOMMIT and RDPRU.
+"CLRSSBSY RSTORSSP TESTUI MCOMMIT RDPRU" = { cf = "written", "of sf zf af pf" = "cleared" }
+# Intel SDM vol. 2, SAVEPREVSSP: CF selects whether a 4-byte alignment hole is present.
+SAVEPREVSSP = { cf = "read" }
+# Intel Instruction Set Extensions Programming Reference (319433), PBNDKB: Operation.
+PBNDKB = { zf = "written", "cf of sf af pf" = "cleared" }
+# Intel SDM vol. 2, MOV to/from Control Registers and MOV to/from Debug Registers.
+"MOV_CR MOV_DR" = { "of sf zf af pf cf" = "undefined" }
+
+# Intel SDM vol. 2, PUSHF/POPF: the stack image and the virtual-interrupt paths.
+PUSHF = { "id vip ac vm rf" = "" }
+"PUSHFD PUSHFQ" = { "vm rf" = "" }
+POPF = { "id ac" = "", iopl = "read written conditional", "if vif" = "written conditional" }
+"POPFD POPFQ" = { iopl = "read written conditional", if = "written conditional", "vif vip" = "" }
+# Intel SDM vol. 2, CLI/STI: IF or VIF is selected by privilege and virtual-interrupt mode.
+CLI = { "if vif" = "cleared conditional" }
+STI = { "if vif" = "set conditional" }
+
+# Intel SDM vol. 2, INT n/INTO/INT3; vol. 3A §§7.12, 8.3. IDT and FRED entry save a flags image.
+"INT INT1 INT3 INTO" = { all = "read cleared conditional" }
+# Intel SDM vol. 2, SYSCALL: saved RFLAGS and the IA32_FMASK mask.
+SYSCALL = { all = "read cleared conditional" }
+# AMD APM vol. 3, SYSCALL: legacy clears IF/VM/RF; compatibility mode also saves flags and applies SFMASK.
+SYSCALL_AMD = { all = "read cleared conditional", "vm rf" = "cleared" }
+# Intel SDM vol. 2, UIRET: RFLAGS restore mask 00254DD5H; UIF is a separate register.
+UIRET = { "tf df nt rf ac id" = "written" }
+# Intel SDM vol. 3C, VMPTRST, VMXOFF and VM-instruction result conventions.
+VMPTRST = { "cf pf af zf sf of" = "cleared" }
+VMXOFF = { "pf af sf of" = "cleared" }
+# Intel SDM vol. 3C §§29, 33: only a local VM-instruction result updates the issuing context.
+"VMCALL VMLAUNCH VMRESUME" = { all = "", "cf zf" = "written conditional", "pf af sf of" = "cleared conditional" }
+# Intel SDM vol. 3C, RSM: the restored flags belong to the interrupted context.
+RSM = { all = "" }
+# Intel SDM vol. 3D, SGX leaf operations. Report local status results, not the incoming enclave's SSA.
+ENCLS = { "cf zf" = "written conditional", "af pf of sf" = "cleared conditional" }
+ENCLU = { zf = "written conditional", "cf pf af sf of" = "cleared conditional", tf = "read" }
+ENCLV = { zf = "written", "cf pf af sf of" = "cleared" }
+# Intel Trust Domain CPU Architectural Extensions (343754-003), chapters 5 and 7.
+SEAMCALL = { cf = "written", "of sf zf af pf" = "cleared" }
+SEAMRET = { "cf zf" = "written conditional", "pf af sf of" = "cleared conditional" }
+SEAMOPS = { zf = "written conditional", "of sf af pf cf" = "cleared conditional" }
+# AMD APM vol. 3, SKINIT: rFLAGS Affected.
+SKINIT = { all = "cleared" }
+
+[long]
+# Intel SDM vol. 2, PUSHF/POPF: 64-bit code cannot execute the virtual-8086 path.
+PUSHF = { "vif vm" = "" }
+POPF = { "vif vip vm" = "" }
+POPFQ = { vm = "" }
+# Both IDT and FRED entry clear TF, NT, VM and RF upon transfer in 64-bit code.
+"INT INT1 INT3" = { "tf nt vm rf" = "read cleared" }

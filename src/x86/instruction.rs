@@ -3,7 +3,7 @@ use core::fmt;
 use super::assembler::{self, AssembleError};
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
-use super::{Access, Bitness, Code, Condition, Mnemonic, OperandKind, Register};
+use super::{Access, Bitness, Code, Condition, Mnemonic, Mode, OperandKind, Register};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Repeat {
@@ -393,6 +393,13 @@ pub struct Instruction {
     pub(super) header: Header,
 }
 
+/// Architectural operand accesses in the supplied execution mode.
+#[derive(Debug, Clone, Copy)]
+pub struct Effects<'a> {
+    pub(crate) instruction: &'a Instruction,
+    pub(crate) mode: Mode,
+}
+
 impl Instruction {
     #[inline]
     pub(super) fn decoded(&mut self, code: Code, layout: OperandLayout, flags: u32) {
@@ -477,6 +484,14 @@ impl Instruction {
 
     pub const fn code(&self) -> Code {
         self.header.code
+    }
+
+    #[inline]
+    pub fn effects(&self, mode: impl Into<Mode>) -> Effects<'_> {
+        Effects {
+            instruction: self,
+            mode: mode.into(),
+        }
     }
 
     #[inline]

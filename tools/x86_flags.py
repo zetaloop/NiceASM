@@ -1,0 +1,121 @@
+import importlib
+import tomllib
+from collections import defaultdict
+from pathlib import Path
+
+from .x86_encoding import Encodings, pattern_calls
+
+FIELDS = ("read", "written", "cleared", "set", "undefined", "conditional")
+ACTION = {"tst": 0, "mod": 1, "ah": 1, "pop": 1, "0": 2, "1": 3, "u": 4}
+SHIFTS = {
+    "SHL": "Shift",
+    "SHR": "Shift",
+    "SAR": "Arithmetic",
+    "SHLD": "Double",
+    "SHRD": "Double",
+    "ROL": "Rotate",
+    "ROR": "Rotate",
+    "RCL": "Carry",
+    "RCR": "Carry",
+}
+
+
+def flag_rules(
+    enc: Encodings, variants: dict, codes: dict, names: list[str], output: Path
+) -> None:
+    positions = {}
+    shift = 0
+    for name, width in importlib.import_module("flag_gen").flag_set_t.field_pairs:
+        if not name.startswith(("fc", "must_be")):
+            positions[name.lstrip("_")] = ((1 << width) - 1) << shift
+        shift += width
+    positions["all"] = sum(positions.values())
+    data = tomllib.loads(Path(__file__).with_suffix(".toml").read_text())
+    corrections = defaultdict(list)
+    for scope, entries in data.items():
+        modes = {"flags": (0, 1, 2), "long": (2,)}[scope]
+        for selectors, groups in entries.items():
+            for bits, roles in groups.items():
+                mask = 0
+                for bit in bits.split():
+                    mask |= positions[bit]
+                fields = tuple(FIELDS.index(role) for role in roles.split())
+                for selector in selectors.split():
+                    for mode in modes:
+                        corrections[selector, mode].append((mask, fields))
+
+    empty = (0,) * len(FIELDS)
+    actions: dict[tuple[int, ...], int] = {empty: 0}
+    by_code = defaultdict(lambda: defaultdict(dict))
+    for p in enc.patterns:
+        r = p.ii
+        masks = list(empty)
+        for rec in r.flags_info.flags_recs if r.flags_info else ():
+            for a in rec.flag_actions:
+                if a.flag not in positions:
+                    continue
+                field = ACTION[a.action]
+                masks[field] |= positions[a.flag]
+                if field and rec.may_must == "MAY":
+                    masks[-1] |= positions[a.flag]
+        nf = "APX_NF" in (r.attributes or ())
+        rep = r.inum in enc.repeated
+        scc = "EVAPX_SCC" in pattern_calls(r)
+        for (mode, _), code in variants[r.inum].items():
+            corrected = masks.copy()
+            if not nf:
+                for mask, fields in corrections.get((r.iclass, mode), ()):
+                    for j in range(len(corrected)):
+                        if j in fields:
+                            corrected[j] |= mask
+                        else:
+                            corrected[j] &= ~mask
+            action = actions.setdefault(tuple(corrected), len(actions))
+            if nf:
+                if any(corrected[1:]):
+                    raise ValueError(f"Unexpected NF flag write: {r.iform_enum}")
+                rule = ("Plain", action)
+            elif r.iclass in SHIFTS:
+                rule = (
+                    "Shift",
+                    "Count::" + SHIFTS[r.iclass],
+                    codes[code].operands[0].bits,
+                )
+            elif scc:
+                (condition,) = p.constraints["SCC"]
+                rule = ("Compare", action, condition)
+            else:
+                rule = ("Plain", action)
+            if by_code[code][mode].setdefault((nf, rep), rule) != rule:
+                raise ValueError(f"Conflicting flag rules for {code}")
+
+    rules: dict[tuple, int] = {("Plain", 0): 0}
+    ids = []
+    for name in names:
+        modes = {}
+        for mode, cases in by_code[name].items():
+            rule = cases.get((False, False), ("Plain", 0))
+            if (True, False) in cases and rule[0] == "Plain":
+                suppressed = cases[True, False]
+                if rule != suppressed:
+                    rule = ("Suppress", rule[1], suppressed[1])
+            if (False, True) in cases and rule != cases[False, True]:
+                assert rule[0] == cases[False, True][0] == "Plain"
+                rule = ("Repeat", rule[1], cases[False, True][1])
+            modes[mode] = rule
+        common = next(iter(modes.values()), ("Plain", 0))
+        if any(rule != common for rule in modes.values()):
+            assert all(rule[0] == "Plain" for rule in modes.values())
+            common = ("Mode", str([modes.get(i, common)[1] for i in range(3)]))
+        ids.append(rules.setdefault(common, len(rules)))
+    rows = [
+        "F{" + ",".join(f"{f}:{v}" for f, v in zip(FIELDS, row, strict=True)) + "}"
+        for row in actions
+    ]
+    plans = [f"{kind}({','.join(map(str, args))})" for kind, *args in rules]
+    output.write_text(
+        "use crate::x86::flags::{FlagEffects as F,Count,FlagRule::{self,*}};\n"
+        f"pub(crate) static ACTIONS:[F;{len(rows)}]=[{','.join(rows)}];\n"
+        f"pub(crate) static RULES:[FlagRule;{len(plans)}]=[{','.join(plans)}];\n"
+        f"pub(crate) static IDS:[u8;{len(ids)}]={ids};"
+    )

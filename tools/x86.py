@@ -10,6 +10,7 @@ from typing import Any
 
 from . import x86_evex, x86_layout, x86_legacy, x86_vex
 from .x86_encoding import Encodings, Form, Opcode, pattern_calls, register_fields
+from .x86_flags import flag_rules
 
 type View = tuple[Form, int, int]
 
@@ -1007,6 +1008,7 @@ def emit(
         mnemonic_offsets.append(mnemonic_offsets[-1] + cnt)
     signatures = x86_layout.signatures(codes)
     output.mkdir(parents=True, exist_ok=True)
+    flag_rules(encodings, variants, codes, names, output / "flags.rs")
     dec_dyn = importlib.import_module("dec_dyn")
 
     @cache
@@ -1112,6 +1114,7 @@ def emit(
         "use super::metadata::{Access, Condition, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, Slot};",
         "use super::{Error, Instruction, Operand};",
         "pub(crate) mod evex;",
+        "pub(crate) mod flags;",
         "pub(crate) mod legacy;",
         "pub(crate) mod vex;",
         identifiers("Code", names, names),
