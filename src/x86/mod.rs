@@ -10,6 +10,7 @@ mod generated;
 mod instruction;
 mod metadata;
 mod stack;
+mod state;
 mod vex;
 
 pub use address::{Address, AddressInput, Mode};
@@ -30,3 +31,4 @@ pub use metadata::{
     Access, Bitness, Condition, Encoding, FlowControl, Opcode, OperandInfo, OperandKind,
     OperandSpec,
 };
+pub use state::{ComponentMask, ContextSwitch, StateAccess, StateIndex, StateResource};
