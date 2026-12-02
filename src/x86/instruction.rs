@@ -3,7 +3,7 @@ use core::fmt;
 use super::assembler::{self, AssembleError};
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
-use super::{Bitness, Code, Condition, Mnemonic, OperandKind, Register};
+use super::{Access, Bitness, Code, Condition, Mnemonic, OperandKind, Register};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Repeat {
@@ -513,6 +513,29 @@ impl Instruction {
     pub fn operand(&self, index: usize) -> Option<Operand> {
         (index < usize::from(self.header.layout.count))
             .then(|| self.get_operand(index, self.header.layout.slots[index]))
+    }
+
+    /// The architectural role of an explicit operand, including merge masking.
+    pub fn operand_access(&self, index: usize) -> Option<Access> {
+        let forms = self.code().operands().get(index)?.alternatives();
+        let memory = self.memory_operand(index);
+        let form = if memory {
+            forms.last()?
+        } else {
+            forms.first()?
+        };
+        let masked = self.flags & (7 << MASK) != 0;
+        Some(
+            if form.merging && masked && self.flags & (1 << ZEROING) == 0 {
+                if form.kind == OperandKind::Memory && form.access == Access::Write {
+                    Access::ConditionalWrite
+                } else {
+                    Access::ReadConditionalWrite
+                }
+            } else {
+                form.access
+            },
+        )
     }
 
     #[inline]

@@ -25,6 +25,7 @@ class Operand:
     count: int
     memory: Operand | None = None
     literal: tuple[int, ...] = ()
+    merging: bool = False
 
 
 @dataclass
@@ -476,6 +477,7 @@ def definitions(
         opcode: Opcode,
     ) -> tuple[Operand, ...]:
         result: list[Operand] = []
+        attrs = record.attributes or ()
         for operand in specs[record.inum]:
             code = width_code(operand)
             size = widths[code][eosz] if code and code not in {"asz", "ssz"} else 0
@@ -540,6 +542,13 @@ def definitions(
                     constant,
                     max(1, operand.multireg) if kind == "Register" else 0,
                     literal=literal,
+                    merging=(
+                        operand is record.operands[0]
+                        and "MASKOP_EVEX" in attrs
+                        and "MASK_AS_CONTROL" not in attrs
+                        and operand.oc2 != "mskw"
+                        and operand.rw in {"w", "rw"}
+                    ),
                 )
             )
         return tuple(result)
@@ -1224,7 +1233,7 @@ def emit(
                             f"OperandInfo {{ kind: OperandKind::{form.kind}, access: Access::{form.access}, "
                             f"bit_size: {form.bits}, element_size: {form.element_bits}, "
                             f"register_set: {register_sets.index(form.registers)}, constant: {constant}, "
-                            f"register_count: {form.count} }}"
+                            f"register_count: {form.count}, merging: {str(form.merging).lower()} }}"
                         )
                 spec_rows.append(
                     f"OperandSpec {{ first: {alternatives[forms]}, count: {len(forms)} }}"

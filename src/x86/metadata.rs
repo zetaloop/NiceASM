@@ -169,6 +169,16 @@ pub enum Access {
     ConditionalReadWrite,
 }
 
+impl Access {
+    pub const fn may_read(self) -> bool {
+        !matches!(self, Self::None | Self::Write | Self::ConditionalWrite)
+    }
+
+    pub const fn may_write(self) -> bool {
+        !matches!(self, Self::None | Self::Read | Self::ConditionalRead)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OperandInfo {
     pub(crate) kind: OperandKind,
@@ -178,6 +188,7 @@ pub struct OperandInfo {
     pub(crate) register_set: u16,
     pub(crate) constant: u16,
     pub(crate) register_count: u8,
+    pub(crate) merging: bool,
 }
 
 impl OperandInfo {
