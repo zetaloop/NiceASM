@@ -85,6 +85,8 @@ pub enum StateResource {
     /// XGETBV selector zero reads XCR0; selector one reads the in-use bitmap.
     ExtendedControl(StateIndex),
     ProtectionKeys,
+    /// Protected enclave control structures selected by the processor.
+    Enclave,
     ExtendedState(ComponentMask),
     /// Activation of the destination context; its registers are not accesses to the issuer's registers.
     Context(ContextSwitch),

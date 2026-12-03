@@ -5,8 +5,13 @@ pub(crate) enum When {
     Fred(bool),
     User(bool),
     Kernel,
+    Real,
+    Virtual8086,
+    ProtectedIdt(bool),
     Legacy,
     Ia32e(bool),
+    LongIdt,
+    Descriptors,
     Shadow,
     TransferShadow,
     SupervisorShadow,
@@ -97,12 +102,28 @@ impl Effects<'_> {
             When::Fred(want) => m.fred_enabled().map(|v| v == want),
             When::User(want) => m.user().map(|v| v == want),
             When::Kernel => m.kernel(),
+            When::Real => m.execution_is(|v| v == ExecutionMode::Real),
+            When::Virtual8086 => m.execution_is(|v| v == ExecutionMode::Virtual8086),
+            When::ProtectedIdt(redirectable) => {
+                if redirectable && m.execution == Some(ExecutionMode::Virtual8086) {
+                    None
+                } else {
+                    m.execution_is(|v| {
+                        matches!(v, ExecutionMode::Protected | ExecutionMode::Virtual8086)
+                    })
+                }
+            }
             When::Legacy => m.execution_is(|v| {
                 matches!(v, ExecutionMode::Protected | ExecutionMode::Virtual8086)
             }),
             When::Ia32e(want) => m.execution_is(|v| {
                 matches!(v, ExecutionMode::Long | ExecutionMode::Compatibility) == want
             }),
+            When::LongIdt => and(
+                m.fred_enabled().map(|v| !v),
+                m.execution_is(|v| matches!(v, ExecutionMode::Compatibility | ExecutionMode::Long)),
+            ),
+            When::Descriptors => m.execution_is(|v| v != ExecutionMode::Real),
             When::Shadow => m.shadow(),
             When::TransferShadow => and(
                 m.execution_is(|v| v != ExecutionMode::Real),

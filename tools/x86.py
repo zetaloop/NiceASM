@@ -14,6 +14,7 @@ from . import (
     x86_layout,
     x86_leaves,
     x86_legacy,
+    x86_memory,
     x86_vex,
 )
 from .x86_encoding import Encodings, Form, Opcode, pattern_calls, register_fields
@@ -1101,6 +1102,9 @@ def emit(
     output.mkdir(parents=True, exist_ok=True)
     checks = x86_effects.entry_checks(encodings, variants)
     flags = flag_rules(encodings, variants, codes, names, checks, output / "flags.rs")
+    x86_memory.generate(
+        agi, encodings, variants, specs, codes, names, checks, output / "memory.rs"
+    )
     x86_effects.registers(
         agi,
         encodings,
@@ -1221,6 +1225,7 @@ def emit(
         "pub(crate) mod effects;",
         "pub(crate) mod flags;",
         "pub(crate) mod legacy;",
+        "pub(crate) mod memory;",
         "pub(crate) mod vex;",
         identifiers("Code", names, names),
         x86_layout.emit(names, signatures),

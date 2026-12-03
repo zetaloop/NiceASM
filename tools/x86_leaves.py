@@ -7,10 +7,19 @@ from .x86_encoding import alternatives
 
 
 @dataclass(frozen=True)
+class Memory:
+    source: str | int
+    action: str
+    extent: str | int
+    space: str = "Linear"
+
+
+@dataclass(frozen=True)
 class Leaf:
     selector: int
     registers: tuple[str, ...]
     flags: str
+    memory: tuple[Memory, ...]
     modes: tuple[int, ...]
     transfer: str | None
     kernel: bool
@@ -23,12 +32,14 @@ def family(name: str) -> Iterator[Leaf]:
     long = (2,)
     status = ("@w", "ZF")
     cf_status = ("@w", "CF ZF")
+    r, w, cr, cw = "r", "w", "cr", "cw"
+    pg = "Within(4096)"
 
     def row(
         n: int,
         regs: str = "",
         flags: str = "",
-        *,
+        *memory: Memory,
         status: tuple[str, str] | None = None,
         modes: tuple[int, ...] = two,
         transfer: str | None = None,
@@ -37,58 +48,144 @@ def family(name: str) -> Iterator[Leaf]:
         if status:
             regs += " " + status[0]
             flags = status[1]
-        return Leaf(n, tuple(regs.split()), flags, modes, transfer, kernel)
+        return Leaf(n, tuple(regs.split()), flags, memory, modes, transfer, kernel)
 
     if name == "ENCLU":
-        yield row(0, "B C D", "")
-        yield row(1, "B C", "", status=status)
         yield row(
-            2, "B C @w Cw RIPw RSP RBP SSPcr SSPcw", "TF-", transfer="EnclaveEntry"
+            0, "B C D", "", Memory("B", r, 512), Memory("C", r, 64), Memory("D", w, 432)
         )
-        yield row(3, "B C RIPw SSPcr SSPcw", "TF-", transfer="EnclaveEntry")
-        yield row(4, "B Cw RIPw SSPcw", "TF", transfer="EnclaveExit")
-        yield row(5, "B C", "", status=status)
-        yield row(6, "B C", "")
-        yield row(7, "B C D", "", status=status)
-        yield row(8, "B", "", status=status)
-        yield row(9, "", "")
-        yield row(10, "B C D", "", status=status)
-        yield row(11, "B C", "", status=status)
+        yield row(1, "B C", "", Memory("B", r, 512), Memory("C", cw, 16), status=status)
+        yield row(
+            2,
+            "B C @w Cw RIPw RSP RBP SSPcr SSPcw",
+            "TF-",
+            Memory("B", r, pg),
+            Memory("B", cw, pg),
+            Memory(0, cw, "Dynamic"),
+            transfer="EnclaveEntry",
+        )
+        yield row(
+            3,
+            "B C RIPw SSPcr SSPcw",
+            "TF-",
+            Memory("B", r, pg),
+            Memory("B", cw, pg),
+            Memory(0, r, "Dynamic"),
+            transfer="EnclaveEntry",
+        )
+        yield row(
+            4, "B Cw RIPw SSPcw", "TF", Memory("Enclave", r, pg), transfer="EnclaveExit"
+        )
+        # EACCEPT inspects TCS fields when accepting a TCS. EMODPE uses only the target's EPCM entry.
+        yield row(5, "B C", "", Memory("B", r, 64), Memory("C", cr, pg), status=status)
+        yield row(6, "B C", "", Memory("B", r, 64))
+        yield row(
+            7,
+            "B C D",
+            "",
+            Memory("B", r, 64),
+            Memory("D", cr, 4096),
+            Memory("C", cw, 4096),
+            status=status,
+        )
+        yield row(8, "B", "", Memory("B", r, 256), status=status)
+        yield row(9, "", "", Memory("Enclave", r, pg), Memory("Enclave", w, pg))
+        yield row(
+            10, "B C D", "", Memory("B", r, 64), Memory("C", cw, 768), status=status
+        )
+        yield row(
+            11, "B C", "", Memory("B", r, 512), Memory("C", cw, 32), status=status
+        )
     elif name == "ENCLS":
-        yield row(0, "B C", "")
-        yield row(1, "B C", "")
-        yield row(2, "B C D", "", status=status)
-        yield row(3, "C", "", status=status)
-        yield row(4, "C Bcw", "", status=status)
-        yield row(5, "B C", "", status=status)
-        yield row(6, "C", "")
+        yield row(
+            0,
+            "B C",
+            "",
+            Memory("B", r, 32),
+            Memory(0, r, 4096),
+            Memory(0, r, 64),
+            Memory("C", w, 4096),
+        )
+        yield row(
+            1,
+            "B C",
+            "",
+            Memory("B", r, 32),
+            Memory(0, r, 4096),
+            Memory(0, r, 64),
+            Memory(0, "rw", pg),
+            Memory("C", w, 4096),
+        )
+        yield row(
+            2,
+            "B C D",
+            "",
+            Memory("B", r, 1808),
+            Memory("C", "rw", pg),
+            Memory("D", r, 304),
+            status=status,
+        )
+        yield row(
+            3, "C", "", Memory("C", cr, pg), Memory("Enclave", cw, pg), status=status
+        )
+        yield row(4, "C Bcw", "", Memory("C", cr, 8), status=status)
+        yield row(5, "B C", "", Memory("C", cw, 8), status=status)
+        yield row(6, "C", "", Memory("C", r, 256), Memory("Enclave", "rw", pg))
         for n in (7, 8, 18, 19):
-            yield row(n, "B C D", "", status=status)
+            yield row(
+                n,
+                "B C D",
+                "",
+                Memory("B", r, 32),
+                Memory(0, r, 4096),
+                Memory(0, r, 128),
+                Memory(0, "rw", pg),
+                Memory("D", "rw", 8),
+                Memory("C", cw, 4096),
+                status=status,
+            )
         yield row(9, "C", "", status=cf_status)
-        yield row(10, "B C", "")
-        yield row(11, "B C D", "", status=cf_status)
-        yield row(12, "C", "", status=status)
-        yield row(13, "B C", "")
+        yield row(10, "B C", "", Memory("C", w, 4096))
+        yield row(
+            11,
+            "B C D",
+            "",
+            Memory("B", r, 32),
+            Memory("B", cw, 32),
+            Memory("C", cr, 4096),
+            Memory(0, cw, 4096),
+            Memory(0, cw, 128),
+            Memory("D", "rw", 8),
+            status=cf_status,
+        )
+        yield row(12, "C", "", Memory("C", "rw", pg), status=status)
+        yield row(
+            13, "B C", "", Memory("B", r, 32), Memory(0, "rw", pg), Memory("C", w, 4096)
+        )
         for n in (14, 15):
-            yield row(n, "B C", "", status=status)
-        yield row(16, "B C", "", status=cf_status)
-        yield row(17, "C", "", status=status)
+            yield row(n, "B C", "", Memory("B", r, 64), status=status)
+        yield row(
+            16, "B C", "", Memory("C", cr, pg), Memory("B", cw, 24), status=cf_status
+        )
+        yield row(17, "C", "", Memory("C", "rw", pg), status=status)
         yield row(24, "", "", status=cf_status)
     elif name == "ENCLV":
         for n in (0, 1):
-            yield row(n, "B C", "", status=status)
-        yield row(2, "C D", "", status=status)
+            yield row(n, "B C", "", Memory("C", "rw", pg), status=status)
+        yield row(2, "C D", "", Memory("D", r, 8), Memory("C", cw, pg), status=status)
     elif name == "PCONFIG":
-        yield row(0, "B", "", status=status)
-        yield row(1, "B", "", status=status, modes=long)
-        yield row(2, "B C", "", status=status, modes=long)
+        yield row(0, "B", "", Memory("B", r, 192), status=status)
+        yield row(1, "B", "", Memory("B", r, 192), status=status, modes=long)
+        yield row(2, "B C", "", Memory("C", r, 256), status=status, modes=long)
     elif name == "GETSEC":
         # SDM vol. 2D, Safer Mode Extensions: only the initiating logical processor.
+        module = Memory("EBX", r, "Count(R::ECX)", "Physical")
         yield row(0, "EBX @w")
         yield row(
             2,
             "EBX ECX Bw Cw Dw RBPw RIP RIPw CS CSw DSw GDTR GDTRw CR0 CR0w CR4 CR4w DR7w",
             "reset",
+            module,
             transfer="SecureLaunch",
             kernel=True,
         )
@@ -97,6 +194,7 @@ def family(name: str) -> Iterator[Leaf]:
             4,
             "EBX ECX EDX RBPw RIPw CSw DSw ESw SSw GDTRw CR0 CR0w CR4w DR7w",
             "reset",
+            module,
             transfer="SecureLaunch",
             kernel=True,
         )
@@ -106,14 +204,25 @@ def family(name: str) -> Iterator[Leaf]:
         yield row(8, kernel=True)
     elif name == "SEAMOPS":
         # Intel 343754-002 §2.5; TDX module and loader vt_accessors.h describe the preserving-update leaves.
+        report = (Memory("R9", cr, 48), Memory("R8", cr, 64), Memory("C", cw, 495))
         yield row(0, "@w", modes=long)
-        yield row(1, "C D R8 R9", "", status=status, modes=long)
+        yield row(1, "C D R8 R9", "", *report, status=status, modes=long)
         for n in (2, 3):
             yield row(n, "", "", status=cf_status, modes=long)
         yield row(4, "R10w R11w R12w R13w R14w R15w", "", status=cf_status, modes=long)
-        yield row(5, "C D R8 R9 R10 R11 R12 R13 R14", "", status=status, modes=long)
-        yield row(6, "B", "", status=status, modes=long)
-        yield row(11, "C D", "", status=cf_status, modes=long)
+        yield row(
+            5, "C D R8 R9 R10 R11 R12 R13 R14", "", *report, status=status, modes=long
+        )
+        yield row(6, "B", "", Memory("B", r, 256), status=status, modes=long)
+        yield row(
+            11,
+            "C D",
+            "",
+            Memory("C", r, 128),
+            Memory("D", cw, 32),
+            status=cf_status,
+            modes=long,
+        )
 
 
 @cache

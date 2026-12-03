@@ -181,6 +181,10 @@ pub(crate) enum Source {
 }
 
 impl Effects<'_> {
+    pub(crate) fn address_size(self) -> Bitness {
+        self.instruction.address_size().unwrap_or(self.mode.code)
+    }
+
     fn field(self, index: u16, piece: Piece, base: Access) -> Option<RegisterAccess> {
         let f = &generated::effects::FIELDS[usize::from(index)];
         let i = self.instruction;

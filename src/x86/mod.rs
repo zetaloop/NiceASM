@@ -10,6 +10,7 @@ mod flags;
 mod formatter;
 mod generated;
 mod instruction;
+mod memory;
 mod metadata;
 mod stack;
 mod state;
@@ -31,6 +32,7 @@ use instruction::RegisterValues;
 pub use instruction::{
     Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand, Repeat, Rounding, Snapshot,
 };
+pub use memory::{ControlValue, MaskLayout, MemoryAccess, MemoryAddress, MemoryRange, MemorySpace};
 pub use metadata::{
     Access, Bitness, Condition, Encoding, FlowControl, Opcode, OperandInfo, OperandKind,
     OperandSpec,
