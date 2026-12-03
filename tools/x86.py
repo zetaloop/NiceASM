@@ -1231,8 +1231,7 @@ def emit(
         x86_layout.emit(names, signatures),
         address_rules(encodings, variants, specs, codes),
         stack_rules(agi, encodings, variants, checks),
-        x86_effects.state_conditions(checks),
-        x86_leaves.transfers_rules(codes),
+        x86_leaves.table_rules(codes, checks, x86_effects.ACCESS),
         identifiers(
             "Register", register_names, [reg.display_str.lower() for reg in registers]
         ),

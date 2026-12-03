@@ -1,10 +1,23 @@
 use super::{Access, Effects, Mnemonic, Operand, Register};
 
-/// Source of a register number in an indexed processor-state space.
+/// How an instruction identifies an entry in an architectural state space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StateIndex {
-    Immediate(u32),
+    Immediate(u64),
     Register(Register),
+    /// The operation addresses the table itself instead of a numbered entry.
+    Table,
+    /// Page containing `address`; `bytes` is the span of pages described, not the entry size.
+    Page {
+        address: super::Address,
+        space: super::MemorySpace,
+        bytes: Option<u32>,
+    },
+    /// The entry number is a little-endian field read from this address.
+    Memory {
+        address: super::Address,
+        bytes: u8,
+    },
     /// One eight-byte table entry per set bit of `mask`.
     List {
         base: Register,
@@ -87,10 +100,33 @@ pub enum StateResource {
     ProtectionKeys,
     /// Protected enclave control structures selected by the processor.
     Enclave,
+    Table(StateTable, StateIndex),
     ExtendedState(ComponentMask),
     /// Activation of the destination context; its registers are not accesses to the issuer's registers.
     Context(ContextSwitch),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StateTable {
+    EnclavePages,
+    ReverseMap,
+    MemoryKeys,
+    StorageKeys,
+    SeamDatabase,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TableKey {
+    Page(Register),
+    Physical(Option<u32>),
+    Guest(bool),
+    Field(Register),
+    FlatField(Register),
+    Number(Register),
+    Table,
+}
+
+pub(crate) struct TableUse(pub StateTable, pub TableKey, pub Access);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StateAccess {
@@ -130,11 +166,13 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         let register = |r| {
             self.values
                 .read(super::AddressInput::Register(r))
-                .map_or(StateIndex::Register(r), |v| StateIndex::Immediate(v as u32))
+                .map_or(StateIndex::Register(r), |v| {
+                    StateIndex::Immediate(u64::from(v as u32))
+                })
         };
         let ecx = || register(Register::ECX);
         let index = |slot| match i.operand(slot) {
-            Some(Operand::Immediate(n)) => StateIndex::Immediate(n as u32),
+            Some(Operand::Immediate(n)) => StateIndex::Immediate(u64::from(n as u32)),
             Some(Operand::Register(r)) => register(r),
             None => ecx(),
             _ => unreachable!(),
@@ -177,6 +215,72 @@ impl<V: super::RegisterValues> Effects<'_, V> {
             }))
             .chain(xss)
             .chain(self.transitions())
+            .chain(
+                super::generated::table_entries(self.context(), self.values.selector())
+                    .iter()
+                    .map(|u| self.table_entry(u)),
+            )
+    }
+
+    fn table_entry(&self, u: &TableUse) -> StateAccess {
+        use super::{Address, AddressInput::Register as Reg, Bitness, MemorySpace, Register as R};
+        let mode = self.mode;
+        let index = match u.1 {
+            TableKey::Page(r) | TableKey::Field(r) | TableKey::FlatField(r) => {
+                let seg = if matches!(u.1, TableKey::FlatField(_)) {
+                    R::INVALID
+                } else {
+                    R::DS
+                };
+                let address =
+                    Address::implicit(mode, super::address::register_size(r).unwrap(), r, seg, 0);
+                if matches!(u.1, TableKey::Page(_)) {
+                    StateIndex::Page {
+                        address,
+                        space: MemorySpace::Linear,
+                        bytes: Some(4096),
+                    }
+                } else {
+                    StateIndex::Memory { address, bytes: 2 }
+                }
+            }
+            TableKey::Physical(bytes) => StateIndex::Page {
+                address: Address::implicit(mode, Bitness::Bits64, R::RAX, R::INVALID, 0),
+                space: MemorySpace::Physical,
+                bytes,
+            },
+            TableKey::Guest(sized) => {
+                let size = if sized {
+                    self.context().address_size()
+                } else {
+                    Bitness::Bits64
+                };
+                let r = [R::AX, R::EAX, R::RAX][size as usize];
+                let seg = match self.instruction.segment() {
+                    R::INVALID => R::DS,
+                    s => s,
+                };
+                StateIndex::Page {
+                    address: Address::implicit(mode, size, r, seg, 0),
+                    space: MemorySpace::Linear,
+                    bytes: self
+                        .values
+                        .read(Reg(R::ECX))
+                        .map(|v| if v & 1 == 0 { 4096 } else { 0x200000 }),
+                }
+            }
+            TableKey::Number(r) => self
+                .values
+                .read(Reg(r))
+                .map_or(StateIndex::Register(r), |v| {
+                    StateIndex::Immediate(v & (u64::MAX >> (64 - r.bit_size(mode.code).unwrap())))
+                }),
+            TableKey::Table => StateIndex::Table,
+        };
+        StateAccess {
+            resource: StateResource::Table(u.0, index),
+            access: u.2,
+        }
     }
 
     fn transitions(&self) -> impl Iterator<Item = StateAccess> {

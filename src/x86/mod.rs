@@ -37,4 +37,4 @@ pub use metadata::{
     Access, Bitness, Condition, Encoding, FlowControl, Opcode, OperandInfo, OperandKind,
     OperandSpec,
 };
-pub use state::{ComponentMask, ContextSwitch, StateAccess, StateIndex, StateResource};
+pub use state::{ComponentMask, ContextSwitch, StateAccess, StateIndex, StateResource, StateTable};

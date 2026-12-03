@@ -902,14 +902,3 @@ def registers(
         f"let id=if id<{len(plans)}{{id}}else{{selected(id,input,e.mode)}};"
         "let(s,n)=SPANS[id];&USES[usize::from(s)..usize::from(s)+usize::from(n)]}"
     )
-
-
-def state_conditions(checks: dict) -> str:
-    guards = defaultdict(list)
-    for name, guard in sorted(checks.items()):
-        guards[guard].append("Code::" + name)
-    return (
-        "pub(crate) fn state_conditions(c:Code)->&'static [super::environment::When]{use super::environment::When as W;match c{"
-        + "".join(f"{'|'.join(ns)}=>{expr}," for expr, ns in guards.items())
-        + "_=>&[]}}"
-    )
