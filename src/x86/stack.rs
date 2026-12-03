@@ -4,6 +4,10 @@ pub(crate) enum StackRule {
     Adjust(i16),
     Enter(u8),
     Return(u8),
+    SystemCall,
+    Unchanged,
+    Interrupt,
+    Far(i8),
     Replace,
     Other,
 }
@@ -23,7 +27,8 @@ impl Effects<'_> {
                     && i.operand_access(n).is_some_and(Access::may_write)
             })
         };
-        match generated::stack_rule(i.code(), self.mode.code) {
+        match generated::stack_rule(self) {
+            StackRule::Unchanged => Some(0),
             StackRule::Adjust(n) => (!writes_sp()).then_some(n.into()),
             StackRule::Enter(size) => {
                 Some(-i64::from(size) * (1 + (imm(1)? & 31) as i64) - i64::from(imm(0)? as u16))
@@ -32,6 +37,12 @@ impl Effects<'_> {
                 Some(i64::from(size) + i64::from(imm(0).unwrap_or(0) as u16))
             }
             StackRule::Replace => None,
+            StackRule::SystemCall => (self.mode.fred_enabled() == Some(false)).then_some(0),
+            StackRule::Interrupt => {
+                (self.mode.execution == Some(super::ExecutionMode::Real)).then_some(-6)
+            }
+            StackRule::Far(bytes) => (self.mode.execution == Some(super::ExecutionMode::Real))
+                .then(|| i64::from(bytes) + i64::from(imm(0).unwrap_or(0) as u16)),
             StackRule::Other if !writes_sp() => Some(0),
             StackRule::Other => {
                 let Operand::Register(dest) = i.operand(0)? else {

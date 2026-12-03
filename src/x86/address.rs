@@ -1,15 +1,54 @@
 use super::{Bitness, Instruction, Memory, Register, generated};
 
-/// Code-segment and stack-address widths. In legacy modes the stack width comes from SS.B.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExecutionMode {
+    Real,
+    Virtual8086,
+    Protected,
+    /// 16- or 32-bit code with IA-32e active.
+    Compatibility,
+    /// 64-bit code with IA-32e active.
+    Long,
+}
+
+/// Effective shadow-stack enables at CPL 3 and CPL 0–2, respectively.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ShadowStacks {
+    pub user: Option<bool>,
+    pub supervisor: Option<bool>,
+}
+
+impl From<bool> for ShadowStacks {
+    fn from(enabled: bool) -> Self {
+        Self {
+            user: Some(enabled),
+            supervisor: Some(enabled),
+        }
+    }
+}
+
+/// Code-segment and stack-address widths, plus any known execution conditions.
+/// In legacy modes the stack width comes from SS.B.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Mode {
     pub code: Bitness,
     pub stack: Bitness,
+    pub execution: Option<ExecutionMode>,
+    pub cpl: Option<u8>,
+    pub fred: Option<bool>,
+    pub shadow_stacks: ShadowStacks,
 }
 
 impl From<Bitness> for Mode {
     fn from(code: Bitness) -> Self {
-        Self { code, stack: code }
+        Self {
+            code,
+            stack: code,
+            execution: None,
+            cpl: None,
+            fred: None,
+            shadow_stacks: ShadowStacks::default(),
+        }
     }
 }
 

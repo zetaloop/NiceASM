@@ -68,6 +68,15 @@ pub(crate) enum FlagRule {
     Repeat(u8, u8),
     Shift(Count, u8),
     Compare(u8, u8),
+    Entry([u8; 3], u8, EntryKind),
+    Checked(u8, u8),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EntryKind {
+    System,
+    Interrupt,
+    Into,
 }
 
 impl Effects<'_> {
@@ -77,11 +86,48 @@ impl Effects<'_> {
         use generated::flags::{ACTIONS, IDS, RULES};
         let i = self.instruction;
         let action = |id: u8| ACTIONS[usize::from(id)];
-        match RULES[usize::from(IDS[i.code().0 as usize])] {
+        let rule = RULES[usize::from(IDS[i.code().0 as usize])];
+        let rule = if let FlagRule::Checked(id, guard) = rule {
+            if self.permitted(generated::flags::CHECKS[usize::from(guard)]) == Some(false) {
+                return F::default();
+            }
+            RULES[usize::from(id)]
+        } else {
+            rule
+        };
+        match rule {
+            FlagRule::Checked(..) => unreachable!(),
             FlagRule::Plain(id) => action(id),
             FlagRule::Mode(ids) => action(ids[self.mode.code as usize]),
             FlagRule::Suppress(a, b) => action(if i.modifiers().no_flags { b } else { a }),
             FlagRule::Repeat(a, b) => action(if i.repeat_prefix() == 0 { a } else { b }),
+            FlagRule::Entry(ids, fred, kind) => {
+                let fred = action(fred);
+                let classic = if !matches!(kind, EntryKind::System)
+                    && self.mode.execution == Some(super::ExecutionMode::Real)
+                {
+                    F {
+                        read: fred.read & 0xffff,
+                        cleared: F::IF | F::TF | F::AC,
+                        ..F::default()
+                    }
+                } else {
+                    action(ids[self.mode.code as usize])
+                };
+                let entry = match self.mode.fred_enabled() {
+                    Some(false) => classic,
+                    Some(true) => fred,
+                    None => classic.either(fred),
+                };
+                if matches!(kind, EntryKind::Into) {
+                    entry.either(F {
+                        read: F::OF,
+                        ..F::default()
+                    })
+                } else {
+                    entry
+                }
+            }
             FlagRule::Compare(id, scc) => {
                 let normal = action(id);
                 if scc == 10 {

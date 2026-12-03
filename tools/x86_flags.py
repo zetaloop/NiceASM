@@ -21,7 +21,12 @@ SHIFTS = {
 
 
 def flag_rules(
-    enc: Encodings, variants: dict, codes: dict, names: list[str], output: Path
+    enc: Encodings,
+    variants: dict,
+    codes: dict,
+    names: list[str],
+    checks: dict[str, str],
+    output: Path,
 ) -> dict[tuple[str, int], tuple[int, int, int] | None]:
     positions = {}
     shift = 0
@@ -47,6 +52,7 @@ def flag_rules(
     empty = (0,) * len(FIELDS)
     actions: dict[tuple[int, ...], int] = {empty: 0}
     by_code = defaultdict(lambda: defaultdict(dict))
+    entries = {}
     for p in enc.patterns:
         r = p.ii
         masks = list(empty)
@@ -62,6 +68,12 @@ def flag_rules(
         rep = r.inum in enc.repeated
         scc = "EVAPX_SCC" in pattern_calls(r)
         for (mode, _), code in variants[r.inum].items():
+            if r.iclass in {"INT", "INT1", "INT3", "INTO", "SYSENTER", "SYSCALL"}:
+                entries[code] = {
+                    "INTO": "Into",
+                    "SYSENTER": "System",
+                    "SYSCALL": "System",
+                }.get(r.iclass, "Interrupt")
             corrected = masks.copy()
             if not nf:
                 for mask, fields in corrections.get((r.iclass, mode), ()):
@@ -92,7 +104,11 @@ def flag_rules(
     rules: dict[tuple, int] = {("Plain", 0): 0}
     ids = []
     images = list(actions)
+    fred = actions.setdefault(
+        (positions["all"], 0, positions["all"], 0, 0, 0), len(actions)
+    )
     registers = {}
+    guards = {}
     for name in names:
         modes = {}
         for mode, cases in by_code[name].items():
@@ -105,7 +121,7 @@ def flag_rules(
                 assert rule[0] == cases[False, True][0] == "Plain"
                 rule = ("Repeat", rule[1], cases[False, True][1])
             modes[mode] = rule
-            if rule[0] == "Plain":
+            if rule[0] == "Plain" and name not in entries:
                 read, written, cleared, set_bits, undefined, conditional = images[
                     rule[1]
                 ]
@@ -117,17 +133,32 @@ def flag_rules(
             else:
                 registers[name, mode] = None
         common = next(iter(modes.values()), ("Plain", 0))
-        if any(rule != common for rule in modes.values()):
+        if name in entries:
+            assert all(rule[0] == "Plain" for rule in modes.values())
+            common = (
+                "Entry",
+                str([modes.get(i, common)[1] for i in range(3)]),
+                fred,
+                "EntryKind::" + entries[name],
+            )
+        elif any(rule != common for rule in modes.values()):
             assert all(rule[0] == "Plain" for rule in modes.values())
             common = ("Mode", str([modes.get(i, common)[1] for i in range(3)]))
-        ids.append(rules.setdefault(common, len(rules)))
+        index = rules.setdefault(common, len(rules))
+        if index and name in checks:
+            index = rules.setdefault(
+                ("Checked", index, guards.setdefault(checks[name], len(guards))),
+                len(rules),
+            )
+        ids.append(index)
     rows = [
         "F{" + ",".join(f"{f}:{v}" for f, v in zip(FIELDS, row, strict=True)) + "}"
         for row in actions
     ]
     plans = [f"{kind}({','.join(map(str, args))})" for kind, *args in rules]
     output.write_text(
-        "use crate::x86::flags::{FlagEffects as F,Count,FlagRule::{self,*}};\n"
+        "use crate::x86::{environment::When as W,flags::{FlagEffects as F,Count,EntryKind,FlagRule::{self,*}}};\n"
+        f"pub(crate) static CHECKS:[&[W];{len(guards)}]=[{','.join(guards)}];\n"
         f"pub(crate) static ACTIONS:[F;{len(rows)}]=[{','.join(rows)}];\n"
         f"pub(crate) static RULES:[FlagRule;{len(plans)}]=[{','.join(plans)}];\n"
         f"pub(crate) static IDS:[u8;{len(ids)}]={ids};"

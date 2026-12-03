@@ -957,7 +957,9 @@ def address_rules(
     )
 
 
-def stack_rules(agi: Any, encodings: Encodings, variants: dict) -> str:
+def stack_rules(
+    agi: Any, encodings: Encodings, variants: dict, checks: dict[str, str]
+) -> str:
     widths = {w.name.lower(): w.widths for w in agi.widths_list}
     rows = defaultdict(dict)
     for p in encodings.patterns:
@@ -976,6 +978,8 @@ def stack_rules(agi: Any, encodings: Encodings, variants: dict) -> str:
                     rule = f"Enter({size})"
                 elif r.iclass == "RET_NEAR":
                     rule = f"Return({size})"
+                elif r.iclass in {"CALL_FAR", "RET_FAR", "IRET", "IRETD", "IRETQ"}:
+                    rule = f"Far({-size if r.iclass == 'CALL_FAR' else 3 * size // 5 if r.iclass.startswith('IRET') else size})"
                 elif "FAR_XFER" in attrs or r.category == "RET":
                     rule = "Replace"
                 else:
@@ -989,11 +993,14 @@ def stack_rules(agi: Any, encodings: Encodings, variants: dict) -> str:
                     "ERETU",
                     "SYSENTER",
                     "SYSEXIT",
-                    "SYSCALL",
                 }
                 or r.category == "INTERRUPT"
             ):
                 rule = "Replace"
+            if r.iclass == "SYSCALL":
+                rule = "SystemCall"
+            elif r.iclass in {"INT", "INT1", "INT3"}:
+                rule = "Interrupt"
             if rows[code].setdefault(mode, rule) != rule:
                 raise ValueError(f"Conflicting stack sizes: {code} {mode}")
     groups = defaultdict(list)
@@ -1004,11 +1011,13 @@ def stack_rules(agi: Any, encodings: Encodings, variants: dict) -> str:
                 f"Bitness::Bits{16 << m}=>{v}," for m, v in modes.items() if v != rule
             )
             rule = f"match mode {{{cases}_=>{rule}}}"
+        if code in checks:
+            rule = f"if e.permitted({checks[code]})==Some(false){{Unchanged}}else{{{rule}}}"
         if rule != "Other":
             groups[rule].append("Code::" + code)
     return (
-        "pub(crate) fn stack_rule(code:Code,mode:Bitness)->super::stack::StackRule {"
-        "use super::stack::StackRule::*;match code {"
+        "pub(crate) fn stack_rule(e:super::Effects<'_>)->super::stack::StackRule {"
+        "use super::{environment::When as W,stack::StackRule::*};let mode=e.mode.code;match e.instruction.code() {"
         + "".join(f"{'|'.join(group)}=>{rule}," for rule, group in groups.items())
         + "_=>Other}}"
     )
@@ -1083,7 +1092,8 @@ def emit(
             widths = [int(register.width)] * 3
         widths_by_name[register.name] = widths
     output.mkdir(parents=True, exist_ok=True)
-    flags = flag_rules(encodings, variants, codes, names, output / "flags.rs")
+    checks = x86_effects.entry_checks(encodings, variants)
+    flags = flag_rules(encodings, variants, codes, names, checks, output / "flags.rs")
     x86_effects.registers(
         agi,
         encodings,
@@ -1093,6 +1103,7 @@ def emit(
         names,
         widths_by_name,
         flags,
+        checks,
         output / "effects.rs",
     )
     dec_dyn = importlib.import_module("dec_dyn")
@@ -1207,7 +1218,8 @@ def emit(
         identifiers("Code", names, names),
         x86_layout.emit(names, signatures),
         address_rules(encodings, variants, specs, codes),
-        stack_rules(agi, encodings, variants),
+        stack_rules(agi, encodings, variants, checks),
+        x86_effects.state_conditions(checks),
         identifiers(
             "Register", register_names, [reg.display_str.lower() for reg in registers]
         ),

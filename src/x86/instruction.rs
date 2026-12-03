@@ -398,6 +398,18 @@ pub struct Instruction {
 pub struct Effects<'a> {
     pub(crate) instruction: &'a Instruction,
     pub(crate) mode: Mode,
+    pub(crate) shared_ip_bits: Option<u8>,
+}
+
+impl Effects<'_> {
+    /// Supplies the original continuation address when a relative transfer depends on its encoded displacement.
+    pub const fn with_next_ip(mut self, next_ip: u64) -> Self {
+        self.shared_ip_bits = match self.instruction.near_branch_target() {
+            Some(target) => Some((target ^ next_ip).trailing_zeros() as u8),
+            None => None,
+        };
+        self
+    }
 }
 
 impl Instruction {
@@ -491,6 +503,7 @@ impl Instruction {
         Effects {
             instruction: self,
             mode: mode.into(),
+            shared_ip_bits: None,
         }
     }
 

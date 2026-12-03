@@ -111,6 +111,82 @@ SAVE = {
 }
 
 
+def shadow_path(record: Any, mode: int, eosz: int) -> tuple[str, ...]:
+    if any(o.name == "RELBR" for o in record.operands):
+        return ("Shadow", f"NonzeroRelative({64 if mode == 2 else 8 << eosz})")
+    return ("Shadow",)
+
+
+def entry_checks(enc: Encodings, variants: dict) -> dict[str, str]:
+    checks = {}
+    for p in enc.patterns:
+        op = p.ii.iclass
+        if op in {
+            "RDSSPD",
+            "RDSSPQ",
+            "SAVEPREVSSP",
+            "RSTORSSP",
+            "INCSSPD",
+            "INCSSPQ",
+            "WRSSD",
+            "WRSSQ",
+        }:
+            tests = ("Shadow",)
+        elif op in {"SETSSBSY", "CLRSSBSY"}:
+            tests = ("Fred(false)", "SupervisorShadow", "Kernel")
+        elif op in {"ERETS", "ERETU"}:
+            tests = ("Fred(true)", "Kernel")
+        elif op in {"SYSRET", "SYSRET64", "SYSEXIT"}:
+            tests = ("Fred(false)", "Kernel")
+        elif op in {
+            "WRUSSD",
+            "WRUSSQ",
+            "SYSRET_AMD",
+            "ENCLS",
+            "ENCLV",
+            "PCONFIG",
+            "SEAMOPS",
+            "PSMASH",
+            "PVALIDATE",
+            "RMPADJUST",
+            "RMPUPDATE",
+            "RDMSR",
+            "RDMSRLIST",
+            "WRMSR",
+            "WRMSRNS",
+            "WRMSRLIST",
+            "XSETBV",
+            "XSAVES",
+            "XSAVES64",
+            "XRSTORS",
+            "XRSTORS64",
+        }:
+            tests = ("Kernel",)
+        else:
+            continue
+        for code in variants[p.ii.inum].values():
+            checks[code] = "&[" + ",".join("W::" + t for t in tests) + "]"
+    return checks
+
+
+def effect_ids(
+    names: list[str], count: int, cases: dict, axes, checks: dict[str, str]
+) -> tuple[list[int], dict[str, int]]:
+    ids = []
+    selectors = {}
+    for name in names:
+        rows = cases.get(name)
+        expr = select(rows, axes(name)) if rows else "0"
+        if expr != "0" and name in checks:
+            expr = f"if e.permitted({checks[name]})==Some(false){{0}}else{{{expr}}}"
+        ids.append(
+            int(expr)
+            if expr.isdecimal()
+            else selectors.setdefault(expr, count + len(selectors))
+        )
+    return ids, selectors
+
+
 def saved_registers(name: str, mode: int):
     op = name.removesuffix("64")
     mask, action = SAVE[op]
@@ -167,7 +243,7 @@ def saved_registers(name: str, mode: int):
                 yield (1 << bit, reg, None), action
 
 
-def select(rows: dict[tuple, int], axes: tuple[str, ...]) -> str:
+def select(rows: dict[tuple, int | str], axes: tuple[str, ...]) -> str:
     values = set(rows.values())
     if len(values) == 1:
         return str(values.pop())
@@ -199,6 +275,7 @@ def registers(
     names: list[str],
     widths: dict[str, list[int]],
     flags: dict[tuple[str, int], tuple[int, int, int] | None],
+    checks: dict[str, str],
     output: Path,
 ) -> None:
     regs = {r.name: r for r in agi.regs_info}
@@ -207,6 +284,14 @@ def registers(
     masks = {}
     saved = {}
     fields: dict[Field, int] = {}
+    guards = {}
+
+    def bind(kind: str, param: Parameter, tests: tuple[str, ...]) -> int:
+        return guards.setdefault((kind, param, tests), len(guards))
+
+    def guarded(reg: str, *tests: str) -> int:
+        return bind("Stack", None, tests) if reg == "Stack" else bind("Reg", reg, tests)
+
     saves = defaultdict(set)
 
     @cache
@@ -319,6 +404,7 @@ def registers(
                 & ({2, 3} if mode == 2 else {1, 2})
             ):
                 terms: dict[Use, None] = {}
+                key = (mode, easz, int(memory), repeat)
 
                 def add(
                     kind: str, action: str, param: Parameter = None, terms=terms
@@ -403,29 +489,84 @@ def registers(
                 # Intel SDM vol. 2, INT: the frame contains the interrupted CS and IP.
                 interrupt = r.iclass in {"INT", "INT1", "INT3", "INTO"}
                 if interrupt:
-                    conditional = r.iclass == "INTO" or mode != 2
                     ip = next(
                         arg
                         for kind, arg, _ in terms
                         if kind == "Reg" and arg in {"IP", "EIP", "RIP"}
                     )
                     terms.pop(("Reg", ip, "Write"))
-                    for kind, arg in (("Reg", ip), ("Reg", "CS"), ("Stack", None)):
-                        if conditional:
-                            add(kind, "cr", arg)
-                            add(kind, "cw", arg)
-                        else:
-                            add(kind, "rw", arg)
-                # CET transfer effects depend on privilege, enablement and the original relative displacement.
-                if (
-                    interrupt
-                    or r.category in {"CALL", "RET", "SYSCALL"}
-                    or r.iclass in {"UIRET", "ERETS", "ERETU"}
-                ):
-                    add("Reg", "cr", "SSP")
-                    add("Reg", "cw", "SSP")
+                    read, write = ("cr", "cw") if r.iclass == "INTO" else ("r", "w")
+                    for action in (read, write):
+                        add("When", action, guarded("RIP", "Ia32e(true)"))
+                        add("When", action, guarded("RSP", "Ia32e(true)"))
+                        add("When", action, guarded(ip, "Ia32e(false)"))
+                        add("When", action, guarded("Stack", "Ia32e(false)"))
+                    add("Reg", read, "CS")
+                    add("When", write, guarded("CS", "LoadSegments"))
+                    add("When", read, guarded("SS", "Ia32e(true)"))
+                    add("When", write, guarded("SS", "Fred(true)", "User(true)"))
+                if r.iclass in {"SYSCALL", "SYSENTER"}:
+                    for reg in ("RCX", "R11"):
+                        if ("Reg", reg, "Write") in terms:
+                            terms.pop(("Reg", reg, "Write"))
+                            add("When", "w", guarded(reg, "Fred(false)"))
+                    for reg in ("CS", "SS"):
+                        add("When", "r", guarded(reg, "Fred(true)"))
+                        add("When", "w", guarded(reg, "LoadSegments"))
+                    for reg in ("GSBASE", "IA32_KERNEL_GS_BASE"):
+                        for action in ("r", "w"):
+                            add(
+                                "When", action, guarded(reg, "Fred(true)", "User(true)")
+                            )
+                    for reg in ("EIP", "RIP"):
+                        if ("Reg", reg, "Write") in terms:
+                            if r.iclass == "SYSCALL":
+                                terms.pop(("Reg", reg, "Write"))
+                                add("Reg", "rw", reg)
+                            else:
+                                terms.pop(("Reg", reg, "Write"))
+                                add("When", "w", guarded("EIP", "Ia32e(false)"))
+                                add("When", "w", guarded("RIP", "Ia32e(true)"))
+                                add("When", "r", guarded("RIP", "Fred(true)"))
+                    add("When", "r", guarded("RSP", "Fred(true)"))
+                    if r.iclass == "SYSCALL":
+                        add("When", "w", guarded("RSP", "Fred(true)"))
+                    else:
+                        for sp in ("ESP", "RSP"):
+                            terms.pop(("Reg", sp, "Write"), None)
+                        add("When", "w", guarded("ESP", "Ia32e(false)"))
+                        add("When", "w", guarded("RSP", "Ia32e(true)"))
+                    add("When", "r", guarded("SSP", "Shadow"))
+                    add("When", "w", guarded("SSP", "SupervisorShadow"))
+                elif r.iclass in {"CALL_NEAR", "RET_NEAR", "UIRET"}:
+                    for action in ("r", "w"):
+                        add("When", action, guarded("SSP", *shadow_path(r, mode, eosz)))
+                elif r.iclass in {"ERETS", "ERETU"}:
+                    add("When", "r", guarded("SSP", "SupervisorShadow"))
+                    add(
+                        "When",
+                        "w",
+                        guarded(
+                            "SSP",
+                            "SupervisorShadow" if r.iclass == "ERETS" else "UserShadow",
+                        ),
+                    )
+                elif interrupt or r.category in {"CALL", "RET"}:
+                    add("When", "cr", guarded("SSP", "TransferShadow"))
+                    add("When", "cw", guarded("SSP", "TransferShadow"))
                 elif r.category == "SYSRET" and r.iclass != "RSM":
-                    add("Reg", "cw", "SSP")
+                    add("When", "w", guarded("SSP", "UserShadow", "Fred(false)"))
+                elif r.category == "SYSCALL":
+                    add("When", "cr", guarded("SSP", "Shadow"))
+                    add("When", "cw", guarded("SSP", "SupervisorShadow"))
+                if r.iclass in {"RDSSPD", "RDSSPQ"}:
+                    for kind, arg, action in tuple(terms):
+                        if kind in {"Operand", "Enclosing"} or (kind, arg) == (
+                            "Reg",
+                            "SSP",
+                        ):
+                            del terms[kind, arg, action]
+                            add("When", action, bind(kind, arg, ("Shadow",)))
                 if r.iclass in {"SETSSBSY", "CLRSSBSY"}:
                     add("Reg", "w", "SSP")
                 elif r.iclass in {"RSTORSSP", "SAVEPREVSSP"}:
@@ -491,6 +632,16 @@ def registers(
                             add("Status", action, masks.setdefault(mask, len(masks)))
                 expanded = []
                 for kind, arg, act in terms:
+                    if (
+                        r.iclass == "CPUID"
+                        and kind == "Reg"
+                        and arg == "ECX"
+                        and act == "ConditionalReadWrite"
+                    ):
+                        expanded.append(("Reg", "ECX", "ConditionalRead"))
+                        add_dest = "RCX" if mode == 2 else "ECX"
+                        expanded.append(("Reg", add_dest, "Write"))
+                        continue
                     vector = (
                         kind == "Reg"
                         and regs[arg].rtype.upper() in {"XMM", "YMM"}
@@ -538,30 +689,72 @@ def registers(
                             )
                     else:
                         expanded.append((kind, arg, act))
-                key = (mode, easz, int(memory), repeat)
                 number = plans.setdefault(tuple(expanded), len(plans))
                 if choices[code].setdefault(key, number) != number:
                     raise ValueError(f"Conflicting register roles: {code} {key}")
-    rules = {}
-    ids = []
-    for name in names:
-        rows = choices.get(name)
-        if not rows:
-            ids.append(0)
-        elif len(set(rows.values())) == 1:
-            ids.append(next(iter(rows.values())))
-        else:
-            slot = next(
-                (n for n, op in enumerate(codes[name].operands) if op.memory), 0
+
+    def axes(name: str):
+        slot = next((n for n, op in enumerate(codes[name].operands) if op.memory), 0)
+        return (
+            "bits as u8",
+            "i.address_size().unwrap_or(bits) as u8 + 1",
+            f"u8::from(i.memory_operand({slot}))",
+            "u8::from(i.repeat_prefix()!=0)",
+        )
+
+    templates = list(guards)
+    expanded_plans: dict[tuple[Use, ...], int] = {(): 0}
+    replacements = []
+    for plan in plans:
+        predicates = {
+            templates[n][2]
+            for kind, n, _ in plan
+            if kind == "When" and isinstance(n, int)
+        }
+        if len(predicates) != 1:
+            replacements.append(expanded_plans.setdefault(plan, len(expanded_plans)))
+            continue
+        (predicate,) = predicates
+        arms = []
+        for result, pattern in [
+            (False, "Some(false)"),
+            (True, "Some(true)"),
+            (None, "None"),
+        ]:
+            uses = []
+            for kind, arg, action in plan:
+                if kind == "When":
+                    if result is False:
+                        continue
+                    assert isinstance(arg, int)
+                    kind, arg, _ = templates[arg]
+                    if result is None and action in {"Read", "Write"}:
+                        action = "Conditional" + action
+                uses.append((kind, arg, action))
+            arms.append(
+                f"{pattern}=>{expanded_plans.setdefault(tuple(uses), len(expanded_plans))},"
             )
-            axes = (
-                "e.mode.code as u8",
-                "e.address_size() as u8 + 1",
-                f"u8::from(e.instruction.memory_operand({slot}))",
-                "u8::from(e.instruction.repeat_prefix()!=0)",
-            )
-            expr = select(rows, axes)
-            ids.append(rules.setdefault(expr, len(plans) + len(rules)))
+        tests = ",".join("W::" + w for w in predicate)
+        replacements.append(f"match e.permitted(&[{tests}]) {{{''.join(arms)}}}")
+    resolved = {
+        name: {k: replacements[v] for k, v in rows.items()}
+        for name, rows in choices.items()
+    }
+    plans = expanded_plans
+
+    count = len(plans)
+    ids, rules = effect_ids(names, count, resolved, axes, checks)
+    environmental = {
+        n
+        for name, n in zip(names, ids, strict=True)
+        if name in checks
+        or any(isinstance(row, str) for row in resolved.get(name, {}).values())
+    }
+    ordinary = [(expr, n) for expr, n in rules.items() if n not in environmental]
+    system = [(expr, n) for expr, n in rules.items() if n in environmental]
+    order = {n: j for j, (_, n) in enumerate((*ordinary, *system), count)}
+    ids = [order.get(n, n) for n in ids]
+    start_system = count + len(ordinary)
     flat = [v for plan in plans for v in plan]
     spans = []
     start = 0
@@ -569,8 +762,7 @@ def registers(
         spans.append(f"({start},{len(plan)})")
         start += len(plan)
 
-    def term(u: Use) -> str:
-        kind, arg, act = u
+    def render(kind: str, arg: Parameter) -> str:
         match arg:
             case (row, piece):
                 src = f"{kind}({row},Piece::{piece})"
@@ -580,7 +772,7 @@ def registers(
                 src = f"{kind}({arg})"
             case _:
                 src = kind
-        return f"({src},A::{act})"
+        return src
 
     def span(value: Span) -> str:
         return (
@@ -602,16 +794,39 @@ def registers(
         for (mask, a), group in saves.items()
     )
     output.write_text(
-        "use crate::x86::{Access as A,ComponentMask,Effects,Mnemonic,Register as R,effects::{Extension,FieldLayout,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
+        "use crate::x86::{Access as A,ComponentMask,Effects,Mnemonic,Register as R,environment::When as W,effects::{Extension,FieldLayout,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
+        f"pub(crate) static GUARDED:[(Source,&[W]);{len(guards)}]=["
+        + ",".join(
+            f"({render(kind, param)},&[{','.join('W::' + w for w in tests)}])"
+            for kind, param, tests in guards
+        )
+        + "];\n"
         f"pub(crate) static FIELDS:[FieldLayout;{len(fields)}]=[{','.join(layouts)}];\n"
         f"pub(crate) static MASKS:[u32;{len(masks)}]=[{','.join(map(str, masks))}];\n"
         f"pub(crate) static SAVED:[SavedRegister;{len(saved)}]=[{','.join(components)}];\n"
         f"pub(crate) fn saved(m:Mnemonic)->Option<(ComponentMask,A)>{{match m {{{save_arms}_=>None}}}}\n"
-        f"static USES:[(Source,A);{len(flat)}]=[{','.join(map(term, flat))}];\n"
+        f"static USES:[(Source,A);{len(flat)}]=[{','.join(f'({render(k, p)},A::{a})' for k, p, a in flat)}];\n"
         f"static SPANS:[(u16,u8);{len(plans)}]=[{','.join(spans)}];\n"
         f"static RULES:[u16;{len(ids)}]={ids};\n"
-        "pub(crate) fn registers(e: Effects<'_>)-> &'static [(Source,A)] {"
-        "let id=match RULES[e.instruction.code().0 as usize]{"
-        + "".join(f"{v}=>{expr}," for expr, v in rules.items())
-        + "v=>usize::from(v)};let(s,n)=SPANS[id];&USES[usize::from(s)..usize::from(s)+usize::from(n)]}"
+        "fn ordinary(i:&crate::x86::Instruction,bits:crate::x86::Bitness,id:u16)->usize{match id{"
+        + "".join(f"{order[n]}=>{expr}," for expr, n in ordinary)
+        + "_=>unreachable!()}}\n"
+        "fn system(e:Effects<'_>,id:u16)->usize{let i=e.instruction;let bits=e.mode.code;match id{"
+        + "".join(f"{order[n]}=>{expr}," for expr, n in system)
+        + "_=>unreachable!()}}\n"
+        "pub(crate) fn registers(e:Effects<'_>)-> &'static [(Source,A)] {"
+        "let id=RULES[e.instruction.code().0 as usize];"
+        f"let id=match id{{..{count}=>usize::from(id),{count}..{start_system}=>ordinary(e.instruction,e.mode.code,id),_=>system(e,id)}};"
+        "let(s,n)=SPANS[id];&USES[usize::from(s)..usize::from(s)+usize::from(n)]}"
+    )
+
+
+def state_conditions(checks: dict) -> str:
+    guards = defaultdict(list)
+    for name, guard in sorted(checks.items()):
+        guards[guard].append("Code::" + name)
+    return (
+        "pub(crate) fn state_conditions(c:Code)->&'static [super::environment::When]{use super::environment::When as W;match c{"
+        + "".join(f"{'|'.join(ns)}=>{expr}," for expr, ns in guards.items())
+        + "_=>&[]}}"
     )

@@ -1,4 +1,4 @@
-use super::{Access, Bitness, Effects, Mnemonic, Operand, Register};
+use super::{Access, Effects, Mnemonic, Operand, Register};
 
 /// Source of a register number in an indexed processor-state space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,6 +77,13 @@ impl Effects<'_> {
 
     /// Indexed processor-state operands, extended-state components and execution context transfers.
     pub fn state(self) -> impl Iterator<Item = StateAccess> {
+        (self.permitted(super::generated::state_conditions(self.instruction.code())) != Some(false))
+            .then_some(self)
+            .into_iter()
+            .flat_map(Self::state_accesses)
+    }
+
+    fn state_accesses(self) -> impl Iterator<Item = StateAccess> {
         use Access::{ConditionalRead, ConditionalWrite, Read, Write};
         use Mnemonic as M;
         use StateResource::{
@@ -145,7 +152,7 @@ impl Effects<'_> {
             | M::INTO
             | M::IRET
             | M::IRETD
-                if self.mode.code != Bitness::Bits64 =>
+                if self.permitted(&[super::environment::When::Legacy]) != Some(false) =>
             {
                 &[(TaskSwitch, May)]
             }

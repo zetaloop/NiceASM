@@ -171,6 +171,7 @@ pub(crate) enum Source {
     Upper(Register),
     Status(u8),
     Saved(u8),
+    When(u8),
     Stack,
     Frame,
     DataSegment,
@@ -180,10 +181,6 @@ pub(crate) enum Source {
 }
 
 impl Effects<'_> {
-    pub(crate) fn address_size(self) -> Bitness {
-        self.instruction.address_size().unwrap_or(self.mode.code)
-    }
-
     fn field(self, index: u16, piece: Piece, base: Access) -> Option<RegisterAccess> {
         let f = &generated::effects::FIELDS[usize::from(index)];
         let i = self.instruction;
@@ -285,6 +282,7 @@ impl Effects<'_> {
                 r => r,
             },
             Source::Reg(r) => r,
+            Source::When(index) => return self.guarded_register(index, a),
             Source::Status(mask) => {
                 return Some(RegisterAccess {
                     register: self.status_register(),
@@ -306,7 +304,7 @@ impl Effects<'_> {
                     )),
                 });
             }
-            Source::Stack => [Register::SP, Register::ESP, Register::RSP][self.mode.stack as usize],
+            Source::Stack => self.stack_register(),
             Source::Frame => [Register::BP, Register::EBP, Register::RBP][self.mode.stack as usize],
             Source::Mask => i.modifiers().mask?,
             Source::Mxcsr => {
@@ -333,6 +331,25 @@ impl Effects<'_> {
             }
         };
         (r != Register::INVALID).then(|| RegisterAccess::whole(r, a))
+    }
+
+    fn guarded_register(self, index: u8, access: Access) -> Option<RegisterAccess> {
+        let (source, tests) = generated::effects::GUARDED[usize::from(index)];
+        let access = self.qualify(tests, access)?;
+        let r = match source {
+            Source::Operand(n) => self.instruction.registers[usize::from(n)],
+            Source::Enclosing(n) => {
+                self.instruction.registers[usize::from(n)].enclosing(self.mode.code)
+            }
+            Source::Reg(r) => r,
+            Source::Stack => self.stack_register(),
+            _ => unreachable!(),
+        };
+        (r != Register::INVALID).then(|| RegisterAccess::whole(r, access))
+    }
+
+    fn stack_register(self) -> Register {
+        [Register::SP, Register::ESP, Register::RSP][self.mode.stack as usize]
     }
 
     fn component(index: u8, access: Access, mask: u64) -> Option<RegisterAccess> {
