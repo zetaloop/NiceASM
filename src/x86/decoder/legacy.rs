@@ -138,13 +138,12 @@ pub(crate) fn escape(
 ) -> Result<(), DecodeError> {
     let context = (input >> 8) as u8;
     let op = d.byte()?;
-    let (entry, op) = match op {
-        0x38 | 0x3a => {
-            let map = if op == 0x38 { 2 } else { 3 };
+    let (entry, op) = match escape_map(op) {
+        map @ (2 | 3) => {
             let op = d.byte()?;
             (extended(d.bitness as usize, map, op), op)
         }
-        0x0f => {
+        4 => {
             d.read_modrm(1)?;
             if d.state.r#mod != 3 {
                 d.read_address(inst, 1, Register::INVALID, 1)?;
@@ -157,6 +156,25 @@ pub(crate) fn escape(
     entry.run(d, op, context, inst)
 }
 
+#[inline]
+pub(super) const fn escape_map(op: u8) -> usize {
+    match op {
+        0x38 => 2,
+        0x3a => 3,
+        0x0f => 4,
+        _ => 1,
+    }
+}
+
+#[inline]
+pub(super) fn is_vector(op: u8, next: Option<&u8>, bitness: Bitness) -> bool {
+    if op == 0x8f {
+        next.is_some_and(|b| b & 0x18 != 0)
+    } else {
+        bitness == Bitness::Bits64 || next.is_some_and(|b| b & 0xc0 == 0xc0)
+    }
+}
+
 pub(crate) fn vector_prefix(
     d: &mut Decoder<'_>,
     input: u32,
@@ -164,12 +182,7 @@ pub(crate) fn vector_prefix(
 ) -> Result<(), DecodeError> {
     let op = input as u8;
     let next = d.window.get(usize::from(d.length));
-    let vector = if op == 0x8f {
-        next.is_some_and(|b| b & 0x18 != 0)
-    } else {
-        d.bitness == Bitness::Bits64 || next.is_some_and(|b| b & 0xc0 == 0xc0)
-    };
-    if vector {
+    if is_vector(op, next, d.bitness) {
         d.extended(op, inst)
     } else {
         raw_opcode(d, op, (input >> 8) as u8, inst)

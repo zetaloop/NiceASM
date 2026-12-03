@@ -341,6 +341,13 @@ def emit(
     text.append("let ix=match op{")
     text.extend(f"{alternatives(ops)}=>{i}," for i, ops in enumerate(groups.values()))
     text.append("_=>return PRIMARY[mode][usize::from(op)]};ALT[mode][ix]}")
+    single = alternatives(
+        op for op, (kind, _) in PREFIXES.items() if kind in {"prefix", "lock"}
+    )
+    rex = alternatives(op for op, (kind, _) in PREFIXES.items() if kind == "rex")
+    text.append(
+        f"pub(crate) const fn is_prefix(op:u8,long:bool)->bool{{matches!(op,{single}) || (long && matches!(op,{rex}))}}"
+    )
     text.extend(
         f"static COLUMN_{i}:[u8;{len(v)}]={list(v)};" for v, i in columns.items()
     )

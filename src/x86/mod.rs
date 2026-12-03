@@ -22,7 +22,10 @@ pub use block::{
     Block, BlockError, BlockErrorKind, BlockLayout, DecodedMap, FarBranch, Label, Target, relocate,
     relocate_into,
 };
-pub use decoder::{ConstantOffsets, DecodeError, Decoder, DecoderOptions};
+pub use decoder::{
+    ConstantOffsets, DecodeError, Decoded, Decoder, DecoderOptions, EditError, EncodingField,
+    FieldKind,
+};
 pub use effects::{RegisterAccess, RegisterBits};
 pub use encoder::{EncodeError, encode};
 pub use flags::FlagEffects;

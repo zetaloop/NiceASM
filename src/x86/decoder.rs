@@ -6,6 +6,9 @@ use super::{Bitness, Instruction, Register};
 pub(crate) mod handler;
 pub(crate) mod legacy;
 mod operands;
+mod record;
+
+pub use record::{Decoded, EditError, EncodingField, FieldKind};
 
 #[derive(Default)]
 pub(crate) struct State {
