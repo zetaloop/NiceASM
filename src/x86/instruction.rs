@@ -393,15 +393,84 @@ pub struct Instruction {
     pub(super) header: Header,
 }
 
-/// Architectural operand accesses in the supplied execution mode.
+/// Architectural effects in the supplied execution mode.
+/// Unknown or unlisted operation selectors summarize the alternatives described by the instruction tables.
 #[derive(Debug, Clone, Copy)]
-pub struct Effects<'a> {
+pub struct Effects<'a, V = ()> {
     pub(crate) instruction: &'a Instruction,
     pub(crate) mode: Mode,
     pub(crate) shared_ip_bits: Option<u8>,
+    pub(crate) values: V,
 }
 
-impl Effects<'_> {
+pub trait RegisterValues {
+    const PROVIDED: bool = true;
+    fn read(&self, input: super::AddressInput) -> Option<u64>;
+    fn selector(&self) -> Option<u64> {
+        None
+    }
+}
+
+impl RegisterValues for () {
+    const PROVIDED: bool = false;
+    #[inline]
+    fn read(&self, _: super::AddressInput) -> Option<u64> {
+        None
+    }
+}
+
+/// Register inputs attached to an [`Effects`] view by [`Effects::with_registers`].
+#[derive(Debug, Clone, Copy)]
+pub struct Snapshot<F> {
+    read: F,
+    selector: Option<u64>,
+}
+
+impl<F: Fn(super::AddressInput) -> Option<u64>> RegisterValues for Snapshot<F> {
+    #[inline]
+    fn read(&self, input: super::AddressInput) -> Option<u64> {
+        (self.read)(input)
+    }
+
+    #[inline]
+    fn selector(&self) -> Option<u64> {
+        self.selector
+    }
+}
+
+impl<'a, V> Effects<'a, V> {
+    #[inline]
+    pub(crate) fn context(&self) -> Effects<'a> {
+        Effects {
+            instruction: self.instruction,
+            mode: self.mode,
+            shared_ip_bits: self.shared_ip_bits,
+            values: (),
+        }
+    }
+
+    /// Supplies known pre-instruction values. Unknown inputs retain their possible effects.
+    #[inline]
+    pub fn with_registers<F: Fn(super::AddressInput) -> Option<u64>>(
+        self,
+        read: F,
+    ) -> Effects<'a, Snapshot<F>> {
+        let selector = super::generated::effects::selector(self.instruction.code()).and_then(|r| {
+            let v = read(super::AddressInput::Register(r))?;
+            Some(if r == Register::EAX {
+                u64::from(v as u32)
+            } else {
+                v
+            })
+        });
+        Effects {
+            instruction: self.instruction,
+            mode: self.mode,
+            shared_ip_bits: self.shared_ip_bits,
+            values: Snapshot { read, selector },
+        }
+    }
+
     /// Supplies the original continuation address when a relative transfer depends on its encoded displacement.
     pub const fn with_next_ip(mut self, next_ip: u64) -> Self {
         self.shared_ip_bits = match self.instruction.near_branch_target() {
@@ -504,6 +573,7 @@ impl Instruction {
             instruction: self,
             mode: mode.into(),
             shared_ip_bits: None,
+            values: (),
         }
     }
 

@@ -4,6 +4,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import x86_leaves
 from .x86_encoding import Encodings
 
 if TYPE_CHECKING:
@@ -405,6 +406,9 @@ def registers(
             ):
                 terms: dict[Use, None] = {}
                 key = (mode, easz, int(memory), repeat)
+                if x86_leaves.rows(r.iclass, mode):
+                    choices[code][key] = 0
+                    continue
 
                 def add(
                     kind: str, action: str, param: Parameter = None, terms=terms
@@ -742,7 +746,68 @@ def registers(
     }
     plans = expanded_plans
 
-    count = len(plans)
+    def flag_terms(image: tuple[int, ...]) -> list[Use]:
+        read, written, cleared, set_bits, undefined, cond = image
+        return [
+            ("Status", masks.setdefault(m, len(masks)), a)
+            for m, a in (
+                (read, "Read"),
+                ((written | cleared | set_bits | undefined) & ~cond, "Write"),
+                (cond, "ConditionalWrite"),
+            )
+            if m
+        ]
+
+    @cache
+    def leaf_registers(name: str, mode: int) -> str:
+        selector = x86_leaves.selector(name)
+        base: Use = ("Reg", selector, "Read")
+
+        def encode(leaves, possible):
+            use: dict[Use, None] = {base: None}
+            for leaf in leaves:
+                for word in leaf.registers:
+                    reg = word.rstrip("rcw")
+                    a = ACCESS[word[len(reg) :] or "r"]
+                    if possible:
+                        a = {
+                            "Read": "ConditionalRead",
+                            "Write": "ConditionalWrite",
+                        }.get(a, a)
+                    use["Reg", x86_leaves.register(reg, mode), a] = None
+            image = (
+                x86_leaves.possible_flags(leaves)
+                if possible
+                else x86_leaves.flags(leaves[0].flags)
+            )
+            return plans.setdefault((*use, *flag_terms(image)), len(plans))
+
+        return x86_leaves.dispatch(name, mode, encode)
+
+    existing = list(plans)
+    by_value = []
+    for name, table in resolved.items():
+        op = codes[name].mnemonic
+        if x86_leaves.rows(op, 2) or op == "CPUID":
+            by_value.append(table)
+        for k, n in table.items():
+            if x86_leaves.rows(op, k[0]):
+                table[k] = leaf_registers(op, k[0])
+            elif op == "CPUID":
+                assert isinstance(n, int)
+                uses = existing[n]
+                ecx = ("Reg", "ECX", "ConditionalRead")
+                assert ecx in uses
+                ignored = plans.setdefault(
+                    tuple(u for u in uses if u != ecx), len(plans)
+                )
+                read = plans.setdefault(
+                    tuple(("Reg", "ECX", "Read") if u == ecx else u for u in uses),
+                    len(plans),
+                )
+                table[k] = x86_leaves.cpuid(n, ignored, read)
+    lookups = x86_leaves.lookups(by_value, len(plans))
+    count = len(plans) + len(lookups)
     ids, rules = effect_ids(names, count, resolved, axes, checks)
     environmental = {
         n
@@ -793,8 +858,24 @@ def registers(
         f"{'|'.join('Mnemonic::' + n for n in sorted(group))}=>Some((ComponentMask::{mask},A::{a})),"
         for (mask, a), group in saves.items()
     )
+    registers_by_selector = defaultdict(list)
+    for name, d in codes.items():
+        if x86_leaves.rows(d.mnemonic, 2) or d.mnemonic in {
+            "CPUID",
+            "GETSEC",
+            "SEAMOPS",
+        }:
+            registers_by_selector[x86_leaves.selector(d.mnemonic)].append(
+                "Code::" + name
+            )
     output.write_text(
-        "use crate::x86::{Access as A,ComponentMask,Effects,Mnemonic,Register as R,environment::When as W,effects::{Extension,FieldLayout,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
+        "use crate::x86::{Access as A,Code,ComponentMask,Effects,Mnemonic,Register as R,environment::When as W,effects::{Extension,FieldLayout,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
+        "pub(crate) fn selector(code:Code)->Option<R>{match code{"
+        + "".join(
+            f"{'|'.join(sorted(group))}=>Some(R::{r}),"
+            for r, group in registers_by_selector.items()
+        )
+        + "_=>Option::None}}\n"
         f"pub(crate) static GUARDED:[(Source,&[W]);{len(guards)}]=["
         + ",".join(
             f"({render(kind, param)},&[{','.join('W::' + w for w in tests)}])"
@@ -814,9 +895,11 @@ def registers(
         "fn system(e:Effects<'_>,id:u16)->usize{let i=e.instruction;let bits=e.mode.code;match id{"
         + "".join(f"{order[n]}=>{expr}," for expr, n in system)
         + "_=>unreachable!()}}\n"
-        "pub(crate) fn registers(e:Effects<'_>)-> &'static [(Source,A)] {"
+        + x86_leaves.emit(lookups)
+        + "pub(crate) fn registers(e:Effects<'_>,input:Option<u64>)-> &'static [(Source,A)] {"
         "let id=RULES[e.instruction.code().0 as usize];"
         f"let id=match id{{..{count}=>usize::from(id),{count}..{start_system}=>ordinary(e.instruction,e.mode.code,id),_=>system(e,id)}};"
+        f"let id=if id<{len(plans)}{{id}}else{{selected(id,input,e.mode)}};"
         "let(s,n)=SPANS[id];&USES[usize::from(s)..usize::from(s)+usize::from(n)]}"
     )
 

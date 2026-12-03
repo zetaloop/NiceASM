@@ -3,6 +3,7 @@ import tomllib
 from collections import defaultdict
 from pathlib import Path
 
+from . import x86_leaves
 from .x86_encoding import Encodings, pattern_calls
 
 FIELDS = ("read", "written", "cleared", "set", "undefined", "conditional")
@@ -88,10 +89,21 @@ def flag_rules(
                     raise ValueError(f"Unexpected NF flag write: {r.iform_enum}")
                 rule = ("Plain", action)
             elif r.iclass in SHIFTS:
+                ops = codes[code].operands
+                if (
+                    ops[-1].kind == "Immediate"
+                    and sum(o.kind == "Immediate" for o in ops) == 1
+                ):
+                    count = "None"
+                elif ops[-1].kind == "Register" and set(ops[-1].registers) == {"CL"}:
+                    count = f"Some({len(ops) - 1})"
+                else:
+                    raise ValueError(f"Unknown shift count in {code}")
                 rule = (
                     "Shift",
                     "Count::" + SHIFTS[r.iclass],
-                    codes[code].operands[0].bits,
+                    ops[0].bits,
+                    count,
                 )
             elif scc:
                 (condition,) = p.constraints["SCC"]
@@ -109,6 +121,7 @@ def flag_rules(
     )
     registers = {}
     guards = {}
+    leaves = {}
     for name in names:
         modes = {}
         for mode, cases in by_code[name].items():
@@ -133,7 +146,25 @@ def flag_rules(
             else:
                 registers[name, mode] = None
         common = next(iter(modes.values()), ("Plain", 0))
-        if name in entries:
+        if name in codes and x86_leaves.rows(codes[name].mnemonic, 2):
+            choices = {}
+            for mode in modes:
+
+                def image(group, possible):
+                    flags = (
+                        x86_leaves.possible_flags(group)
+                        if possible
+                        else x86_leaves.flags(group[0].flags)
+                    )
+                    return actions.setdefault(flags, len(actions))
+
+                selector = x86_leaves.dispatch(codes[name].mnemonic, mode, image)
+                choices[mode] = leaves.setdefault(selector, len(leaves))
+            common = (
+                "Leaves",
+                str([choices.get(m, next(iter(choices.values()))) for m in range(3)]),
+            )
+        elif name in entries:
             assert all(rule[0] == "Plain" for rule in modes.values())
             common = (
                 "Entry",
@@ -158,6 +189,9 @@ def flag_rules(
     plans = [f"{kind}({','.join(map(str, args))})" for kind, *args in rules]
     output.write_text(
         "use crate::x86::{environment::When as W,flags::{FlagEffects as F,Count,EntryKind,FlagRule::{self,*}}};\n"
+        "pub(crate) fn leaf(row:u8,input:Option<u64>,mode:crate::x86::Mode)->u8{match row{"
+        + "".join(f"{n}=>{expr}," for expr, n in leaves.items())
+        + "_=>unreachable!()}}\n"
         f"pub(crate) static CHECKS:[&[W];{len(guards)}]=[{','.join(guards)}];\n"
         f"pub(crate) static ACTIONS:[F;{len(rows)}]=[{','.join(rows)}];\n"
         f"pub(crate) static RULES:[FlagRule;{len(plans)}]=[{','.join(plans)}];\n"

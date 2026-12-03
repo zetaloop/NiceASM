@@ -12,10 +12,16 @@ pub(crate) enum StackRule {
     Other,
 }
 
-impl Effects<'_> {
+impl<V: super::RegisterValues> Effects<'_, V> {
     /// Byte increment of the issuer's stack pointer, modulo its address width.
     /// For a call this describes entry to the callee. Returns `None` without a known fixed increment.
-    pub fn stack_delta(self) -> Option<i64> {
+    pub fn stack_delta(&self) -> Option<i64> {
+        self.context().stack_increment(&self.values)
+    }
+}
+
+impl Effects<'_> {
+    fn stack_increment(self, values: &impl super::RegisterValues) -> Option<i64> {
         let i = self.instruction;
         let imm = |n| match i.operand(n) {
             Some(Operand::Immediate(v)) => Some(v),
@@ -64,7 +70,7 @@ impl Effects<'_> {
                             return None;
                         }
                         let shift = 64 - stack_width;
-                        let v = ((imm(n)? << shift) as i64) >> shift;
+                        let v = ((self.scalar(i.operand(n)?, values)? << shift) as i64) >> shift;
                         Some(if i.code().mnemonic() == Mnemonic::SUB {
                             v.wrapping_neg()
                         } else {

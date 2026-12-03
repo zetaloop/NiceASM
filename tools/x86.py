@@ -8,7 +8,14 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from . import x86_effects, x86_evex, x86_layout, x86_legacy, x86_vex
+from . import (
+    x86_effects,
+    x86_evex,
+    x86_layout,
+    x86_leaves,
+    x86_legacy,
+    x86_vex,
+)
 from .x86_encoding import Encodings, Form, Opcode, pattern_calls, register_fields
 from .x86_flags import flag_rules
 
@@ -1220,6 +1227,7 @@ def emit(
         address_rules(encodings, variants, specs, codes),
         stack_rules(agi, encodings, variants, checks),
         x86_effects.state_conditions(checks),
+        x86_leaves.transfers_rules(codes),
         identifiers(
             "Register", register_names, [reg.display_str.lower() for reg in registers]
         ),

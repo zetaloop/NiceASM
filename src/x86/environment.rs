@@ -79,6 +79,18 @@ impl Mode {
 }
 
 impl Effects<'_> {
+    #[inline]
+    pub(crate) fn scalar(
+        self,
+        operand: super::Operand,
+        v: &impl super::RegisterValues,
+    ) -> Option<u64> {
+        match operand {
+            super::Operand::Immediate(n) => Some(n),
+            super::Operand::Register(r) => v.read(super::AddressInput::Register(r)),
+            _ => None,
+        }
+    }
     fn matches(self, when: When) -> Option<bool> {
         let m = self.mode;
         match when {

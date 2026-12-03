@@ -240,16 +240,7 @@ impl Effects<'_> {
         }
     }
 
-    /// Iterates the roles of the explicit and implicit named registers, including address inputs.
-    #[inline]
-    pub fn registers(self) -> impl Iterator<Item = RegisterAccess> {
-        let mut flags = None;
-        generated::effects::registers(self)
-            .iter()
-            .filter_map(move |&(source, access)| self.resolve(source, access, &mut flags))
-    }
-
-    fn status_register(self) -> Register {
+    pub(super) fn status_register(self) -> Register {
         if self.mode.code == Bitness::Bits64 {
             Register::RFLAGS
         } else {
@@ -258,16 +249,20 @@ impl Effects<'_> {
     }
 
     #[inline]
-    fn resolve(
+    fn resolve<V: super::RegisterValues>(
         self,
         s: Source,
         mut a: Access,
         flags: &mut Option<FlagEffects>,
+        components: &mut Option<u64>,
+        values: Option<&V>,
     ) -> Option<RegisterAccess> {
         let i = self.instruction;
         let r = match s {
             Source::Operand(n) => i.registers[usize::from(n)],
             Source::Enclosing(n) => i.registers[usize::from(n)].enclosing(self.mode.code),
+            Source::Reg(r) => r,
+            Source::Stack => self.stack_register(),
             Source::Base => i.base,
             Source::Index => i.index,
             Source::Segment(_) | Source::DataSegment if self.mode.code == Bitness::Bits64 => {
@@ -281,7 +276,6 @@ impl Effects<'_> {
                 Register::INVALID => Register::DS,
                 r => r,
             },
-            Source::Reg(r) => r,
             Source::When(index) => return self.guarded_register(index, a),
             Source::Status(mask) => {
                 return Some(RegisterAccess {
@@ -304,7 +298,6 @@ impl Effects<'_> {
                     )),
                 });
             }
-            Source::Stack => self.stack_register(),
             Source::Frame => [Register::BP, Register::EBP, Register::RBP][self.mode.stack as usize],
             Source::Mask => i.modifiers().mask?,
             Source::Mxcsr => {
@@ -314,9 +307,19 @@ impl Effects<'_> {
                 Register::MXCSR
             }
             Source::Field(row, piece) => return self.field(row, piece, a),
-            Source::Saved(n) => return Self::component(n, a, u64::MAX),
+            Source::Saved(n) => {
+                return Self::component(
+                    n,
+                    a,
+                    if let Some(input) = values {
+                        *components.get_or_insert_with(|| self.selected_components(input))
+                    } else {
+                        u64::MAX
+                    },
+                );
+            }
             Source::Flags => {
-                let f = flags.get_or_insert_with(|| self.flags());
+                let f = flags.get_or_insert_with(|| self.flag_effects(values));
                 let mask = match a {
                     Access::Read => f.read,
                     Access::Write => f.modified() & !f.conditional,
@@ -361,12 +364,45 @@ impl Effects<'_> {
         })
     }
 
+    fn selected_components(self, values: &impl super::RegisterValues) -> u64 {
+        match self.saved_state().map(|s| s.resource) {
+            Some(super::StateResource::ExtendedState(m)) => m.selection(values).1,
+            _ => 0,
+        }
+    }
+}
+
+impl<V: super::RegisterValues> Effects<'_, V> {
+    #[inline]
+    fn register_terms(&self) -> &'static [(Source, Access)] {
+        let e = self.context();
+        generated::effects::registers(e, self.values.selector())
+    }
+
+    /// Iterates the roles of the explicit and implicit named registers, including address inputs.
+    #[inline]
+    pub fn registers(&self) -> impl Iterator<Item = RegisterAccess> {
+        let e = self.context();
+        let values = V::PROVIDED.then_some(&self.values);
+        let mut flags = None;
+        let mut components = None;
+        self.register_terms()
+            .iter()
+            .filter_map(move |&(s, a)| e.resolve(s, a, &mut flags, &mut components, values))
+    }
+
     /// Named registers in selected save/restore components. Component numbers follow CPUID leaf 0DH.
-    pub fn saved_registers(self, components: u64) -> impl Iterator<Item = RegisterAccess> {
-        generated::effects::registers(self)
+    pub fn saved_registers(&self, components: u64) -> impl Iterator<Item = RegisterAccess> {
+        let e = self.context();
+        let components = if V::PROVIDED {
+            components & e.selected_components(&self.values)
+        } else {
+            components
+        };
+        self.register_terms()
             .iter()
             .filter_map(move |&(s, a)| match s {
-                Source::Saved(n) => Self::component(n, a, components),
+                Source::Saved(n) => Effects::component(n, a, components),
                 _ => None,
             })
     }

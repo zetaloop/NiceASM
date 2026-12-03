@@ -57,6 +57,7 @@ impl From<Bitness> for Mode {
 pub enum AddressInput {
     Register(Register),
     SegmentBase(Register),
+    Msr(u32),
     VectorElement {
         register: Register,
         index: usize,

@@ -44,6 +44,36 @@ impl ComponentMask {
             Self::Xcr0OrXss => edx_eax & (xcr0 | xss),
         }
     }
+
+    pub(super) fn selection(self, values: &impl super::RegisterValues) -> (u64, u64) {
+        if let Self::Fixed(m) = self {
+            return (m, m);
+        }
+        use super::AddressInput::{Msr, Register as Reg};
+        let lo = values.read(Reg(Register::EAX)).map(|v| v as u32);
+        let hi = values.read(Reg(Register::EDX)).map(|v| v as u32);
+        let low_mask = u64::from(lo.unwrap_or(0)) | (u64::from(hi.unwrap_or(0)) << 32);
+        let high_mask =
+            u64::from(lo.unwrap_or(u32::MAX)) | (u64::from(hi.unwrap_or(u32::MAX)) << 32);
+        if high_mask == 0 {
+            return (0, 0);
+        }
+        let xcr = values.read(Reg(Register::XCR0));
+        let xss = if self == Self::Xcr0OrXss {
+            values.read(Msr(0xda0))
+        } else {
+            Some(0)
+        };
+        (
+            self.requested(low_mask, xcr.unwrap_or(0), xss.unwrap_or(0)),
+            self.requested(high_mask, xcr.unwrap_or(u64::MAX), xss.unwrap_or(u64::MAX)),
+        )
+    }
+
+    pub(super) fn resolved(self, values: &impl super::RegisterValues) -> Self {
+        let (lo, hi) = self.selection(values);
+        if lo == hi { Self::Fixed(lo) } else { self }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,34 +97,44 @@ pub struct StateAccess {
 }
 
 impl Effects<'_> {
-    fn saved_state(self) -> Option<StateAccess> {
+    pub(super) fn saved_state(self) -> Option<StateAccess> {
         let (mask, access) = super::generated::effects::saved(self.instruction.code().mnemonic())?;
         Some(StateAccess {
             resource: StateResource::ExtendedState(mask),
             access,
         })
     }
+}
 
+impl<V: super::RegisterValues> Effects<'_, V> {
     /// Indexed processor-state operands, extended-state components and execution context transfers.
-    pub fn state(self) -> impl Iterator<Item = StateAccess> {
-        (self.permitted(super::generated::state_conditions(self.instruction.code())) != Some(false))
-            .then_some(self)
-            .into_iter()
-            .flat_map(Self::state_accesses)
+    pub fn state(&self) -> impl Iterator<Item = StateAccess> {
+        (self
+            .context()
+            .permitted(super::generated::state_conditions(self.instruction.code()))
+            != Some(false))
+        .then_some(self)
+        .into_iter()
+        .flat_map(Self::state_accesses)
     }
 
-    fn state_accesses(self) -> impl Iterator<Item = StateAccess> {
+    fn state_accesses(&self) -> impl Iterator<Item = StateAccess> {
         use Access::{ConditionalRead, ConditionalWrite, Read, Write};
         use Mnemonic as M;
         use StateResource::{
             ExtendedControl, Msr, PerformanceCounter, ProcessorRegister, ProtectionKeys, VmcsField,
         };
         let i = self.instruction;
-        let ecx = StateIndex::Register(Register::ECX);
+        let register = |r| {
+            self.values
+                .read(super::AddressInput::Register(r))
+                .map_or(StateIndex::Register(r), |v| StateIndex::Immediate(v as u32))
+        };
+        let ecx = || register(Register::ECX);
         let index = |slot| match i.operand(slot) {
             Some(Operand::Immediate(n)) => StateIndex::Immediate(n as u32),
-            Some(Operand::Register(r)) => StateIndex::Register(r),
-            None => ecx,
+            Some(Operand::Register(r)) => register(r),
+            None => ecx(),
             _ => unreachable!(),
         };
         let list = StateIndex::List {
@@ -106,17 +146,17 @@ impl Effects<'_> {
             M::WRMSR | M::WRMSRNS | M::UWRMSR => Some((Msr(index(0)), Write)),
             M::RDMSRLIST => Some((Msr(list), ConditionalRead)),
             M::WRMSRLIST => Some((Msr(list), ConditionalWrite)),
-            M::RDPMC => Some((PerformanceCounter(ecx), Read)),
-            M::RDPRU => Some((ProcessorRegister(ecx), Read)),
-            M::XGETBV => Some((ExtendedControl(ecx), Read)),
-            M::XSETBV => Some((ExtendedControl(ecx), Write)),
+            M::RDPMC => Some((PerformanceCounter(ecx()), Read)),
+            M::RDPRU => Some((ProcessorRegister(ecx()), Read)),
+            M::XGETBV => Some((ExtendedControl(ecx()), Read)),
+            M::XSETBV => Some((ExtendedControl(ecx()), Write)),
             M::VMREAD => Some((VmcsField(index(1)), ConditionalRead)),
             M::VMWRITE => Some((VmcsField(index(0)), ConditionalWrite)),
             M::RDPKRU => Some((ProtectionKeys, Read)),
             M::WRPKRU => Some((ProtectionKeys, Write)),
             _ => None,
         };
-        let saved = self.saved_state();
+        let saved = self.context().saved_state();
         let xss = saved
             .filter(|s| s.resource == StateResource::ExtendedState(ComponentMask::Xcr0OrXss))
             .map(|_| StateAccess {
@@ -125,12 +165,19 @@ impl Effects<'_> {
             });
         item.map(|(resource, access)| StateAccess { resource, access })
             .into_iter()
-            .chain(saved)
+            .chain(saved.map(|mut s| {
+                if V::PROVIDED
+                    && let StateResource::ExtendedState(mask) = s.resource
+                {
+                    s.resource = StateResource::ExtendedState(mask.resolved(&self.values));
+                }
+                s
+            }))
             .chain(xss)
             .chain(self.transitions())
     }
 
-    fn transitions(self) -> impl Iterator<Item = StateAccess> {
+    fn transitions(&self) -> impl Iterator<Item = StateAccess> {
         use Access::{ConditionalWrite as May, Write};
         use ContextSwitch::*;
         use Mnemonic as M;
@@ -141,8 +188,6 @@ impl Effects<'_> {
             M::SEAMCALL => &[(SeamEntry, May), (VmExit, May)],
             M::SEAMRET => &[(SeamReturn, May)],
             M::RSM => &[(SmmReturn, Write)],
-            M::ENCLU => &[(EnclaveEntry, May), (EnclaveExit, May)],
-            M::GETSEC => &[(SecureLaunch, May), (SecureExit, May)],
             M::SKINIT => &[(SecureLaunch, Write)],
             M::CALL_FAR
             | M::JMP_FAR
@@ -152,11 +197,18 @@ impl Effects<'_> {
             | M::INTO
             | M::IRET
             | M::IRETD
-                if self.permitted(&[super::environment::When::Legacy]) != Some(false) =>
+                if self
+                    .context()
+                    .permitted(&[super::environment::When::Legacy])
+                    != Some(false) =>
             {
                 &[(TaskSwitch, May)]
             }
-            _ => &[],
+            _ => super::generated::leaf_transfers(
+                self.instruction.code(),
+                self.values.selector(),
+                self.mode,
+            ),
         };
         targets.iter().map(|&(target, access)| StateAccess {
             resource: StateResource::Context(target),

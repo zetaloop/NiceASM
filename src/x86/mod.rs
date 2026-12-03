@@ -27,8 +27,9 @@ pub use encoder::{EncodeError, encode};
 pub use flags::FlagEffects;
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind, Syntax};
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};
+use instruction::RegisterValues;
 pub use instruction::{
-    Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand, Repeat, Rounding,
+    Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand, Repeat, Rounding, Snapshot,
 };
 pub use metadata::{
     Access, Bitness, Condition, Encoding, FlowControl, Opcode, OperandInfo, OperandKind,

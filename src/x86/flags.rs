@@ -1,4 +1,4 @@
-use super::{Effects, Operand, generated};
+use super::{Effects, generated};
 
 /// Possible actions on architectural RFLAGS bits. Actions can overlap across runtime outcomes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,10 +66,11 @@ pub(crate) enum FlagRule {
     Mode([u8; 3]),
     Suppress(u8, u8),
     Repeat(u8, u8),
-    Shift(Count, u8),
+    Shift(Count, u8, Option<u8>),
     Compare(u8, u8),
     Entry([u8; 3], u8, EntryKind),
     Checked(u8, u8),
+    Leaves([u8; 3]),
 }
 
 #[derive(Clone, Copy)]
@@ -79,24 +80,59 @@ pub(crate) enum EntryKind {
     Into,
 }
 
-impl Effects<'_> {
+impl<V: super::RegisterValues> Effects<'_, V> {
     /// Flag roles in the issuing context, including possible outcomes of runtime counts and conditions.
-    pub fn flags(self) -> FlagEffects {
-        use FlagEffects as F;
-        use generated::flags::{ACTIONS, IDS, RULES};
+    pub fn flags(&self) -> FlagEffects {
+        self.context()
+            .flag_effects(V::PROVIDED.then_some(&self.values))
+    }
+}
+
+impl Effects<'_> {
+    fn flag_rule(self) -> FlagRule {
+        use generated::flags::{IDS, RULES};
         let i = self.instruction;
-        let action = |id: u8| ACTIONS[usize::from(id)];
         let rule = RULES[usize::from(IDS[i.code().0 as usize])];
-        let rule = if let FlagRule::Checked(id, guard) = rule {
+        if let FlagRule::Checked(id, guard) = rule {
             if self.permitted(generated::flags::CHECKS[usize::from(guard)]) == Some(false) {
-                return F::default();
+                return FlagRule::Plain(0);
             }
             RULES[usize::from(id)]
         } else {
             rule
+        }
+    }
+
+    pub(super) fn flag_effects(self, values: Option<&impl super::RegisterValues>) -> FlagEffects {
+        use super::AddressInput::Register;
+        let rule = self.flag_rule();
+        let i = self.instruction;
+        let input = match rule {
+            FlagRule::Shift(..) if i.modifiers().no_flags => return FlagEffects::default(),
+            FlagRule::Shift(_, _, None) => Some(i.values[0]),
+            FlagRule::Shift(_, _, Some(n)) => {
+                values.and_then(|v| v.read(Register(i.registers[usize::from(n)])))
+            }
+            FlagRule::Leaves(_) => values.and_then(super::RegisterValues::selector),
+            FlagRule::Compare(_, scc) if !matches!(scc, 10 | 11) => {
+                values.and_then(|v| v.read(Register(self.status_register())))
+            }
+            _ => None,
         };
+        self.flag_result(rule, input)
+    }
+
+    fn flag_result(self, rule: FlagRule, input: Option<u64>) -> FlagEffects {
+        use FlagEffects as F;
+        let action = |id: u8| generated::flags::ACTIONS[usize::from(id)];
+        let i = self.instruction;
         match rule {
             FlagRule::Checked(..) => unreachable!(),
+            FlagRule::Leaves(rows) => action(generated::flags::leaf(
+                rows[self.mode.code as usize],
+                input,
+                self.mode,
+            )),
             FlagRule::Plain(id) => action(id),
             FlagRule::Mode(ids) => action(ids[self.mode.code as usize]),
             FlagRule::Suppress(a, b) => action(if i.modifiers().no_flags { b } else { a }),
@@ -160,13 +196,14 @@ impl Effects<'_> {
                 ][usize::from(scc / 2)];
                 F {
                     read: tested,
-                    ..normal.either(alternate)
+                    ..match input {
+                        Some(f) if super::Condition::ALL[usize::from(scc)].test(f as u32) => normal,
+                        Some(_) => alternate,
+                        None => normal.either(alternate),
+                    }
                 }
             }
-            FlagRule::Shift(kind, width) => {
-                if i.modifiers().no_flags {
-                    return F::default();
-                }
+            FlagRule::Shift(kind, width, _) => {
                 let at = |n: u8| {
                     let n = n & if width == 64 { 63 } else { 31 };
                     if n == 0 || matches!(kind, Count::Carry) && n.is_multiple_of(width + 1) {
@@ -203,8 +240,8 @@ impl Effects<'_> {
                     }
                     out
                 };
-                match i.operands().last() {
-                    Some(Operand::Immediate(n)) => at(n as u8),
+                match input {
+                    Some(n) => at(n as u8),
                     _ => [1, 2, width, width + 1]
                         .into_iter()
                         .fold(F::default(), |result, n| result.either(at(n))),

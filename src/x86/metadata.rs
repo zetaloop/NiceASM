@@ -96,6 +96,25 @@ impl Condition {
     pub const fn invert(self) -> Self {
         Self::ALL[(self as usize) ^ 1]
     }
+
+    pub const fn test(self, flags: u32) -> bool {
+        use super::FlagEffects as F;
+        let z = flags & F::ZF != 0;
+        let c = flags & F::CF != 0;
+        let s = flags & F::SF != 0;
+        let o = flags & F::OF != 0;
+        let value = match self.code() / 2 {
+            0 => o,
+            1 => c,
+            2 => z,
+            3 => c || z,
+            4 => s,
+            5 => flags & F::PF != 0,
+            6 => s != o,
+            _ => z || s != o,
+        };
+        value != (self.code() & 1 != 0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
