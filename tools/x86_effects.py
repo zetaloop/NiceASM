@@ -263,6 +263,7 @@ def registers(
     saved = {}
     fields: dict[Field, int] = {}
     guards = {}
+    bounds_init: Use = ("Bounds", None, "Write")
 
     def bind(kind: str, param: Parameter, tests: tuple[str, ...]) -> int:
         return guards.setdefault((kind, param, tests), len(guards))
@@ -611,7 +612,7 @@ def registers(
                     for mask, action in zip(status, ("r", "w", "cw"), strict=True):
                         if mask:
                             add("Status", action, masks.setdefault(mask, len(masks)))
-                expanded = []
+                expanded: list[Use] = []
                 for kind, arg, act in terms:
                     if (
                         r.iclass == "CPUID"
@@ -674,6 +675,8 @@ def registers(
                     expanded = [
                         ("When", bind(k, v, ("Mpx",)), a) for k, v, a in expanded
                     ]
+                if "MPX_PREFIX_ABLE" in attrs:
+                    expanded.append(bounds_init)
                 number = plans.setdefault(tuple(expanded), len(plans))
                 if choices[code].setdefault(key, number) != number:
                     raise ValueError(f"Conflicting register roles: {code} {key}")
@@ -805,12 +808,21 @@ def registers(
     flat: list[Use] = []
     spans = []
     for plan in plans:
-        spans.append(f"({len(flat)},{len(plan)})")
-        for kind, arg, access in plan:
+        has_bounds = plan[-1:] == (bounds_init,)
+        body = plan[:-1] if has_bounds else plan
+        start = len(flat)
+        spans.append(f"({start},{len(body)},{str(has_bounds).lower()})")
+        for kind, arg, access in body:
             if kind == "When":
                 assert isinstance(arg, int)
                 arg = used_guards.setdefault(templates[arg], len(used_guards))
             flat.append((kind, arg, access))
+        if has_bounds:
+            # Each outcome is one contiguous slice; the plain plan is the prefix of either.
+            plain = flat[start:]
+            flat.extend(("Reg", f"BND{j}", "ConditionalWrite") for j in range(4))
+            flat.extend(plain)
+            flat.extend(("Reg", f"BND{j}", "Write") for j in range(4))
 
     def render(kind: str, arg: Parameter) -> str:
         match arg:
@@ -872,7 +884,7 @@ def registers(
         f"pub(crate) static SAVED:[SavedRegister;{len(saved)}]=[{','.join(components)}];\n"
         f"pub(crate) fn saved(m:Mnemonic)->Option<(ComponentMask,A)>{{match m {{{save_arms}_=>None}}}}\n"
         f"static USES:[(Source,A);{len(flat)}]=[{','.join(f'({render(k, p)},A::{a})' for k, p, a in flat)}];\n"
-        f"static SPANS:[(u16,u8);{len(plans)}]=[{','.join(spans)}];\n"
+        f"static SPANS:[(u16,u8,bool);{len(plans)}]=[{','.join(spans)}];\n"
         f"static RULES:[u16;{len(ids)}]={ids};\n"
         "fn ordinary(i:&crate::x86::Instruction,bits:crate::x86::Bitness,id:u16)->usize{match id{"
         + "".join(f"{order[n]}=>{expr}," for expr, n in ordinary)
@@ -881,9 +893,9 @@ def registers(
         + "".join(f"{order[n]}=>{expr}," for expr, n in system)
         + "_=>unreachable!()}}\n"
         + x86_leaves.emit(lookups)
-        + "pub(crate) fn registers(e:Effects<'_>,input:Option<u64>)-> &'static [(Source,A)] {"
+        + "pub(crate) fn registers(e:Effects<'_>,input:Option<u64>,config:Option<&dyn Fn()->Option<u64>>)-> &'static [(Source,A)] {"
         "let id=RULES[e.instruction.code().0 as usize];"
         f"let id=match id{{..{count}=>usize::from(id),{count}..{start_system}=>ordinary(e.instruction,e.mode.code,id),_=>system(e,id)}};"
         f"let id=if id<{len(plans)}{{id}}else{{selected(id,input,e.mode)}};"
-        "let(s,n)=SPANS[id];&USES[usize::from(s)..usize::from(s)+usize::from(n)]}"
+        "&USES[e.register_span(SPANS[id],config)]}"
     )

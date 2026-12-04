@@ -252,6 +252,28 @@ impl Effects<'_> {
         }
     }
 
+    pub(crate) fn register_span(
+        &self,
+        (start, count, bounds): (u16, u8, bool),
+        config: Option<&dyn Fn() -> Option<u64>>,
+    ) -> Range<usize> {
+        let start = usize::from(start);
+        let count = usize::from(count);
+        let end = start + count;
+        if !bounds || self.mode.mpx == Some(false) || self.instruction.repeat_prefix() == 2 {
+            return start..end;
+        }
+        // SDM vol. 1, table E-4: bit 1 of the active BNDCFGx preserves all four registers.
+        match config.and_then(|read| read()) {
+            Some(v) if v & 2 != 0 => start..end,
+            Some(_) if self.mode.mpx == Some(true) => {
+                let start = end + 4;
+                start..start + count + 4
+            }
+            _ => start..end + 4,
+        }
+    }
+
     #[inline]
     fn resolve<V: super::RegisterValues>(
         &self,
@@ -378,9 +400,11 @@ impl Effects<'_> {
 
 impl<V: super::RegisterValues> Effects<'_, V> {
     #[inline]
-    fn register_terms(&self) -> &'static [(Source, Access)] {
-        let e = self.context();
-        generated::effects::registers(e, self.values.selector())
+    fn register_terms(
+        &self,
+        config: Option<&dyn Fn() -> Option<u64>>,
+    ) -> &'static [(Source, Access)] {
+        generated::effects::registers(self.context(), self.values.selector(), config)
     }
 
     /// Iterates the roles of the explicit and implicit named registers, including address inputs.
@@ -390,7 +414,8 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         let values = V::PROVIDED.then_some(&self.values);
         let mut flags = None;
         let mut components = None;
-        self.register_terms()
+        let config = || self.values.read(super::AddressInput::BoundsConfig);
+        self.register_terms(V::PROVIDED.then_some(&config))
             .iter()
             .filter_map(move |&(s, a)| e.resolve(s, a, &mut flags, &mut components, values))
     }
@@ -403,7 +428,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         } else {
             components
         };
-        self.register_terms()
+        self.register_terms(None)
             .iter()
             .filter_map(move |&(s, a)| match s {
                 Source::Saved(n) => Effects::component(n, a, components),
