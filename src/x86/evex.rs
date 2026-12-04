@@ -107,7 +107,7 @@ impl Form {
         let flags = self.flags;
         if (flags & Self::VVVV_ZERO != 0 && state.vvvv != 0)
             || (flags & Self::VVVV_VSIB != 0 && state.vvvv & 15 != 0)
-            || (flags & Self::UBIT_ONE != 0 && state.ubit == 0)
+            || ((memory || flags & Self::UBIT_ONE != 0) && state.ubit == 0)
             || (flags & Self::R_EXT_ZERO != 0 && state.reg_ext != 0)
             || (flags & Self::R4_APX != 0 && state.reg_ext >= 16 && !apx)
             || (memory
