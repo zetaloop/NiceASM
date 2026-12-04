@@ -254,7 +254,7 @@ impl Effects<'_> {
 
     #[inline]
     fn resolve<V: super::RegisterValues>(
-        self,
+        &self,
         s: Source,
         mut a: Access,
         flags: &mut Option<FlagEffects>,
