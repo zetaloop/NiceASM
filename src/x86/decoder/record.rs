@@ -1,7 +1,7 @@
 use core::{fmt, ops::Range};
 
 use super::{Bitness, DecodeError, Decoder, DecoderOptions, Instruction, legacy};
-use crate::x86::{Code, EncodeError, Error, Feature, Requirements, generated};
+use crate::x86::{EncodeError, Error, Feature, Requirements, generated};
 
 mod edit;
 
@@ -176,12 +176,13 @@ impl Decoder<'_> {
 pub(crate) fn requirements(
     bitness: Bitness,
     bytes: &[u8],
-    code: Code,
+    inst: &Instruction,
     options: DecoderOptions,
     mut matches: impl FnMut(DecoderOptions) -> bool,
 ) -> Requirements {
     let head = Head::read(bytes, bitness, bitness == Bitness::Bits64 && options.apx);
-    let mut result = Requirements::new(code);
+    let code = inst.code();
+    let mut result = Requirements::new(inst, bitness);
     let (mut first, mut last) = (0, 0);
     let mut required = None;
     let mut osz = 0;
@@ -302,7 +303,7 @@ impl Decoded {
         requirements(
             self.bitness,
             self.bytes(),
-            self.instruction.code(),
+            &self.instruction,
             self.options,
             |options| {
                 if options == self.options {

@@ -324,17 +324,17 @@ impl Instruction {
     pub fn requirements(&self, bits: Bitness, ip: u64) -> Result<super::Requirements, EncodeError> {
         let mut bytes = [0; 15];
         let n = encode_into(bits, self, ip, &mut bytes)?;
-        Ok(encoding_requirements(bits, self.code(), &bytes[..n]))
+        Ok(encoding_requirements(bits, self, &bytes[..n]))
     }
 }
 
 pub(crate) fn encoding_requirements(
     bits: Bitness,
-    code: Code,
+    inst: &Instruction,
     bytes: &[u8],
 ) -> super::Requirements {
     // The canonical writer emits at most one repeat prefix.
-    super::decoder::requirements(bits, bytes, code, Default::default(), |_| true)
+    super::decoder::requirements(bits, bytes, inst, Default::default(), |_| true)
 }
 
 pub(crate) fn encode_into(

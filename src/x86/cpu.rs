@@ -2,7 +2,7 @@
 use core::ops::RangeInclusive;
 
 use super::{
-    Code, Feature, IsaSet, Register,
+    Bitness, Feature, Instruction, IsaSet, Register,
     generated::{
         cpu::{ALTERNATIVES, CPUID, GROUPS, SETS, TERMS, WORDS, basis, implied},
         legacy::AXES,
@@ -122,9 +122,9 @@ pub struct Requirements {
 }
 
 impl Requirements {
-    pub(crate) fn new(code: Code) -> Self {
+    pub(crate) fn new(inst: &Instruction, bits: Bitness) -> Self {
         Self {
-            basis: basis(code),
+            basis: basis(inst, bits),
             selectors: [Feature::INVALID; AXES],
             count: 0,
             accepted: [true; 1 << AXES],

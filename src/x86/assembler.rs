@@ -108,8 +108,8 @@ fn classes_fit(raw_id: u16, reg_bits: &[u32; OPERAND_SLOTS]) -> bool {
 fn on_cpu(
     bits: Bitness,
     read: &mut dyn FnMut(Feature) -> Option<bool>,
-) -> impl FnMut(Code, &[u8]) -> bool {
-    move |code, raw| encoding_requirements(bits, code, raw).supported_by(&mut *read) == Some(true)
+) -> impl FnMut(&Instruction, &[u8]) -> bool {
+    move |inst, raw| encoding_requirements(bits, inst, raw).supported_by(&mut *read) == Some(true)
 }
 
 #[inline]
@@ -136,7 +136,7 @@ pub(crate) fn select_into(
     }
 }
 
-type Candidate<'a> = dyn FnMut(Code, &[u8]) -> bool + 'a;
+type Candidate<'a> = dyn FnMut(&Instruction, &[u8]) -> bool + 'a;
 
 fn select(
     bitness: Bitness,
@@ -327,7 +327,10 @@ fn select(
         };
         match encode_into(bitness, &template, eval_ip, &mut cand_buf) {
             Ok(len) => {
-                if accept.as_mut().is_some_and(|f| !f(code, &cand_buf[..len])) {
+                if accept
+                    .as_mut()
+                    .is_some_and(|f| !f(&template, &cand_buf[..len]))
+                {
                     target_rejected = true;
                     continue;
                 }
@@ -396,7 +399,9 @@ fn select(
                 layout: input_layout,
             };
             if let Ok(len) = encode_into(bitness, &template, eval_ip, &mut cand_buf)
-                && accept.as_mut().is_none_or(|f| f(code, &cand_buf[..len]))
+                && accept
+                    .as_mut()
+                    .is_none_or(|f| f(&template, &cand_buf[..len]))
             {
                 return Err(AssembleError::Operand(Error::MemorySize));
             }
