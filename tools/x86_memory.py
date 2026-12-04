@@ -34,7 +34,7 @@ def generate(
         mem = next((j for j, x in enumerate(args) if x.name in {"MEM0", "AGEN"}), None)
         repeat = r.inum in enc.repeated
         d = codes[name]
-        uses = []
+        uses: list[tuple[str, str, str, str, tuple[str, ...]]] = []
 
         def add(
             loc: str,
@@ -447,6 +447,11 @@ def generate(
                 add(loc, "cw", size, space, when=when)
         transfers()
         (prefix,) = p.constraints["REP"] if repeat else (0,)
+        if r.isa_set == "MPX":
+            uses = [
+                (loc, a, size, space, (*when, "Mpx"))
+                for loc, a, size, space, when in uses
+            ]
         return (mode, int(mem is not None), prefix), tuple(uses)
 
     def leaf_plan(op: str, mode: int) -> str:

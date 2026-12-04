@@ -36,6 +36,8 @@ pub struct Mode {
     pub execution: Option<ExecutionMode>,
     pub cpl: Option<u8>,
     pub fred: Option<bool>,
+    /// Effective MPX enable at the current privilege level.
+    pub mpx: Option<bool>,
     pub shadow_stacks: ShadowStacks,
 }
 
@@ -47,6 +49,7 @@ impl From<Bitness> for Mode {
             execution: None,
             cpl: None,
             fred: None,
+            mpx: None,
             shadow_stacks: ShadowStacks::default(),
         }
     }

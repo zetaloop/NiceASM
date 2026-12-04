@@ -3,6 +3,7 @@ use super::{Access, Bitness, Effects, ExecutionMode, Mode};
 #[derive(Clone, Copy)]
 pub(crate) enum When {
     Fred(bool),
+    Mpx,
     User(bool),
     Kernel,
     Real,
@@ -100,6 +101,7 @@ impl Effects<'_> {
         let m = self.mode;
         match when {
             When::Fred(want) => m.fred_enabled().map(|v| v == want),
+            When::Mpx => m.mpx,
             When::User(want) => m.user().map(|v| v == want),
             When::Kernel => m.kernel(),
             When::Real => m.execution_is(|v| v == ExecutionMode::Real),

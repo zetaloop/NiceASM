@@ -670,6 +670,10 @@ def registers(
                             )
                     else:
                         expanded.append((kind, arg, act))
+                if r.isa_set == "MPX":
+                    expanded = [
+                        ("When", bind(k, v, ("Mpx",)), a) for k, v, a in expanded
+                    ]
                 number = plans.setdefault(tuple(expanded), len(plans))
                 if choices[code].setdefault(key, number) != number:
                     raise ValueError(f"Conflicting register roles: {code} {key}")
