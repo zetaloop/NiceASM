@@ -1,6 +1,6 @@
 use core::fmt;
 
-use super::assembler::{self, AssembleError};
+use super::assembler::{self, AssembleError, AssemblyTarget};
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
 use super::{Access, Bitness, Code, Condition, Mnemonic, Mode, OperandKind, Register};
@@ -540,26 +540,26 @@ impl Instruction {
         super::generated::construct(code, operands, Self::modifier_flags(modifiers)?)
     }
 
-    /// Selects the shortest canonical encoding form matching `mnemonic` and `operands` in `bitness`.
+    /// Selects a canonical encoding form matching the mnemonic, operands and target.
     #[inline]
     pub fn assemble(
-        bitness: Bitness,
+        target: impl AssemblyTarget,
         mnemonic: Mnemonic,
         operands: &[Operand],
     ) -> Result<Self, AssembleError> {
-        Self::assemble_with(bitness, mnemonic, operands, Modifiers::default())
+        Self::assemble_with(target, mnemonic, operands, Modifiers::default())
     }
 
-    /// Selects the shortest canonical encoding form matching `mnemonic`, `operands`, and `modifiers` in `bitness`.
+    /// Selects a canonical encoding form matching the mnemonic, operands, modifiers and target.
     #[inline]
     pub fn assemble_with(
-        bitness: Bitness,
+        target: impl AssemblyTarget,
         mnemonic: Mnemonic,
         operands: &[Operand],
         modifiers: Modifiers,
     ) -> Result<Self, AssembleError> {
         let mut buf = [0u8; 15];
-        assembler::select_into(bitness, mnemonic, operands, modifiers, None, &mut buf)
+        assembler::select_into(target, mnemonic, operands, modifiers, None, &mut buf)
             .map(|(inst, _)| inst)
     }
 

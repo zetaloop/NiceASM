@@ -18,7 +18,7 @@ mod state;
 mod vex;
 
 pub use address::{Address, AddressInput, ExecutionMode, Mode, ShadowStacks};
-pub use assembler::{AssembleError, assemble, assemble_with};
+pub use assembler::{AssembleError, AssemblyTarget, assemble, assemble_with};
 pub use block::{
     Block, BlockError, BlockErrorKind, BlockLayout, DecodedMap, FarBranch, Label, Target, relocate,
     relocate_into,

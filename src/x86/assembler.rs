@@ -1,22 +1,48 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::encoder::{EncodeError, encode_into};
+use super::encoder::{EncodeError, encode_into, encoding_requirements};
 use super::generated::{
     MNEMONIC_OFFSETS, MODES, OPERAND_SLOTS, REG_CLASS_IDS, REG_CLASS_MASKS, SELECT_FLAGS,
 };
 use super::instruction::Header;
 use super::metadata::{OperandLayout, Slot};
 use super::{
-    Bitness, Broadcast, Code, Error, Instruction, Memory, Mnemonic, Modifiers, Operand, Register,
+    Bitness, Broadcast, Code, Error, Feature, Instruction, Memory, Mnemonic, Modifiers, Operand,
+    Register,
 };
 
 const _: () = assert!(OPERAND_SLOTS == 5);
+
+/// The code width, optionally paired with a caller-supplied CPU feature query.
+pub trait AssemblyTarget {
+    fn bitness(&self) -> Bitness;
+    fn cpu(&mut self) -> Option<&mut dyn FnMut(Feature) -> Option<bool>>;
+}
+
+impl AssemblyTarget for Bitness {
+    fn bitness(&self) -> Bitness {
+        *self
+    }
+    fn cpu(&mut self) -> Option<&mut dyn FnMut(Feature) -> Option<bool>> {
+        None
+    }
+}
+
+impl<F: FnMut(Feature) -> Option<bool>> AssemblyTarget for (Bitness, F) {
+    fn bitness(&self) -> Bitness {
+        self.0
+    }
+    fn cpu(&mut self) -> Option<&mut dyn FnMut(Feature) -> Option<bool>> {
+        Some(&mut self.1)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssembleError {
     InvalidMnemonic,
     AmbiguousSize,
+    UnsupportedTarget,
     Operand(Error),
     Encode(EncodeError),
 }
@@ -26,6 +52,9 @@ impl fmt::Display for AssembleError {
         match self {
             Self::InvalidMnemonic => f.write_str("invalid instruction mnemonic"),
             Self::AmbiguousSize => f.write_str("ambiguous memory or broadcast operand size"),
+            Self::UnsupportedTarget => {
+                f.write_str("no encoding known to be supported by the target CPU")
+            }
             Self::Operand(err) => fmt::Display::fmt(err, f),
             Self::Encode(err) => fmt::Display::fmt(err, f),
         }
@@ -76,13 +105,47 @@ fn classes_fit(raw_id: u16, reg_bits: &[u32; OPERAND_SLOTS]) -> bool {
         == 0
 }
 
+fn on_cpu(
+    bits: Bitness,
+    read: &mut dyn FnMut(Feature) -> Option<bool>,
+) -> impl FnMut(Code, &[u8]) -> bool {
+    move |code, raw| encoding_requirements(bits, code, raw).supported_by(&mut *read) == Some(true)
+}
+
+#[inline]
 pub(crate) fn select_into(
+    mut target: impl AssemblyTarget,
+    mnemonic: Mnemonic,
+    operands: &[Operand],
+    modifiers: Modifiers,
+    ip: Option<u64>,
+    out: &mut [u8; 15],
+) -> Result<(Instruction, usize), AssembleError> {
+    let bits = target.bitness();
+    match target.cpu() {
+        Some(read) => select(
+            bits,
+            mnemonic,
+            operands,
+            modifiers,
+            ip,
+            out,
+            Some(&mut on_cpu(bits, read)),
+        ),
+        None => select(bits, mnemonic, operands, modifiers, ip, out, None),
+    }
+}
+
+type Candidate<'a> = dyn FnMut(Code, &[u8]) -> bool + 'a;
+
+fn select(
     bitness: Bitness,
     mnemonic: Mnemonic,
     operands: &[Operand],
     modifiers: Modifiers,
     ip: Option<u64>,
     out: &mut [u8; 15],
+    mut accept: Option<&mut Candidate<'_>>,
 ) -> Result<(Instruction, usize), AssembleError> {
     let m_idx = mnemonic.0 as usize;
     let Some(&start) = MNEMONIC_OFFSETS.get(m_idx) else {
@@ -199,6 +262,7 @@ pub(crate) fn select_into(
     let mut mode_matched = false;
     let mut layout_matched = false;
     let mut size_rejected = false;
+    let mut target_rejected = false;
     let mut best_err: Option<EncodeError> = None;
     let mut best_tier = u8::MAX;
     let mut best_score = (u8::MAX, usize::MAX);
@@ -263,6 +327,10 @@ pub(crate) fn select_into(
         };
         match encode_into(bitness, &template, eval_ip, &mut cand_buf) {
             Ok(len) => {
+                if accept.as_mut().is_some_and(|f| !f(code, &cand_buf[..len])) {
+                    target_rejected = true;
+                    continue;
+                }
                 if need_size_check {
                     if let Some(prev) = first_size_sig {
                         if prev != size_sig {
@@ -306,6 +374,9 @@ pub(crate) fn select_into(
     if !layout_matched {
         return Err(AssembleError::Operand(Error::OperandKind));
     }
+    if target_rejected {
+        return Err(AssembleError::UnsupportedTarget);
+    }
     if size_rejected {
         for raw_id in start..end {
             let flags = SELECT_FLAGS[raw_id as usize];
@@ -324,7 +395,9 @@ pub(crate) fn select_into(
                 code,
                 layout: input_layout,
             };
-            if encode_into(bitness, &template, eval_ip, &mut cand_buf).is_ok() {
+            if let Ok(len) = encode_into(bitness, &template, eval_ip, &mut cand_buf)
+                && accept.as_mut().is_none_or(|f| f(code, &cand_buf[..len]))
+            {
                 return Err(AssembleError::Operand(Error::MemorySize));
             }
         }
@@ -337,25 +410,18 @@ pub(crate) fn select_into(
 /// Selects and appends the shortest canonical encoding of `(mnemonic, operands)` at `ip`.
 #[inline]
 pub fn assemble(
-    bitness: Bitness,
+    target: impl AssemblyTarget,
     mnemonic: Mnemonic,
     operands: &[Operand],
     ip: u64,
     output: &mut Vec<u8>,
 ) -> Result<usize, AssembleError> {
-    assemble_with(
-        bitness,
-        mnemonic,
-        operands,
-        Modifiers::default(),
-        ip,
-        output,
-    )
+    assemble_with(target, mnemonic, operands, Modifiers::default(), ip, output)
 }
 
 /// Selects and appends the shortest canonical encoding of `(mnemonic, operands, modifiers)` at `ip`.
 pub fn assemble_with(
-    bitness: Bitness,
+    target: impl AssemblyTarget,
     mnemonic: Mnemonic,
     operands: &[Operand],
     modifiers: Modifiers,
@@ -363,7 +429,7 @@ pub fn assemble_with(
     output: &mut Vec<u8>,
 ) -> Result<usize, AssembleError> {
     let mut buf = [0u8; 15];
-    let (_, len) = select_into(bitness, mnemonic, operands, modifiers, Some(ip), &mut buf)?;
+    let (_, len) = select_into(target, mnemonic, operands, modifiers, Some(ip), &mut buf)?;
     output.extend_from_slice(&buf[..len]);
     Ok(len)
 }
