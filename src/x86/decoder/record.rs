@@ -1,7 +1,7 @@
 use core::{fmt, ops::Range};
 
 use super::{Bitness, DecodeError, Decoder, DecoderOptions, Instruction, legacy};
-use crate::x86::{EncodeError, Error, generated};
+use crate::x86::{Code, EncodeError, Error, Feature, Requirements, generated};
 
 mod edit;
 
@@ -61,6 +61,53 @@ pub struct Decoded {
     fields: [Option<FieldKind>; 15],
 }
 
+struct Head {
+    prefixes: usize,
+    lead: Option<FieldKind>,
+    map: Option<u8>,
+    opcode: usize,
+    operands: usize,
+}
+
+impl Head {
+    fn read(bytes: &[u8], bitness: Bitness, apx: bool) -> Self {
+        let prefixes = bytes
+            .iter()
+            .take_while(|&&b| generated::legacy::is_prefix(b, bitness == Bitness::Bits64))
+            .count();
+        let n = prefixes;
+        let (lead, map, body) = match bytes[n] {
+            b @ (0x62 | 0x8f | 0xc4 | 0xc5) if legacy::is_vector(b, bytes.get(n + 1), bitness) => (
+                Some(FieldKind::Prefix),
+                None,
+                n + match b {
+                    0xc5 => 2,
+                    0x62 => 4,
+                    _ => 3,
+                },
+            ),
+            0xd5 if apx => (Some(FieldKind::Prefix), Some(bytes[n + 1] >> 7), n + 2),
+            0x0f => {
+                let m = legacy::escape_map(bytes[n + 1]);
+                (
+                    Some(FieldKind::Escape),
+                    Some(m as u8),
+                    n + 1 + usize::from(m != 1),
+                )
+            }
+            _ => (None, Some(0), n),
+        };
+        let trailing = map == Some(4);
+        Self {
+            prefixes,
+            lead,
+            map,
+            opcode: if trailing { bytes.len() - 1 } else { body },
+            operands: body + usize::from(!trailing),
+        }
+    }
+}
+
 impl Decoder<'_> {
     pub fn decode_record(&mut self) -> Result<Decoded, DecodeError> {
         let ip = self.ip();
@@ -83,34 +130,12 @@ impl Decoder<'_> {
     fn field_starts(&self, bytes: &[u8]) -> [Option<FieldKind>; 15] {
         use FieldKind::*;
         let mut fields = [None; 15];
-        let mut n = 0;
-        while generated::legacy::is_prefix(bytes[n], self.bitness == Bitness::Bits64) {
-            fields[n] = Some(Prefix);
-            n += 1;
-        }
-        let lead = bytes[n];
-        let vector = matches!(lead, 0x62 | 0x8f | 0xc4 | 0xc5)
-            && legacy::is_vector(lead, bytes.get(n + 1), self.bitness);
-        let mut trailing = false;
-        if vector {
-            fields[n] = Some(Prefix);
-            n += match lead {
-                0xc5 => 2,
-                0x62 => 4,
-                _ => 3,
-            };
-        } else if lead == 0xd5 && self.apx() {
-            fields[n] = Some(Prefix);
-            n += 2;
-        } else if lead == 0x0f {
-            fields[n] = Some(Escape);
-            let map = legacy::escape_map(bytes[n + 1]);
-            trailing = map == 4;
-            n += 1 + usize::from(map != 1);
-        }
-        let end = bytes.len() - usize::from(trailing);
-        fields[if trailing { end } else { n }] = Some(Opcode);
-        n += usize::from(!trailing);
+        let head = Head::read(bytes, self.bitness, self.apx());
+        fields[..head.prefixes].fill(Some(Prefix));
+        fields[head.prefixes] = head.lead;
+        fields[head.opcode] = Some(Opcode);
+        let end = bytes.len() - usize::from(head.map == Some(4));
+        let mut n = head.operands;
 
         let constants = [
             (&self.offsets.displacement, Displacement),
@@ -125,7 +150,7 @@ impl Decoder<'_> {
             fields[n] = Some(ModRm);
             n += 1;
             // A vector register selector can follow ModRM even in a register-only form.
-            let sib = if vector {
+            let sib = if head.map.is_none() {
                 self.state.r#mod != 3 && self.state.rm == 4 && self.state.easz != 1
             } else {
                 n < first
@@ -148,6 +173,73 @@ impl Decoder<'_> {
     }
 }
 
+fn requirements(
+    bitness: Bitness,
+    bytes: &[u8],
+    code: Code,
+    options: DecoderOptions,
+    mut matches: impl FnMut(DecoderOptions) -> bool,
+) -> Requirements {
+    let head = Head::read(bytes, bitness, bitness == Bitness::Bits64 && options.apx);
+    let mut result = Requirements::new(code);
+    let (mut first, mut last) = (0, 0);
+    let mut required = None;
+    for &byte in &bytes[..head.prefixes] {
+        match byte {
+            b @ (0xf2 | 0xf3) => {
+                last = b & 3;
+                if first == 0 {
+                    first = last
+                }
+            }
+            0x64..=0x67 if bitness == Bitness::Bits16 => required = Some(Feature::I386),
+            _ => {}
+        }
+    }
+    if bitness == Bitness::Bits64 && head.lead == Some(FieldKind::Prefix) {
+        match bytes[head.prefixes] {
+            0xd5 => required = Some(Feature::APX_F),
+            0x62 => result.add(Feature::APX_F),
+            _ => {}
+        }
+    }
+    if first != last {
+        result.add(Feature::FIRST_REPEAT);
+    }
+    if let Some(map) = head.map {
+        let op = bytes[head.opcode];
+        let mr = bytes.get(head.operands).copied().unwrap_or(0);
+        for &f in generated::cpu::selectors(map, op, last, mr) {
+            result.add(f);
+        }
+        if first != last {
+            for &f in generated::cpu::selectors(map, op, first, mr) {
+                result.add(f);
+            }
+        }
+    }
+    if let Some(f) = required {
+        result.add(f);
+    }
+    result.resolve(|features, values| {
+        let mut target = options;
+        for (i, &f) in features.iter().enumerate() {
+            let v = values & (1 << i) != 0;
+            if Some(f) == required {
+                if !v {
+                    return false;
+                }
+                if f != Feature::APX_F {
+                    continue;
+                }
+            }
+            generated::cpu::configure(f, &mut target, v);
+        }
+        matches(target)
+    });
+    result
+}
+
 impl Decoded {
     pub const fn instruction(&self) -> &Instruction {
         &self.instruction
@@ -163,6 +255,24 @@ impl Decoded {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.len)]
+    }
+
+    /// CPU requirements of these bytes at the recorded code width, including opcode aliases.
+    pub fn requirements(&self) -> Requirements {
+        requirements(
+            self.bitness,
+            self.bytes(),
+            self.instruction.code(),
+            self.options,
+            |options| {
+                if options == self.options {
+                    return true;
+                }
+                let mut decoder = Decoder::new(self.bitness, self.bytes(), self.ip);
+                decoder.options = options;
+                decoder.decode() == Ok(self.instruction) && decoder.position() == self.bytes().len()
+            },
+        )
     }
 
     fn ranges(&self) -> impl Iterator<Item = (FieldKind, Range<usize>)> {

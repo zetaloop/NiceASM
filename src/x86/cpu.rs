@@ -2,8 +2,8 @@
 use core::ops::RangeInclusive;
 
 use super::{
-    Feature, IsaSet, Register,
-    generated::cpu::{ALTERNATIVES, CPUID, GROUPS, SETS, TERMS, WORDS, implied},
+    Code, Feature, IsaSet, Register,
+    generated::cpu::{ALTERNATIVES, AXES, CPUID, GROUPS, SETS, TERMS, WORDS, basis, implied},
 };
 
 /// A feature test on a CPUID register. The masked register word must lie in `values`.
@@ -66,38 +66,169 @@ pub fn cpuid(
     }
 }
 
+fn groups(i: usize) -> impl ExactSizeIterator<Item = &'static [Feature]> {
+    ALTERNATIVES[usize::from(SETS[i])..usize::from(SETS[i + 1])]
+        .iter()
+        .map(|&g| {
+            let i = usize::from(g);
+            &TERMS[usize::from(GROUPS[i])..usize::from(GROUPS[i + 1])]
+        })
+}
+
+fn supported(i: usize, mut read: impl FnMut(Feature) -> Option<bool>) -> Option<bool> {
+    let mut answer = Some(false);
+    for group in groups(i) {
+        let mut matched = Some(true);
+        for &feature in group {
+            match read(feature) {
+                Some(false) => {
+                    matched = Some(false);
+                    break;
+                }
+                None => matched = None,
+                Some(true) => {}
+            }
+        }
+        match matched {
+            Some(true) => return Some(true),
+            None => answer = None,
+            Some(false) => {}
+        }
+    }
+    answer
+}
+
 impl IsaSet {
     /// Alternative groups of CPU capabilities. All members of one group are required.
     pub fn feature_groups(self) -> impl ExactSizeIterator<Item = &'static [Feature]> {
-        let i = usize::from(self.0);
-        ALTERNATIVES[usize::from(SETS[i])..usize::from(SETS[i + 1])]
-            .iter()
-            .map(|&g| {
-                let i = usize::from(g);
-                &TERMS[usize::from(GROUPS[i])..usize::from(GROUPS[i + 1])]
-            })
+        groups(usize::from(self.0))
     }
 
-    pub fn supported_by(self, mut read: impl FnMut(Feature) -> Option<bool>) -> Option<bool> {
-        let mut answer = Some(false);
-        for group in self.feature_groups() {
-            let mut matched = Some(true);
-            for &feature in group {
-                match read(feature) {
-                    Some(false) => {
-                        matched = Some(false);
-                        break;
-                    }
-                    None => matched = None,
-                    Some(true) => {}
-                }
+    pub fn supported_by(self, read: impl FnMut(Feature) -> Option<bool>) -> Option<bool> {
+        supported(usize::from(self.0), read)
+    }
+}
+
+/// Hardware conditions for one encoding to identify the requested instruction.
+#[derive(Debug, Clone, Copy)]
+pub struct Requirements {
+    basis: usize,
+    selectors: [Feature; AXES],
+    count: usize,
+    accepted: [bool; 1 << AXES],
+}
+
+impl Requirements {
+    pub(crate) fn new(code: Code) -> Self {
+        Self {
+            basis: basis(code),
+            selectors: [Feature::INVALID; AXES],
+            count: 0,
+            accepted: [true; 1 << AXES],
+        }
+    }
+
+    pub(crate) fn add(&mut self, f: Feature) {
+        if !self.selectors[..self.count].contains(&f) {
+            self.selectors[self.count] = f;
+            self.count += 1;
+        }
+    }
+
+    pub(crate) fn resolve(&mut self, mut test: impl FnMut(&[Feature], usize) -> bool) {
+        if self.count == 0 {
+            return;
+        }
+        for state in 0..1 << self.count {
+            self.accepted[state] = test(&self.selectors[..self.count], state);
+        }
+        // Remove a selector if both values give the same instruction, or if the ISA already implies it.
+        for i in (0..self.count).rev() {
+            let bit = 1 << i;
+            let implied = groups(self.basis).all(|g| g.contains(&self.selectors[i]));
+            if !implied && (0..1 << self.count).any(|s| self.accepted[s] != self.accepted[s ^ bit])
+            {
+                continue;
             }
-            match matched {
-                Some(true) => return Some(true),
-                None => answer = None,
-                Some(false) => {}
+            self.selectors.copy_within(i + 1..self.count, i);
+            self.count -= 1;
+            for s in 0..1 << self.count {
+                self.accepted[s] = self.accepted
+                    [(s & (bit - 1)) | ((s & !(bit - 1)) << 1) | (usize::from(implied) << i)];
             }
         }
+    }
+
+    /// True for every completion of the supplied facts, false for none, or unknown.
+    pub fn supported_by(&self, mut read: impl FnMut(Feature) -> Option<bool>) -> Option<bool> {
+        if self.count == 0 {
+            return if self.accepted[0] {
+                supported(self.basis, read)
+            } else {
+                Some(false)
+            };
+        }
+        let axes = &self.selectors[..self.count];
+        let (mut known, mut value) = (0, 0);
+        for (i, &f) in axes.iter().enumerate() {
+            if let Some(v) = read(f) {
+                known |= 1 << i;
+                value |= usize::from(v) << i;
+            }
+        }
+        let mut answer = None;
+        for s in (0..1 << self.count).filter(|&s| s & known == value) {
+            let v = self.accepted[s]
+                && supported(self.basis, |f| {
+                    axes.iter()
+                        .position(|&axis| axis == f)
+                        .map_or_else(|| read(f), |i| Some(s & (1 << i) != 0))
+                })?;
+            if answer.is_some_and(|a| a != v) {
+                return None;
+            }
+            answer = Some(v);
+        }
         answer
+    }
+
+    /// Alternative sufficient groups of `(feature, required_value)` conditions.
+    pub fn alternatives(
+        &self,
+    ) -> impl Iterator<Item = impl Iterator<Item = (Feature, bool)> + '_> + '_ {
+        let end = 1 << self.count;
+        groups(self.basis).flat_map(move |g| {
+            let axes = &self.selectors[..self.count];
+            let fixed = axes
+                .iter()
+                .enumerate()
+                .fold(0, |v, (i, f)| v | (usize::from(g.contains(f)) << i));
+            let covers = move |mask: usize, value: usize| {
+                (0..end)
+                    .filter(|&s| s & fixed == fixed && s & mask == value)
+                    .all(|s| self.accepted[s])
+            };
+            (0..end)
+                .filter(move |mask| mask & fixed == 0)
+                .flat_map(move |mask| {
+                    (0..end)
+                        .filter(move |&value| {
+                            value & !mask == 0
+                                && covers(mask, value)
+                                && (0..axes.len()).all(|i| {
+                                    let b = 1 << i;
+                                    mask & b == 0 || !covers(mask ^ b, value & !b)
+                                })
+                        })
+                        .map(move |v| {
+                            g.iter()
+                                .map(|&f| (f, true))
+                                .chain(axes.iter().enumerate().filter_map(move |(i, &f)| {
+                                    let bit = 1 << i;
+                                    (mask & bit != 0).then_some((f, v & bit != 0))
+                                }))
+                        })
+                })
+        })
     }
 }

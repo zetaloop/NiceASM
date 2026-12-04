@@ -23,6 +23,7 @@ pub use block::{
     Block, BlockError, BlockErrorKind, BlockLayout, DecodedMap, FarBranch, Label, Target, relocate,
     relocate_into,
 };
+pub use cpu::Requirements;
 pub use decoder::{
     ConstantOffsets, DecodeError, Decoded, Decoder, DecoderOptions, EditError, EncodingField,
     FieldKind,

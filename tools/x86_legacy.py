@@ -6,25 +6,9 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import x86_dispatch, x86_layout
+from .x86_cpu import OPTIONS
 from .x86_emit import Emitter
 from .x86_encoding import Encodings, Target, alternatives, modrm_kinds, pattern_calls
-
-OPTIONS = {
-    "P4": "pause",
-    "LZCNT": "lzcnt",
-    "TZCNT": "tzcnt",
-    "MPXMODE": "mpx",
-    "CET": "cet",
-    "CLDEMOTE": "cldemote",
-    "PREFETCHIT": "prefetchit",
-    "PREFETCHRST": "prefetchrst",
-    "WBNOINVD": "wbnoinvd",
-    "IBHF": "ibhf",
-    "NO_APX": "apx",
-    "MODE_FIRST_PREFIX": "first_repeat",
-    "MODEP5": "repeat_loop_condition",
-    "MODE_SHORT_UD0": "short_ud0",
-}
 
 DOMAINS = {
     "Mod": 4,
