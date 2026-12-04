@@ -801,12 +801,16 @@ def registers(
     order = {n: j for j, (_, n) in enumerate((*ordinary, *system), count)}
     ids = [order.get(n, n) for n in ids]
     start_system = count + len(ordinary)
-    flat = [v for plan in plans for v in plan]
+    used_guards = {}
+    flat: list[Use] = []
     spans = []
-    start = 0
     for plan in plans:
-        spans.append(f"({start},{len(plan)})")
-        start += len(plan)
+        spans.append(f"({len(flat)},{len(plan)})")
+        for kind, arg, access in plan:
+            if kind == "When":
+                assert isinstance(arg, int)
+                arg = used_guards.setdefault(templates[arg], len(used_guards))
+            flat.append((kind, arg, access))
 
     def render(kind: str, arg: Parameter) -> str:
         match arg:
@@ -857,10 +861,10 @@ def registers(
             for r, group in registers_by_selector.items()
         )
         + "_=>Option::None}}\n"
-        f"pub(crate) static GUARDED:[(Source,&[W]);{len(guards)}]=["
+        f"pub(crate) static GUARDED:[(Source,&[W]);{len(used_guards)}]=["
         + ",".join(
             f"({render(kind, param)},&[{','.join('W::' + w for w in tests)}])"
-            for kind, param, tests in guards
+            for kind, param, tests in used_guards
         )
         + "];\n"
         f"pub(crate) static FIELDS:[FieldLayout;{len(fields)}]=[{','.join(layouts)}];\n"
