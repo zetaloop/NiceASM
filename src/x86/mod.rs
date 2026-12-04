@@ -1,6 +1,7 @@
 mod address;
 mod assembler;
 mod block;
+pub mod cpu;
 mod decoder;
 mod effects;
 mod encoder;
@@ -30,6 +31,7 @@ pub use effects::{RegisterAccess, RegisterBits};
 pub use encoder::{EncodeError, encode};
 pub use flags::FlagEffects;
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind, Syntax};
+pub use generated::cpu::Feature;
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};
 use instruction::RegisterValues;
 pub use instruction::{

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    x86_cpu,
     x86_effects,
     x86_evex,
     x86_layout,
@@ -1038,6 +1039,7 @@ def emit(
     variants: dict,
     specs: dict,
     fields: dict,
+    cpuid: Path,
     output: Path,
 ) -> None:
     registers = sorted(
@@ -1168,6 +1170,7 @@ def emit(
         "INVALID",
         *sorted({code.isa_set for code in codes.values()} - {"INVALID"}),
     ]
+    x86_cpu.generate(cpuid, isa_sets, identifiers, output / "cpu.rs")
     mnemonic_set = set(mnemonics)
     cond_arms = []
     fcmov_conds = {
@@ -1222,6 +1225,7 @@ def emit(
     text = [
         "use super::metadata::{Access, Bitness, Condition, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, Slot};",
         "use super::{Error, Instruction, Operand};",
+        "pub(crate) mod cpu;",
         "pub(crate) mod evex;",
         "pub(crate) mod effects;",
         "pub(crate) mod flags;",
@@ -1546,4 +1550,13 @@ def generate(source: Path, mbuild: Path, output: Path) -> None:
         agi = load(source, Path(temporary))
         encodings = Encodings.read(agi)
         codes, variants, specs, fields = definitions(agi, encodings)
-        emit(agi, encodings, codes, variants, specs, fields, output)
+        emit(
+            agi,
+            encodings,
+            codes,
+            variants,
+            specs,
+            fields,
+            source / "obj/dgen/all-cpuid.txt",
+            output,
+        )
