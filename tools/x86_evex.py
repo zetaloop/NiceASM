@@ -12,6 +12,8 @@ from .x86_encoding import (
     Encodings,
     Target,
     Tests,
+    free_bits,
+    ignored_bits,
     opcode_pages,
     pattern_calls,
 )
@@ -76,7 +78,7 @@ def generate(
     table: Callable[[str], Any],
     signatures: dict[str, x86_layout.Shape],
     output: Path,
-) -> tuple[dict[str, int], dict[str, tuple[int, int]]]:
+) -> tuple[dict[str, int], dict[str, tuple[int, int]], dict[str, int]]:
     def apply(name: str, state: dict[str, int]) -> bool:
         info = agi.generator_dict[name].parser_output
         t = table(name)
@@ -310,7 +312,7 @@ def generate(
                 if attrs & {"NO_SRC_DEST_MATCH", "NO_REG_MATCH"}:
                     v.distinct = True
                 if not has_r:
-                    v.fixed_regs.update(pred.get("REG", (0,)))
+                    v.fixed_regs.update(pred.get("REG", range(8)))
                 if memory:
                     v.has_mem = True
                     if space == 0 and 0 in pred.get("UBIT", (0, 1)):
@@ -511,8 +513,21 @@ def generate(
     )
     emit_shapes(text, shapes)
     emit_dispatch(text, pages, targets)
+    spellings = ignored_bits(
+        text,
+        {
+            c: {
+                (m, int(mem)): (
+                    free_bits(p),
+                    free_bits(v.fixed_regs) << 3 if v.fixed_regs else 0,
+                )
+                for (m, mem), p in v.prefixes.items()
+            }
+            for c, v in views.items()
+        },
+    )
     output.write_text("\n".join(text))
-    return encoder_forms, tuple_sizes
+    return encoder_forms, tuple_sizes, spellings
 
 
 def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:

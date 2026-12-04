@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import x86_leaves
-from .x86_encoding import Encodings
+from .x86_encoding import Encodings, select
 
 if TYPE_CHECKING:
     from .x86 import Definition, Operand
@@ -177,7 +177,7 @@ def effect_ids(
     selectors = {}
     for name in names:
         rows = cases.get(name)
-        expr = select(rows, axes(name)) if rows else "0"
+        expr = str(select(rows, axes(name))) if rows else "0"
         if expr != "0" and name in checks:
             expr = f"if e.permitted({checks[name]})==Some(false){{0}}else{{{expr}}}"
         ids.append(
@@ -242,29 +242,6 @@ def saved_registers(name: str, mode: int):
         if mask == "Xcr0OrXss":
             for bit, reg in ((11, "IA32_U_CET"), (14, "UIF")):
                 yield (1 << bit, reg, None), action
-
-
-def select(rows: dict[tuple, int | str], axes: tuple[str, ...]) -> str:
-    values = set(rows.values())
-    if len(values) == 1:
-        return str(values.pop())
-    for i in range(len(axes)):
-        small = {k[:i] + k[i + 1 :]: v for k, v in rows.items()}
-        if all(small[k[:i] + k[i + 1 :]] == v for k, v in rows.items()):
-            return select(small, axes[:i] + axes[i + 1 :])
-    groups = defaultdict(dict)
-    for (first, *rest), number in rows.items():
-        groups[first][tuple(rest)] = number
-    arms = defaultdict(list)
-    for k, group in sorted(groups.items()):
-        arms[select(group, axes[1:])].append(k)
-    default = max(arms, key=lambda key: len(arms[key]))
-    tests = "".join(
-        f"{' | '.join(map(str, keys))} => {body},"
-        for body, keys in arms.items()
-        if body != default
-    )
-    return f"match {axes[0]} {{ {tests}_ => {default} }}"
 
 
 def registers(

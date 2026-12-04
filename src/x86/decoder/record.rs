@@ -1,7 +1,9 @@
 use core::{fmt, ops::Range};
 
 use super::{Bitness, DecodeError, Decoder, DecoderOptions, Instruction, legacy};
-use crate::x86::generated;
+use crate::x86::{EncodeError, Error, generated};
+
+mod edit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FieldKind {
@@ -29,6 +31,8 @@ pub struct EncodingField<B> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditError {
     Decode(DecodeError),
+    Operand(Error),
+    Encode(EncodeError),
     Layout,
 }
 
@@ -36,6 +40,8 @@ impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Decode(err) => fmt::Display::fmt(err, f),
+            Self::Operand(err) => fmt::Display::fmt(err, f),
+            Self::Encode(err) => fmt::Display::fmt(err, f),
             Self::Layout => f.write_str("instruction field layout changed"),
         }
     }
@@ -193,13 +199,17 @@ impl Decoded {
                 bytes: &mut bytes[range],
             });
         }
+        *self = self.reinterpret(&bytes)?;
+        Ok(())
+    }
+
+    fn reinterpret(&self, bytes: &[u8; 15]) -> Result<Self, EditError> {
         let mut decoder = Decoder::new(self.bitness, &bytes[..usize::from(self.len)], self.ip);
         decoder.options = self.options;
         let result = decoder.decode_record().map_err(EditError::Decode)?;
         if result.len != self.len || result.fields != self.fields {
             return Err(EditError::Layout);
         }
-        *self = result;
-        Ok(())
+        Ok(result)
     }
 }

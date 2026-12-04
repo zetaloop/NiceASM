@@ -65,6 +65,77 @@ def alternatives(values: Iterable[int]) -> str:
     return " | ".join(parts)
 
 
+type Rule = int | str | tuple[int, int] | Switch
+
+
+class Switch(NamedTuple):
+    axis: str
+    cases: tuple[tuple[tuple[int, ...], Rule], ...]
+    default: Rule
+
+    def __str__(self) -> str:
+        cases = "".join(
+            f"{' | '.join(map(str, keys))} => {rule}," for keys, rule in self.cases
+        )
+        return f"match {self.axis} {{ {cases}_ => {self.default} }}"
+
+
+def select[V: Rule](
+    rows: dict[tuple, V], axes: tuple[str, ...], used: set[str] | None = None
+) -> Rule:
+    values = set(rows.values())
+    if len(values) == 1:
+        return values.pop()
+    for i in range(len(axes)):
+        small = {k[:i] + k[i + 1 :]: v for k, v in rows.items()}
+        if all(small[k[:i] + k[i + 1 :]] == v for k, v in rows.items()):
+            return select(small, axes[:i] + axes[i + 1 :], used)
+    groups = defaultdict(dict)
+    for (first, *rest), number in rows.items():
+        groups[first][tuple(rest)] = number
+    arms = defaultdict(list)
+    for k, group in sorted(groups.items()):
+        arms[select(group, axes[1:], used)].append(k)
+    if used is not None:
+        used.add(axes[0])
+    default = max(arms, key=lambda key: len(arms[key]))
+    return Switch(
+        axes[0],
+        tuple((tuple(keys), rule) for rule, keys in arms.items() if rule != default),
+        default,
+    )
+
+
+def spelling_rules(cases: dict[str, Rule]) -> tuple[str, dict[str, int]]:
+    default = (0, 0)
+    rules: dict[Rule, int] = {default: 0}
+    ids = {
+        code: rules.setdefault(rule, len(rules)) for code, rule in sorted(cases.items())
+    }
+    arms = "".join(f"{idx}=>{rule}," for rule, idx in rules.items() if idx)
+    return f"match super::SPELLINGS[usize::from(code.0)] {{{arms}_=>{default}}}", ids
+
+
+def ignored_bits(
+    text: list[str], rows: dict[str, dict[tuple, tuple[int, int]]]
+) -> dict[str, int]:
+    axes = ("mode", "memory")
+    used: set[str] = set()
+    cases = {code: select(values, axes, used) for code, values in rows.items()}
+    body, ids = spelling_rules(cases)
+    args = ",".join((axis if axis in used else "_") + ":u8" for axis in axes)
+    text.append(f"pub(crate) fn ignored_bits(code:Code,{args})->(u8,u8){{{body}}}")
+    return ids
+
+
+def free_bits(values: set[int]) -> int:
+    return sum(
+        1 << i
+        for i in range(max(values).bit_length())
+        if all(v ^ (1 << i) in values for v in values)
+    )
+
+
 def modrm_kinds(enc: Encodings, mapping: Any) -> list[int]:
     if mapping.modrm == "yes":
         return [1] * 256

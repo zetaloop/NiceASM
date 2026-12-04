@@ -2,6 +2,7 @@ from collections import defaultdict
 from itertools import product
 from typing import Any, NamedTuple
 
+from .x86_encoding import select, spelling_rules
 from .x86_relative import RelativeForms
 
 
@@ -37,7 +38,7 @@ class Emitter:
         self.banks = banks
         self.repeats = repeats
         self.repeated = repeated
-        self.options = set(options)
+        self.options = options
         self.constraints = {
             "REG",
             "RM",
@@ -67,6 +68,7 @@ class Emitter:
             lambda: defaultdict(set)
         )
         self.zero_op_excluded: set[str] = set()
+        self.unused: dict[tuple[str, int], int] = {}
 
     def add(
         self,
@@ -106,6 +108,12 @@ class Emitter:
             roles = {s.field for s in slots}
         has_r = bool(roles & {"R", "AddrR"})
         has_rm = bool(roles & {"B", "Rm", "MemB", "AddrB", "Memory"})
+        unused = (0 if has_r or "REG" in pred else 0x38) | (
+            0 if has_rm or "RM" in pred else 7
+        )
+        if p.has_modrm == "XED_ILD_HASMODRM_IGNORE_MOD" and "MOD" not in pred:
+            unused |= 0xC0
+        self.unused[form.code, mode] = self.unused.get((form.code, mode), 0xFF) & unused
         reg = 0 if has_r else next(iter(pred.get("REG", (0,))))
         rm = 0 if has_rm else next(iter(pred.get("RM", (0,))))
         if (not has_r and len(pred.get("REG", (0,))) != 1) or (
@@ -182,12 +190,13 @@ class Emitter:
             return 1
         raise ValueError(f"Unmodelled address size constraint on {code}")
 
-    def emit(self, text: list[str]) -> dict[str, int]:
+    def emit(self, text: list[str]) -> tuple[dict[str, int], dict[str, int]]:
         numbers = {}
         shapes = {}
         sizes = {}
         data = []
         encodings = {}
+        spellings = {}
         codes = sorted(self.forms)
         bank_count = max(
             sum(s.field in BANK_FIELDS for s in form.operands)
@@ -224,6 +233,7 @@ class Emitter:
                 }
             )
             physical = []
+            spelling = {}
             for mode in range(3):
                 rows = self.entries[code].get(mode)
                 if not rows:
@@ -237,6 +247,23 @@ class Emitter:
                             for ot in product(*domains):
                                 buckets[mem, r2, rg, rmg, ot].update(phys)
                 shared = set.intersection(*buckets.values())
+                choices: dict[tuple, tuple[int, int]] = {
+                    (int(mem), int(r2), rg, rm, *ot): (
+                        sum(1 << v for v in values),
+                        self.unused[code, mode],
+                    )
+                    for (mem, r2, rg, rm, ot), values in buckets.items()
+                }
+                spelling[mode,] = select(
+                    choices,
+                    (
+                        "memory as u8",
+                        "rex2 as u8",
+                        "(mr>>3)&7",
+                        "mr&7",
+                        *(f"options.{self.options[k]} as u8" for k in used_opts),
+                    ),
+                )
                 if not shared:
                     raise ValueError(f"No shared prefix on {code} in mode {mode}")
                 for mem, r2, _, _, ot in {
@@ -257,6 +284,7 @@ class Emitter:
                     )
                 )
             size = sizes.setdefault(tuple(physical), len(sizes))
+            spellings[code] = select(spelling, ("bits as u8",))
             rex_sets = list(self.rex2[code].values())
             rex = rex_sets[0] if rex_sets else set()
             if any(s != rex for s in rex_sets):
@@ -360,4 +388,10 @@ class Emitter:
                     )
             text.append("},")
         text.append('_=>unreachable!("invalid operand layout"), } Ok(f) }')
-        return numbers | self.relative.emit(text, len(data))
+        body, ids = spelling_rules(spellings)
+        text.append(
+            "pub(crate) fn spelling(code:Code,bits:Bitness,memory:bool,rex2:bool,mr:u8,options:&crate::x86::DecoderOptions)->(u16,u8){"
+            + body
+            + "}"
+        )
+        return numbers | self.relative.emit(text, len(data)), ids

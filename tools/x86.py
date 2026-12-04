@@ -1123,7 +1123,7 @@ def emit(
     def table_for(name: str):
         return dec_dyn._gen_cdict(agi, name, encodings.state_space)
 
-    vex = x86_vex.generate(
+    vex, vex_spelling = x86_vex.generate(
         encodings,
         variants,
         specs,
@@ -1133,7 +1133,7 @@ def emit(
         signatures,
         output / "vex.rs",
     )
-    legacy = x86_legacy.generate(
+    legacy, legacy_spelling = x86_legacy.generate(
         agi,
         encodings,
         variants,
@@ -1145,7 +1145,7 @@ def emit(
         names,
         output / "legacy.rs",
     )
-    evex, tuple_sizes = x86_evex.generate(
+    evex, tuple_sizes, evex_spelling = x86_evex.generate(
         agi,
         encodings,
         variants,
@@ -1156,6 +1156,7 @@ def emit(
         signatures,
         output / "evex.rs",
     )
+    spellings = legacy_spelling | vex_spelling | evex_spelling
     vex_offset = max(legacy.values())
     evex_offset = vex_offset + max(vex.values())
     encoders = (
@@ -1498,6 +1499,7 @@ def emit(
             f"pub(crate) static CONSTANTS: [u64; {len(constants)}] = {constants};",
             "use super::encoder::Literal;",
             f"pub(crate) const ENCODER_BITS: u32 = {encoder_bits};",
+            f"pub(crate) static SPELLINGS:[u{8 if max(spellings.values()) < 256 else 16};{count}]={[spellings.get(name, 0) for name in names]};",
             f"pub(crate) static LITERALS: [&[Literal]; {len(literal_rows)}] = [&"
             + ",&".join(literal_rows)
             + "];",

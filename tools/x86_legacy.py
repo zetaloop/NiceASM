@@ -105,7 +105,7 @@ def generate(
     signatures: dict[str, x86_layout.Shape],
     all_codes: list[str],
     output: Path,
-) -> dict[str, int]:
+) -> tuple[dict[str, int], dict[str, int]]:
     def rule(name: str, state: dict):
         t = table(name)
         if not t.cnames:

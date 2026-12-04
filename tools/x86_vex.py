@@ -13,6 +13,8 @@ from .x86_encoding import (
     Encodings,
     Target,
     Tests,
+    free_bits,
+    ignored_bits,
     modrm_kinds,
     opcode_pages,
     pattern_calls,
@@ -53,7 +55,7 @@ def generate(
     table: Callable[[str], Any],
     signatures: dict[str, x86_layout.Shape],
     output: Path,
-) -> dict[str, int]:
+) -> tuple[dict[str, int], dict[str, int]]:
     @cache
     def binding(name: str, mode: int, eosz: int) -> tuple[str, str, str]:
         role = {"REG": "R", "RM": "B", "VEXDEST210": "N", "ESRC": "S"}[fields[name]]
@@ -297,8 +299,15 @@ def generate(
     )
     emit_shapes(text, shapes)
     emit_dispatch(text, enc, pages, targets)
+    spellings = ignored_bits(
+        text,
+        {
+            c: {(m, int(mem)): (free_bits(p), 0) for (m, mem), p in v.prefix.items()}
+            for c, v in views.items()
+        },
+    )
     output.write_text("\n".join(text))
-    return encoder_forms
+    return encoder_forms, spellings
 
 
 def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:

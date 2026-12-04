@@ -70,12 +70,29 @@ impl Code {
     pub(super) fn literals(self) -> &'static [Literal] {
         LITERALS[(ENCODERS[self.0 as usize] >> ENCODER_BITS) as usize]
     }
+
+    pub(super) fn evex_form(self) -> Option<&'static super::evex::Form> {
+        let first = forms::ENCODINGS.len() + forms::BRANCHES.len() + vex::FORMS.len();
+        evex_forms::FORMS.get(self.encoder_index()?.checked_sub(first)?)
+    }
 }
 
 impl Instruction {
     #[inline]
     pub(super) fn encoded_literal(&self, bits: Bitness, index: usize) -> Result<u64, EncodeError> {
         self.code().literals()[index].encode(self.values[index], bits)
+    }
+
+    pub(super) fn disp8_scale(&self) -> u8 {
+        self.code().evex_form().map_or(1, |form| {
+            if form.ctrl & 3 == 0 {
+                form.scale(u8::from(
+                    self.raw_flags() & (1 << super::instruction::BROADCAST) != 0,
+                ))
+            } else {
+                1
+            }
+        })
     }
 }
 
@@ -118,6 +135,12 @@ struct Address {
     width: u8,
     disp: u64,
     relative: Register,
+}
+
+pub(super) fn disp8(value: i64, scale: i64) -> Option<i8> {
+    (value % scale == 0)
+        .then(|| i8::try_from(value / scale).ok())
+        .flatten()
 }
 
 impl Address {
@@ -202,9 +225,7 @@ impl Address {
         };
         let full = if size == Bitness::Bits16 { 2 } else { 4 };
         let d = m.displacement;
-        let scaled = (d % disp_scale == 0)
-            .then(|| i8::try_from(d / disp_scale).ok())
-            .flatten();
+        let scaled = disp8(d, disp_scale);
         let width = match m.displacement_size {
             0 if absolute => full,
             0 if d == 0 && !need_disp => 0,
@@ -248,7 +269,11 @@ impl Address {
     }
 }
 
-fn segment_byte(segment: Register, bits: Bitness, hints: u8) -> Result<Option<u8>, EncodeError> {
+pub(super) fn segment_byte(
+    segment: Register,
+    bits: Bitness,
+    hints: u8,
+) -> Result<Option<u8>, EncodeError> {
     Ok(match segment {
         Register::INVALID => None,
         Register::FS => Some(0x64),
