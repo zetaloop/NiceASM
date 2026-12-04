@@ -85,6 +85,8 @@ impl Form {
     pub(crate) const R4_APX: u16 = 1 << 9;
     pub(crate) const GATHER: u16 = 1 << 10;
     pub(crate) const DISTINCT: u16 = 1 << 11;
+    pub(crate) const APX: u16 = 1 << 12;
+    pub(crate) const V4_APX: u16 = 1 << 13;
 
     #[inline(always)]
     pub(crate) fn bank(&self, slot: usize) -> Register {
@@ -109,7 +111,10 @@ impl Form {
             || (flags & Self::VVVV_VSIB != 0 && state.vvvv & 15 != 0)
             || ((memory || flags & Self::UBIT_ONE != 0) && state.ubit == 0)
             || (flags & Self::R_EXT_ZERO != 0 && state.reg_ext != 0)
-            || (flags & Self::R4_APX != 0 && state.reg_ext >= 16 && !apx)
+            || (!apx
+                && (flags & Self::APX != 0
+                    || (flags & Self::R4_APX != 0 && state.reg_ext >= 16)
+                    || (flags & Self::V4_APX != 0 && state.vvvv >= 16)))
             || (memory
                 && ((flags & Self::SIB != 0 && state.rm != 4)
                     || (flags & Self::NO_ADDR16 != 0 && state.easz == 1)))

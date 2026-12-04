@@ -63,6 +63,7 @@ class View:
     no_addr16: bool = False
     r_ext_zero: bool = False
     r4_apx: bool = False
+    apx: bool = False
     gather: bool = False
     distinct: bool = False
     prefixes: dict[tuple[int, bool], set[int]] = field(default_factory=dict)
@@ -303,6 +304,7 @@ def generate(
                     raise ValueError(f"Inconsistent EVEX view: {code}")
                 v.prefixes.setdefault((mode, memory), set()).add((w << 7) | pp)
                 v.vvvv_mode = vvvv_mode
+                v.apx = rec.isa_set.startswith("APX_F")
                 if "REXR" in pred or "REXR4" in pred:
                     v.r_ext_zero = True
                 if mode == 2 and "EVEXR4_ONE" in calls:
@@ -413,6 +415,7 @@ def generate(
         assert scale <= 64 and scale & (scale - 1) == 0, scale
         return scale.bit_length()
 
+    gprs = {r.name for r in agi.regs_info if r.rtype.startswith("GPR")}
     for code in sorted(views):
         v = views[code]
         props = []
@@ -475,6 +478,14 @@ def generate(
             ("NO_ADDR16", v.no_addr16),
             ("R_EXT_ZERO", v.r_ext_zero),
             ("R4_APX", v.r4_apx),
+            ("APX", v.space == 0 and v.apx),
+            (
+                "V4_APX",
+                v.space == 0
+                and any(
+                    role == "N" and banks[i] in gprs for i, role in enumerate(props)
+                ),
+            ),
             ("GATHER", v.gather),
             ("DISTINCT", v.distinct),
         ):
