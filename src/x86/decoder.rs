@@ -50,7 +50,7 @@ impl fmt::Display for DecodeError {
 
 impl core::error::Error for DecodeError {}
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DecoderOptions {
     pub pause: bool,
     pub lzcnt: bool,
@@ -63,7 +63,10 @@ pub struct DecoderOptions {
     pub wbnoinvd: bool,
     pub ibhf: bool,
     pub apx: bool,
-    pub pentium: bool,
+    /// The first F2 or F3 wins when repeat prefixes are repeated.
+    pub first_repeat: bool,
+    /// F2 and F3 select the condition of the E0 and E1 loop opcodes.
+    pub repeat_loop_condition: bool,
     pub short_ud0: bool,
 }
 
@@ -81,7 +84,8 @@ impl Default for DecoderOptions {
             wbnoinvd: true,
             ibhf: true,
             apx: true,
-            pentium: false,
+            first_repeat: false,
+            repeat_loop_condition: false,
             short_ud0: false,
         }
     }

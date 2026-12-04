@@ -75,7 +75,7 @@ pub(crate) fn prefix(
             inst.set_address_size_bits(d.state.easz);
         }
         0xf2 | 0xf3 => {
-            if !d.options.pentium || d.state.rep == 0 {
+            if !d.options.first_repeat || d.state.rep == 0 {
                 d.state.rep = op & 3;
             }
             after_prefix(d, inst)?;

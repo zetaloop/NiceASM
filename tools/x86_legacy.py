@@ -21,7 +21,8 @@ OPTIONS = {
     "WBNOINVD": "wbnoinvd",
     "IBHF": "ibhf",
     "NO_APX": "apx",
-    "MODEP5": "pentium",
+    "MODE_FIRST_PREFIX": "first_repeat",
+    "MODEP5": "repeat_loop_condition",
     "MODE_SHORT_UD0": "short_ud0",
 }
 

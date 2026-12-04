@@ -109,7 +109,7 @@ impl Decoded {
             p.extension = None;
             match f.bytes {
                 [0x66] => p.osz = true,
-                [0xf2 | 0xf3] if !self.options.pentium || p.repeat.is_none() => {
+                [0xf2 | 0xf3] if !self.options.first_repeat || p.repeat.is_none() => {
                     p.repeat = Some(f.offset)
                 }
                 [0x40..=0x4f] | [_, _, ..] => p.extension = Some(f.offset),
