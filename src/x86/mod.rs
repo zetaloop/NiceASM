@@ -20,8 +20,8 @@ mod vex;
 pub use address::{Address, AddressInput, ExecutionMode, Mode, ShadowStacks};
 pub use assembler::{AssembleError, AssemblyTarget, assemble, assemble_with};
 pub use block::{
-    Block, BlockError, BlockErrorKind, BlockLayout, DecodedMap, FarBranch, Label, Target, relocate,
-    relocate_into,
+    Block, BlockError, BlockErrorKind, BlockLayout, DecodedMap, FarBranch, Label, Target,
+    encode_blocks, relocate, relocate_blocks, relocate_into,
 };
 pub use cpu::Requirements;
 pub use decoder::{

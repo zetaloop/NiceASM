@@ -106,12 +106,47 @@ fn context_for(
     Ok((context, address, repeat))
 }
 
-pub(crate) fn min_len(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reach {
+    pub len: u8,
+    width: u8,
+    target: u8,
+}
+
+impl Reach {
+    fn new(head: &Head, segment: Option<u8>, rep: u8, address: bool) -> Result<Self, EncodeError> {
+        let len = u8::from(segment.is_some())
+            + u8::from(rep != 0)
+            + u8::from(head.osz)
+            + u8::from(address)
+            + head.len
+            + head.width;
+        if len > 15 {
+            return Err(EncodeError::TooLong);
+        }
+        Ok(Self {
+            len,
+            width: head.width,
+            target: head.target,
+        })
+    }
+
+    pub(crate) fn delta(self, ip: u64, target: u64) -> Option<u64> {
+        let next = ip.wrapping_add(u64::from(self.len));
+        let delta = target.wrapping_sub(next);
+        let shift = 64 - u32::from(self.width) * 8;
+        let signed = ((delta << shift) as i64) >> shift;
+        (next.wrapping_add_signed(signed) & (u64::MAX >> (64 - self.target)) == target)
+            .then_some(delta)
+    }
+}
+
+pub(crate) fn shortest(
     form: &Branch,
     bits: Bitness,
     code: Code,
     inst: &Instruction,
-) -> Result<u8, EncodeError> {
+) -> Result<Reach, EncodeError> {
     if !code.supports_bitness(bits) {
         return Err(EncodeError::Bitness);
     }
@@ -123,16 +158,7 @@ pub(crate) fn min_len(
         }
         let segment = super::segment_byte(inst.segment(), bits, head.hints)?;
         let rep = repeat | head.repeat;
-        let len = usize::from(segment.is_some())
-            + usize::from(rep != 0)
-            + usize::from(head.osz)
-            + usize::from(address)
-            + usize::from(head.len)
-            + usize::from(head.width);
-        if len > 15 {
-            return Err(EncodeError::TooLong);
-        }
-        return Ok(len as u8);
+        return Reach::new(head, segment, rep, address);
     }
     Err(EncodeError::Displacement)
 }
@@ -143,7 +169,7 @@ pub(crate) fn plan(
     code: Code,
     inst: &Instruction,
     ip: u64,
-    target: u64,
+    mut target_at: impl FnMut(u8) -> Option<u64>,
 ) -> Result<Plan, EncodeError> {
     if !code.supports_bitness(bits) {
         return Err(EncodeError::Bitness);
@@ -156,28 +182,19 @@ pub(crate) fn plan(
         }
         let segment = super::segment_byte(inst.segment(), bits, head.hints)?;
         let rep = repeat | head.repeat;
-        let len = usize::from(segment.is_some())
-            + usize::from(rep != 0)
-            + usize::from(head.osz)
-            + usize::from(address)
-            + usize::from(head.len)
-            + usize::from(head.width);
-        if len > 15 {
-            return Err(EncodeError::TooLong);
-        }
-        let next = ip.wrapping_add(len as u64);
-        let delta = target.wrapping_sub(next);
-        let shift = 64 - u32::from(head.width) * 8;
-        let signed = ((delta << shift) as i64) >> shift;
-        if next.wrapping_add_signed(signed) & (u64::MAX >> (64 - head.target)) != target {
+        let reach = Reach::new(head, segment, rep, address)?;
+        let Some(target) = target_at(reach.len) else {
             continue;
-        }
+        };
+        let Some(delta) = reach.delta(ip, target) else {
+            continue;
+        };
         return Ok(Plan {
             segment,
             rep,
             address,
             head,
-            len: len as u8,
+            len: reach.len,
             delta,
         });
     }
@@ -192,6 +209,6 @@ pub(super) fn encode(
     out: &mut [u8; 15],
 ) -> Result<usize, EncodeError> {
     let code = inst.code();
-    let chosen = plan(form, bits, code, inst, ip, inst.values[0])?;
+    let chosen = plan(form, bits, code, inst, ip, |_| Some(inst.values[0]))?;
     Ok(chosen.write_into(code.opcode().byte, out))
 }
