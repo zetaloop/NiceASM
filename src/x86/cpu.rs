@@ -3,7 +3,10 @@ use core::ops::RangeInclusive;
 
 use super::{
     Code, Feature, IsaSet, Register,
-    generated::cpu::{ALTERNATIVES, AXES, CPUID, GROUPS, SETS, TERMS, WORDS, basis, implied},
+    generated::{
+        cpu::{ALTERNATIVES, CPUID, GROUPS, SETS, TERMS, WORDS, basis, implied},
+        legacy::AXES,
+    },
 };
 
 /// A feature test on a CPUID register. The masked register word must lie in `values`.

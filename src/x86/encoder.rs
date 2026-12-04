@@ -324,29 +324,17 @@ impl Instruction {
     pub fn requirements(&self, bits: Bitness, ip: u64) -> Result<super::Requirements, EncodeError> {
         let mut bytes = [0; 15];
         let n = encode_into(bits, self, ip, &mut bytes)?;
-        Ok(encoding_requirements(bits, self.code(), ip, &bytes[..n]))
+        Ok(encoding_requirements(bits, self.code(), &bytes[..n]))
     }
 }
 
 pub(crate) fn encoding_requirements(
     bits: Bitness,
     code: Code,
-    ip: u64,
     bytes: &[u8],
 ) -> super::Requirements {
-    super::decoder::requirements(bits, bytes, code, Default::default(), |options| {
-        let mut decoder = super::Decoder::new(bits, bytes, ip);
-        decoder.options = options;
-        let Ok(inst) = decoder.decode() else {
-            return false;
-        };
-        if inst.code() != code || decoder.position() != bytes.len() {
-            return false;
-        }
-        // A decode may normalize implicit sizes or register aliases. Compare in the writer's representation.
-        let mut image = [0; 15];
-        encode_into(bits, &inst, ip, &mut image).is_ok_and(|n| &image[..n] == bytes)
-    })
+    // The canonical writer emits at most one repeat prefix.
+    super::decoder::requirements(bits, bytes, code, Default::default(), |_| true)
 }
 
 pub(crate) fn encode_into(

@@ -5,7 +5,7 @@ from itertools import product
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .x86_encoding import Encodings, select
+from .x86_encoding import select
 
 if TYPE_CHECKING:
     from .x86 import Definition
@@ -33,52 +33,88 @@ OPTIONS = {k: opt for k, (opt, _) in CONTROLS.items()}
 IBT = ("ENDBR32", "ENDBR64")
 
 
-def selectors(enc: Encodings) -> tuple[str, int]:
-    pages = defaultdict(lambda: defaultdict(set))
-    ibt = set()
-    for p in enc.patterns:
-        if p.vv:
-            continue
-        tests = p.constraints
-        controls = tests.keys() & OPTIONS.keys()
-        if not controls:
-            continue
-        page = p.map_info.map_id, int(p.opcode, 0)
-        for point in product(
-            tests.get("REP", (0, 2, 3)),
-            tests.get("MOD", range(4)),
-            tests.get("REG", range(8)),
-            tests.get("RM", range(8)),
-        ):
-            pages[page][point].update(controls)
-            if p.ii.iclass in IBT:
-                ibt.add((page, point))
-    rows = []
+def recognition(text: list[str], pages: dict, specs: list, domains: dict) -> None:
+    features = {name.title().replace("_", ""): f for name, f in CONTROLS.values()}
+    domains = {**domains, "Rex": range(3)}
+    expr = {
+        "Lane": "lane",
+        "Repeat": "rep",
+        "Mod": "mr>>6",
+        "Reg": "(mr>>3)&7",
+        "Rm": "mr&7",
+    }
+    groups = defaultdict(set)
     widest = 0
-    for (mp, op), grid in sorted(pages.items()):
-        points = {}
-        by_modrm: dict[tuple[int, ...], set[str]] = defaultdict(set)
-        for p in product((0, 2, 3), range(4), range(8), range(8)):
-            fs = sorted(
-                "CET_IBT" if k == "CET" and ((mp, op), p) in ibt else CONTROLS[k][1]
-                for k in grid.get(p, ())
+    for lanes in pages.values():
+        rows = defaultdict(list)
+        ibt = set()
+        for lane, rules in lanes.items():
+            for idx, tests in rules:
+                code = specs[idx - 1].params.code
+                d = dict(tests)
+                rows[code].append((lane, idx, d))
+                if code in IBT:
+                    ibt.update(
+                        product(*(d.get(k, domains[k]) for k in ("Mod", "Reg", "Rm")))
+                    )
+        for code, rs in rows.items():
+            keys = set().union(*(d.keys() for _, _, d in rs))
+            switches = sorted(keys & features.keys())
+            if not switches:
+                continue
+            if "Cet" in switches:
+                keys.update(("Mod", "Reg", "Rm"))
+            fields = sorted(keys - features.keys())
+            grid = defaultdict(dict)
+            for lane, idx, d in rs:
+                for point in product((lane,), *(d.get(k, domains[k]) for k in fields)):
+                    choices = grid[point]
+                    for setting in product(*(d.get(k, (0, 1)) for k in switches)):
+                        choices[setting] = idx
+            values = {}
+            for point, choices in grid.items():
+                if len(set(choices.values())) != 1:
+                    raise ValueError(f"CPU selection changes the fields of {code}")
+                selectors = [features[k] for k in switches]
+                if "CET" in selectors:
+                    known = dict(zip(fields, point[1:], strict=True))
+                    if tuple(known[k] for k in ("Mod", "Reg", "Rm")) in ibt:
+                        selectors[selectors.index("CET")] = "CET_IBT"
+                axes = [
+                    j
+                    for j in range(len(switches))
+                    if any(
+                        (*s[:j], 1 - s[j], *s[j + 1 :]) not in choices for s in choices
+                    )
+                ]
+                selected = ",".join(f"Feature::{selectors[j]}" for j in axes)
+                accepted = {sum(s[j] << k for k, j in enumerate(axes)) for s in choices}
+                mask = sum(1 << s for s in accepted)
+                values[point] = f"(&[{selected}],{mask})"
+                widest = max(widest, len(axes))
+            used = set()
+            body = select(
+                values, tuple(expr.get(k, k) for k in ("Lane", *fields)), used
             )
-            points[p] = "&[" + ",".join(f"Feature::{f}" for f in fs) + "]"
-            by_modrm[p[1:]].update(fs)
-        widest = max(widest, *(len(fs) for fs in by_modrm.values()))
-        rule = select(points, ("rep", "mr>>6", "(mr>>3)&7", "mr&7"))
-        rows.append(f"({mp},{op})=>{rule},")
-    return (
-        "pub(crate) fn selectors(map:u8,op:u8,rep:u8,mr:u8)->&'static [Feature]{match (map,op){"
-        + "".join(rows)
-        + "_=>&[],}}",
-        widest,
+            if used - set(expr.values()):
+                raise ValueError(f"Missing CPU selection inputs for {code}: {used}")
+            groups[str(body)].add(code)
+    text.extend(
+        [
+            "use crate::x86::Feature;",
+            f"pub(crate) const AXES:usize={2 * widest + 2};",
+            "pub(crate) fn recognition(code:Code,lane:u8,rep:u8,mr:u8)->(&'static [Feature],usize){match code{",
+            *(
+                "|".join(f"Code::{c}" for c in sorted(cs)) + f"=>{r},"
+                for r, cs in sorted(groups.items())
+            ),
+            "_=>(&[],1),}}",
+        ]
     )
 
 
 def generate(
     source: Path,
-    encodings: Encodings,
     isa_sets: list[str],
     codes: dict[str, Definition],
     identifiers: Callable[[str, list[str], list[str]], str],
@@ -135,9 +171,6 @@ def generate(
             f"pub(crate) static CPUID:[Cpuid;{len(tests)}]=[{','.join(tests)}];",
         ]
     )
-    lookup, width = selectors(encodings)
-    # One prefix-order choice and one physical encoding requirement can accompany an opcode.
-    text.extend([lookup, f"pub(crate) const AXES:usize={width + 2};"])
     text.append(
         "pub(crate) fn configure(f:Feature,o:&mut crate::x86::DecoderOptions,v:bool){match f{"
     )

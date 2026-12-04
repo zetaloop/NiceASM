@@ -105,16 +105,21 @@ impl Form {
     }
 
     #[inline]
+    pub(crate) const fn requires_apx(&self, r4: bool, v4: bool) -> bool {
+        self.ctrl & 3 != 0
+            || self.flags & Self::APX != 0
+            || self.flags & Self::R4_APX != 0 && r4
+            || self.flags & Self::V4_APX != 0 && v4
+    }
+
+    #[inline]
     pub(crate) fn check(&self, state: &State, apx: bool, memory: bool) -> Result<u32, DecodeError> {
         let flags = self.flags;
         if (flags & Self::VVVV_ZERO != 0 && state.vvvv != 0)
             || (flags & Self::VVVV_VSIB != 0 && state.vvvv & 15 != 0)
             || ((memory || flags & Self::UBIT_ONE != 0) && state.ubit == 0)
             || (flags & Self::R_EXT_ZERO != 0 && state.reg_ext != 0)
-            || (!apx
-                && (flags & Self::APX != 0
-                    || (flags & Self::R4_APX != 0 && state.reg_ext >= 16)
-                    || (flags & Self::V4_APX != 0 && state.vvvv >= 16)))
+            || (!apx && self.requires_apx(state.reg_ext >= 16, state.vvvv >= 16))
             || (memory
                 && ((flags & Self::SIB != 0 && state.rm != 4)
                     || (flags & Self::NO_ADDR16 != 0 && state.easz == 1)))
@@ -160,8 +165,7 @@ impl Form {
             1 => {
                 let nd = ctrl >> 7;
                 let nf = mask >> 2;
-                if !apx
-                    || z != 0
+                if z != 0
                     || state.vl != 0
                     || b != nd
                     || mask & 3 != 0
@@ -180,8 +184,7 @@ impl Form {
             }
             _ => {
                 let nd = ctrl >> 7;
-                if !apx
-                    || z != 0
+                if z != 0
                     || state.vl != 0
                     || b != nd
                     || (state.p2 & 15) != (self.group & 15)

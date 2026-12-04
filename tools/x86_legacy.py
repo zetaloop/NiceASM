@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import x86_dispatch, x86_layout
-from .x86_cpu import OPTIONS
+from .x86_cpu import OPTIONS, recognition
 from .x86_emit import Emitter
 from .x86_encoding import Encodings, Target, alternatives, modrm_kinds, pattern_calls
 
@@ -411,6 +411,7 @@ def generate(
     maps = {p.map_info.map_id: p.map_info for p in patterns}
     kinds = [modrm_kinds(enc, maps[i]) for i in range(len(maps))]
     targets, banks_by_reader = operand_targets(refs, signatures)
+    recognition(text, pages, targets, domains)
     shapes = x86_dispatch.emit(text, pages, targets, kinds, domains, expr)
     emit_readers(text, shapes, banks_by_reader)
     numbers = emitter.emit(text)

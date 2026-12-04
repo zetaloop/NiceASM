@@ -1170,7 +1170,7 @@ def emit(
         "INVALID",
         *sorted({code.isa_set for code in codes.values()} - {"INVALID"}),
     ]
-    x86_cpu.generate(cpuid, encodings, isa_sets, codes, identifiers, output / "cpu.rs")
+    x86_cpu.generate(cpuid, isa_sets, codes, identifiers, output / "cpu.rs")
     mnemonic_set = set(mnemonics)
     cond_arms = []
     fcmov_conds = {

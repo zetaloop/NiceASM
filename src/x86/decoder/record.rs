@@ -184,7 +184,9 @@ pub(crate) fn requirements(
     let mut result = Requirements::new(code);
     let (mut first, mut last) = (0, 0);
     let mut required = None;
+    let mut osz = 0;
     for &byte in &bytes[..head.prefixes] {
+        osz |= u8::from(byte == 0x66);
         match byte {
             b @ (0xf2 | 0xf3) => {
                 last = b & 3;
@@ -196,46 +198,84 @@ pub(crate) fn requirements(
             _ => {}
         }
     }
+    let mut w = u8::from(
+        bitness == Bitness::Bits64
+            && bytes[..head.prefixes]
+                .last()
+                .is_some_and(|b| matches!(b, 0x48..=0x4f)),
+    );
+    let mr = bytes.get(head.operands).copied().unwrap_or(0);
     if bitness == Bitness::Bits64 && head.lead == Some(FieldKind::Prefix) {
         match bytes[head.prefixes] {
-            0xd5 => required = Some(Feature::APX_F),
-            0x62 => result.add(Feature::APX_F),
+            0xd5 => {
+                required = Some(Feature::APX_F);
+                w = (bytes[head.prefixes + 1] >> 3) & 1;
+            }
+            0x62 => {
+                let p = &bytes[head.prefixes + 1..];
+                if p[0] & 8 != 0
+                    || mr < 0xc0 && p[1] & 4 == 0
+                    || code
+                        .evex_form()
+                        .expect("EVEX encoding")
+                        .requires_apx(p[0] & 16 == 0, p[2] & 8 == 0)
+                {
+                    required = Some(Feature::APX_F);
+                }
+            }
             _ => {}
         }
     }
-    if first != last {
+    let rule = |rep| {
+        if head.map.is_some() {
+            generated::legacy::recognition(code, bitness as u8 * 2 + osz + 2 * w, rep, mr)
+        } else {
+            (&[][..], 1)
+        }
+    };
+    let end = rule(last);
+    let begin = if first != last {
         result.add(Feature::FIRST_REPEAT);
-    }
-    if let Some(map) = head.map {
-        let op = bytes[head.opcode];
-        let mr = bytes.get(head.operands).copied().unwrap_or(0);
-        for &f in generated::cpu::selectors(map, op, last, mr) {
-            result.add(f);
-        }
-        if first != last {
-            for &f in generated::cpu::selectors(map, op, first, mr) {
-                result.add(f);
-            }
-        }
+        rule(first)
+    } else {
+        end
+    };
+    for &f in end.0.iter().chain(begin.0) {
+        result.add(f);
     }
     if let Some(f) = required {
         result.add(f);
     }
     result.resolve(|features, values| {
-        let mut target = options;
-        for (i, &f) in features.iter().enumerate() {
-            let v = values & (1 << i) != 0;
-            if Some(f) == required {
-                if !v {
-                    return false;
-                }
-                if f != Feature::APX_F {
-                    continue;
-                }
-            }
-            generated::cpu::configure(f, &mut target, v);
+        let value = |f| {
+            values
+                & (1 << features
+                    .iter()
+                    .position(|&a| a == f)
+                    .expect("selected feature"))
+                != 0
+        };
+        if required.is_some_and(|f| !value(f)) {
+            return false;
         }
-        matches(target)
+        let earliest = first != last && value(Feature::FIRST_REPEAT);
+        let (keys, mask) = if earliest { begin } else { end };
+        let state = keys
+            .iter()
+            .enumerate()
+            .fold(0, |s, (j, &f)| s | (usize::from(value(f)) << j));
+        if mask & (1 << state) == 0 {
+            return false;
+        }
+        if first != last && earliest != options.first_repeat {
+            let mut target = options;
+            target.first_repeat = earliest;
+            for &f in keys {
+                generated::cpu::configure(f, &mut target, value(f));
+            }
+            return matches(target);
+        }
+        true
     });
     result
 }
