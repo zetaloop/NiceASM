@@ -173,7 +173,7 @@ impl Decoder<'_> {
     }
 }
 
-fn requirements(
+pub(crate) fn requirements(
     bitness: Bitness,
     bytes: &[u8],
     code: Code,
