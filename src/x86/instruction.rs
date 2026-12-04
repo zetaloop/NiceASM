@@ -869,8 +869,13 @@ impl Instruction {
         }
         self.set_segment(memory.segment)?;
         self.set_address_size(memory.address_size);
+        let scale = if memory.index == Register::INVALID {
+            0
+        } else {
+            memory.scale.ilog2()
+        };
         self.flags = (self.flags & !((3 << SCALE) | (15 << DISPLACEMENT_SIZE) | (1 << BROADCAST)))
-            | (memory.scale.ilog2() << SCALE)
+            | (scale << SCALE)
             | (u32::from(memory.displacement_size) << DISPLACEMENT_SIZE)
             | (u32::from(memory.broadcast.is_some()) << BROADCAST);
         self.base = memory.base;
