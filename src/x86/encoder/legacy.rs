@@ -218,7 +218,8 @@ pub(super) fn encode(
             {
                 return Err(EncodeError::Address);
             }
-            let a = Address::new(bits, size, m, Register::INVALID, false, 32, 1)?;
+            let force_sib = f.mem_b && f.b & 7 == 4 && size != Bitness::Bits16;
+            let a = Address::new(bits, size, m, Register::INVALID, force_sib, 32, 1)?;
             if f.mem_b {
                 let gpr_base = size != Bitness::Bits16
                     && !matches!(m.base, Register::INVALID | Register::RIP | Register::EIP);
