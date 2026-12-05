@@ -1,3 +1,4 @@
+mod alias;
 mod generated;
 mod memory;
 mod operand;
@@ -5,6 +6,8 @@ mod relative;
 
 use core::fmt;
 
+use alias::Spelling;
+pub use alias::{Preferred, assemble};
 use memory::AddressForm;
 pub use memory::{Extend, Memory, Offset, Writeback};
 pub use operand::{Condition, Operand, Register, RegisterClass};

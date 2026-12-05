@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from . import aarch64_alias
 from . import aarch64_memory as memory
 
 type Span = tuple[int, int]
@@ -31,6 +32,7 @@ class Form:
     excluded: tuple[tuple[int, int], ...] = ()
     ignored: int = 0
     unpredictable: str = ""
+    aliases: tuple[aarch64_alias.Alias, ...] = ()
 
 
 def text(element: ET.Element) -> str:
@@ -112,7 +114,7 @@ def operands(symbols: list[tuple[str, Wire]]) -> tuple[str, ...]:
                 slot = "Address"
             case "<cond>":
                 slot = f"Condition({wire(parts)})"
-            case "<imm>":
+            case "<imm>" | "<immr>" | "<imms>" | "<lsb>":
                 slot = f"Immediate({wire(parts)})"
             case "<R>":
                 number, field = next(tokens)
@@ -137,7 +139,8 @@ def forms(source: Path) -> list[Form]:
     index = ET.parse(source / "encodingindex.xml")
     selected = {}
     for group in index.iterfind("iclass_sect"):
-        if group.get("id") in memory.CLASSES:
+        kind = group.attrib["id"]
+        if kind in memory.CLASSES or kind in {"bitfield", "extract"}:
             columns = [
                 text(x)
                 for x in group.findall(
@@ -145,7 +148,7 @@ def forms(source: Path) -> list[Form]:
                 )
             ]
             selected.update(
-                (row.attrib["encname"], (row, columns))
+                (row.attrib["encname"], (kind, row, columns))
                 for row in group.iterfind(".//tr[@iformfile]")
             )
     constants = {
@@ -168,9 +171,8 @@ def forms(source: Path) -> list[Form]:
             for enc in cls.findall("encoding"):
                 syntax = enc.findall("asmtemplate/a")
                 name = enc.attrib["name"]
-                if name not in selected and not any(
-                    a.text == "<label>" for a in syntax
-                ):
+                entry = selected.get(name)
+                if entry is None and not any(a.text == "<label>" for a in syntax):
                     continue
                 definitions = {
                     e.findtext("symbol"): tuple(re.findall(r"\w+", field))
@@ -191,14 +193,15 @@ def forms(source: Path) -> list[Form]:
                 excluded = ()
                 ignored = 0
                 constraint = ""
-                if name in selected:
-                    row, columns = selected[name]
+                if entry is not None:
+                    _, row, columns = entry
                     extra, ones, excluded = memory.selection(
                         row, columns, fields, decode
                     )
                     assert not (value ^ ones) & mask & extra
                     mask |= extra
                     value |= ones
+                if entry is not None and entry[0] in memory.CLASSES:
                     body = decode + "\n" + post
                     names = constants | memory.declarations(body)
                     form, redundant = memory.addressing(fields, names, mask, value)
@@ -218,6 +221,14 @@ def forms(source: Path) -> list[Form]:
                         )
                         separate = [("<prfop>", ids), ("<imm5>", ids), *separate[2:]]
                     slots = (*operands(separate), f"Slot::Memory({form})")
+                    target, branch = None, False
+                elif entry is not None:
+                    size = 32 << ((value >> fields["sf"][0]) & 1)
+                    for key in ("immr", "imms"):
+                        if key in fields:
+                            start, width = fields[key]
+                            mask |= (((1 << width) - 1) & ~(size - 1)) << start
+                    slots = operands(symbols)
                     target, branch = None, False
                 else:
                     slots = operands(symbols)
@@ -242,6 +253,7 @@ def forms(source: Path) -> list[Form]:
                         excluded,
                         ignored,
                         constraint,
+                        aarch64_alias.aliases(source, root, enc, fields, mask, value),
                     )
                 )
     return sorted(result, key=lambda f: f.name)
@@ -250,7 +262,8 @@ def forms(source: Path) -> list[Form]:
 def generate(source: Path, output: Path) -> None:
     rows = forms(source)
     targets = list(dict.fromkeys(f.relative for f in rows if f.relative is not None))
-    names = sorted({f.mnemonic for f in rows})
+    aliases = [a for f in rows for a in f.aliases]
+    names = sorted({f.mnemonic for f in rows} | {a.mnemonic for a in aliases})
     masks: defaultdict[int, list[tuple[int, Form]]] = defaultdict(list)
     for form in rows:
         patterns = [(form.mask, form.value)]
@@ -367,6 +380,7 @@ def generate(source: Path, output: Path) -> None:
         for expr, codes in groups.items():
             lines.append(f"{' | '.join(codes)} => {expr},")
         lines.append(f"_ => {default}, }} }}")
+    lines.extend(aarch64_alias.emit(aliases, [(f.mnemonic, f.name) for f in rows]))
     output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(lines) + "\n")
     (output / "notice.xml").write_bytes((source / "notice.xml").read_bytes())
