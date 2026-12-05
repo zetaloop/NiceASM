@@ -1,9 +1,11 @@
-use super::{Error, Instruction};
+use super::{AddressForm, Error, Instruction, Memory};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RegisterClass {
     W,
     X,
+    B,
+    H,
     S,
     D,
     Q,
@@ -16,6 +18,11 @@ pub struct Register {
 }
 
 impl Register {
+    pub const SP: Self = Self {
+        class: RegisterClass::X,
+        number: 32,
+    };
+
     pub const fn new(class: RegisterClass, number: u8) -> Option<Self> {
         if number < 32 {
             Some(Self { class, number })
@@ -28,8 +35,9 @@ impl Register {
         self.class
     }
 
+    /// Five-bit register number. SP and XZR both encode as 31.
     pub const fn number(self) -> u8 {
-        self.number
+        if self.number == 32 { 31 } else { self.number }
     }
 }
 
@@ -81,6 +89,7 @@ pub enum Operand {
     Immediate(u64),
     Condition(Condition),
     Prefetch(u8),
+    Memory(Memory),
     /// Resolved address, or target page for ADRP.
     Address(u64),
 }
@@ -88,6 +97,12 @@ pub enum Operand {
 impl From<Register> for Operand {
     fn from(value: Register) -> Self {
         Self::Register(value)
+    }
+}
+
+impl From<Memory> for Operand {
+    fn from(value: Memory) -> Self {
+        Self::Memory(value)
     }
 }
 
@@ -122,6 +137,7 @@ pub(super) enum Slot {
     Condition(Wire),
     Prefetch(Wire),
     Address,
+    Memory(AddressForm),
 }
 
 impl Slot {
@@ -149,15 +165,18 @@ impl Slot {
             }
             Self::Prefetch(wire) => Operand::Prefetch(extract(wire, bits).0 as u8),
             Self::Address => Operand::Address(inst.target),
+            Self::Memory(form) => Operand::Memory(form.read(bits)),
         }
     }
 
     pub(super) fn encode(self, op: Operand) -> Result<(u32, u32), Error> {
         match (self, op) {
-            (Self::Register(class, start), Operand::Register(r)) if r.class == class => {
+            (Self::Register(class, start), Operand::Register(r))
+                if r.class == class && r != Register::SP =>
+            {
                 Ok((u32::from(r.number) << start, 31 << start))
             }
-            (Self::BitRegister(start, wide), Operand::Register(r)) => {
+            (Self::BitRegister(start, wide), Operand::Register(r)) if r != Register::SP => {
                 // X accepts any bit; W constrains the shared high bit of the bit number to zero.
                 let width_mask = match r.class {
                     RegisterClass::W => 1 << wide,
@@ -173,6 +192,7 @@ impl Slot {
             (Self::Prefetch(w), Operand::Prefetch(v)) => {
                 deposit(w, u64::from(v)).ok_or(Error::Operand)
             }
+            (Self::Memory(form), Operand::Memory(mem)) => form.encode(mem),
             _ => Err(Error::Operand),
         }
     }

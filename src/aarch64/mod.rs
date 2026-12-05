@@ -1,9 +1,12 @@
 mod generated;
+mod memory;
 mod operand;
 mod relative;
 
 use core::fmt;
 
+use memory::AddressForm;
+pub use memory::{Extend, Memory, Offset, Writeback};
 pub use operand::{Condition, Operand, Register, RegisterClass};
 use operand::{Slot, extract};
 use relative::Relative;
@@ -16,8 +19,9 @@ pub struct Mnemonic(u16);
 
 struct Form {
     value: u32,
+    mask: u32,
     mnemonic: Mnemonic,
-    relative: u8,
+    relative: Option<u8>,
     operands: &'static [Slot],
     branch: bool,
 }
@@ -82,7 +86,7 @@ impl Instruction {
             target: 0,
             fields: code.form().value,
         };
-        let mut assigned = 0;
+        let mut assigned = code.form().mask;
         for (&slot, op) in slots.iter().zip(operands) {
             if let (Slot::Address, Operand::Address(target)) = (slot, op) {
                 result.target = target;
@@ -95,7 +99,11 @@ impl Instruction {
             result.fields |= bits;
             assigned |= mask;
         }
-        Ok(result)
+        if generated::accepts(code, result.fields) {
+            Ok(result)
+        } else {
+            Err(Error::Operand)
+        }
     }
 
     pub const fn code(&self) -> Code {
@@ -136,23 +144,37 @@ impl Instruction {
     pub fn branch_target(&self) -> Option<u64> {
         self.code.form().branch.then_some(self.target)
     }
+
+    /// Whether the architecture leaves the execution of this operand combination constrained unpredictable.
+    pub fn unpredictable(&self) -> bool {
+        generated::unpredictable(self.code, self.fields)
+    }
 }
 
 /// Decodes an A64 word at the address of its first byte.
 pub fn decode(word: u32, ip: u64) -> Result<Instruction, Error> {
     let code = generated::identify(word).ok_or(Error::UnknownInstruction)?;
-    let rule = &generated::RELATIVE[usize::from(code.form().relative)];
-    let (raw, mask) = extract(rule.wire, word);
+    let (fields, target) = match code.form().relative {
+        Some(index) => {
+            let rule = &generated::RELATIVE[usize::from(index)];
+            let (raw, mask) = extract(rule.wire, word);
+            (word & !mask, rule.base(ip).wrapping_add(rule.offset(raw)))
+        }
+        None => (generated::semantic_bits(code, word), 0),
+    };
     Ok(Instruction {
         code,
-        fields: word & !mask,
-        target: rule.base(ip).wrapping_add(rule.offset(raw)),
+        fields,
+        target,
     })
 }
 
 pub fn encode(instruction: &Instruction, ip: u64) -> Result<u32, Error> {
-    let rule = &generated::RELATIVE[usize::from(instruction.code.form().relative)];
-    Ok(instruction.fields | rule.encode(ip, instruction.target)?)
+    let Some(index) = instruction.code.form().relative else {
+        return Ok(instruction.fields);
+    };
+    Ok(instruction.fields
+        | generated::RELATIVE[usize::from(index)].encode(ip, instruction.target)?)
 }
 
 pub struct Decoder<'a> {

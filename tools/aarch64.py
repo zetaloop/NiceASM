@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from . import aarch64_memory as memory
+
 type Span = tuple[int, int]
 type Wire = tuple[Span, ...]
 
@@ -23,9 +25,12 @@ class Form:
     mnemonic: str
     mask: int
     value: int
-    relative: Relative
+    relative: Relative | None
     operands: tuple[str, ...]
     branch: bool
+    excluded: tuple[tuple[int, int], ...] = ()
+    ignored: int = 0
+    unpredictable: str = ""
 
 
 def text(element: ET.Element) -> str:
@@ -43,6 +48,9 @@ def diagram(boxes: list[ET.Element]) -> tuple[int, int, dict[str, Span]]:
         bits = "".join(
             c.text or "x" * int(c.get("colspan", "1")) for c in box.findall("c")
         )
+        if bits.startswith("!= ") or set(bits) <= {"N", "Z"}:
+            # The encoding index supplies the complete negated field comparison.
+            continue
         assert len(bits) == width
         fixed = int("".join("0" if bit == "x" else "1" for bit in bits), 2) << start
         ones = int(bits.replace("x", "0"), 2) << start
@@ -114,7 +122,7 @@ def operands(symbols: list[tuple[str, Wire]]) -> tuple[str, ...]:
                 numeric = next(tokens)
                 assert numeric == ("<imm5>", parts)
                 slot = f"Prefetch({wire(parts)})"
-            case _ if re.fullmatch(r"<[WXSDQ][tdmn]>", name):
+            case _ if re.fullmatch(r"<[WXBHSDQ][tdmn]\d?>", name):
                 ((start, width),) = parts
                 assert width == 5
                 slot = f"Register(RegisterClass::{name[1]}, {start})"
@@ -127,18 +135,43 @@ def operands(symbols: list[tuple[str, Wire]]) -> tuple[str, ...]:
 def forms(source: Path) -> list[Form]:
     result = []
     index = ET.parse(source / "encodingindex.xml")
+    selected = {}
+    for group in index.iterfind("iclass_sect"):
+        if group.get("id") in memory.CLASSES:
+            columns = [
+                text(x)
+                for x in group.findall(
+                    "instructiontable/thead/tr/th[@class='bitfields']"
+                )
+            ]
+            selected.update(
+                (row.attrib["encname"], (row, columns))
+                for row in group.iterfind(".//tr[@iformfile]")
+            )
+    constants = {
+        name: val
+        for section in ET.parse(source / "shared_pseudocode.xml").iter("pstext")
+        for name, val in re.findall(
+            r"\bconstant\s+(\w+)\s*:[^=;]+=\s*(\d+);", text(section)
+        )
+    }
     for filename in sorted(
         {r.attrib["iformfile"] for r in index.iterfind(".//tr[@iformfile]")}
     ):
         root = ET.parse(source / filename).getroot()
         execute = "\n".join(text(s) for s in root.findall("ps_section/ps/pstext"))
+        post = "\n".join(
+            text(s) for s in root.findall("ps_section/ps/pstext[@section='Postdecode']")
+        )
         for cls in root.findall("classes/iclass"):
             decode = "\n".join(text(s) for s in cls.findall("ps_section/ps/pstext"))
             for enc in cls.findall("encoding"):
                 syntax = enc.findall("asmtemplate/a")
-                if not any(a.text == "<label>" for a in syntax):
-                    continue
                 name = enc.attrib["name"]
+                if name not in selected and not any(
+                    a.text == "<label>" for a in syntax
+                ):
+                    continue
                 definitions = {
                     e.findtext("symbol"): tuple(re.findall(r"\w+", field))
                     for e in root.findall("explanations/explanation")
@@ -149,20 +182,53 @@ def forms(source: Path) -> list[Form]:
                 mask, value, fields = diagram(
                     cls.findall("regdiagram/box") + enc.findall("box")
                 )
-                target, branch = relative(
-                    decode, execute, definitions["<label>"], fields
-                )
                 mnemonic = enc.find("docvars/docvar[@key='mnemonic']")
                 assert mnemonic is not None
                 symbols = [
                     (text(a), tuple(fields[f] for f in definitions[text(a)]))
                     for a in syntax
                 ]
+                excluded = ()
+                ignored = 0
+                constraint = ""
+                if name in selected:
+                    row, columns = selected[name]
+                    extra, ones, excluded = memory.selection(
+                        row, columns, fields, decode
+                    )
+                    assert not (value ^ ones) & mask & extra
+                    mask |= extra
+                    value |= ones
+                    body = decode + "\n" + post
+                    names = constants | memory.declarations(body)
+                    form, redundant = memory.addressing(fields, names, mask, value)
+                    if redundant:
+                        ignored = 1 << redundant[0]
+                    constraint = memory.constraints(body, names, fields)
+                    base = next(
+                        i
+                        for i, (symbol, _) in enumerate(symbols)
+                        if symbol == "<Xn|SP>"
+                    )
+                    separate = symbols[:base]
+                    if separate[0][0] == "<rprfop>":
+                        ids = tuple(
+                            memory.span(ref, fields)
+                            for ref in names["operation"].split("::")
+                        )
+                        separate = [("<prfop>", ids), ("<imm5>", ids), *separate[2:]]
+                    slots = (*operands(separate), f"Slot::Memory({form})")
+                    target, branch = None, False
+                else:
+                    slots = operands(symbols)
+                    target, branch = relative(
+                        decode, execute, definitions["<label>"], fields
+                    )
                 variable = 0
                 for _, parts in symbols:
                     for start, width in parts:
                         variable |= ((1 << width) - 1) << start
-                if variable != 0xFFFF_FFFF ^ mask:
+                if variable | mask != 0xFFFF_FFFF:
                     raise ValueError(f"operand fields do not cover {name}")
                 result.append(
                     Form(
@@ -171,8 +237,11 @@ def forms(source: Path) -> list[Form]:
                         mask,
                         value,
                         target,
-                        operands(symbols),
+                        slots,
                         branch,
+                        excluded,
+                        ignored,
+                        constraint,
                     )
                 )
     return sorted(result, key=lambda f: f.name)
@@ -180,18 +249,34 @@ def forms(source: Path) -> list[Form]:
 
 def generate(source: Path, output: Path) -> None:
     rows = forms(source)
-    targets = list(dict.fromkeys(f.relative for f in rows))
+    targets = list(dict.fromkeys(f.relative for f in rows if f.relative is not None))
     names = sorted({f.mnemonic for f in rows})
-    masks: defaultdict[int, list[Form]] = defaultdict(list)
-    for index, form in enumerate(rows):
-        if any(
-            not (old.value ^ form.value) & old.mask & form.mask for old in rows[:index]
-        ):
-            raise ValueError(f"overlapping encoding {form.name}")
-        masks[form.mask].append(form)
+    masks: defaultdict[int, list[tuple[int, Form]]] = defaultdict(list)
+    for form in rows:
+        patterns = [(form.mask, form.value)]
+        for bits, ones in form.excluded:
+            split = []
+            for mask, value in patterns:
+                if (ones ^ value) & bits & mask:
+                    split.append((mask, value))
+                    continue
+                free = bits & ~mask
+                while free:
+                    bit = 1 << (free.bit_length() - 1)
+                    mask |= bit
+                    free ^= bit
+                    value |= ones & bit
+                    split.append((mask, value ^ bit))
+            patterns = split
+        assert patterns, form.name
+        for mask, value in patterns:
+            for held, group in masks.items():
+                if any(not (v ^ value) & mask & held for v, _ in group):
+                    raise ValueError(f"overlapping encoding {form.name}")
+            masks[mask].append((value, form))
     assert rows
     lines = [
-        "use super::{Code, Form, Mnemonic, Register, RegisterClass, Relative, Slot};"
+        "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, Relative, Slot, Writeback};"
     ]
     for kind, items in (("Code", [f.name for f in rows]), ("Mnemonic", names)):
         lines.append(f"impl {kind} {{")
@@ -208,7 +293,7 @@ def generate(source: Path, output: Path) -> None:
         )
         lines.append("NAMES[self.0 as usize] } }")
     lines.append("impl Register {")
-    for cls in "WXSDQ":
+    for cls in "WXBHSDQ":
         for i in range(32):
             name = f"{cls}ZR" if i == 31 and cls in "WX" else f"{cls}{i}"
             lines.append(
@@ -219,8 +304,8 @@ def generate(source: Path, output: Path) -> None:
     for f in rows:
         args = ", ".join(f.operands)
         lines.append(
-            f"Form {{ value: {f.value:#010x}, mnemonic: Mnemonic::{f.mnemonic}, "
-            f"relative: {targets.index(f.relative)}, operands: &[{args}], branch: {str(f.branch).lower()} }},"
+            f"Form {{ value: {f.value:#010x}, mask: {f.mask:#010x}, mnemonic: Mnemonic::{f.mnemonic}, "
+            f"relative: {f'Some({targets.index(f.relative)})' if f.relative else 'None'}, operands: &[{args}], branch: {str(f.branch).lower()} }},"
         )
     lines.append("];")
     lines.append(f"pub(super) static RELATIVE: [Relative; {len(targets)}] = [")
@@ -232,11 +317,56 @@ def generate(source: Path, output: Path) -> None:
     lines.append("];")
     lines.append("pub(super) fn identify(word: u32) -> Option<Code> {")
     for mask, entries in masks.items():
+        if len(entries) == 1:
+            value, form = entries[0]
+            lines.append(
+                f"if word & {mask:#010x} == {value:#010x} {{ return Some(Code::{form.name}); }}"
+            )
+            continue
         lines.append(f"match word & {mask:#010x} {{")
-        for f in entries:
-            lines.append(f"{f.value:#010x} => return Some(Code::{f.name}),")
+        for value, f in entries:
+            lines.append(f"{value:#010x} => return Some(Code::{f.name}),")
         lines.append("_ => {} }")
     lines.append("None }")
+    for name, ty, default, entries in (
+        (
+            "accepts",
+            "bool",
+            "true",
+            [
+                (
+                    f,
+                    " && ".join(
+                        f"(bits & {mask:#x}) != {value:#x}"
+                        for mask, value in f.excluded
+                    ),
+                )
+                for f in rows
+                if f.excluded
+            ],
+        ),
+        (
+            "semantic_bits",
+            "u32",
+            "bits",
+            [(f, f"bits & !{f.ignored:#x}") for f in rows if f.ignored],
+        ),
+        (
+            "unpredictable",
+            "bool",
+            "false",
+            [(f, f.unpredictable) for f in rows if f.unpredictable],
+        ),
+    ):
+        groups: defaultdict[str, list[str]] = defaultdict(list)
+        for f, expression in entries:
+            groups[expression].append(f"Code::{f.name}")
+        lines.append(
+            f"pub(super) fn {name}(code: Code, bits: u32) -> {ty} {{ match code {{"
+        )
+        for expr, codes in groups.items():
+            lines.append(f"{' | '.join(codes)} => {expr},")
+        lines.append(f"_ => {default}, }} }}")
     output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(lines) + "\n")
     (output / "notice.xml").write_bytes((source / "notice.xml").read_bytes())
