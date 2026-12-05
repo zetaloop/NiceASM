@@ -41,16 +41,37 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
             return str((value >> lo) & bits)
         return f"(bits >> {lo}) & {bits}" if lo else f"bits & {bits}"
 
-    if call := re.fullmatch(r"BFXPreferred\(([^()]+)\)", expr):
-        args = ", ".join(field(s.strip()) for s in call[1].split(","))
-        return f"super::alias::extract_preferred({args})"
+    calls = {}
+
+    def lower(call: re.Match[str]) -> str:
+        name, arguments = call.groups()
+        args = [s.strip() for s in arguments.split(",")]
+        if name in ("IsZero", "IsOnes"):
+            (param,) = args
+            limit = 0 if name == "IsZero" else (1 << span(param, fields)[1]) - 1
+            result = f"({field(param)} == {limit})"
+        else:
+            function = {
+                "BFXPreferred": "alias::extract_preferred",
+                "MoveWidePreferred": "immediate::wide_preferred",
+            }[name]
+            result = f"super::{function}({', '.join(field(v) for v in args)})"
+        key = f"call{len(calls)}"
+        calls[key] = result
+        return key
+
+    expr = re.sub(
+        r"\b(BFXPreferred|MoveWidePreferred|IsZero|IsOnes)\(([^()]*)\)", lower, expr
+    )
     expr = re.sub(r"UInt\((\w+)\)", r"\1", expr)
-    tokens = re.findall(r"\w+(?:\[\d+\])?|'\d+'|&&|\|\||==|!=|>=|<=|[<>()+,]", expr)
+    tokens = re.findall(r"\w+(?:\[\d+\])?|'\d+'|&&|\|\||==|!=|>=|<=|[!<>()+,]", expr)
     if "".join(tokens) != "".join(expr.split()):
         raise ValueError(f"unsupported alias condition {expr}")
     output = []
     for t in tokens:
-        if t[0].isalpha():
+        if t in calls:
+            output.append(calls[t])
+        elif t[0].isalpha():
             arg = field(t)
             output.append(arg if arg.isdecimal() else f"({arg})")
         elif t.startswith("'"):
@@ -66,12 +87,34 @@ def projection(
     explanations: dict[str, ET.Element],
     fields: Spans,
     value: int,
+    execute: str,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     symbols = [a.text or "" for a in alias.findall("asmtemplate/a")]
     base_symbols = [a.text or "" for a in base.findall("asmtemplate/a")]
     equiv = alias.find("equivalent_to/asmtemplate")
     assert equiv is not None
     _, operands = "".join(equiv.itertext()).split(maxsplit=1)
+    if base_symbols[-2:] == ["<imm>", "<shift>"]:
+        base_symbols.pop()
+        if symbols[-2:] == ["<imm>", "<shift>"]:
+            symbols.pop()
+        operands = re.sub(r"<imm>\{,\s*<shift>\}", "<imm>", operands)
+        if re.search(r"<imm16>,\s*LSL\s*#<shift>", operands):
+            sf, _ = fields["sf"]
+            width = 32 << ((value >> sf) & 1)
+            invert = str(bool(re.search(r"=\s*NOT\s+result\b", execute))).lower()
+            assert len(symbols) == len(base_symbols) == 2
+            return (
+                (
+                    "inst.operand(0).unwrap()",
+                    f"Operand::Immediate(super::immediate::wide_value(inst.operand(1).unwrap(), {width}, {invert}))",
+                ),
+                (
+                    "ops[0]",
+                    f"super::immediate::wide(super::alias::number(ops[1])?, {width}, {invert})?",
+                ),
+                (),
+            )
     terms = [re.sub(r"[\s#]", "", term) for term in operands.split(",")]
     assert len(terms) == len(base_symbols)
     slots = dict(zip(symbols, range(len(symbols)), strict=True))
@@ -161,6 +204,7 @@ def aliases(
     fields: Spans,
     mask: int,
     value: int,
+    execute: str,
 ) -> tuple[Alias, ...]:
     result = []
     base = enc.attrib["name"]
@@ -188,7 +232,7 @@ def aliases(
                     mnemonic.attrib["value"],
                     base.upper(),
                     condition(pref, fields, mask, value),
-                    *projection(enc, a, desc, fields, value),
+                    *projection(enc, a, desc, fields, value, execute),
                 )
             )
     return tuple(result)
@@ -223,13 +267,12 @@ def emit(bindings: list[Alias], base: list[tuple[str, str]]) -> list[str]:
         "let bits = inst.fields; match inst.code {",
     ]
     for code, group in by_code.items():
-        lines.append(f"Code::{code} => {{")
         for a in group:
+            guard = "" if a.preferred == "true" else f" if {a.preferred}"
             lines.append(
-                f"if {a.preferred} {{ return Some(&Spelling {{ mnemonic: Mnemonic::{a.mnemonic}, len: {len(a.read)}, read: view_{views[a.read]} }}); }}"
+                f"Code::{code}{guard} => Some(&Spelling {{ mnemonic: Mnemonic::{a.mnemonic}, len: {len(a.read)}, read: view_{views[a.read]} }}),"
             )
-        lines.append("}")
-    lines.append("_=>{} } None }")
+    lines.append("_ => None, } }")
     lines.append(
         "pub(super) fn candidates(name: Mnemonic) -> &'static [Code] { match name {"
     )

@@ -1,5 +1,6 @@
 mod alias;
 mod generated;
+mod immediate;
 mod memory;
 mod operand;
 mod record;
@@ -159,7 +160,7 @@ impl Instruction {
 /// Decodes an A64 word at the address of its first byte.
 pub fn decode(word: u32, ip: u64) -> Result<Instruction, Error> {
     let code = generated::identify(word).ok_or(Error::UnknownInstruction)?;
-    let word = generated::semantic_bits(code, word);
+    let word = generated::semantic_bits(code, word).ok_or(Error::UnknownInstruction)?;
     let (fields, target) = match code.form().relative {
         Some(index) => {
             let rule = &generated::RELATIVE[usize::from(index)];

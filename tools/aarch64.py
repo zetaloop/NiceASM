@@ -34,6 +34,7 @@ class Form:
     unpredictable: str = ""
     aliases: tuple[aarch64_alias.Alias, ...] = ()
     should: tuple[int, int] = (0, 0)
+    logical: int | None = None
 
 
 def text(element: ET.Element) -> str:
@@ -158,7 +159,15 @@ def forms(source: Path) -> list[Form]:
     selected = {}
     for group in index.iterfind("iclass_sect"):
         kind = group.attrib["id"]
-        if kind in memory.CLASSES or kind in {"bitfield", "extract", "addsub_immtags"}:
+        if kind in memory.CLASSES or kind in {
+            "bitfield",
+            "extract",
+            "addsub_immtags",
+            "addsub_imm",
+            "movewide",
+            "minmax_imm",
+            "log_imm",
+        }:
             columns = [
                 text(x)
                 for x in group.findall(
@@ -210,6 +219,7 @@ def forms(source: Path) -> list[Form]:
                 ]
                 excluded = ()
                 ignored = 0
+                logical = None
                 constraint = ""
                 if entry is not None:
                     _, row, columns = entry
@@ -246,6 +256,53 @@ def forms(source: Path) -> list[Form]:
                     )[0]
                     slots = operands(symbols, {(fields[field],): int(constants[scale])})
                     target, branch = None, False
+                elif entry is not None and entry[0] in {"addsub_imm", "movewide"}:
+                    assert tuple(s for s, _ in symbols[-2:]) == ("<imm>", "<shift>")
+                    ((start, width),) = symbols[-2][1]
+                    ((select, count),) = symbols[-1][1]
+                    names = memory.declarations(decode)
+                    if match := re.fullmatch(
+                        r"if (\w+) == '0' then Zeros\{(\d+)\}::(\w+) else \3::Zeros\{\2\}",
+                        names["imm"],
+                    ):
+                        step, infer = int(match[2]), True
+                        assert fields[match[1]] == (select, count)
+                    else:
+                        pos = re.fullmatch(r"UInt\((\w+)\) << (\d+)", names["pos"])
+                        assert pos and fields[pos[1]] == (select, count)
+                        step, infer = 1 << int(pos[2]), False
+                    slot = f"Slot::Shifted {{ start: {start}, width: {width}, select: {select}, count: {count}, step: {step}, infer: {str(infer).lower()} }}"
+                    slots = (*operands(symbols[:-2]), slot)
+                    target, branch = None, False
+                elif entry is not None and entry[0] == "log_imm":
+                    (n,) = re.findall(
+                        r"DecodeBitMasks\{\w+\}\((\w+),\s*\w+,\s*\w+,\s*TRUE\)", decode
+                    )
+                    logical, size = fields["imms"]
+                    assert (
+                        size == 6
+                        and fields["immr"] == (logical + 6, 6)
+                        and fields[n] == (logical + 12, 1)
+                    )
+                    symbols[-1] = (symbols[-1][0], (fields[n], *symbols[-1][1]))
+                    width = 32 << ((value >> fields["sf"][0]) & 1)
+                    slots = (
+                        *operands(symbols[:-1]),
+                        f"Slot::Logical({logical}, {width})",
+                    )
+                    target, branch = None, False
+                elif entry is not None and entry[0] == "minmax_imm":
+                    ((start, width),) = symbols[-1][1]
+                    (sign,) = re.findall(
+                        r"\bimm\s*:\s*integer\s*=\s*([SU])Int\(\w+\)", decode
+                    )
+                    slot = (
+                        f"Slot::Signed({start}, {width})"
+                        if sign == "S"
+                        else f"Slot::Immediate({wire(symbols[-1][1])})"
+                    )
+                    slots = (*operands(symbols[:-1]), slot)
+                    target, branch = None, False
                 elif entry is not None:
                     size = 32 << ((value >> fields["sf"][0]) & 1)
                     for key in ("immr", "imms"):
@@ -277,8 +334,11 @@ def forms(source: Path) -> list[Form]:
                         excluded,
                         ignored,
                         constraint,
-                        aarch64_alias.aliases(source, root, enc, fields, mask, value),
+                        aarch64_alias.aliases(
+                            source, root, enc, fields, mask, value, execute
+                        ),
                         should,
+                        logical,
                     )
                 )
     return sorted(result, key=lambda f: f.name)
@@ -287,7 +347,14 @@ def forms(source: Path) -> list[Form]:
 def generate(source: Path, output: Path) -> None:
     rows = forms(source)
     targets = list(dict.fromkeys(f.relative for f in rows if f.relative is not None))
-    aliases = [a for f in rows for a in f.aliases]
+    # A MOV constant uses a literal halfword, an inverted halfword, or a logical mask.
+    aliases = [
+        a
+        for f in sorted(
+            rows, key=lambda f: (f.logical is not None, f.mnemonic == "MOVN")
+        )
+        for a in f.aliases
+    ]
     names = sorted({f.mnemonic for f in rows} | {a.mnemonic for a in aliases})
     masks: defaultdict[int, list[tuple[int, Form]]] = defaultdict(list)
     for form in rows:
@@ -385,16 +452,22 @@ def generate(source: Path, output: Path) -> None:
         ),
         (
             "semantic_bits",
-            "u32",
-            "bits",
+            "Option<u32>",
+            "Some(bits)",
             [
                 (
                     f,
-                    f"bits & !{f.ignored | f.should[0]:#x}"
-                    + (f" | {f.should[1]:#x}" if f.should[1] else ""),
+                    f"Some(bits & !{f.ignored | f.should[0]:#x}"
+                    + (f" | {f.should[1]:#x}" if f.should[1] else "")
+                    + ")",
                 )
                 for f in rows
                 if f.ignored or f.should[0]
+            ]
+            + [
+                (f, f"super::immediate::canonical(bits, {f.logical})")
+                for f in rows
+                if f.logical is not None
             ],
         ),
         (

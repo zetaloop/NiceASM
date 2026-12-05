@@ -163,7 +163,7 @@ impl AddressForm {
                     extend,
                     shift: amount,
                 },
-            ) if mem.writeback == Writeback::None && register != Register::SP => {
+            ) if mem.writeback == Writeback::None && register.number < 32 => {
                 let selector = match (register.class, extend) {
                     (RegisterClass::W, Extend::Uxtw) => 2,
                     (RegisterClass::X, Extend::Lsl) => 3,
