@@ -2,6 +2,7 @@ mod alias;
 mod generated;
 mod memory;
 mod operand;
+mod record;
 mod relative;
 
 use core::fmt;
@@ -12,6 +13,7 @@ use memory::AddressForm;
 pub use memory::{Extend, Memory, Offset, Writeback};
 pub use operand::{Condition, Operand, Register, RegisterClass};
 use operand::{Slot, extract};
+pub use record::{Decoded, decode_record};
 use relative::Relative;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -157,13 +159,14 @@ impl Instruction {
 /// Decodes an A64 word at the address of its first byte.
 pub fn decode(word: u32, ip: u64) -> Result<Instruction, Error> {
     let code = generated::identify(word).ok_or(Error::UnknownInstruction)?;
+    let word = generated::semantic_bits(code, word);
     let (fields, target) = match code.form().relative {
         Some(index) => {
             let rule = &generated::RELATIVE[usize::from(index)];
             let (raw, mask) = extract(rule.wire, word);
             (word & !mask, rule.base(ip).wrapping_add(rule.offset(raw)))
         }
-        None => (generated::semantic_bits(code, word), 0),
+        None => (word, 0),
     };
     Ok(Instruction {
         code,
@@ -205,12 +208,16 @@ impl<'a> Decoder<'a> {
 
     pub fn decode(&mut self) -> Result<Instruction, Error> {
         let ip = self.ip();
+        decode(self.word()?, ip)
+    }
+
+    fn word(&mut self) -> Result<u32, Error> {
         let Some(bytes) = self.data[self.position..].first_chunk::<4>() else {
             self.position = self.data.len();
             return Err(Error::NoMoreBytes);
         };
         self.position += 4;
-        decode(u32::from_le_bytes(*bytes), ip)
+        Ok(u32::from_le_bytes(*bytes))
     }
 }
 

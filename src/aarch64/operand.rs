@@ -132,8 +132,10 @@ pub(super) fn deposit(wire: Wire, mut value: u64) -> Option<(u32, u32)> {
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
     Register(RegisterClass, u8),
+    StackRegister(RegisterClass, u8),
     BitRegister(u8, u8),
     Immediate(Wire),
+    Scaled(Wire, u8),
     Condition(Wire),
     Prefetch(Wire),
     Address,
@@ -151,6 +153,10 @@ impl Slot {
         };
         match self {
             Self::Register(class, start) => register(class, start),
+            Self::StackRegister(class, start) if (bits >> start) & 31 == 31 => {
+                Register { class, number: 32 }.into()
+            }
+            Self::StackRegister(class, start) => register(class, start),
             Self::BitRegister(start, wide) => register(
                 if bits & (1 << wide) == 0 {
                     RegisterClass::W
@@ -160,6 +166,9 @@ impl Slot {
                 start,
             ),
             Self::Immediate(wire) => Operand::Immediate(u64::from(extract(wire, bits).0)),
+            Self::Scaled(wire, shift) => {
+                Operand::Immediate(u64::from(extract(wire, bits).0) << shift)
+            }
             Self::Condition(wire) => {
                 Operand::Condition(Condition::ALL[extract(wire, bits).0 as usize])
             }
@@ -172,11 +181,16 @@ impl Slot {
     pub(super) fn encode(self, op: Operand) -> Result<(u32, u32), Error> {
         match (self, op) {
             (Self::Register(class, start), Operand::Register(r))
-                if r.class == class && r != Register::SP =>
+                if r.class == class && r.number < 32 =>
             {
                 Ok((u32::from(r.number) << start, 31 << start))
             }
-            (Self::BitRegister(start, wide), Operand::Register(r)) if r != Register::SP => {
+            (Self::StackRegister(class, start), Operand::Register(r))
+                if class == r.class && r.number != 31 =>
+            {
+                Ok((u32::from(r.number()) << start, 31 << start))
+            }
+            (Self::BitRegister(start, wide), Operand::Register(r)) if r.number < 32 => {
                 // X accepts any bit; W constrains the shared high bit of the bit number to zero.
                 let width_mask = match r.class {
                     RegisterClass::W => 1 << wide,
@@ -186,6 +200,9 @@ impl Slot {
                 Ok((u32::from(r.number) << start, (31 << start) | width_mask))
             }
             (Self::Immediate(w), Operand::Immediate(v)) => deposit(w, v).ok_or(Error::Operand),
+            (Self::Scaled(w, shift), Operand::Immediate(v)) if v & ((1 << shift) - 1) == 0 => {
+                deposit(w, v >> shift).ok_or(Error::Operand)
+            }
             (Self::Condition(w), Operand::Condition(c)) => {
                 deposit(w, c as u64).ok_or(Error::Operand)
             }

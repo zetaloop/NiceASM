@@ -33,14 +33,17 @@ class Form:
     ignored: int = 0
     unpredictable: str = ""
     aliases: tuple[aarch64_alias.Alias, ...] = ()
+    should: tuple[int, int] = (0, 0)
 
 
 def text(element: ET.Element) -> str:
     return "".join(element.itertext())
 
 
-def diagram(boxes: list[ET.Element]) -> tuple[int, int, dict[str, Span]]:
-    mask = value = 0
+def diagram(
+    boxes: list[ET.Element],
+) -> tuple[int, int, dict[str, Span], tuple[int, int]]:
+    mask = value = should = default = 0
     fields: dict[str, Span] = {}
     for box in boxes:
         width = int(box.get("width", "1"))
@@ -53,13 +56,19 @@ def diagram(boxes: list[ET.Element]) -> tuple[int, int, dict[str, Span]]:
         if bits.startswith("!= ") or set(bits) <= {"N", "Z"}:
             # The encoding index supplies the complete negated field comparison.
             continue
-        assert len(bits) == width
+        cells = re.findall(r"\([01]\)|[x01]", bits)
+        assert len(cells) == width and "".join(cells) == bits
+        should |= (
+            int("".join("1" if c.startswith("(") else "0" for c in cells), 2) << start
+        )
+        default |= int("".join("1" if c == "(1)" else "0" for c in cells), 2) << start
+        bits = "".join(c if len(c) == 1 else "x" for c in cells)
         fixed = int("".join("0" if bit == "x" else "1" for bit in bits), 2) << start
         ones = int(bits.replace("x", "0"), 2) << start
         assert not (value ^ ones) & mask & fixed
         mask |= fixed
         value |= ones
-    return mask, value, fields
+    return mask, value, fields, (should & ~mask, default & ~mask)
 
 
 def wire(parts: Wire) -> str:
@@ -105,7 +114,9 @@ def relative(
     raise ValueError(f"no PC-relative transform for {names}")
 
 
-def operands(symbols: list[tuple[str, Wire]]) -> tuple[str, ...]:
+def operands(
+    symbols: list[tuple[str, Wire]], scales: dict[Wire, int] | None = None
+) -> tuple[str, ...]:
     result = []
     tokens = iter(symbols)
     for name, parts in tokens:
@@ -114,8 +125,11 @@ def operands(symbols: list[tuple[str, Wire]]) -> tuple[str, ...]:
                 slot = "Address"
             case "<cond>":
                 slot = f"Condition({wire(parts)})"
-            case "<imm>" | "<immr>" | "<imms>" | "<lsb>":
-                slot = f"Immediate({wire(parts)})"
+            case "<imm>" | "<immr>" | "<imms>" | "<lsb>" | "<uimm6>" | "<uimm4>":
+                if scales and parts in scales:
+                    slot = f"Scaled({wire(parts)}, {scales[parts]})"
+                else:
+                    slot = f"Immediate({wire(parts)})"
             case "<R>":
                 number, field = next(tokens)
                 assert number == "<t>"
@@ -124,6 +138,10 @@ def operands(symbols: list[tuple[str, Wire]]) -> tuple[str, ...]:
                 numeric = next(tokens)
                 assert numeric == ("<imm5>", parts)
                 slot = f"Prefetch({wire(parts)})"
+            case _ if re.fullmatch(r"<[WX][dn]\|W?SP>", name):
+                ((start, width),) = parts
+                assert width == 5
+                slot = f"StackRegister(RegisterClass::{name[1]}, {start})"
             case _ if re.fullmatch(r"<[WXBHSDQ][tdmn]\d?>", name):
                 ((start, width),) = parts
                 assert width == 5
@@ -140,7 +158,7 @@ def forms(source: Path) -> list[Form]:
     selected = {}
     for group in index.iterfind("iclass_sect"):
         kind = group.attrib["id"]
-        if kind in memory.CLASSES or kind in {"bitfield", "extract"}:
+        if kind in memory.CLASSES or kind in {"bitfield", "extract", "addsub_immtags"}:
             columns = [
                 text(x)
                 for x in group.findall(
@@ -181,7 +199,7 @@ def forms(source: Path) -> list[Form]:
                     for node in e
                     if (field := node.get("encodedin"))
                 }
-                mask, value, fields = diagram(
+                mask, value, fields, should = diagram(
                     cls.findall("regdiagram/box") + enc.findall("box")
                 )
                 mnemonic = enc.find("docvars/docvar[@key='mnemonic']")
@@ -222,6 +240,12 @@ def forms(source: Path) -> list[Form]:
                         separate = [("<prfop>", ids), ("<imm5>", ids), *separate[2:]]
                     slots = (*operands(separate), f"Slot::Memory({form})")
                     target, branch = None, False
+                elif entry is not None and entry[0] == "addsub_immtags":
+                    field, scale = re.findall(
+                        r"\bLSL\(ZeroExtend\{\d+\}\((\w+)\),\s*(\w+)\)", decode
+                    )[0]
+                    slots = operands(symbols, {(fields[field],): int(constants[scale])})
+                    target, branch = None, False
                 elif entry is not None:
                     size = 32 << ((value >> fields["sf"][0]) & 1)
                     for key in ("immr", "imms"):
@@ -239,7 +263,7 @@ def forms(source: Path) -> list[Form]:
                 for _, parts in symbols:
                     for start, width in parts:
                         variable |= ((1 << width) - 1) << start
-                if variable | mask != 0xFFFF_FFFF:
+                if variable | mask | should[0] != 0xFFFF_FFFF:
                     raise ValueError(f"operand fields do not cover {name}")
                 result.append(
                     Form(
@@ -254,6 +278,7 @@ def forms(source: Path) -> list[Form]:
                         ignored,
                         constraint,
                         aarch64_alias.aliases(source, root, enc, fields, mask, value),
+                        should,
                     )
                 )
     return sorted(result, key=lambda f: f.name)
@@ -317,7 +342,7 @@ def generate(source: Path, output: Path) -> None:
     for f in rows:
         args = ", ".join(f.operands)
         lines.append(
-            f"Form {{ value: {f.value:#010x}, mask: {f.mask:#010x}, mnemonic: Mnemonic::{f.mnemonic}, "
+            f"Form {{ value: {f.value | f.should[1]:#010x}, mask: {f.mask | f.should[0]:#010x}, mnemonic: Mnemonic::{f.mnemonic}, "
             f"relative: {f'Some({targets.index(f.relative)})' if f.relative else 'None'}, operands: &[{args}], branch: {str(f.branch).lower()} }},"
         )
     lines.append("];")
@@ -362,7 +387,25 @@ def generate(source: Path, output: Path) -> None:
             "semantic_bits",
             "u32",
             "bits",
-            [(f, f"bits & !{f.ignored:#x}") for f in rows if f.ignored],
+            [
+                (
+                    f,
+                    f"bits & !{f.ignored | f.should[0]:#x}"
+                    + (f" | {f.should[1]:#x}" if f.should[1] else ""),
+                )
+                for f in rows
+                if f.ignored or f.should[0]
+            ],
+        ),
+        (
+            "deviates",
+            "bool",
+            "false",
+            [
+                (f, f"bits & {f.should[0]:#x} != {f.should[1]:#x}")
+                for f in rows
+                if f.should[0]
+            ],
         ),
         (
             "unpredictable",
