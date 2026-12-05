@@ -13,3 +13,4 @@ warnings = "deny"
 [features]
 default = ["x86"]
 x86 = []
+aarch64 = []

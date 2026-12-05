@@ -1,0 +1,198 @@
+mod generated;
+mod operand;
+mod relative;
+
+use core::fmt;
+
+pub use operand::{Condition, Operand, Register, RegisterClass};
+use operand::{Slot, extract};
+use relative::Relative;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Code(u16);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Mnemonic(u16);
+
+struct Form {
+    value: u32,
+    mnemonic: Mnemonic,
+    relative: u8,
+    operands: &'static [Slot],
+    branch: bool,
+}
+
+impl Code {
+    const fn form(self) -> &'static Form {
+        &generated::FORMS[self.0 as usize]
+    }
+
+    pub const fn mnemonic(self) -> Mnemonic {
+        self.form().mnemonic
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    UnknownInstruction,
+    NoMoreBytes,
+    OperandCount,
+    Operand,
+    Alignment,
+    Displacement,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnknownInstruction => "unrecognized instruction",
+            Self::NoMoreBytes => "incomplete instruction",
+            Self::OperandCount => "incorrect operand count",
+            Self::Operand => "invalid operand",
+            Self::Alignment => "misaligned target",
+            Self::Displacement => "target out of range",
+        })
+    }
+}
+
+impl core::error::Error for Error {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Instruction {
+    target: u64,
+    fields: u32,
+    code: Code,
+}
+
+impl Instruction {
+    pub fn new(code: Code, operands: &[Operand]) -> Result<Self, Error> {
+        Self::from_operands(code, operands.iter().copied())
+    }
+
+    fn from_operands(
+        code: Code,
+        operands: impl ExactSizeIterator<Item = Operand>,
+    ) -> Result<Self, Error> {
+        let slots = code.form().operands;
+        if operands.len() != slots.len() {
+            return Err(Error::OperandCount);
+        }
+        let mut result = Self {
+            code,
+            target: 0,
+            fields: code.form().value,
+        };
+        let mut assigned = 0;
+        for (&slot, op) in slots.iter().zip(operands) {
+            if let (Slot::Address, Operand::Address(target)) = (slot, op) {
+                result.target = target;
+                continue;
+            }
+            let (bits, mask) = slot.encode(op)?;
+            if (bits ^ result.fields) & assigned & mask != 0 {
+                return Err(Error::Operand);
+            }
+            result.fields |= bits;
+            assigned |= mask;
+        }
+        Ok(result)
+    }
+
+    pub const fn code(&self) -> Code {
+        self.code
+    }
+
+    pub const fn mnemonic(&self) -> Mnemonic {
+        self.code.mnemonic()
+    }
+
+    pub fn operand(&self, index: usize) -> Option<Operand> {
+        self.code
+            .form()
+            .operands
+            .get(index)
+            .map(|slot| slot.read(self))
+    }
+
+    pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + '_ {
+        self.code.form().operands.iter().map(|s| s.read(self))
+    }
+
+    pub fn set_operand(&mut self, index: usize, value: Operand) -> Result<(), Error> {
+        if index >= self.code.form().operands.len() {
+            return Err(Error::OperandCount);
+        }
+        let updated = Self::from_operands(
+            self.code,
+            self.operands()
+                .enumerate()
+                .map(|(i, op)| if i == index { value } else { op }),
+        )?;
+        *self = updated;
+        Ok(())
+    }
+
+    /// The explicitly addressed destination of a direct control transfer.
+    pub fn branch_target(&self) -> Option<u64> {
+        self.code.form().branch.then_some(self.target)
+    }
+}
+
+/// Decodes an A64 word at the address of its first byte.
+pub fn decode(word: u32, ip: u64) -> Result<Instruction, Error> {
+    let code = generated::identify(word).ok_or(Error::UnknownInstruction)?;
+    let rule = &generated::RELATIVE[usize::from(code.form().relative)];
+    let (raw, mask) = extract(rule.wire, word);
+    Ok(Instruction {
+        code,
+        fields: word & !mask,
+        target: rule.base(ip).wrapping_add(rule.offset(raw)),
+    })
+}
+
+pub fn encode(instruction: &Instruction, ip: u64) -> Result<u32, Error> {
+    let rule = &generated::RELATIVE[usize::from(instruction.code.form().relative)];
+    Ok(instruction.fields | rule.encode(ip, instruction.target)?)
+}
+
+pub struct Decoder<'a> {
+    data: &'a [u8],
+    start: u64,
+    position: usize,
+}
+
+impl<'a> Decoder<'a> {
+    pub const fn new(data: &'a [u8], ip: u64) -> Self {
+        Self {
+            data,
+            start: ip,
+            position: 0,
+        }
+    }
+
+    pub const fn position(&self) -> usize {
+        self.position
+    }
+
+    pub const fn ip(&self) -> u64 {
+        self.start.wrapping_add(self.position as u64)
+    }
+
+    pub fn decode(&mut self) -> Result<Instruction, Error> {
+        let ip = self.ip();
+        let Some(bytes) = self.data[self.position..].first_chunk::<4>() else {
+            self.position = self.data.len();
+            return Err(Error::NoMoreBytes);
+        };
+        self.position += 4;
+        decode(u32::from_le_bytes(*bytes), ip)
+    }
+}
+
+impl Iterator for Decoder<'_> {
+    type Item = Result<Instruction, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        (self.position < self.data.len()).then(|| self.decode())
+    }
+}
