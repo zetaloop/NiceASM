@@ -8,7 +8,7 @@ pub(crate) mod legacy;
 mod operands;
 mod record;
 
-pub(crate) use record::requirements;
+pub(crate) use record::{AddressField, requirements};
 pub use record::{Decoded, EditError, EncodingField, FieldKind};
 
 #[derive(Default)]

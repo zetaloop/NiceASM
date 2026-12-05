@@ -119,10 +119,6 @@ impl Decoded {
         p
     }
 
-    fn range(&self, kind: FieldKind) -> Option<core::ops::Range<usize>> {
-        self.ranges().find(|(k, _)| *k == kind).map(|(_, r)| r)
-    }
-
     fn field(&self, kind: FieldKind) -> &[u8] {
         self.range(kind).map_or(&[], |r| &self.bytes[r])
     }

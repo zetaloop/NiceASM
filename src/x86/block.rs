@@ -2,13 +2,16 @@ use alloc::{vec, vec::Vec};
 use core::{fmt, iter::StepBy, mem, ops::Range};
 
 use super::assembler::{self, AssembleError};
+use super::decoder::AddressField;
 use super::encoder::{
     self, EncodeError,
     relative::{self, BranchStep},
 };
 use super::generated::legacy;
 use super::instruction::MEMORY_SLOT;
-use super::{Bitness, Code, Condition, FlowControl, Instruction, Mnemonic, Modifiers, Operand};
+use super::{
+    Bitness, Code, Condition, Decoded, FlowControl, Instruction, Mnemonic, Modifiers, Operand,
+};
 
 const NOPS_16: [&[u8]; 6] = [
     &[0x90],
@@ -165,6 +168,73 @@ impl fmt::Display for BlockError {
 
 impl core::error::Error for BlockError {}
 
+/// An instruction supplied to a block, optionally in a fixed original encoding.
+pub trait BlockInput {
+    /// The semantic instruction used to identify direct targets.
+    fn instruction(&self) -> &Instruction;
+
+    /// The original encoding of that instruction when its physical layout is fixed.
+    fn record(&self) -> Option<&Decoded> {
+        None
+    }
+}
+
+impl BlockInput for Instruction {
+    fn instruction(&self) -> &Instruction {
+        self
+    }
+}
+
+impl BlockInput for Decoded {
+    fn instruction(&self) -> &Instruction {
+        self.instruction()
+    }
+
+    fn record(&self) -> Option<&Decoded> {
+        Some(self)
+    }
+}
+
+impl<T: BlockInput + ?Sized> BlockInput for &T {
+    fn instruction(&self) -> &Instruction {
+        (*self).instruction()
+    }
+
+    fn record(&self) -> Option<&Decoded> {
+        (*self).record()
+    }
+}
+
+/// An input instruction at its original code-segment offset.
+pub trait BlockEntry {
+    type Input: BlockInput;
+    fn entry(&self) -> (u64, &Self::Input);
+}
+
+impl BlockEntry for (u64, Instruction) {
+    type Input = Instruction;
+
+    fn entry(&self) -> (u64, &Instruction) {
+        (self.0, &self.1)
+    }
+}
+
+impl BlockEntry for Decoded {
+    type Input = Self;
+
+    fn entry(&self) -> (u64, &Self) {
+        (self.ip(), self)
+    }
+}
+
+impl<T: BlockEntry + ?Sized> BlockEntry for &T {
+    type Input = T::Input;
+
+    fn entry(&self) -> (u64, &Self::Input) {
+        (*self).entry()
+    }
+}
+
 /// Pre-allocated entry labels and original-IP index for splicing or instrumenting a decoded sequence.
 pub struct DecodedMap {
     labels: Vec<Label>,
@@ -182,14 +252,14 @@ impl DecodedMap {
     fn extend(
         &mut self,
         block: &mut Block,
-        instructions: &[(u64, Instruction)],
+        instructions: &[impl BlockEntry],
         target: impl Fn(Label) -> Target,
     ) {
         block.labels.reserve(instructions.len());
-        for &(ip, _) in instructions {
+        for entry in instructions {
             let label = block.label();
             self.labels.push(label);
-            self.entries.push((ip, target(label)));
+            self.entries.push((entry.entry().0, target(label)));
         }
     }
 
@@ -311,6 +381,14 @@ pub(crate) enum Node {
         target: Option<Target>,
         kind: BlockErrorKind,
     },
+}
+
+struct Fixup {
+    item: u32,
+    start: u32,
+    len: u8,
+    target: Target,
+    field: AddressField,
 }
 
 #[derive(Clone, Copy)]
@@ -537,6 +615,7 @@ pub struct Block {
     pub(crate) bytes: Vec<u8>,
     pub(crate) nodes: Vec<Node>,
     pub(crate) labels: Vec<Option<(u32, u32)>>,
+    fixups: Vec<Fixup>,
     pub(crate) items: u32,
     last_terminator_end: Option<(u32, u32)>,
 }
@@ -550,6 +629,7 @@ impl Block {
             bytes: Vec::new(),
             nodes: Vec::new(),
             labels: Vec::new(),
+            fixups: Vec::new(),
             items: 0,
             last_terminator_end: None,
         }
@@ -560,12 +640,13 @@ impl Block {
         self.bytes.clear();
         self.nodes.clear();
         self.labels.clear();
+        self.fixups.clear();
         self.items = 0;
         self.last_terminator_end = None;
     }
 
     /// Pre-allocates entry labels for editing or splicing, indexed by the supplied code-segment offsets.
-    pub fn map_decoded(&mut self, instructions: &[(u64, Instruction)]) -> DecodedMap {
+    pub fn map_decoded(&mut self, instructions: &[impl BlockEntry]) -> DecodedMap {
         let mut map = DecodedMap::with_capacity(instructions.len());
         map.extend(self, instructions, Target::Label);
         map.index();
@@ -573,8 +654,8 @@ impl Block {
     }
 
     /// Appends `instruction`, binding its direct branch target through `map` when it matches a mapped entry address.
-    pub fn push_mapped(&mut self, map: &DecodedMap, instruction: Instruction) -> &mut Self {
-        if let Some(dest) = instruction.near_branch_target() {
+    pub fn push_mapped(&mut self, map: &DecodedMap, instruction: impl BlockInput) -> &mut Self {
+        if let Some(dest) = instruction.instruction().near_branch_target() {
             let pos = map.entries.partition_point(|&(ip, _)| ip < dest);
             if let Some(&(ip, target)) = map.entries.get(pos)
                 && ip == dest
@@ -599,63 +680,64 @@ impl Block {
         self.push(instruction)
     }
 
-    /// Builds a [`Block`] from decoded `(ip, Instruction)` pairs, binding branches that target an unambiguous entry `ip` within the sequence.
+    /// Builds a [`Block`] from `(ip, Instruction)` pairs or [`Decoded`] records, binding direct branches to unambiguous entry addresses.
     ///
     /// Returns the constructed block and one entry [`Label`] per input instruction.
-    pub fn from_decoded(
+    pub fn from_decoded<E: BlockEntry>(
         bitness: Bitness,
-        instructions: impl IntoIterator<Item = (u64, Instruction)>,
+        instructions: impl IntoIterator<Item = E>,
     ) -> (Self, Vec<Label>) {
         let mut block = Self::new(bitness);
         let labels = block.extend_decoded(instructions);
         (block, labels)
     }
 
-    /// Appends decoded `(ip, Instruction)` pairs, binding internal direct branches to their target instruction's [`Label`].
-    pub fn extend_decoded(
+    /// Appends decoded entries, binding internal direct branches to their target instruction's [`Label`].
+    pub fn extend_decoded<E: BlockEntry>(
         &mut self,
-        instructions: impl IntoIterator<Item = (u64, Instruction)>,
+        instructions: impl IntoIterator<Item = E>,
     ) -> Vec<Label> {
-        let list: Vec<(u64, Instruction)> = instructions.into_iter().collect();
+        let list: Vec<_> = instructions.into_iter().collect();
         self.extend_decoded_slice(&list)
     }
 
-    /// Appends a slice of decoded `(ip, Instruction)` pairs, binding internal direct branches to their target instruction's [`Label`].
-    pub fn extend_decoded_slice(&mut self, list: &[(u64, Instruction)]) -> Vec<Label> {
-        if list.is_sorted_by(|a, b| a.0 < b.0) {
+    /// Appends a slice of decoded entries, binding internal direct branches to their target instruction's [`Label`].
+    pub fn extend_decoded_slice(&mut self, list: &[impl BlockEntry]) -> Vec<Label> {
+        if list.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
             let base_lbl = self.labels.len();
             self.labels.resize(base_lbl + list.len(), None);
             let labels: Vec<Label> = (base_lbl..base_lbl + list.len())
                 .map(|id| Label(id as u32))
                 .collect();
-            for ((_, inst), &lbl) in list.iter().zip(&labels) {
+            for (entry, &lbl) in list.iter().zip(&labels) {
+                let (_, inst) = entry.entry();
                 self.place(lbl);
-                if let Some(dest) = inst.near_branch_target()
-                    && let Ok(pos) = list.binary_search_by_key(&dest, |&(k, _)| k)
+                if let Some(dest) = inst.instruction().near_branch_target()
+                    && let Ok(pos) = list.binary_search_by_key(&dest, |e| e.entry().0)
                 {
-                    self.push_target(*inst, labels[pos]);
+                    self.push_target(inst, labels[pos]);
                     continue;
                 }
-                self.push(*inst);
+                self.push(inst);
             }
             return labels;
         }
 
         let map = self.map_decoded(list);
-        for ((_, inst), &lbl) in list.iter().zip(map.labels()) {
+        for (entry, &lbl) in list.iter().zip(map.labels()) {
             self.place(lbl);
-            self.push_mapped(&map, *inst);
+            self.push_mapped(&map, entry.entry().1);
         }
         map.into_labels()
     }
 
-    /// Appends decoded `(ip, Instruction)` pairs, allocating labels only for instructions targeted by internal branches.
-    pub fn push_decoded(&mut self, list: &[(u64, Instruction)]) -> &mut Self {
-        if list.is_sorted_by(|a, b| a.0 < b.0) {
+    /// Appends decoded entries, allocating labels only for instructions targeted by internal branches.
+    pub fn push_decoded(&mut self, list: &[impl BlockEntry]) -> &mut Self {
+        if list.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
             let mut slot_labels: Vec<Option<Label>> = Vec::new();
-            for (_, inst) in list {
-                if let Some(dest) = inst.near_branch_target()
-                    && let Ok(pos) = list.binary_search_by_key(&dest, |&(k, _)| k)
+            for entry in list {
+                if let Some(dest) = entry.entry().1.instruction().near_branch_target()
+                    && let Ok(pos) = list.binary_search_by_key(&dest, |e| e.entry().0)
                 {
                     if slot_labels.is_empty() {
                         slot_labels.resize(list.len(), None);
@@ -665,18 +747,19 @@ impl Block {
                     }
                 }
             }
-            for (idx, (_, inst)) in list.iter().enumerate() {
+            for (idx, entry) in list.iter().enumerate() {
+                let (_, inst) = entry.entry();
                 if let Some(&Some(lbl)) = slot_labels.get(idx) {
                     self.place(lbl);
                 }
                 if !slot_labels.is_empty()
-                    && let Some(dest) = inst.near_branch_target()
-                    && let Ok(pos) = list.binary_search_by_key(&dest, |&(k, _)| k)
+                    && let Some(dest) = inst.instruction().near_branch_target()
+                    && let Ok(pos) = list.binary_search_by_key(&dest, |e| e.entry().0)
                 {
-                    self.push_target(*inst, slot_labels[pos].expect("allocated target label"));
+                    self.push_target(inst, slot_labels[pos].expect("allocated target label"));
                     continue;
                 }
-                self.push(*inst);
+                self.push(inst);
             }
             return self;
         }
@@ -733,18 +816,19 @@ impl Block {
         self
     }
 
-    /// Appends `instruction`, relaxing relative branches if needed.
-    pub fn push(&mut self, instruction: Instruction) -> &mut Self {
-        self.add_instruction(instruction, None, false)
+    /// Appends an [`Instruction`] with branch relaxation, or a [`Decoded`] record in its original layout and code width.
+    /// A record whose target does not fit its original field produces [`EncodeError::Displacement`] at emission.
+    pub fn push(&mut self, instruction: impl BlockInput) -> &mut Self {
+        self.add_input(instruction, None)
     }
 
-    /// Appends `instruction` with an explicit branch or IP-relative memory `target`, relaxing if needed.
+    /// Appends an instruction or record with an explicit direct branch or IP-relative memory target.
     pub fn push_target(
         &mut self,
-        instruction: Instruction,
+        instruction: impl BlockInput,
         target: impl Into<Target>,
     ) -> &mut Self {
-        self.add_instruction(instruction, Some(target.into()), false)
+        self.add_input(instruction, Some(target.into()))
     }
 
     /// Appends `instruction` without changing its `Code` width on displacement overflow.
@@ -910,6 +994,45 @@ impl Block {
     fn finish_instruction(&mut self, instruction: &Instruction) -> &mut Self {
         self.last_terminator_end =
             unconditional_terminator(instruction.code().flow_control()).then(|| self.current_pos());
+        self
+    }
+
+    fn add_input(&mut self, input: impl BlockInput, target: Option<Target>) -> &mut Self {
+        match input.record() {
+            Some(record) => self.add_record(record, target),
+            None => self.add_instruction(*input.instruction(), target, false),
+        }
+    }
+
+    fn add_record(&mut self, record: &Decoded, target: Option<Target>) -> &mut Self {
+        let item = self.next_item();
+        let field = record.address_field();
+        let error = if record.bitness() != self.bitness {
+            EncodeError::Bitness
+        } else if field.is_none() && target.is_some() {
+            EncodeError::Operands
+        } else {
+            let start = self.bytes.len() as u32;
+            let len = record.bytes().len() as u8;
+            self.bytes.extend_from_slice(record.bytes());
+            if let Some((address, field)) = field {
+                self.fixups.push(Fixup {
+                    item,
+                    start,
+                    len,
+                    field,
+                    target: target.unwrap_or(Target::Address(address)),
+                });
+            }
+            self.append_fixed(start, u32::from(len));
+            return self.finish_instruction(record.instruction());
+        };
+        self.nodes.push(Node::Error {
+            item,
+            target,
+            kind: BlockErrorKind::Encode(error),
+        });
+        self.last_terminator_end = None;
         self
     }
 
@@ -1338,6 +1461,9 @@ impl Block {
             offsets.push(cur);
         }
 
+        for f in &self.fixups {
+            self.check_label(f.item, f.target, blocks)?;
+        }
         Ok((
             Placement {
                 block: self,
@@ -1533,12 +1659,32 @@ impl Placement<'_> {
         };
 
         let emit_res: Result<(), BlockError> = (|| {
+            let mut fixups = block.fixups.iter().peekable();
             for (i, node) in block.nodes.iter().enumerate() {
                 let cur_ip = ip.wrapping_add(offsets[i]) & mask;
                 match node {
                     Node::Fixed { start, len } => {
                         let s = *start as usize;
+                        let base = output.len();
                         output.extend_from_slice(&block.bytes[s..s + *len as usize]);
+                        while let Some(f) = fixups.next_if(|f| f.start - *start < *len) {
+                            let inner = f.start - *start;
+                            let at = base + inner as usize;
+                            let ip = cur_ip.wrapping_add(u64::from(inner)) & mask;
+                            f.field
+                                .write(
+                                    &mut output[at..at + usize::from(f.len)],
+                                    ip,
+                                    resolve(f.target),
+                                )
+                                .map_err(|e| {
+                                    BlockError::new(
+                                        f.item,
+                                        Some(f.target),
+                                        BlockErrorKind::Encode(e),
+                                    )
+                                })?;
+                        }
                     }
                     Node::Align { .. } => {
                         let pad = (offsets[i + 1] - offsets[i]) as usize;
@@ -1721,11 +1867,15 @@ fn with_spellings<T>(
         let mut pending = vec![e.block];
         related[e.block] = true;
         while let Some(owner) = pending.pop() {
-            for node in &blocks[owner].0.nodes {
-                if let Node::RipMem { target, .. }
+            let block = blocks[owner].0;
+            let targets = block.nodes.iter().filter_map(|node| match node {
+                Node::RipMem { target, .. }
                 | Node::AbsBranch { target, .. }
-                | Node::Branch { target, .. } = node
-                    && let Target::Block(other, _) = *target
+                | Node::Branch { target, .. } => Some(*target),
+                _ => None,
+            });
+            for target in targets.chain(block.fixups.iter().map(|f| f.target)) {
+                if let Target::Block(other, _) = target
                     && !related[other]
                 {
                     related[other] = true;
@@ -1795,9 +1945,9 @@ pub fn encode_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayo
 /// Relocates decoded blocks to their respective new offsets. A direct target matching a unique input instruction follows that instruction across blocks; other addresses remain fixed. Fall-through follows output placement.
 ///
 /// Each layout's [`BlockLayout::label_offsets`] lists the starts of that block's instructions in input order.
-pub fn relocate_blocks(
+pub fn relocate_blocks<E: BlockEntry>(
     bitness: Bitness,
-    blocks: &[(&[(u64, Instruction)], u64)],
+    blocks: &[(&[E], u64)],
     far_branch: FarBranch,
 ) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
     let mut map = DecodedMap::with_capacity(blocks.iter().map(|(list, _)| list.len()).sum());
@@ -1811,8 +1961,8 @@ pub fn relocate_blocks(
     map.index();
     let mut labels = map.labels().iter();
     for (block, &(list, _)) in built.iter_mut().zip(blocks) {
-        for ((_, inst), &label) in list.iter().zip(&mut labels) {
-            block.place(label).push_mapped(&map, *inst);
+        for (entry, &label) in list.iter().zip(&mut labels) {
+            block.place(label).push_mapped(&map, entry.entry().1);
         }
     }
     let placed: Vec<_> = built
@@ -1823,10 +1973,10 @@ pub fn relocate_blocks(
     encode_blocks(&placed)
 }
 
-/// Relocates a decoded `(ip, Instruction)` sequence to `new_ip`.
+/// Relocates decoded entries to `new_ip`. Original records retain their field positions and lengths.
 pub fn relocate(
     bitness: Bitness,
-    instructions: &[(u64, Instruction)],
+    instructions: &[impl BlockEntry],
     new_ip: u64,
     far_branch: FarBranch,
 ) -> Result<(Vec<u8>, BlockLayout), BlockError> {
@@ -1836,10 +1986,10 @@ pub fn relocate(
     block.encode(new_ip)
 }
 
-/// Relocates a decoded `(ip, Instruction)` sequence to `new_ip`, appending into `output`.
+/// Relocates decoded entries to `new_ip`, appending into `output`.
 pub fn relocate_into(
     bitness: Bitness,
-    instructions: &[(u64, Instruction)],
+    instructions: &[impl BlockEntry],
     new_ip: u64,
     far_branch: FarBranch,
     output: &mut Vec<u8>,

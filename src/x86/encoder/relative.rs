@@ -15,6 +15,25 @@ pub(crate) struct Branch {
     pub count: u8,
 }
 
+impl Branch {
+    fn heads(&self) -> &'static [Head] {
+        let start = usize::from(self.first);
+        &legacy::HEADS[start..start + usize::from(self.count)]
+    }
+
+    pub(crate) fn target_widths(&self, bits: Bitness) -> [u8; 2] {
+        let mode = 0x3f << (bits as u32 * 6);
+        let mut heads = self.heads().iter().filter(|h| h.contexts & mode != 0);
+        let first = heads.next().expect("recorded branch mode");
+        // Canonical heads omit an inert 66; then both spellings wrap at the same width.
+        let mut widths = [first.target; 2];
+        for head in heads {
+            widths[usize::from(head.osz)] = head.target;
+        }
+        widths
+    }
+}
+
 pub(crate) struct Head {
     pub contexts: u32,
     pub bytes: [u8; legacy::HEAD_BYTES],
@@ -109,8 +128,8 @@ fn context_for(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Reach {
     pub len: u8,
-    width: u8,
-    target: u8,
+    pub width: u8,
+    pub target: u8,
 }
 
 impl Reach {
@@ -151,8 +170,7 @@ pub(crate) fn shortest(
         return Err(EncodeError::Bitness);
     }
     let (context, address, repeat) = context_for(form, bits, inst)?;
-    let start = usize::from(form.first);
-    for head in &legacy::HEADS[start..start + usize::from(form.count)] {
+    for head in form.heads() {
         if head.contexts & context == 0 {
             continue;
         }
@@ -175,8 +193,7 @@ pub(crate) fn plan(
         return Err(EncodeError::Bitness);
     }
     let (context, address, repeat) = context_for(form, bits, inst)?;
-    let start = usize::from(form.first);
-    for head in &legacy::HEADS[start..start + usize::from(form.count)] {
+    for head in form.heads() {
         if head.contexts & context == 0 {
             continue;
         }

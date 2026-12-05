@@ -1,7 +1,11 @@
 use core::{fmt, ops::Range};
 
 use super::{Bitness, DecodeError, Decoder, DecoderOptions, Instruction, legacy};
-use crate::x86::{EncodeError, Error, Feature, Requirements, generated};
+use crate::x86::{
+    EncodeError, Error, Feature, Register, Requirements,
+    encoder::{branch_form, relative::Reach},
+    generated,
+};
 
 mod edit;
 
@@ -59,6 +63,34 @@ pub struct Decoded {
     bytes: [u8; 15],
     len: u8,
     fields: [Option<FieldKind>; 15],
+}
+
+pub(crate) struct AddressField {
+    offset: u8,
+    width: u8,
+    ip_bits: Option<u8>,
+}
+
+impl AddressField {
+    pub(crate) fn write(&self, bytes: &mut [u8], ip: u64, target: u64) -> Result<(), EncodeError> {
+        let value = if let Some(bits) = self.ip_bits {
+            Reach {
+                len: bytes.len() as u8,
+                width: self.width,
+                target: bits,
+            }
+            .delta(ip, target)
+            .ok_or(EncodeError::Displacement)?
+        } else if target <= u64::MAX >> (64 - 8 * self.width) {
+            target
+        } else {
+            return Err(EncodeError::Displacement);
+        };
+        let start = usize::from(self.offset);
+        let n = usize::from(self.width);
+        bytes[start..start + n].copy_from_slice(&value.to_le_bytes()[..n]);
+        Ok(())
+    }
 }
 
 struct Head {
@@ -298,6 +330,42 @@ impl Decoded {
         &self.bytes[..usize::from(self.len)]
     }
 
+    pub(crate) fn address_field(&self) -> Option<(u64, AddressField)> {
+        let inst = &self.instruction;
+        let (target, ip_bits) = if let Some(target) = inst.near_branch_target() {
+            let bits = branch_form(inst.code()).map(|form| {
+                let [normal, overridden] = form.target_widths(self.bitness);
+                if normal != overridden
+                    && self
+                        .encoding()
+                        .take_while(|f| f.kind == FieldKind::Prefix)
+                        .any(|f| f.bytes == [0x66])
+                {
+                    overridden
+                } else {
+                    normal
+                }
+            });
+            (target, bits)
+        } else {
+            (
+                inst.ip_relative_memory_address()?,
+                Some(if inst.base == Register::EIP { 32 } else { 64 }),
+            )
+        };
+        let r = self
+            .range(FieldKind::Displacement)
+            .expect("recorded address field");
+        Some((
+            target,
+            AddressField {
+                offset: r.start as u8,
+                width: r.len() as u8,
+                ip_bits,
+            },
+        ))
+    }
+
     /// CPU requirements of these bytes at the recorded code width, including opcode aliases.
     pub fn requirements(&self) -> Requirements {
         requirements(
@@ -327,6 +395,10 @@ impl Decoded {
             let (start, kind) = starts.next()?;
             Some((kind, start..starts.peek().map_or(len, |&(end, _)| end)))
         })
+    }
+
+    fn range(&self, kind: FieldKind) -> Option<Range<usize>> {
+        self.ranges().find(|(k, _)| *k == kind).map(|(_, r)| r)
     }
 
     pub fn encoding(&self) -> impl Iterator<Item = EncodingField<&[u8]>> {
