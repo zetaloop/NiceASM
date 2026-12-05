@@ -405,12 +405,16 @@ def generate(source: Path, output: Path) -> None:
                 f"pub const {name}: Self = Self {{ class: RegisterClass::{cls}, number: {i} }};"
             )
     lines.append("}")
+    lines.append("impl Code { pub(super) const fn slots(self) -> &'static [Slot] {")
+    lines.append(f"const SLOTS: [&[Slot]; {len(rows)}] = [")
+    for f in rows:
+        lines.append(f"&[{', '.join(f.operands)}],")
+    lines.append("]; SLOTS[self.0 as usize] } }")
     lines.append(f"pub(super) static FORMS: [Form; {len(rows)}] = [")
     for f in rows:
-        args = ", ".join(f.operands)
         lines.append(
             f"Form {{ value: {f.value | f.should[1]:#010x}, mask: {f.mask | f.should[0]:#010x}, mnemonic: Mnemonic::{f.mnemonic}, "
-            f"relative: {f'Some({targets.index(f.relative)})' if f.relative else 'None'}, operands: &[{args}], branch: {str(f.branch).lower()} }},"
+            f"branch: {str(f.branch).lower()} }},"
         )
     lines.append("];")
     lines.append(f"pub(super) static RELATIVE: [Relative; {len(targets)}] = [")
@@ -420,6 +424,15 @@ def generate(source: Path, output: Path) -> None:
             f"signed: {str(r.signed).lower()}, subtract: {str(r.subtract).lower()}, base_mask: {(1 << r.align) - 1} }},"
         )
     lines.append("];")
+    lines.append(
+        "impl Code { pub(super) fn relative(self) -> Option<&'static Relative> {"
+    )
+    indices = [
+        targets.index(f.relative) if f.relative is not None else len(targets)
+        for f in rows
+    ]
+    lines.append(f"const INDEX: [u8; {len(rows)}] = {indices};")
+    lines.append("RELATIVE.get(INDEX[self.0 as usize] as usize) } }")
     lines.append("pub(super) fn identify(word: u32) -> Option<Code> {")
     for mask, entries in masks.items():
         if len(entries) == 1:

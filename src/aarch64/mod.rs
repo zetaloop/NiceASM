@@ -27,8 +27,6 @@ struct Form {
     value: u32,
     mask: u32,
     mnemonic: Mnemonic,
-    relative: Option<u8>,
-    operands: &'static [Slot],
     branch: bool,
 }
 
@@ -83,7 +81,7 @@ impl Instruction {
         code: Code,
         operands: impl ExactSizeIterator<Item = Operand>,
     ) -> Result<Self, Error> {
-        let slots = code.form().operands;
+        let slots = code.slots();
         if operands.len() != slots.len() {
             return Err(Error::OperandCount);
         }
@@ -120,20 +118,17 @@ impl Instruction {
         self.code.mnemonic()
     }
 
+    #[inline(always)]
     pub fn operand(&self, index: usize) -> Option<Operand> {
-        self.code
-            .form()
-            .operands
-            .get(index)
-            .map(|slot| slot.read(self))
+        self.code.slots().get(index).map(|slot| slot.read(self))
     }
 
     pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + '_ {
-        self.code.form().operands.iter().map(|s| s.read(self))
+        self.code.slots().iter().map(|s| s.read(self))
     }
 
     pub fn set_operand(&mut self, index: usize, value: Operand) -> Result<(), Error> {
-        if index >= self.code.form().operands.len() {
+        if index >= self.code.slots().len() {
             return Err(Error::OperandCount);
         }
         let updated = Self::from_operands(
@@ -161,9 +156,8 @@ impl Instruction {
 pub fn decode(word: u32, ip: u64) -> Result<Instruction, Error> {
     let code = generated::identify(word).ok_or(Error::UnknownInstruction)?;
     let word = generated::semantic_bits(code, word).ok_or(Error::UnknownInstruction)?;
-    let (fields, target) = match code.form().relative {
-        Some(index) => {
-            let rule = &generated::RELATIVE[usize::from(index)];
+    let (fields, target) = match code.relative() {
+        Some(rule) => {
             let (raw, mask) = extract(rule.wire, word);
             (word & !mask, rule.base(ip).wrapping_add(rule.offset(raw)))
         }
@@ -177,11 +171,10 @@ pub fn decode(word: u32, ip: u64) -> Result<Instruction, Error> {
 }
 
 pub fn encode(instruction: &Instruction, ip: u64) -> Result<u32, Error> {
-    let Some(index) = instruction.code.form().relative else {
+    let Some(rule) = instruction.code.relative() else {
         return Ok(instruction.fields);
     };
-    Ok(instruction.fields
-        | generated::RELATIVE[usize::from(index)].encode(ip, instruction.target)?)
+    Ok(instruction.fields | rule.encode(ip, instruction.target)?)
 }
 
 pub struct Decoder<'a> {

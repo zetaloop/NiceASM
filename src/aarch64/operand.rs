@@ -161,6 +161,7 @@ pub(super) enum Slot {
 }
 
 impl Slot {
+    #[inline(always)]
     pub(super) fn read(self, inst: &Instruction) -> Operand {
         let bits = inst.fields;
         let register = |class, start: u8| {
