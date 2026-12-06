@@ -1,49 +1,8 @@
-use super::{AddressForm, Error, Instruction, Memory};
+use core::num::NonZeroU8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RegisterClass {
-    W,
-    X,
-    B,
-    H,
-    S,
-    D,
-    Q,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Register {
-    pub(super) class: RegisterClass,
-    pub(super) number: u8,
-}
-
-impl Register {
-    pub const WSP: Self = Self {
-        class: RegisterClass::W,
-        number: 32,
-    };
-    pub const SP: Self = Self {
-        class: RegisterClass::X,
-        number: 32,
-    };
-
-    pub const fn new(class: RegisterClass, number: u8) -> Option<Self> {
-        if number < 32 {
-            Some(Self { class, number })
-        } else {
-            None
-        }
-    }
-
-    pub const fn class(self) -> RegisterClass {
-        self.class
-    }
-
-    /// Five-bit register number. SP and XZR both encode as 31.
-    pub const fn number(self) -> u8 {
-        if self.number == 32 { 31 } else { self.number }
-    }
-}
+use super::{
+    AddressForm, Error, Instruction, Memory, RegOperand, Register, RegisterClass, RegisterForm,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -88,13 +47,16 @@ impl Condition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ShiftedImm {
+    pub value: u64,
+    pub shift: NonZeroU8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
-    Register(Register),
+    Register(RegOperand),
     Immediate(u64),
-    ShiftedImmediate {
-        value: u64,
-        shift: u8,
-    },
+    ShiftedImmediate(ShiftedImm),
     Condition(Condition),
     Prefetch(u8),
     Memory(Memory),
@@ -104,7 +66,32 @@ pub enum Operand {
 
 impl From<Register> for Operand {
     fn from(value: Register) -> Self {
+        Self::Register(value.into())
+    }
+}
+
+impl From<RegOperand> for Operand {
+    fn from(value: RegOperand) -> Self {
         Self::Register(value)
+    }
+}
+
+impl Operand {
+    pub const fn shifted(value: u64, shift: u8) -> Self {
+        match NonZeroU8::new(shift) {
+            Some(shift) => Self::ShiftedImmediate(ShiftedImm { value, shift }),
+            None => Self::Immediate(value),
+        }
+    }
+
+    pub(super) fn bare(self) -> Result<Register, Error> {
+        match self {
+            Self::Register(RegOperand {
+                register,
+                modifier: None,
+            }) => Ok(register),
+            _ => Err(Error::Operand),
+        }
     }
 }
 
@@ -140,6 +127,7 @@ pub(super) fn deposit(wire: Wire, mut value: u64) -> Option<(u32, u32)> {
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
     Register(RegisterClass, u8),
+    Modified(RegisterForm),
     StackRegister(RegisterClass, u8),
     BitRegister(u8, u8),
     Immediate(Wire),
@@ -165,13 +153,14 @@ impl Slot {
     pub(super) fn read(self, inst: &Instruction) -> Operand {
         let bits = inst.fields;
         let register = |class, start: u8| {
-            Operand::Register(Register {
+            Operand::from(Register {
                 class,
                 number: (bits >> start) as u8 & 31,
             })
         };
         match self {
             Self::Register(class, start) => register(class, start),
+            Self::Modified(form) => form.read(bits).into(),
             Self::StackRegister(class, start) if (bits >> start) & 31 == 31 => {
                 Register { class, number: 32 }.into()
             }
@@ -196,7 +185,7 @@ impl Slot {
                 count,
                 step,
                 ..
-            } => super::immediate::shifted(
+            } => Operand::shifted(
                 u64::from((bits >> start) & ((1 << width) - 1)),
                 ((bits >> select) as u8 & ((1 << count) - 1)) * step,
             ),
@@ -217,17 +206,32 @@ impl Slot {
 
     pub(super) fn encode(self, op: Operand) -> Result<(u32, u32), Error> {
         match (self, op) {
-            (Self::Register(class, start), Operand::Register(r))
-                if r.class == class && r.number < 32 =>
-            {
+            (Self::Modified(form), Operand::Register(r)) => form.encode(r),
+            (
+                Self::Register(class, start),
+                Operand::Register(RegOperand {
+                    register: r,
+                    modifier: None,
+                }),
+            ) if r.class == class && r.number < 32 => {
                 Ok((u32::from(r.number) << start, 31 << start))
             }
-            (Self::StackRegister(class, start), Operand::Register(r))
-                if class == r.class && r.number != 31 =>
-            {
+            (
+                Self::StackRegister(class, start),
+                Operand::Register(RegOperand {
+                    register: r,
+                    modifier: None,
+                }),
+            ) if class == r.class && r.number != 31 => {
                 Ok((u32::from(r.number()) << start, 31 << start))
             }
-            (Self::BitRegister(start, wide), Operand::Register(r)) if r.number < 32 => {
+            (
+                Self::BitRegister(start, wide),
+                Operand::Register(RegOperand {
+                    register: r,
+                    modifier: None,
+                }),
+            ) if r.number < 32 => {
                 // X accepts any bit; W constrains the shared high bit of the bit number to zero.
                 let width_mask = match r.class {
                     RegisterClass::W => 1 << wide,
@@ -263,7 +267,7 @@ impl Slot {
                         (v >> step, step)
                     }
                     Operand::Immediate(v) => (v, 0),
-                    Operand::ShiftedImmediate { value, shift } => (value, shift),
+                    Operand::ShiftedImmediate(imm) => (imm.value, imm.shift.get()),
                     _ => return Err(Error::Operand),
                 };
                 let field = shift / step;

@@ -54,18 +54,10 @@ pub(super) fn encode_mask(value: u64, width: u32) -> Option<u32> {
     )
 }
 
-pub(super) fn shifted(value: u64, shift: u8) -> Operand {
-    if shift == 0 {
-        Operand::Immediate(value)
-    } else {
-        Operand::ShiftedImmediate { value, shift }
-    }
-}
-
 pub(super) fn wide_value(op: Operand, width: u32, invert: bool) -> u64 {
     let value = match op {
         Operand::Immediate(v) => v,
-        Operand::ShiftedImmediate { value, shift } => value << shift,
+        Operand::ShiftedImmediate(imm) => imm.value << imm.shift.get(),
         _ => unreachable!(),
     };
     (if invert { !value } else { value }) & low(width)
@@ -81,7 +73,7 @@ pub(super) fn wide(value: u64, width: u32, invert: bool) -> Result<Operand, Erro
     if value >> shift > u64::from(u16::MAX) {
         return Err(Error::Operand);
     }
-    Ok(shifted(value >> shift, shift as u8))
+    Ok(Operand::shifted(value >> shift, shift as u8))
 }
 
 pub(super) fn wide_preferred(sf: u32, n: u32, s: u32, r: u32) -> bool {

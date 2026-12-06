@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import aarch64_alias
+from . import aarch64_alias, aarch64_decode
 from . import aarch64_memory as memory
 
 type Span = tuple[int, int]
@@ -29,6 +29,8 @@ class Form:
     relative: Relative | None
     operands: tuple[str, ...]
     branch: bool
+    group: str
+    readers: tuple[str, ...]
     excluded: tuple[tuple[int, int], ...] = ()
     ignored: int = 0
     unpredictable: str = ""
@@ -153,10 +155,14 @@ def operands(
     return tuple(result)
 
 
-def forms(source: Path) -> list[Form]:
+def forms(source: Path, index: ET.Element) -> list[Form]:
     result = []
-    index = ET.parse(source / "encodingindex.xml")
     selected = {}
+    classes = {
+        row.attrib["encname"]: group.attrib["id"]
+        for group in index.iterfind("iclass_sect")
+        for row in group.iterfind(".//tr[@iformfile]")
+    }
     for group in index.iterfind("iclass_sect"):
         kind = group.attrib["id"]
         if kind in memory.CLASSES or kind in {
@@ -167,6 +173,9 @@ def forms(source: Path) -> list[Form]:
             "movewide",
             "minmax_imm",
             "log_imm",
+            "log_shift",
+            "addsub_shift",
+            "addsub_ext",
         }:
             columns = [
                 text(x)
@@ -221,14 +230,12 @@ def forms(source: Path) -> list[Form]:
                 ignored = 0
                 logical = None
                 constraint = ""
+                preferred_register = None
                 if entry is not None:
                     _, row, columns = entry
-                    extra, ones, excluded = memory.selection(
-                        row, columns, fields, decode
+                    mask, value, excluded = memory.selection(
+                        row, columns, fields, decode, mask, value
                     )
-                    assert not (value ^ ones) & mask & extra
-                    mask |= extra
-                    value |= ones
                 if entry is not None and entry[0] in memory.CLASSES:
                     body = decode + "\n" + post
                     names = constants | memory.declarations(body)
@@ -303,6 +310,32 @@ def forms(source: Path) -> list[Form]:
                     )
                     slots = (*operands(symbols[:-1]), slot)
                     target, branch = None, False
+                elif entry is not None and entry[0] in {
+                    "log_shift",
+                    "addsub_shift",
+                    "addsub_ext",
+                }:
+                    extended = entry[0] == "addsub_ext"
+                    (number,) = symbols[-3][1]
+                    (modifier,) = symbols[-2][1]
+                    (amount,) = symbols[-1][1]
+                    assert number[1] == 5 and (modifier[1], amount[1]) == (
+                        (3, 3) if extended else (2, 6)
+                    )
+                    wide = (value >> fields["sf"][0]) & 1
+                    reg = f"RegisterForm {{ class: RegisterClass::{'X' if wide else 'W'}, register: {number[0]}, modifier: {modifier[0]}, amount: {amount[0]}, extended: {str(extended).lower()} }}"
+                    slots = (*operands(symbols[:2]), f"Slot::Modified({reg})")
+                    if extended:
+                        sp = " || ".join(
+                            f"inst.fields & {31 << start:#x} == {31 << start:#x}"
+                            for symbol, ((start, _),) in symbols[:2]
+                            if symbol.endswith("SP>")
+                        )
+                        assert sp
+                        preferred_register = (
+                            f"{reg}.preferred(inst.fields, {sp}).into()"
+                        )
+                    target, branch = None, False
                 elif entry is not None:
                     size = 32 << ((value >> fields["sf"][0]) & 1)
                     for key in ("immr", "imms"):
@@ -322,6 +355,9 @@ def forms(source: Path) -> list[Form]:
                         variable |= ((1 << width) - 1) << start
                 if variable | mask | should[0] != 0xFFFF_FFFF:
                     raise ValueError(f"operand fields do not cover {name}")
+                readers = tuple(f"{slot}.read(inst)" for slot in slots)
+                if preferred_register is not None:
+                    readers = (*readers[:-1], preferred_register)
                 result.append(
                     Form(
                         name.upper(),
@@ -331,11 +367,13 @@ def forms(source: Path) -> list[Form]:
                         target,
                         slots,
                         branch,
+                        classes[name],
+                        readers,
                         excluded,
                         ignored,
                         constraint,
                         aarch64_alias.aliases(
-                            source, root, enc, fields, mask, value, execute
+                            source, root, enc, fields, mask, value, execute, readers
                         ),
                         should,
                         logical,
@@ -345,16 +383,19 @@ def forms(source: Path) -> list[Form]:
 
 
 def generate(source: Path, output: Path) -> None:
-    rows = forms(source)
+    index = ET.parse(source / "encodingindex.xml").getroot()
+    rows = forms(source, index)
     targets = list(dict.fromkeys(f.relative for f in rows if f.relative is not None))
-    # A MOV constant uses a literal halfword, an inverted halfword, or a logical mask.
-    aliases = [
-        a
-        for f in sorted(
-            rows, key=lambda f: (f.logical is not None, f.mnemonic == "MOVN")
-        )
-        for a in f.aliases
-    ]
+    # Bare registers use shifted-register forms; MOV constants try a halfword before a mask.
+    ordered = sorted(
+        rows,
+        key=lambda f: (
+            f.group not in {"log_shift", "addsub_shift"},
+            f.logical is not None,
+            f.mnemonic == "MOVN",
+        ),
+    )
+    aliases = [a for f in ordered for a in f.aliases]
     names = sorted({f.mnemonic for f in rows} | {a.mnemonic for a in aliases})
     masks: defaultdict[int, list[tuple[int, Form]]] = defaultdict(list)
     for form in rows:
@@ -381,7 +422,7 @@ def generate(source: Path, output: Path) -> None:
             masks[mask].append((value, form))
     assert rows
     lines = [
-        "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, Relative, Slot, Writeback};"
+        "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback};"
     ]
     for kind, items in (("Code", [f.name for f in rows]), ("Mnemonic", names)):
         lines.append(f"impl {kind} {{")
@@ -413,7 +454,7 @@ def generate(source: Path, output: Path) -> None:
     lines.append(f"pub(super) static FORMS: [Form; {len(rows)}] = [")
     for f in rows:
         lines.append(
-            f"Form {{ value: {f.value | f.should[1]:#010x}, mask: {f.mask | f.should[0]:#010x}, mnemonic: Mnemonic::{f.mnemonic}, "
+            f"Form {{ value: {f.value | f.should[1]:#010x}, mask: {f.mask | f.should[0]:#010x}, "
             f"branch: {str(f.branch).lower()} }},"
         )
     lines.append("];")
@@ -433,19 +474,11 @@ def generate(source: Path, output: Path) -> None:
     ]
     lines.append(f"const INDEX: [u8; {len(rows)}] = {indices};")
     lines.append("RELATIVE.get(INDEX[self.0 as usize] as usize) } }")
-    lines.append("pub(super) fn identify(word: u32) -> Option<Code> {")
+    classes: aarch64_decode.Patterns = defaultdict(list)
     for mask, entries in masks.items():
-        if len(entries) == 1:
-            value, form = entries[0]
-            lines.append(
-                f"if word & {mask:#010x} == {value:#010x} {{ return Some(Code::{form.name}); }}"
-            )
-            continue
-        lines.append(f"match word & {mask:#010x} {{")
-        for value, f in entries:
-            lines.append(f"{value:#010x} => return Some(Code::{f.name}),")
-        lines.append("_ => {} }")
-    lines.append("None }")
+        for value, form in entries:
+            classes[form.group].append((mask, value, form.name))
+    lines.extend(aarch64_decode.identify(index, classes))
     for name, ty, default, entries in (
         (
             "accepts",
@@ -509,7 +542,7 @@ def generate(source: Path, output: Path) -> None:
         for expr, codes in groups.items():
             lines.append(f"{' | '.join(codes)} => {expr},")
         lines.append(f"_ => {default}, }} }}")
-    lines.extend(aarch64_alias.emit(aliases, [(f.mnemonic, f.name) for f in rows]))
+    lines.extend(aarch64_alias.emit(rows, ordered))
     output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(lines) + "\n")
     (output / "notice.xml").write_bytes((source / "notice.xml").read_bytes())

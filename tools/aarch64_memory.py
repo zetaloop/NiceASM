@@ -1,6 +1,8 @@
 import re
 from xml.etree import ElementTree as ET
 
+from .aarch64_decode import pattern
+
 CLASSES = {
     "ldst_pos",
     "ldst_unscaled",
@@ -133,33 +135,58 @@ def addressing(
 
 
 def selection(
-    row: ET.Element, columns: list[str], fields: Spans, decode: str
+    row: ET.Element,
+    columns: list[str],
+    fields: Spans,
+    decode: str,
+    mask: int,
+    value: int,
 ) -> tuple[int, int, tuple[tuple[int, int], ...]]:
-    mask = value = 0
     exclusions = []
     for name, cell in zip(columns, row.findall("td[@class='bitfield']"), strict=True):
-        pattern = (cell.text or "").strip()
-        if not pattern:
+        text = (cell.text or "").strip()
+        if not text:
             continue
-        exclude = pattern.startswith("!= ")
-        pattern = pattern.removeprefix("!= ")
+        exclude = text.startswith("!= ")
+        text = text.removeprefix("!= ")
         start, width = fields[name]
-        assert len(pattern) == width
-        bits = int("".join("0" if c == "x" else "1" for c in pattern), 2) << start
-        ones = int(pattern.replace("x", "0"), 2) << start
+        assert len(text) == width
+        bits, ones = pattern(text, start)
         if exclude:
             exclusions.append((bits, ones))
         else:
+            assert not (value ^ ones) & mask & bits
             mask |= bits
             value |= ones
-    for expr, bits in re.findall(
-        r"\bif ([\w\[\]:]+) == '([01]+)' then EndOfDecode\(Decode_UNDEF\);", decode
-    ):
+
+    def field(expr: str, bits: str) -> tuple[int, int]:
         start, width = span(expr, fields)
         assert len(bits) == width
-        if width == 1:
-            mask |= 1 << start
-            value |= (1 - int(bits)) << start
+        return ((1 << width) - 1) << start, int(bits, 2) << start
+
+    for expr in re.findall(
+        r"\bif ([^;\n]+?) then\s+EndOfDecode\(Decode_UNDEF\);", decode
+    ):
+        if member := re.fullmatch(r"([\w\[\]:]+) IN \{([01',\s]+)\}", expr):
+            exclusions.extend(
+                field(member[1], bits) for bits in re.findall(r"'([01]+)'", member[2])
+            )
+            continue
+        tested = ones = 0
+        for term in expr.split(" && "):
+            match = re.fullmatch(r"([\w\[\]:]+) == '([01]+)'", term)
+            if match is None:
+                break
+            part, expected = field(match[1], match[2])
+            tested |= part
+            ones |= expected
         else:
-            exclusions.append((((1 << width) - 1) << start, int(bits, 2) << start))
+            if (ones ^ value) & tested & mask:
+                continue
+            free = tested & ~mask
+            if free.bit_count() == 1:
+                mask |= free
+                value |= free & ~ones
+            else:
+                exclusions.append((free, ones & free))
     return mask, value, tuple(exclusions)

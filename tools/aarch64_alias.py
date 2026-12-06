@@ -3,9 +3,13 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
 from .aarch64_memory import Spans, span
+
+if TYPE_CHECKING:
+    from .aarch64 import Form
 
 
 @dataclass(frozen=True)
@@ -88,12 +92,25 @@ def projection(
     fields: Spans,
     value: int,
     execute: str,
+    readers: tuple[str, ...],
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     symbols = [a.text or "" for a in alias.findall("asmtemplate/a")]
     base_symbols = [a.text or "" for a in base.findall("asmtemplate/a")]
     equiv = alias.find("equivalent_to/asmtemplate")
     assert equiv is not None
     _, operands = "".join(equiv.itertext()).split(maxsplit=1)
+    bare = False
+    if base_symbols[-2:] in (["<shift>", "<amount>"], ["<extend>", "<amount>"]):
+        del base_symbols[-2:]
+        if symbols[-2:] in (["<shift>", "<amount>"], ["<extend>", "<amount>"]):
+            del symbols[-2:]
+        else:
+            bare = True
+        base_symbols = [s for s in base_symbols if s != "<R>"]
+        symbols = [s for s in symbols if s != "<R>"]
+        operands = re.sub(
+            r"\{,\s*<(?:shift|extend)>\s*\{?#<amount>\}?\}", "", operands
+        ).replace("<R><m>", "<m>")
     if base_symbols[-2:] == ["<imm>", "<shift>"]:
         base_symbols.pop()
         if symbols[-2:] == ["<imm>", "<shift>"]:
@@ -142,18 +159,19 @@ def projection(
     def imm(i: int) -> str:
         return f"super::alias::immediate(inst, {i})"
 
-    def argument(i: int) -> str:
-        return f"inst.operand({i}).unwrap()"
-
     for i, (symbol, t) in enumerate(zip(base_symbols, terms, strict=True)):
         if t in slots:
             j = slots[t]
             if t == "<lsb>" and "<width>" in slots:
-                read[t] = argument(i)
+                read[t] = readers[i]
                 write.append("Operand::Immediate(lsb)")
             else:
-                read.setdefault(t, argument(i))
-                write.append(f"ops[{j}]")
+                read.setdefault(t, readers[i])
+                write.append(
+                    f"ops[{j}].bare()?.into()"
+                    if bare and i + 1 == len(terms)
+                    else f"ops[{j}]"
+                )
         elif t in ("WZR", "XZR"):
             write.append(f"Register::{t}.into()")
         elif t.isdecimal():
@@ -190,7 +208,7 @@ def projection(
                 f"Operand::Immediate(super::alias::number(ops[{slots[key]}])?.{inverse}(1))"
             )
         elif register(t) and (key := re.sub(r"^<X", "<W", t)) in slots:
-            read[key] = f"super::alias::narrow({argument(i)})"
+            read[key] = f"super::alias::narrow({readers[i]})"
             write.append(f"super::alias::widen(ops[{slots[key]}])?")
         else:
             raise ValueError(f"{alias.attrib['name']}: {t}")
@@ -205,6 +223,7 @@ def aliases(
     mask: int,
     value: int,
     execute: str,
+    readers: tuple[str, ...],
 ) -> tuple[Alias, ...]:
     result = []
     base = enc.attrib["name"]
@@ -232,47 +251,63 @@ def aliases(
                     mnemonic.attrib["value"],
                     base.upper(),
                     condition(pref, fields, mask, value),
-                    *projection(enc, a, desc, fields, value, execute),
+                    *projection(enc, a, desc, fields, value, execute, readers),
                 )
             )
     return tuple(result)
 
 
-def emit(bindings: list[Alias], base: list[tuple[str, str]]) -> list[str]:
+def emit(rows: list[Form], ordered: list[Form]) -> list[str]:
     lines = ["use super::{Error, Instruction, Operand, Spelling};"]
     choices: defaultdict[str, list[str]] = defaultdict(list)
-    for name, code in base:
-        choices[name].append(code)
-    views: dict[tuple[str, ...], int] = {}
-    by_code: defaultdict[str, list[Alias]] = defaultdict(list)
+    for f in ordered:
+        choices[f.mnemonic].append(f.name)
+    spellings = [(f.mnemonic, f.readers) for f in rows]
+    indices = {spelling: i for i, spelling in enumerate(spellings)}
+    preferred = []
     by_recipe: defaultdict[
         tuple[int, tuple[str, ...], tuple[str, ...]], list[Alias]
     ] = defaultdict(list)
-    for a in bindings:
-        choices[a.mnemonic].append(a.code)
-        by_recipe[len(a.read), a.write, a.setup].append(a)
-        if a.preferred:
-            by_code[a.code].append(a)
-            views.setdefault(a.read, len(views))
-    for values, index in views.items():
-        lines.append(
-            f"fn view_{index}(inst: &Instruction, index: usize) -> Operand {{ match index {{"
-        )
-        for i, expr in enumerate(values):
-            key = str(i) if i + 1 < len(values) else "_"
-            lines.append(f"{key} => {expr},")
-        lines.append("} }")
-    lines += [
-        "pub(super) fn preferred(inst: &Instruction) -> Option<&'static Spelling> {",
-        "let bits = inst.fields; match inst.code {",
-    ]
-    for code, group in by_code.items():
-        for a in group:
+    for f in ordered:
+        for a in f.aliases:
+            choices[a.mnemonic].append(a.code)
+            by_recipe[len(a.read), a.write, a.setup].append(a)
+            if not a.preferred:
+                continue
+            spelling = (a.mnemonic, a.read)
+            if spelling not in indices:
+                indices[spelling] = len(spellings)
+                spellings.append(spelling)
             guard = "" if a.preferred == "true" else f" if {a.preferred}"
-            lines.append(
-                f"Code::{code}{guard} => Some(&Spelling {{ mnemonic: Mnemonic::{a.mnemonic}, len: {len(a.read)}, read: view_{views[a.read]} }}),"
-            )
-    lines.append("_ => None, } }")
+            preferred.append(f"Code::{a.code}{guard} => Spelling({indices[spelling]}),")
+    readers = {
+        expr: i
+        for i, expr in enumerate(dict.fromkeys(s for _, ops in spellings for s in ops))
+    }
+    for expr, i in readers.items():
+        lines.append(f"fn arg_{i}(inst: &Instruction) -> Operand {{ {expr} }}")
+    lines.append(f"pub(super) static MNEMONICS: [Mnemonic; {len(spellings)}] = [")
+    lines.extend(f"Mnemonic::{name}," for name, _ in spellings)
+    lines.extend(
+        [
+            "];",
+            "type Reader = fn(&Instruction) -> Operand;",
+            "impl Spelling { pub(super) fn operands(self) -> &'static [Reader] {",
+            f"const OPERANDS: [&[Reader]; {len(spellings)}] = [",
+        ]
+    )
+    lines.extend(
+        "&[" + ",".join(f"arg_{readers[e]}" for e in ops) + "]," for _, ops in spellings
+    )
+    lines.extend(
+        [
+            "]; OPERANDS[self.0 as usize] } }",
+            "pub(super) fn preferred(inst: &Instruction) -> Spelling {",
+            "let bits = inst.fields; match inst.code {",
+            *preferred,
+            "_ => Spelling(inst.code.0), } }",
+        ]
+    )
     lines.append(
         "pub(super) fn candidates(name: Mnemonic) -> &'static [Code] { match name {"
     )

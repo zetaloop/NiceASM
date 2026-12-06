@@ -1,4 +1,4 @@
-use super::{Error, Register, RegisterClass};
+use super::{Error, ModifierKind, RegOperand, Register, RegisterClass};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Writeback {
@@ -8,21 +8,9 @@ pub enum Writeback {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Extend {
-    Lsl,
-    Uxtw,
-    Sxtw,
-    Sxtx,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Offset {
     Immediate(i64),
-    Register {
-        register: Register,
-        extend: Extend,
-        shift: u8,
-    },
+    Register(RegOperand),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,6 +47,7 @@ impl AddressForm {
         }
     }
 
+    #[inline(always)]
     pub fn read(self, bits: u32) -> Memory {
         let n = (bits >> self.base()) as u8 & 31;
         let base = if n == 31 {
@@ -94,24 +83,17 @@ impl AddressForm {
                 shift,
                 ..
             } => {
-                let (class, extend) = match (bits >> option) & 5 {
-                    0 => (RegisterClass::W, Extend::Uxtw),
-                    1 => (RegisterClass::X, Extend::Lsl),
-                    4 => (RegisterClass::W, Extend::Sxtw),
-                    _ => (RegisterClass::X, Extend::Sxtx),
-                };
-                let register = Register {
-                    class,
-                    number: (bits >> index) as u8 & 31,
-                };
-                (
-                    Offset::Register {
-                        register,
-                        extend,
-                        shift: if bits & (1 << scaled) == 0 { 0 } else { shift },
-                    },
-                    Writeback::None,
-                )
+                let amount = if bits & (1 << scaled) == 0 { 0 } else { shift };
+                let mut reg = RegOperand::extended(
+                    RegisterClass::X,
+                    (bits >> index) as u8 & 31,
+                    (bits >> option) as u8 & 7,
+                    amount,
+                );
+                if reg.parts().0 == ModifierKind::Uxtx {
+                    reg = RegOperand::modified(reg.register, ModifierKind::Lsl, amount);
+                }
+                (Offset::Register(reg), Writeback::None)
             }
         };
         Memory {
@@ -158,25 +140,15 @@ impl AddressForm {
                     shift,
                     ..
                 },
-                Offset::Register {
-                    register,
-                    extend,
-                    shift: amount,
-                },
-            ) if mem.writeback == Writeback::None && register.number < 32 => {
-                let selector = match (register.class, extend) {
-                    (RegisterClass::W, Extend::Uxtw) => 2,
-                    (RegisterClass::X, Extend::Lsl) => 3,
-                    (RegisterClass::W, Extend::Sxtw) => 6,
-                    (RegisterClass::X, Extend::Sxtx) => 7,
-                    _ => return Err(Error::Operand),
-                };
+                Offset::Register(reg),
+            ) if mem.writeback == Writeback::None => {
+                let (selector, amount) = reg.extension(RegisterClass::X)?;
                 if amount != 0 && amount != shift {
                     return Err(Error::Operand);
                 }
                 (
-                    u32::from(register.number) << index
-                        | selector << option
+                    u32::from(reg.register.number) << index
+                        | u32::from(selector) << option
                         | u32::from(amount != 0) << scaled,
                     31 << index | 7 << option | 1 << scaled,
                 )

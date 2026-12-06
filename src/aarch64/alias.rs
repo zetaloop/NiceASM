@@ -1,40 +1,39 @@
 use super::{Error, Instruction, Mnemonic, Operand, Register, RegisterClass, encode, generated};
 
-pub(super) struct Spelling {
-    pub mnemonic: Mnemonic,
-    pub len: u8,
-    pub read: fn(&Instruction, usize) -> Operand,
-}
+#[derive(Clone, Copy)]
+pub(super) struct Spelling(pub u16);
 
 /// The preferred assembly mnemonic and its operands, in assembly order.
 #[derive(Clone, Copy)]
 pub struct Preferred<'a> {
     instruction: &'a Instruction,
-    spelling: Option<&'static Spelling>,
+    spelling: Spelling,
 }
 
 impl Preferred<'_> {
     pub fn mnemonic(&self) -> Mnemonic {
-        self.spelling
-            .map_or_else(|| self.instruction.mnemonic(), |s| s.mnemonic)
+        generated::MNEMONICS[self.spelling.0 as usize]
     }
 
+    #[inline]
     pub fn operand(&self, index: usize) -> Option<Operand> {
-        match self.spelling {
-            Some(s) => (index < usize::from(s.len)).then(|| (s.read)(self.instruction, index)),
-            None => self.instruction.operand(index),
-        }
+        self.spelling
+            .operands()
+            .get(index)
+            .map(|read| read(self.instruction))
     }
 
-    pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + '_ {
-        let len = self
-            .spelling
-            .map_or_else(|| self.instruction.operands().len(), |s| usize::from(s.len));
-        (0..len).map(|index| self.operand(index).unwrap())
+    #[inline]
+    pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + DoubleEndedIterator + '_ {
+        self.spelling
+            .operands()
+            .iter()
+            .map(|read| read(self.instruction))
     }
 }
 
 impl Instruction {
+    #[inline]
     pub fn preferred(&self) -> Preferred<'_> {
         Preferred {
             instruction: self,
@@ -89,9 +88,7 @@ pub(super) fn range(lsb: Operand, width: Operand, size: u64) -> Result<(u64, u64
 }
 
 pub(super) fn narrow(op: Operand) -> Operand {
-    let Operand::Register(r) = op else {
-        unreachable!()
-    };
+    let r = op.bare().unwrap();
     Register {
         class: RegisterClass::W,
         ..r
@@ -100,7 +97,7 @@ pub(super) fn narrow(op: Operand) -> Operand {
 }
 
 pub(super) fn widen(op: Operand) -> Result<Operand, Error> {
-    if let Operand::Register(r) = op
+    if let Ok(r) = op.bare()
         && r.class() == RegisterClass::W
         && r.number < 32
     {

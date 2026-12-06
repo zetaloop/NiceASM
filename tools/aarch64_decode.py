@@ -1,0 +1,85 @@
+from collections import defaultdict
+from xml.etree import ElementTree as ET
+
+type Patterns = dict[str, list[tuple[int, int, str]]]
+
+
+def pattern(bits: str, start: int) -> tuple[int, int]:
+    mask = int("".join("0" if bit == "x" else "1" for bit in bits), 2)
+    return mask << start, int(bits.replace("x", "0"), 2) << start
+
+
+def dispatch(
+    matches: dict[int, list[tuple[int, str]]], fallback: list[str]
+) -> list[str]:
+    lines = []
+    for mask, values in matches.items():
+        if not mask:
+            assert len(matches) == len(values) == 1
+            return [values[0][1]]
+        if len(values) == 1:
+            value, target = values[0]
+            lines.append(f"if word & {mask:#x} == {value:#x} {{ return {target}; }}")
+        else:
+            lines.append(f"match word & {mask:#x} {{")
+            lines.extend(f"{value:#x} => return {target}," for value, target in values)
+            lines.append("_ => {} }")
+    return lines + fallback
+
+
+def identify(index: ET.Element, classes: Patterns) -> list[str]:
+    lines = []
+
+    def visit(node: ET.Element, held: int, base: int) -> str:
+        matches: defaultdict[int, list[tuple[int, str]]] = defaultdict(list)
+        param = "word"
+        if name := node.get("iclass"):
+            for mask, value, encoding in classes[name]:
+                assert not (value ^ base) & held and not held & ~mask, encoding
+                matches[mask & ~held].append((value & ~held, f"Some(Code::{encoding})"))
+            body = dispatch(matches, ["None"])
+            if 0 in matches:
+                param = "_"
+        else:
+            name = node.get("groupname", "root")
+            guards = []
+            default = "None"
+            for child in node.findall("node"):
+                if not any(n.get("iclass") in classes for n in child.iter("node")):
+                    continue
+                mask = value = 0
+                exclude = []
+                for box in child.findall("decode/box"):
+                    bits = box.findtext("c", "").strip()
+                    if not bits:
+                        continue
+                    equal = not bits.startswith("!= ")
+                    bits = bits.removeprefix("!= ")
+                    assert len(bits) == int(box.get("width", "1"))
+                    m, v = pattern(bits, int(box.attrib["hibit"]) + 1 - len(bits))
+                    if equal:
+                        mask |= m
+                        value |= v
+                    else:
+                        exclude.append(f"word & {m:#x} != {v:#x}")
+                assert not (value ^ base) & mask & held
+                target = visit(child, held | mask, base | value)
+                mask &= ~held
+                value &= mask
+                if exclude:
+                    if mask:
+                        exclude.insert(0, f"word & {mask:#x} == {value:#x}")
+                    guards.append(f"if {' && '.join(exclude)} {{ return {target}; }}")
+                elif mask:
+                    matches[mask].append((value, target))
+                else:
+                    default = target
+            body = dispatch(matches, [*guards, default])
+        lines.extend([f"fn id_{name}({param}: u32) -> Option<Code> {{", *body, "}"])
+        return f"id_{name}(word)"
+
+    hierarchy = index.find("hierarchy")
+    assert hierarchy is not None
+    root = visit(hierarchy, 0, 0)
+    lines.append(f"pub(super) fn identify(word: u32) -> Option<Code> {{ {root} }}")
+    return lines

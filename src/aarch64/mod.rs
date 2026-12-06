@@ -4,6 +4,7 @@ mod immediate;
 mod memory;
 mod operand;
 mod record;
+mod register;
 mod relative;
 
 use core::fmt;
@@ -11,10 +12,12 @@ use core::fmt;
 use alias::Spelling;
 pub use alias::{Preferred, assemble};
 use memory::AddressForm;
-pub use memory::{Extend, Memory, Offset, Writeback};
-pub use operand::{Condition, Operand, Register, RegisterClass};
+pub use memory::{Memory, Offset, Writeback};
+pub use operand::{Condition, Operand, ShiftedImm};
 use operand::{Slot, extract};
 pub use record::{Decoded, decode_record};
+use register::RegisterForm;
+pub use register::{Modifier, ModifierKind, RegOperand, Register, RegisterClass};
 use relative::Relative;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -26,7 +29,6 @@ pub struct Mnemonic(u16);
 struct Form {
     value: u32,
     mask: u32,
-    mnemonic: Mnemonic,
     branch: bool,
 }
 
@@ -36,7 +38,7 @@ impl Code {
     }
 
     pub const fn mnemonic(self) -> Mnemonic {
-        self.form().mnemonic
+        generated::MNEMONICS[self.0 as usize]
     }
 }
 
