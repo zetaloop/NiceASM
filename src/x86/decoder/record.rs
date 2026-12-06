@@ -54,7 +54,7 @@ impl fmt::Display for EditError {
 impl core::error::Error for EditError {}
 
 /// An instruction together with its original encoding and decoding context.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Decoded {
     instruction: Instruction,
     ip: u64,
