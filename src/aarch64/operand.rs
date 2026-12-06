@@ -47,6 +47,12 @@ impl Condition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Hint {
+    Balanced,
+    NotBalanced,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ShiftedImm {
     pub value: u64,
     pub shift: NonZeroU8,
@@ -58,6 +64,7 @@ pub enum Operand {
     Immediate(u64),
     ShiftedImmediate(ShiftedImm),
     Condition(Condition),
+    Hint(Hint),
     Prefetch(u8),
     Memory(Memory),
     /// Resolved address, or target page for ADRP.
@@ -73,6 +80,12 @@ impl From<Register> for Operand {
 impl From<RegOperand> for Operand {
     fn from(value: RegOperand) -> Self {
         Self::Register(value)
+    }
+}
+
+impl From<Hint> for Operand {
+    fn from(value: Hint) -> Self {
+        Self::Hint(value)
     }
 }
 
@@ -143,6 +156,7 @@ pub(super) enum Slot {
     Logical(u8, u8),
     Scaled(Wire, u8),
     Condition(Wire),
+    Hint(u8, &'static [Hint]),
     Prefetch(Wire),
     Address,
     Memory(AddressForm),
@@ -197,6 +211,9 @@ impl Slot {
             }
             Self::Condition(wire) => {
                 Operand::Condition(Condition::ALL[extract(wire, bits).0 as usize])
+            }
+            Self::Hint(start, values) => {
+                values[(bits >> start) as usize & (values.len() - 1)].into()
             }
             Self::Prefetch(wire) => Operand::Prefetch(extract(wire, bits).0 as u8),
             Self::Address => Operand::Address(inst.target),
@@ -289,6 +306,16 @@ impl Slot {
             }
             (Self::Condition(w), Operand::Condition(c)) => {
                 deposit(w, c as u64).ok_or(Error::Operand)
+            }
+            (Self::Hint(start, values), Operand::Hint(hint)) => {
+                let value = values
+                    .iter()
+                    .position(|&v| v == hint)
+                    .ok_or(Error::Operand)?;
+                Ok((
+                    (value as u32) << start,
+                    ((values.len() - 1) as u32) << start,
+                ))
             }
             (Self::Prefetch(w), Operand::Prefetch(v)) => {
                 deposit(w, u64::from(v)).ok_or(Error::Operand)

@@ -136,20 +136,21 @@ def addressing(
 
 def selection(
     row: ET.Element,
-    columns: list[str],
+    columns: list[tuple[int, int]],
     fields: Spans,
     decode: str,
     mask: int,
     value: int,
 ) -> tuple[int, int, tuple[tuple[int, int], ...]]:
     exclusions = []
-    for name, cell in zip(columns, row.findall("td[@class='bitfield']"), strict=True):
+    for (start, width), cell in zip(
+        columns, row.findall("td[@class='bitfield']"), strict=True
+    ):
         text = (cell.text or "").strip()
         if not text:
             continue
         exclude = text.startswith("!= ")
         text = text.removeprefix("!= ")
-        start, width = fields[name]
         assert len(text) == width
         bits, ones = pattern(text, start)
         if exclude:

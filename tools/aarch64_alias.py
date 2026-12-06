@@ -273,12 +273,13 @@ def emit(rows: list[Form], ordered: list[Form]) -> list[str]:
     indices = {spelling: i for i, spelling in enumerate(spellings)}
     preferred = []
     by_recipe: defaultdict[
-        tuple[int, tuple[str, ...], tuple[str, ...]], list[Alias]
+        tuple[int, tuple[str, ...], tuple[str, ...], bool], list[Alias]
     ] = defaultdict(list)
     for f in ordered:
         for a in f.aliases:
-            choices[a.mnemonic].append(a.code)
-            by_recipe[len(a.read), a.write, a.setup].append(a)
+            if a.mnemonic != f.mnemonic:
+                choices[a.mnemonic].append(a.code)
+            by_recipe[len(a.read), a.write, a.setup, a.mnemonic == f.mnemonic].append(a)
             if not a.preferred:
                 continue
             spelling = (a.mnemonic, a.read)
@@ -326,12 +327,16 @@ def emit(rows: list[Form], ordered: list[Form]) -> list[str]:
     lines.append(
         "pub(super) fn construct(name: Mnemonic, code: Code, ops: &[Operand]) -> Result<Instruction, Error> { match (name,code) {"
     )
-    for (count, values, setup), group in by_recipe.items():
-        lines.append(
-            " | ".join(f"(Mnemonic::{a.mnemonic},Code::{a.code})" for a in group)
-            + "=> {"
-        )
-        lines.append(f"if ops.len() != {count} {{ return Err(Error::OperandCount); }}")
+    for (count, values, setup, optional), group in by_recipe.items():
+        pattern = " | ".join(f"(Mnemonic::{a.mnemonic},Code::{a.code})" for a in group)
+        if optional:
+            test = f"ops.len() == {count}" if count else "ops.is_empty()"
+            lines.append(f"{pattern} if {test} => {{")
+        else:
+            lines.append(f"{pattern} => {{")
+            lines.append(
+                f"if ops.len() != {count} {{ return Err(Error::OperandCount); }}"
+            )
         lines.extend(setup)
         lines.append("Instruction::new(code, &[" + ",".join(values) + "]) }")
     lines.append("_ => Instruction::new(code, ops), } }")

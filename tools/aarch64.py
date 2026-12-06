@@ -141,11 +141,11 @@ def operands(
                 numeric = next(tokens)
                 assert numeric == ("<imm5>", parts)
                 slot = f"Prefetch({wire(parts)})"
-            case _ if re.fullmatch(r"<[WX][dn]\|W?SP>", name):
+            case _ if re.fullmatch(r"<[WX][a-z]\|W?SP>", name):
                 ((start, width),) = parts
                 assert width == 5
                 slot = f"StackRegister(RegisterClass::{name[1]}, {start})"
-            case _ if re.fullmatch(r"<[WXBHSDQ][tdmn]\d?>", name):
+            case _ if re.fullmatch(r"<[WXBHSDQ][a-z]\d?>", name):
                 ((start, width),) = parts
                 assert width == 5
                 slot = f"Register(RegisterClass::{name[1]}, {start})"
@@ -153,6 +153,60 @@ def operands(
                 raise ValueError(f"unknown operand {name}")
         result.append("Slot::" + slot)
     return tuple(result)
+
+
+def direct(
+    enc: ET.Element,
+    mnemonic: str,
+    symbols: list[tuple[str, Wire]],
+    definitions: dict[str, ET.Element],
+) -> tuple[tuple[str, ...], tuple[aarch64_alias.Alias, ...]]:
+    slots = []
+    default = None
+    template = enc.find("asmtemplate")
+    assert template is not None
+    optional = re.search(r"\{(?:,\s*)?#?(<\w+>)\}$", text(template))
+    for name, parts in symbols:
+        definition = definitions[name]
+        if name == "<nb>":
+            ((start, width),) = parts
+            hints = [""] * (1 << width)
+            for row in definition.findall(".//tbody/row"):
+                raw = int(row.findtext("entry[@class='bitfield']", ""), 2)
+                label = row.findtext("entry[@class='symbol']")
+                value = {"[absent]": "Balanced", "NB": "NotBalanced"}[label or ""]
+                hints[raw] = f"super::Hint::{value}"
+                if label == "[absent]":
+                    default = raw, f"{hints[raw]}.into()"
+            assert all(hints)
+            slots.append(f"Slot::Hint({start}, &[{', '.join(hints)}])")
+        else:
+            slots.extend(operands([(name, parts)]))
+            if optional and optional[1] == name:
+                if m := re.search(
+                    r"Defaults to ([WX])(\d+|ZR) if absent", text(definition)
+                ):
+                    raw = 31 if m[2] == "ZR" else int(m[2])
+                    default = raw, f"Register::{m[1]}{m[2]}.into()"
+                else:
+                    m = re.search(r"defaulting to (\d+)", text(definition))
+                    assert m, name
+                    default = int(m[1]), f"Operand::Immediate({m[1]})"
+    if optional:
+        assert default is not None and symbols[-1][0] == optional[1]
+        ((start, width),) = symbols[-1][1]
+        raw, operand = default
+        count = len(slots) - 1
+        omission = aarch64_alias.Alias(
+            mnemonic,
+            enc.attrib["name"].upper(),
+            f"bits & {((1 << width) - 1) << start:#x} == {raw << start:#x}",
+            tuple(f"{s}.read(inst)" for s in slots[:-1]),
+            (*(f"ops[{i}]" for i in range(count)), operand),
+            (),
+        )
+        return tuple(slots), (omission,)
+    return tuple(slots), ()
 
 
 def forms(source: Path, index: ET.Element) -> list[Form]:
@@ -176,9 +230,12 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
             "log_shift",
             "addsub_shift",
             "addsub_ext",
+            "branch_reg",
+            "exception",
         }:
+            _, _, index_fields, _ = diagram(group.findall("regdiagram/box"))
             columns = [
-                text(x)
+                index_fields[text(x)]
                 for x in group.findall(
                     "instructiontable/thead/tr/th[@class='bitfields']"
                 )
@@ -211,19 +268,29 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 if entry is None and not any(a.text == "<label>" for a in syntax):
                     continue
                 definitions = {
-                    e.findtext("symbol"): tuple(re.findall(r"\w+", field))
+                    e.findtext("symbol", ""): node
                     for e in root.findall("explanations/explanation")
                     if name in e.get("enclist", "").split(", ")
                     for node in e
-                    if (field := node.get("encodedin"))
+                    if "encodedin" in node.attrib
                 }
                 mask, value, fields, should = diagram(
                     cls.findall("regdiagram/box") + enc.findall("box")
                 )
                 mnemonic = enc.find("docvars/docvar[@key='mnemonic']")
                 assert mnemonic is not None
+                references = {
+                    s: tuple(
+                        f.strip()
+                        for f in node.attrib["encodedin"].strip("() ").split("::")
+                    )
+                    for s, node in definitions.items()
+                }
                 symbols = [
-                    (text(a), tuple(fields[f] for f in definitions[text(a)]))
+                    (
+                        text(a),
+                        tuple(memory.span(f, fields) for f in references[text(a)]),
+                    )
                     for a in syntax
                 ]
                 excluded = ()
@@ -231,6 +298,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 logical = None
                 constraint = ""
                 preferred_register = None
+                omitted = ()
                 if entry is not None:
                     _, row, columns = entry
                     mask, value, excluded = memory.selection(
@@ -336,7 +404,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                             f"{reg}.preferred(inst.fields, {sp}).into()"
                         )
                     target, branch = None, False
-                elif entry is not None:
+                elif entry is not None and entry[0] in {"bitfield", "extract"}:
                     size = 32 << ((value >> fields["sf"][0]) & 1)
                     for key in ("immr", "imms"):
                         if key in fields:
@@ -344,10 +412,15 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                             mask |= (((1 << width) - 1) & ~(size - 1)) << start
                     slots = operands(symbols)
                     target, branch = None, False
+                elif entry is not None:
+                    slots, omitted = direct(
+                        enc, mnemonic.attrib["value"], symbols, definitions
+                    )
+                    target, branch = None, False
                 else:
                     slots = operands(symbols)
                     target, branch = relative(
-                        decode, execute, definitions["<label>"], fields
+                        decode, execute, references["<label>"], fields
                     )
                 variable = 0
                 for _, parts in symbols:
@@ -374,7 +447,8 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         constraint,
                         aarch64_alias.aliases(
                             source, root, enc, fields, mask, value, execute, readers
-                        ),
+                        )
+                        + omitted,
                         should,
                         logical,
                     )

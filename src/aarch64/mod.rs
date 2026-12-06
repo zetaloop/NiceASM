@@ -13,7 +13,7 @@ use alias::Spelling;
 pub use alias::{Preferred, assemble};
 use memory::AddressForm;
 pub use memory::{Memory, Offset, Writeback};
-pub use operand::{Condition, Operand, ShiftedImm};
+pub use operand::{Condition, Hint, Operand, ShiftedImm};
 use operand::{Slot, extract};
 pub use record::{Decoded, decode_record};
 use register::RegisterForm;
