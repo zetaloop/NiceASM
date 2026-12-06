@@ -1,8 +1,8 @@
 use core::num::NonZeroU8;
 
 use super::{
-    AddressForm, Barrier, Error, Hint, Instruction, Memory, Prefetch, RegOperand, Register,
-    RegisterClass, RegisterForm, Selector,
+    AddressForm, Barrier, Error, FloatImm, Hint, Instruction, Memory, Prefetch, RegOperand,
+    Register, RegisterClass, RegisterForm, Selector,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,6 +57,7 @@ pub struct ShiftedImm {
 pub enum Operand {
     Register(RegOperand),
     Immediate(u64),
+    Float(FloatImm),
     ShiftedImmediate(ShiftedImm),
     Condition(Condition),
     Hint(Hint),
@@ -135,6 +136,8 @@ pub(super) enum Slot {
     StackRegister(RegisterClass, u8),
     BitRegister(u8, u8),
     Immediate(Wire),
+    Float(u8),
+    Fraction(Wire, u8),
     Signed(u8, u8),
     Shifted {
         start: u8,
@@ -180,6 +183,10 @@ impl Slot {
                 start,
             ),
             Self::Immediate(wire) => Operand::Immediate(u64::from(extract(wire, bits).0)),
+            Self::Float(start) => Operand::Float(FloatImm::expand((bits >> start) as u8)),
+            Self::Fraction(wire, bias) => {
+                Operand::Immediate(u64::from(bias) - u64::from(extract(wire, bits).0))
+            }
             Self::Signed(start, width) => {
                 let v = bits >> start;
                 Operand::Immediate((((v << (32 - width)) as i32 >> (32 - width)) as i64) as u64)
@@ -251,6 +258,14 @@ impl Slot {
                 Ok((u32::from(r.number) << start, (31 << start) | width_mask))
             }
             (Self::Immediate(w), Operand::Immediate(v)) => deposit(w, v).ok_or(Error::Operand),
+            (Self::Float(start), Operand::Float(v)) => Ok((
+                u32::from(v.encode().ok_or(Error::Operand)?) << start,
+                255 << start,
+            )),
+            (Self::Fraction(w, bias), Operand::Immediate(v)) => u64::from(bias)
+                .checked_sub(v)
+                .and_then(|n| deposit(w, n))
+                .ok_or(Error::Operand),
             (Self::Signed(start, width), Operand::Immediate(v)) => {
                 let extend = 64 - width;
                 if (((v << extend) as i64) >> extend) as u64 != v {

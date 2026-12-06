@@ -12,6 +12,7 @@ use core::fmt;
 
 use alias::Spelling;
 pub use alias::{Preferred, assemble};
+pub use immediate::FloatImm;
 use memory::AddressForm;
 pub use memory::{Memory, Offset, Writeback};
 pub use operand::{Condition, Operand, ShiftedImm};

@@ -260,6 +260,14 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "exception",
                 "barriers",
                 "hints",
+                "floatcmp",
+                "floatccmp",
+                "floatdp1",
+                "floatdp2",
+                "floatdp3",
+                "floatsel",
+                "floatimm",
+                "float2fix",
             }
         ):
             _, _, index_fields, _ = diagram(group.findall("regdiagram/box"))
@@ -456,6 +464,25 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                             mask |= (((1 << width) - 1) & ~(size - 1)) << start
                     slots = operands(symbols)
                     target, branch = None, False
+                elif entry is not None and entry[0] in {"floatimm", "float2fix"}:
+                    names = memory.declarations(decode)
+                    symbol, parts = symbols[-1]
+                    if symbol == "<fbits>":
+                        relation = re.fullmatch(
+                            r"(\d+) - UInt\((\w+)\)", names["fracbits"]
+                        )
+                        assert relation and parts == (fields[relation[2]],)
+                        slot = f"Slot::Fraction({wire(parts)}, {relation[1]})"
+                    else:
+                        expanded = re.fullmatch(
+                            r"VFPExpandImm\{\}\((\w+)\)", names["imm"]
+                        )
+                        assert expanded and parts == (fields[expanded[1]],)
+                        ((start, width),) = parts
+                        assert width == 8
+                        slot = f"Slot::Float({start})"
+                    slots = (*operands(symbols[:-1]), slot)
+                    target, branch = None, False
                 elif "<label>" in references:
                     slots = operands(symbols, selection=selection)
                     target, branch = relative(
@@ -465,6 +492,10 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                     slots, omitted = direct(
                         enc, mnemonic.attrib["value"], symbols, definitions, selection
                     )
+                    if text(template).rstrip().endswith(", #0.0"):
+                        slots += (
+                            "Slot::Fixed(Operand::Float(super::FloatImm::new(0.0)))",
+                        )
                     target, branch = None, False
                 variable = 0
                 for _, parts in symbols:
