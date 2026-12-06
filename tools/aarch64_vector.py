@@ -2,7 +2,7 @@ import re
 from xml.etree import ElementTree as ET
 
 from .aarch64_decode import pattern
-from .aarch64_memory import Spans, span
+from .aarch64_memory import Spans, constant, declarations, span
 
 type Wire = tuple[tuple[int, int], ...]
 
@@ -31,9 +31,33 @@ def index(definition: ET.Element, fields: Spans) -> Wire:
 
 
 def vector(
-    operand: str, fields: Spans, definitions: dict[str, ET.Element]
+    operand: str,
+    fields: Spans,
+    definitions: dict[str, ET.Element],
+    decode: str,
+    fixed: int,
+    bits: int,
 ) -> tuple[str, list[tuple[int, int]]]:
-    m = re.fullmatch(r"(<V[a-z]\d?>)\.(<\w+>|\d*[BHSDQ])(?:\[(\d+|<\w+>)\])?", operand)
+    count = 0
+    if operand.startswith("{"):
+        registers = [
+            part.strip()
+            for part in operand.removeprefix("{").removesuffix("}").split(",")
+        ]
+        count = len(registers)
+        operand = registers[0]
+        first, suffix = operand.split(".")
+        field = definitions[first].attrib["encodedin"]
+        for i, other in enumerate(registers[1:], 1):
+            name, shape = other.split(".")
+            definition = definitions[name]
+            assert shape == suffix and definition.attrib["encodedin"] == field
+            assert f'encoded as "{field}" plus {i} modulo 32' in "".join(
+                definition.itertext()
+            )
+    m = re.fullmatch(
+        r"(<V[a-z]\d?>)(?:\.(<\w+>|\d*[BHSDQ]))?(?:\[(\d+|<\w+>)\])?", operand
+    )
     if not m:
         raise ValueError(f"unsupported vector operand {operand}")
     symbol, shape, lane = m.groups()
@@ -68,15 +92,25 @@ def vector(
                 assert mask.bit_count() == sum(width for _, width in columns)
                 entries[encoded] = arrangement(name)
     else:
-        entries = [arrangement(shape)]
+        entries = [arrangement(shape) if shape else "None"]
     if lane is None:
         selector = "None"
     elif lane.isdecimal():
         selector = f"Fixed({lane})"
     else:
-        part = span(definitions[lane].attrib["encodedin"], fields)
-        selector = f"Field({wire((part,))})"
+        refs = definitions[lane].attrib["encodedin"].strip("() ")
+        if shape is None:
+            names = declarations(decode)
+            source = re.fullmatch(
+                r"if (\w+) == '([01]+)' then UInt\(([^)]+)\) else UInt\(([^)]+)\)",
+                names["part"],
+            )
+            assert source
+            match = constant(source[1], names, fields, fixed, bits) == int(source[2], 2)
+            refs = source[3] if match else source[4]
+        parts = tuple(span(part.strip(), fields) for part in refs.split("::"))
+        selector = f"Field({wire(parts)})"
+    form = f"&super::vector::VectorForm {{ register: {reg}, shape: {shape_wire}, arrangements: &[{', '.join(entries)}], lane: super::vector::Lane::{selector} }}"
     return (
-        f"Slot::Vector(&super::vector::VectorForm {{ register: {reg}, shape: {shape_wire}, arrangements: &[{', '.join(entries)}], lane: super::vector::Lane::{selector} }})",
-        exclusions,
-    )
+        f"Slot::List({form}, {count})" if count else f"Slot::Vector({form})"
+    ), exclusions

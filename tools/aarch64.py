@@ -270,6 +270,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "float2int",
                 "asimdperm",
                 "asimdext",
+                "asimdtbl",
                 "asimdsame",
                 "asimdsamefp16",
                 "asimdmiscfp16",
@@ -481,10 +482,17 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                     vector_slots = []
                     field_names = dict(symbols)
                     reserved = list(excluded)
-                    for term in text(template).split(maxsplit=1)[1].split(","):
+                    terms = re.findall(
+                        r"\{[^}]+\}|[^,{}]+", text(template).split(maxsplit=1)[1]
+                    )
+                    for term in terms:
                         term = term.strip().removeprefix("#")
-                        if term.startswith("<V"):
-                            slot, exclusions = vector(term, fields, definitions)
+                        if not term:
+                            continue
+                        if term.startswith(("<V", "{")):
+                            slot, exclusions = vector(
+                                term, fields, definitions, decode, mask, value
+                            )
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
                         elif term == "<index>":

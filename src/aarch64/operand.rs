@@ -58,6 +58,7 @@ pub struct ShiftedImm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
     Register(RegOperand),
+    List(super::RegList),
     Immediate(u64),
     Float(FloatImm),
     ShiftedImmediate(ShiftedImm),
@@ -134,6 +135,7 @@ pub(super) fn deposit(wire: Wire, mut value: u64) -> Option<(u32, u32)> {
 pub(super) enum Slot {
     Fixed(Operand),
     Vector(&'static VectorForm),
+    List(&'static VectorForm, u8),
     Register(RegisterClass, u8),
     Modified(RegisterForm),
     StackRegister(RegisterClass, u8),
@@ -172,6 +174,11 @@ impl Slot {
         match self {
             Self::Fixed(value) => value,
             Self::Vector(form) => form.read(bits).into(),
+            Self::List(form, count) => super::RegList {
+                first: form.read(bits),
+                count,
+            }
+            .into(),
             Self::Register(class, start) => register(class, start),
             Self::Modified(form) => form.read(bits).into(),
             Self::StackRegister(class, start) if (bits >> start) & 31 == 31 => {
@@ -228,6 +235,9 @@ impl Slot {
         match (self, op) {
             (Self::Fixed(expected), value) if expected == value => Ok((0, 0)),
             (Self::Vector(form), Operand::Register(r)) => form.encode(r),
+            (Self::List(form, count), Operand::List(list)) if count == list.count => {
+                form.encode(list.first)
+            }
             (Self::Modified(form), Operand::Register(r)) => form.encode(r),
             (
                 Self::Register(class, start),

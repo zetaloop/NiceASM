@@ -1,7 +1,30 @@
 use super::{
-    Arrangement, Error, RegOperand, Register, RegisterClass,
+    Arrangement, Error, Operand, RegOperand, Register, RegisterClass,
     operand::{Wire, deposit, extract},
 };
+
+/// Consecutive vector registers with a common arrangement and optional element index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegList {
+    pub first: RegOperand,
+    pub count: u8,
+}
+
+impl RegList {
+    pub fn registers(self) -> impl ExactSizeIterator<Item = RegOperand> {
+        (0..self.count).map(move |i| {
+            let mut reg = self.first;
+            reg.register.number = reg.register.number.wrapping_add(i) & 31;
+            reg
+        })
+    }
+}
+
+impl From<RegList> for Operand {
+    fn from(value: RegList) -> Self {
+        Self::List(value)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Lane {
@@ -25,25 +48,27 @@ impl VectorForm {
             class: RegisterClass::V,
             number: (word >> self.register) as u8 & 31,
         };
-        let arrangement =
-            self.arrangements[extract(self.shape, word).0 as usize].expect("allocated arrangement");
+        let arrangement = self.arrangements[extract(self.shape, word).0 as usize];
         let index = match self.lane {
             Lane::None => None,
             Lane::Fixed(i) => Some(i),
             Lane::Field(wire) => Some(extract(wire, word).0 as u8),
         };
-        RegOperand::vector(reg, Some(arrangement), index)
+        RegOperand::vector(reg, arrangement, index)
     }
 
     pub fn encode(self, r: RegOperand) -> Result<(u32, u32), Error> {
-        let arrangement = r.arrangement().ok_or(Error::Operand)?;
-        if r.register.class != RegisterClass::V {
+        let arrangement = r.arrangement();
+        if r.register.class != RegisterClass::V
+            || r.modifier().is_some()
+            || (arrangement.is_none() && !self.shape.is_empty())
+        {
             return Err(Error::Operand);
         }
         let shape = self
             .arrangements
             .iter()
-            .position(|&v| v == Some(arrangement))
+            .position(|&v| v == arrangement)
             .ok_or(Error::Operand)?;
         let (shape_bits, shape_mask) = deposit(self.shape, shape as u64).ok_or(Error::Operand)?;
         let (lane_bits, lane_mask) = match (self.lane, r.index()) {
