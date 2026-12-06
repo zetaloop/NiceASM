@@ -173,10 +173,14 @@ pub fn decode(word: u32, ip: u64) -> Result<Instruction, Error> {
 }
 
 pub fn encode(instruction: &Instruction, ip: u64) -> Result<u32, Error> {
+    encode_word(instruction, instruction.fields, ip)
+}
+
+fn encode_word(instruction: &Instruction, word: u32, ip: u64) -> Result<u32, Error> {
     let Some(rule) = instruction.code.relative() else {
-        return Ok(instruction.fields);
+        return Ok(word);
     };
-    Ok(instruction.fields | rule.encode(ip, instruction.target)?)
+    rule.encode(word, ip, instruction.target)
 }
 
 pub struct Decoder<'a> {

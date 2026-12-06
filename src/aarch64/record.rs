@@ -1,4 +1,4 @@
-use super::{Decoder, Error, Instruction, decode, generated};
+use super::{Decoder, Error, Instruction, decode, encode_word, generated};
 
 /// An instruction as it was encoded at its original address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,6 +27,11 @@ impl Decoded {
 
     pub const fn word(&self) -> u32 {
         self.word
+    }
+
+    /// Encodes the original word at `ip`, updating its PC-relative field.
+    pub fn encode(&self, ip: u64) -> Result<u32, Error> {
+        encode_word(&self.instruction, self.word, ip)
     }
 
     /// Includes execution constraints caused by the original word's should-be bits.

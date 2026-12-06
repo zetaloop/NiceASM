@@ -31,7 +31,7 @@ impl Relative {
         }
     }
 
-    pub fn encode(&self, ip: u64, target: u64) -> Result<u32, Error> {
+    pub fn encode(&self, word: u32, ip: u64, target: u64) -> Result<u32, Error> {
         let delta = target.wrapping_sub(self.base(ip));
         if delta & ((1 << self.shift) - 1) != 0 {
             return Err(Error::Alignment);
@@ -45,6 +45,7 @@ impl Relative {
         if self.offset(raw) != delta {
             return Err(Error::Displacement);
         }
-        Ok(deposit(self.wire, u64::from(raw)).unwrap().0)
+        let (bits, mask) = deposit(self.wire, u64::from(raw)).unwrap();
+        Ok((word & !mask) | bits)
     }
 }
