@@ -13,11 +13,40 @@ pub enum Offset {
     Register(RegOperand),
 }
 
+impl From<i64> for Offset {
+    fn from(bytes: i64) -> Self {
+        Self::Immediate(bytes)
+    }
+}
+
+impl From<Register> for Offset {
+    fn from(index: Register) -> Self {
+        Self::Register(index.into())
+    }
+}
+
+impl From<RegOperand> for Offset {
+    fn from(index: RegOperand) -> Self {
+        Self::Register(index)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Memory {
     pub base: Register,
     pub offset: Offset,
     pub writeback: Writeback,
+}
+
+impl Memory {
+    /// A base register plus a byte offset or register index, without writeback.
+    pub fn new(base: Register, offset: impl Into<Offset>) -> Self {
+        Self {
+            base,
+            offset: offset.into(),
+            writeback: Writeback::None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
