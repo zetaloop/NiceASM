@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
+from .aarch64_decode import pattern
 from .aarch64_memory import Spans, span
 
 if TYPE_CHECKING:
@@ -38,6 +39,23 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
     if expr == "Unconditionally":
         return "true"
 
+    # A conjunction of literal field matches is one mask, minus what the Code already fixes.
+    bits, ones = mask, value
+    for term in expr.split("&&"):
+        m = re.fullmatch(r"(\w+)\s*==\s*'([01]+)'", term.strip())
+        if not m:
+            break
+        start, width = span(m[1], fields)
+        assert width == len(m[2])
+        field_mask, expected = pattern(m[2], start)
+        if (ones ^ expected) & bits & field_mask:
+            return ""
+        bits |= field_mask
+        ones |= expected
+    else:
+        variable = bits & ~mask
+        return f"bits & {variable:#x} == {ones & variable:#x}" if variable else "true"
+
     def field(token: str) -> str:
         lo, width = span(token, fields)
         bits = (1 << width) - 1
@@ -46,6 +64,17 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
         return f"(bits >> {lo}) & {bits}" if lo else f"bits & {bits}"
 
     calls = {}
+
+    def membership(m: re.Match[str]) -> str:
+        start, width = span(m[1], fields)
+        tests = []
+        for literal in re.findall(r"'([01x]+)'", m[2]):
+            assert len(literal) == width
+            bits, ones = pattern(literal, start)
+            tests.append(f"bits & {bits:#x} == {ones:#x}")
+        key = f"call{len(calls)}"
+        calls[key] = "(" + " || ".join(tests) + ")"
+        return key
 
     def lower(call: re.Match[str]) -> str:
         name, arguments = call.groups()
@@ -64,6 +93,7 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
         calls[key] = result
         return key
 
+    expr = re.sub(r"(\w+) IN \{('[01x]+'(?:,\s*'[01x]+')*)\}", membership, expr)
     expr = re.sub(
         r"\b(BFXPreferred|MoveWidePreferred|IsZero|IsOnes)\(([^()]*)\)", lower, expr
     )
@@ -93,6 +123,7 @@ def projection(
     value: int,
     execute: str,
     readers: tuple[str, ...],
+    base_definitions: dict[str, ET.Element],
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     symbols = [a.text or "" for a in alias.findall("asmtemplate/a")]
     base_symbols = [a.text or "" for a in base.findall("asmtemplate/a")]
@@ -139,6 +170,17 @@ def projection(
     terms = [re.sub(r"[\s#]", "", term) for term in operands.split(",")]
     assert len(terms) == len(base_symbols)
     slots = dict(zip(symbols, range(len(symbols)), strict=True))
+    if equal := re.fullmatch(
+        r"(\w+) == (\w+)", alias.findtext("equivalent_to/aliascond", "")
+    ):
+        tied = equal.groups()
+        for s in symbols:
+            if any(n.get("encodedin") in tied for n in explanations[s]):
+                terms = [
+                    s if t == b and base_definitions[b].get("encodedin") in tied else t
+                    for b, t in zip(base_symbols, terms, strict=True)
+                ]
+                break
     read: dict[str, str] = {}
     write: list[str] = []
     setup: list[str] = []
@@ -183,6 +225,21 @@ def projection(
                 else:
                     read.setdefault(t, readers[i])
                     write.append(f"ops[{j}]")
+        elif t == "<cond>" and "<invcond>" in slots:
+
+            def conditions(node: ET.Element) -> dict[int, str]:
+                return {
+                    int(row.findtext("entry[@class='bitfield']", ""), 2): row.findtext(
+                        "entry[@class='symbol']", ""
+                    )
+                    for row in node.findall(".//tbody/row")
+                }
+
+            normal = conditions(base_definitions[symbol])
+            inverted = conditions(explanations["<invcond>"])
+            assert inverted == {n: normal[n ^ 1] for n in range(14)}
+            read["<invcond>"] = f"super::alias::invert({readers[i]}).unwrap()"
+            write.append(f"super::alias::invert(ops[{slots['<invcond>']}])?")
         elif t in ("WZR", "XZR"):
             write.append(f"Register::{t}.into()")
         elif t.isdecimal():
@@ -235,6 +292,7 @@ def aliases(
     value: int,
     execute: str,
     readers: tuple[str, ...],
+    definitions: dict[str, ET.Element],
 ) -> tuple[Alias, ...]:
     result = []
     base = enc.attrib["name"]
@@ -262,7 +320,9 @@ def aliases(
                     mnemonic.attrib["value"],
                     base.upper(),
                     condition(pref, fields, mask, value),
-                    *projection(enc, a, desc, fields, value, execute, readers),
+                    *projection(
+                        enc, a, desc, fields, value, execute, readers, definitions
+                    ),
                 )
             )
     return tuple(result)

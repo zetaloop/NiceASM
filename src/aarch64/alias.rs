@@ -75,6 +75,16 @@ pub(super) fn number(op: Operand) -> Result<u64, Error> {
     }
 }
 
+pub(super) fn invert(op: Operand) -> Result<Operand, Error> {
+    use super::Condition;
+    match op {
+        Operand::Condition(c) if !matches!(c, Condition::Al | Condition::Nv) => {
+            Ok(Operand::Condition(Condition::ALL[c as usize ^ 1]))
+        }
+        _ => Err(Error::Operand),
+    }
+}
+
 pub(super) fn range(lsb: Operand, width: Operand, size: u64) -> Result<(u64, u64), Error> {
     let (lsb, width) = (number(lsb)?, number(width)?);
     if lsb < size && width > 0 && width <= size - lsb {

@@ -163,30 +163,27 @@ impl RegOperand {
 pub(super) struct RegisterForm {
     pub class: RegisterClass,
     pub register: u8,
-    pub modifier: u8,
-    pub amount: u8,
+    pub modifier: (u8, u8),
+    pub amount: (u8, u8),
     pub extended: bool,
 }
 
 impl RegisterForm {
     pub fn read(self, word: u32) -> RegOperand {
         let number = (word >> self.register) as u8 & 31;
+        let modifier = (word >> self.modifier.0) as u8 & self.modifier.1;
+        let amount = (word >> self.amount.0) as u8 & self.amount.1;
         if self.extended {
-            return RegOperand::extended(
-                self.class,
-                number,
-                (word >> self.modifier) as u8 & 7,
-                (word >> self.amount) as u8 & 7,
-            );
+            return RegOperand::extended(self.class, number, modifier, amount);
         }
-        let kind = ModifierKind::SHIFTS[(word >> self.modifier) as usize & 3];
+        let kind = ModifierKind::SHIFTS[usize::from(modifier)];
         RegOperand::modified(
             Register {
                 class: self.class,
                 number,
             },
             kind,
-            (word >> self.amount) as u8 & 63,
+            amount,
         )
     }
 
@@ -207,24 +204,25 @@ impl RegisterForm {
     }
 
     pub fn encode(self, reg: RegOperand) -> Result<(u32, u32), Error> {
-        let (op, amount, op_mask, amount_mask) = if self.extended {
-            let (op, amount) = reg.extension(self.class)?;
-            (op, amount, 7, 7)
+        let (op, amount) = if self.extended {
+            reg.extension(self.class)?
         } else {
             let (kind, amount) = reg.parts();
-            if reg.register.class != self.class || reg.register.number >= 32 || kind as u8 >= 4 {
+            if reg.register.class != self.class || reg.register.number >= 32 {
                 return Err(Error::Operand);
             }
-            (kind as u8, amount, 3, 63)
+            (kind as u8, amount)
         };
-        if u32::from(amount) > amount_mask {
+        if op > self.modifier.1 || amount > self.amount.1 {
             return Err(Error::Operand);
         }
         Ok((
             u32::from(reg.register.number) << self.register
-                | u32::from(op) << self.modifier
-                | u32::from(amount) << self.amount,
-            31 << self.register | op_mask << self.modifier | amount_mask << self.amount,
+                | u32::from(op) << self.modifier.0
+                | u32::from(amount) << self.amount.0,
+            31 << self.register
+                | u32::from(self.modifier.1) << self.modifier.0
+                | u32::from(self.amount.1) << self.amount.0,
         ))
     }
 }

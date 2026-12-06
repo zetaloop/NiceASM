@@ -131,7 +131,17 @@ def operands(
                 slot = "Address"
             case "<cond>":
                 slot = f"Condition({wire(parts)})"
-            case "<imm>" | "<immr>" | "<imms>" | "<lsb>" | "<uimm6>" | "<uimm4>":
+            case (
+                "<imm>"
+                | "<immr>"
+                | "<imms>"
+                | "<lsb>"
+                | "<uimm6>"
+                | "<uimm4>"
+                | "<shift>"
+                | "<mask>"
+                | "<nzcv>"
+            ):
                 if scales and parts in scales:
                     slot = f"Scaled({wire(parts)}, {scales[parts]})"
                 else:
@@ -221,23 +231,25 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
         for group in index.iterfind("iclass_sect")
         for row in group.iterfind(".//tr[@iformfile]")
     }
+    integer = {
+        node.attrib["iclass"]
+        for group in ("dpreg", "dpimm")
+        for node in index.iterfind(
+            f"hierarchy/node[@groupname='{group}']//node[@iclass]"
+        )
+    }
     for group in index.iterfind("iclass_sect"):
         kind = group.attrib["id"]
-        if kind in memory.CLASSES or kind in {
-            "bitfield",
-            "extract",
-            "addsub_immtags",
-            "addsub_imm",
-            "movewide",
-            "minmax_imm",
-            "log_imm",
-            "log_shift",
-            "addsub_shift",
-            "addsub_ext",
-            "branch_reg",
-            "exception",
-            "barriers",
-        }:
+        if (
+            kind in integer
+            or kind in memory.CLASSES
+            or kind
+            in {
+                "branch_reg",
+                "exception",
+                "barriers",
+            }
+        ):
             _, _, index_fields, _ = diagram(group.findall("regdiagram/box"))
             columns = [
                 index_fields[text(x)]
@@ -395,16 +407,20 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                     "log_shift",
                     "addsub_shift",
                     "addsub_ext",
+                    "addsub_pt",
                 }:
                     extended = entry[0] == "addsub_ext"
-                    (number,) = symbols[-3][1]
-                    (modifier,) = symbols[-2][1]
+                    if len(symbols) == 4:
+                        assert "LSL #<amount>" in text(template)
+                        (number,) = symbols[-2][1]
+                        modifier = (0, 0)
+                    else:
+                        (number,) = symbols[-3][1]
+                        (modifier,) = symbols[-2][1]
                     (amount,) = symbols[-1][1]
-                    assert number[1] == 5 and (modifier[1], amount[1]) == (
-                        (3, 3) if extended else (2, 6)
-                    )
-                    wide = (value >> fields["sf"][0]) & 1
-                    reg = f"RegisterForm {{ class: RegisterClass::{'X' if wide else 'W'}, register: {number[0]}, modifier: {modifier[0]}, amount: {amount[0]}, extended: {str(extended).lower()} }}"
+                    assert number[1] == 5
+                    reg_class = symbols[0][0][1]
+                    reg = f"RegisterForm {{ class: RegisterClass::{reg_class}, register: {number[0]}, modifier: ({modifier[0]}, {(1 << modifier[1]) - 1}), amount: ({amount[0]}, {(1 << amount[1]) - 1}), extended: {str(extended).lower()} }}"
                     slots = (*operands(symbols[:2]), f"Slot::Modified({reg})")
                     if extended:
                         sp = " || ".join(
@@ -425,16 +441,16 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                             mask |= (((1 << width) - 1) & ~(size - 1)) << start
                     slots = operands(symbols)
                     target, branch = None, False
-                elif entry is not None:
-                    slots, omitted = direct(
-                        enc, mnemonic.attrib["value"], symbols, definitions, selection
-                    )
-                    target, branch = None, False
-                else:
+                elif "<label>" in references:
                     slots = operands(symbols, selection=selection)
                     target, branch = relative(
                         decode, execute, references["<label>"], fields
                     )
+                else:
+                    slots, omitted = direct(
+                        enc, mnemonic.attrib["value"], symbols, definitions, selection
+                    )
+                    target, branch = None, False
                 variable = 0
                 for _, parts in symbols:
                     for start, width in parts:
@@ -459,7 +475,15 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         ignored,
                         constraint,
                         aarch64_alias.aliases(
-                            source, root, enc, fields, mask, value, execute, readers
+                            source,
+                            root,
+                            enc,
+                            fields,
+                            mask,
+                            value,
+                            execute,
+                            readers,
+                            definitions,
                         )
                         + omitted,
                         should,

@@ -27,7 +27,7 @@ pub enum Condition {
 }
 
 impl Condition {
-    const ALL: [Self; 16] = [
+    pub(super) const ALL: [Self; 16] = [
         Self::Eq,
         Self::Ne,
         Self::Cs,

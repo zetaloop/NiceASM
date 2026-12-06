@@ -27,6 +27,33 @@ def dispatch(
     return lines + fallback
 
 
+def node_dispatch(
+    matches: dict[int, list[tuple[int, str]]], fallback: list[str]
+) -> list[str]:
+    common = 0xFFFF_FFFF
+    for mask in matches:
+        common &= mask
+    groups: defaultdict[int, defaultdict[int, list[tuple[int, str]]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    if common and len(matches) > 1:
+        for mask, entries in matches.items():
+            for value, target in entries:
+                groups[value & common][mask & ~common].append((value & ~common, target))
+    if len(groups) < 2:
+        return dispatch(matches, fallback)
+    lines = [f"match word & {common:#x} {{"]
+    for value, group in groups.items():
+        lines.append(f"{value:#x} => {{")
+        if 0 in group:
+            (target,) = dispatch(group, [])
+            lines.append(f"return {target};")
+        else:
+            lines.extend(dispatch(group, []))
+        lines.append("}")
+    return [*lines, "_ => {} }", *fallback]
+
+
 def identify(index: ET.Element, classes: Patterns) -> list[str]:
     lines = []
 
@@ -74,7 +101,7 @@ def identify(index: ET.Element, classes: Patterns) -> list[str]:
                     matches[mask].append((value, target))
                 else:
                     default = target
-            body = dispatch(matches, [*guards, default])
+            body = node_dispatch(matches, [*guards, default])
         lines.extend([f"fn id_{name}({param}: u32) -> Option<Code> {{", *body, "}"])
         return f"id_{name}(word)"
 
