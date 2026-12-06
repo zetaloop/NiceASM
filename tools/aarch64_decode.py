@@ -46,13 +46,15 @@ def node_dispatch(
         return dispatch(matches, fallback)
     lines = [f"match word & {common:#x} {{"]
     for value, group in groups.items():
-        lines.append(f"{value:#x} => {{")
-        if 0 in group:
-            (target,) = dispatch(group, [])
-            lines.append(f"return {target};")
+        if len(group) == 1 and len(entries := next(iter(group.values()))) == 1:
+            (mask,) = group
+            ((bits, target),) = entries
+            guard = f" if word & {mask:#x} == {bits:#x}" if mask else ""
+            lines.append(f"{value:#x}{guard} => return {target},")
         else:
+            lines.append(f"{value:#x} => {{")
             lines.extend(dispatch(group, []))
-        lines.append("}")
+            lines.append("}")
     return [*lines, "_ => {} }", *fallback]
 
 

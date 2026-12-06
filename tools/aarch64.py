@@ -4,8 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import aarch64_alias, aarch64_decode, aarch64_selectors
+from . import aarch64_alias, aarch64_decode, aarch64_selectors, aarch64_vector
 from . import aarch64_memory as memory
+from .aarch64_vector import vector, wire
 
 type Span = tuple[int, int]
 type Wire = tuple[Span, ...]
@@ -76,10 +77,6 @@ def diagram(
     return mask, value, fields, (should & ~mask, default & ~mask)
 
 
-def wire(parts: Wire) -> str:
-    return "&[" + ", ".join(f"({start}, {width})" for start, width in parts) + "]"
-
-
 def relative(
     decode: str, execute: str, names: tuple[str, ...], fields: dict[str, Span]
 ) -> tuple[Relative, bool]:
@@ -142,6 +139,8 @@ def operands(
                 | "<shift>"
                 | "<mask>"
                 | "<nzcv>"
+                | "<imm6>"
+                | "<index>"
             ):
                 if scales and parts in scales:
                     slot = f"Scaled({wire(parts)}, {scales[parts]})"
@@ -212,7 +211,7 @@ def direct(
         literal := text(template).strip().removeprefix(mnemonic).strip()
     ):
         if reg := re.fullmatch(r"([WX])(\d+)", literal):
-            operand = f"Operand::Register(super::RegOperand {{ register: Register::{reg[0]}, modifier: None }})"
+            operand = f"Operand::Register(super::RegOperand {{ register: Register::{reg[0]}, view: super::register::RegisterView::Plain }})"
         else:
             assert literal in {"CSYNC", "DSYNC"}
             operand = f"Operand::Hint(super::Hint::{literal.title()})"
@@ -268,6 +267,17 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "floatsel",
                 "floatimm",
                 "float2fix",
+                "float2int",
+                "asimdperm",
+                "asimdext",
+                "cryptoaes",
+                "crypto3_imm2",
+                "crypto3_imm6",
+                "crypto4",
+                "cryptosha2",
+                "cryptosha3",
+                "cryptosha512_2",
+                "cryptosha512_3",
             }
         ):
             _, _, index_fields, _ = diagram(group.findall("regdiagram/box"))
@@ -464,6 +474,24 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                             mask |= (((1 << width) - 1) & ~(size - 1)) << start
                     slots = operands(symbols)
                     target, branch = None, False
+                elif any(s.startswith("<V") for s, _ in symbols):
+                    vector_slots = []
+                    field_names = dict(symbols)
+                    reserved = list(excluded)
+                    for term in text(template).split(maxsplit=1)[1].split(","):
+                        term = term.strip().removeprefix("#")
+                        if term.startswith("<V"):
+                            slot, exclusions = vector(term, fields, definitions)
+                            vector_slots.append(slot)
+                            reserved.extend(exclusions)
+                        elif term == "<index>":
+                            parts = aarch64_vector.index(definitions[term], fields)
+                            vector_slots.extend(operands([(term, parts)]))
+                        else:
+                            vector_slots.extend(operands([(term, field_names[term])]))
+                    slots = tuple(vector_slots)
+                    excluded = tuple(dict.fromkeys(reserved))
+                    target, branch = None, False
                 elif entry is not None and entry[0] in {"floatimm", "float2fix"}:
                     names = memory.declarations(decode)
                     symbol, parts = symbols[-1]
@@ -603,7 +631,7 @@ def generate(source: Path, output: Path) -> None:
         )
         lines.append("NAMES[self.0 as usize] } }")
     lines.append("impl Register {")
-    for cls in "WXBHSDQ":
+    for cls in "WXBHSDQV":
         for i in range(32):
             name = f"{cls}ZR" if i == 31 and cls in "WX" else f"{cls}{i}"
             lines.append(

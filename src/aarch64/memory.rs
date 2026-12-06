@@ -119,7 +119,7 @@ impl AddressForm {
                     (bits >> option) as u8 & 7,
                     amount,
                 );
-                if reg.parts().0 == ModifierKind::Uxtx {
+                if reg.modifier().is_some_and(|m| m.kind == ModifierKind::Uxtx) {
                     reg = RegOperand::modified(reg.register, ModifierKind::Lsl, amount);
                 }
                 (Offset::Register(reg), Writeback::None)

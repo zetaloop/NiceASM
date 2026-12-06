@@ -1,5 +1,7 @@
 use core::num::NonZeroU8;
 
+use super::register::RegisterView;
+use super::vector::VectorForm;
 use super::{
     AddressForm, Barrier, Error, FloatImm, Hint, Instruction, Memory, Prefetch, RegOperand,
     Register, RegisterClass, RegisterForm, Selector,
@@ -92,7 +94,7 @@ impl Operand {
         match self {
             Self::Register(RegOperand {
                 register,
-                modifier: None,
+                view: RegisterView::Plain,
             }) => Ok(register),
             _ => Err(Error::Operand),
         }
@@ -131,6 +133,7 @@ pub(super) fn deposit(wire: Wire, mut value: u64) -> Option<(u32, u32)> {
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
     Fixed(Operand),
+    Vector(&'static VectorForm),
     Register(RegisterClass, u8),
     Modified(RegisterForm),
     StackRegister(RegisterClass, u8),
@@ -168,6 +171,7 @@ impl Slot {
         };
         match self {
             Self::Fixed(value) => value,
+            Self::Vector(form) => form.read(bits).into(),
             Self::Register(class, start) => register(class, start),
             Self::Modified(form) => form.read(bits).into(),
             Self::StackRegister(class, start) if (bits >> start) & 31 == 31 => {
@@ -223,12 +227,13 @@ impl Slot {
     pub(super) fn encode(self, op: Operand) -> Result<(u32, u32), Error> {
         match (self, op) {
             (Self::Fixed(expected), value) if expected == value => Ok((0, 0)),
+            (Self::Vector(form), Operand::Register(r)) => form.encode(r),
             (Self::Modified(form), Operand::Register(r)) => form.encode(r),
             (
                 Self::Register(class, start),
                 Operand::Register(RegOperand {
                     register: r,
-                    modifier: None,
+                    view: RegisterView::Plain,
                 }),
             ) if r.class == class && r.number < 32 => {
                 Ok((u32::from(r.number) << start, 31 << start))
@@ -237,7 +242,7 @@ impl Slot {
                 Self::StackRegister(class, start),
                 Operand::Register(RegOperand {
                     register: r,
-                    modifier: None,
+                    view: RegisterView::Plain,
                 }),
             ) if class == r.class && r.number != 31 => {
                 Ok((u32::from(r.number()) << start, 31 << start))
@@ -246,7 +251,7 @@ impl Slot {
                 Self::BitRegister(start, wide),
                 Operand::Register(RegOperand {
                     register: r,
-                    modifier: None,
+                    view: RegisterView::Plain,
                 }),
             ) if r.number < 32 => {
                 // X accepts any bit; W constrains the shared high bit of the bit number to zero.

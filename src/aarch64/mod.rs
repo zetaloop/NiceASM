@@ -7,6 +7,7 @@ mod record;
 mod register;
 mod relative;
 mod selector;
+mod vector;
 
 use core::fmt;
 
@@ -19,7 +20,7 @@ pub use operand::{Condition, Operand, ShiftedImm};
 use operand::{Slot, extract};
 pub use record::{Decoded, decode_record};
 use register::RegisterForm;
-pub use register::{Modifier, ModifierKind, RegOperand, Register, RegisterClass};
+pub use register::{Arrangement, Modifier, ModifierKind, RegOperand, Register, RegisterClass};
 use relative::Relative;
 use selector::Selector;
 pub use selector::{Barrier, Hint, Prefetch};

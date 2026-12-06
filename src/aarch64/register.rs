@@ -9,6 +9,7 @@ pub enum RegisterClass {
     S,
     D,
     Q,
+    V,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,16 +84,44 @@ pub struct Modifier {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Arrangement {
+    B,
+    H,
+    S,
+    D,
+    B2,
+    B4,
+    B8,
+    B16,
+    H2,
+    H4,
+    H8,
+    S2,
+    S4,
+    D1,
+    D2,
+    Q1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum RegisterView {
+    Plain,
+    Modified(Modifier),
+    Arranged(Arrangement),
+    Lane(Option<Arrangement>, u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RegOperand {
     pub register: Register,
-    pub(super) modifier: Option<Modifier>,
+    pub(super) view: RegisterView,
 }
 
 impl From<Register> for RegOperand {
     fn from(register: Register) -> Self {
         Self {
             register,
-            modifier: None,
+            view: RegisterView::Plain,
         }
     }
 }
@@ -101,20 +130,54 @@ impl RegOperand {
     pub const fn modified(register: Register, kind: ModifierKind, amount: u8) -> Self {
         Self {
             register,
-            modifier: match (kind, amount) {
-                (ModifierKind::Lsl, 0) => None,
-                _ => Some(Modifier { kind, amount }),
+            view: match (kind, amount) {
+                (ModifierKind::Lsl, 0) => RegisterView::Plain,
+                _ => RegisterView::Modified(Modifier { kind, amount }),
             },
         }
     }
 
-    pub const fn modifier(self) -> Option<Modifier> {
-        self.modifier
+    pub const fn vector(
+        register: Register,
+        arrangement: Option<Arrangement>,
+        index: Option<u8>,
+    ) -> Self {
+        let view = match (arrangement, index) {
+            (None, None) => RegisterView::Plain,
+            (Some(a), None) => RegisterView::Arranged(a),
+            (a, Some(i)) => RegisterView::Lane(a, i),
+        };
+        Self { register, view }
     }
 
-    pub(super) fn parts(self) -> (ModifierKind, u8) {
-        self.modifier
-            .map_or((ModifierKind::Lsl, 0), |m| (m.kind, m.amount))
+    pub const fn arrangement(self) -> Option<Arrangement> {
+        match self.view {
+            RegisterView::Arranged(a) => Some(a),
+            RegisterView::Lane(a, _) => a,
+            _ => None,
+        }
+    }
+
+    pub const fn index(self) -> Option<u8> {
+        match self.view {
+            RegisterView::Lane(_, i) => Some(i),
+            _ => None,
+        }
+    }
+
+    pub const fn modifier(self) -> Option<Modifier> {
+        match self.view {
+            RegisterView::Modified(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    fn parts(self) -> Result<(ModifierKind, u8), Error> {
+        match self.view {
+            RegisterView::Plain => Ok((ModifierKind::Lsl, 0)),
+            RegisterView::Modified(m) => Ok((m.kind, m.amount)),
+            _ => Err(Error::Operand),
+        }
     }
 
     fn extension_class(wide: RegisterClass, option: u8) -> RegisterClass {
@@ -138,7 +201,7 @@ impl RegOperand {
     }
 
     pub(super) fn extension(self, wide: RegisterClass) -> Result<(u8, u8), Error> {
-        let (kind, amount) = self.parts();
+        let (kind, amount) = self.parts()?;
         let option = match kind {
             ModifierKind::Lsl if self.register.class == wide => {
                 if wide == RegisterClass::X {
@@ -194,7 +257,7 @@ impl RegisterForm {
             _ => ModifierKind::Uxtw,
         };
         if sp
-            && let Some(m) = reg.modifier
+            && let Some(m) = reg.modifier()
             && m.kind == kind
         {
             RegOperand::modified(reg.register, ModifierKind::Lsl, m.amount)
@@ -207,7 +270,7 @@ impl RegisterForm {
         let (op, amount) = if self.extended {
             reg.extension(self.class)?
         } else {
-            let (kind, amount) = reg.parts();
+            let (kind, amount) = reg.parts()?;
             if reg.register.class != self.class || reg.register.number >= 32 {
                 return Err(Error::Operand);
             }

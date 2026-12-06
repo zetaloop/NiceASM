@@ -161,9 +161,16 @@ def selection(
             value |= ones
 
     def field(expr: str, bits: str) -> tuple[int, int]:
-        start, width = span(expr, fields)
-        assert len(bits) == width
-        return ((1 << width) - 1) << start, int(bits, 2) << start
+        tested = expected = 0
+        for name in expr.split("::"):
+            start, width = span(name, fields)
+            assert len(bits) >= width
+            part, ones = pattern(bits[:width], start)
+            tested |= part
+            expected |= ones
+            bits = bits[width:]
+        assert not bits
+        return tested, expected
 
     for expr in re.findall(
         r"\bif ([^;\n]+?) then\s+EndOfDecode\(Decode_UNDEF\);", decode
