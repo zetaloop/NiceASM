@@ -79,7 +79,7 @@ pub struct Instruction {
 
 impl Instruction {
     pub fn new(code: Code, operands: &[Operand]) -> Result<Self, Error> {
-        Self::from_operands(code, operands.iter().copied())
+        Self::from_operands(code, operands.iter().copied())?.checked()
     }
 
     fn from_operands(
@@ -108,8 +108,12 @@ impl Instruction {
             result.fields |= bits;
             assigned |= mask;
         }
-        if generated::accepts(code, result.fields) {
-            Ok(result)
+        Ok(result)
+    }
+
+    fn checked(self) -> Result<Self, Error> {
+        if generated::accepts(self.code, self.fields) {
+            Ok(self)
         } else {
             Err(Error::Operand)
         }
@@ -141,7 +145,8 @@ impl Instruction {
             self.operands()
                 .enumerate()
                 .map(|(i, op)| if i == index { value } else { op }),
-        )?;
+        )?
+        .checked()?;
         *self = updated;
         Ok(())
     }

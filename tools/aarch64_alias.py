@@ -402,5 +402,10 @@ def emit(rows: list[Form], ordered: list[Form]) -> list[str]:
             lines.append(f"if {wrong_count} {{ return Err(Error::OperandCount); }}")
         lines.extend(setup)
         lines.append("Instruction::new(code, &[" + ",".join(values) + "]) }")
+    for f in ordered:
+        if f.catch_all:
+            lines.append(
+                f"(_, Code::{f.name}) => Instruction::from_operands(code, ops.iter().copied()).and_then(|i| super::decode(i.fields, 0)),"
+            )
     lines.append("_ => Instruction::new(code, ops), } }")
     return lines

@@ -7,6 +7,20 @@ from .aarch64_memory import Spans, declarations, span
 
 type Wire = tuple[tuple[int, int], ...]
 
+HINTS = {
+    "<nb>": {"[absent]": "Balanced", "NB": "NotBalanced"},
+    "<targets>": {
+        "[absent]": "Return",
+        "r": "Return",
+        "c": "Call",
+        "j": "Jump",
+        "jc": "JumpCall",
+    },
+    "<policy>": {"KEEP": "Keep", "STRM": "Stream"},
+    "PH": {"[absent]": "NoPriority", "[present]": "Priority"},
+    "STSHSTRM": {"[absent]": "NoStoreSharedStream", "[present]": "StoreSharedStream"},
+}
+
 
 @dataclass(frozen=True)
 class Selector:

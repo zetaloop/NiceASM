@@ -38,6 +38,7 @@ class Form:
     should: tuple[int, int] = (0, 0)
     logical: int | None = None
     selector: aarch64_selectors.Selector | None = None
+    catch_all: bool = False
 
 
 def text(element: ET.Element) -> str:
@@ -177,16 +178,17 @@ def direct(
     default = None
     template = enc.find("asmtemplate")
     assert template is not None
-    optional = re.search(r"\{(?:,\s*)?#?(<\w+>)(?:\|#<\w+>)?\}$", text(template))
+    optional = re.search(r"\{(?:,\s*)?#?(<\w+>|\w+)(?:\|#<\w+>)?\}$", text(template))
     for name, parts in symbols:
         definition = definitions[name]
-        if name == "<nb>":
+        if choices := aarch64_selectors.HINTS.get(name):
             ((start, width),) = parts
             hints = [""] * (1 << width)
             for row in definition.findall(".//tbody/row"):
                 raw = int(row.findtext("entry[@class='bitfield']", ""), 2)
                 label = row.findtext("entry[@class='symbol']")
-                value = {"[absent]": "Balanced", "NB": "NotBalanced"}[label or ""]
+                value = choices[label or ""]
+                assert hints[raw] in ("", f"super::Hint::{value}")
                 hints[raw] = f"super::Hint::{value}"
                 if label == "[absent]":
                     default = raw, f"{hints[raw]}.into()"
@@ -206,6 +208,15 @@ def direct(
                     m = re.search(r"defaulting to (\d+)", text(definition))
                     assert m, name
                     default = int(m[1]), f"Operand::Immediate({m[1]})"
+    if not symbols and (
+        literal := text(template).strip().removeprefix(mnemonic).strip()
+    ):
+        if reg := re.fullmatch(r"([WX])(\d+)", literal):
+            operand = f"Operand::Register(super::RegOperand {{ register: Register::{reg[0]}, modifier: None }})"
+        else:
+            assert literal in {"CSYNC", "DSYNC"}
+            operand = f"Operand::Hint(super::Hint::{literal.title()})"
+        slots.append(f"Slot::Fixed({operand})")
     if optional:
         assert default is not None and symbols[-1][0] == optional[1]
         ((start, width),) = symbols[-1][1]
@@ -248,6 +259,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "branch_reg",
                 "exception",
                 "barriers",
+                "hints",
             }
         ):
             _, _, index_fields, _ = diagram(group.findall("regdiagram/box"))
@@ -257,10 +269,13 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                     "instructiontable/thead/tr/th[@class='bitfields']"
                 )
             ]
-            selected.update(
-                (row.attrib["encname"], (kind, row, columns))
-                for row in group.iterfind(".//tr[@iformfile]")
-            )
+            entries = group.findall(".//tr[@iformfile]")
+            for row in entries:
+                catch_all = len(entries) > 1 and all(
+                    not (c.text or "").strip()
+                    for c in row.findall("td[@class='bitfield']")
+                )
+                selected[row.attrib["encname"]] = kind, row, columns, catch_all
     constants = {
         name: val
         for section in ET.parse(source / "shared_pseudocode.xml").iter("pstext")
@@ -328,7 +343,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 preferred_register = None
                 omitted = ()
                 if entry is not None:
-                    _, row, columns = entry
+                    _, row, columns, _ = entry
                     mask, value, excluded = memory.selection(
                         row, columns, fields, decode, mask, value
                     )
@@ -489,6 +504,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         should,
                         logical,
                         selection,
+                        entry is not None and entry[3],
                     )
                 )
     return sorted(result, key=lambda f: f.name)
@@ -510,7 +526,11 @@ def generate(source: Path, output: Path) -> None:
     aliases = [a for f in ordered for a in f.aliases]
     names = sorted({f.mnemonic for f in rows} | {a.mnemonic for a in aliases})
     masks: defaultdict[int, list[tuple[int, Form]]] = defaultdict(list)
+    classes: aarch64_decode.Patterns = defaultdict(list)
     for form in rows:
+        if form.catch_all:
+            classes[form.group].append((form.mask, form.value, form.name))
+            continue
         patterns = [(form.mask, form.value)]
         for bits, ones in form.excluded:
             split = []
@@ -587,7 +607,6 @@ def generate(source: Path, output: Path) -> None:
     ]
     lines.append(f"const INDEX: [u8; {len(rows)}] = {indices};")
     lines.append("RELATIVE.get(INDEX[self.0 as usize] as usize) } }")
-    classes: aarch64_decode.Patterns = defaultdict(list)
     for mask, entries in masks.items():
         for value, form in entries:
             classes[form.group].append((mask, value, form.name))
@@ -628,7 +647,8 @@ def generate(source: Path, output: Path) -> None:
                 )
                 for f in rows
                 if f.excluded
-            ],
+            ]
+            + [(f, f"id_{f.group}(bits) == Some(code)") for f in rows if f.catch_all],
         ),
         ("semantic_bits", "Option<u32>", "Some(bits)", semantic),
         ("original_bits", "[u32; 4]", "[0; 4]", original),

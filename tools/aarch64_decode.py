@@ -13,10 +13,12 @@ def dispatch(
     matches: dict[int, list[tuple[int, str]]], fallback: list[str]
 ) -> list[str]:
     lines = []
+    if default := matches.get(0):
+        ((_, target),) = default
+        fallback = [target]
     for mask, values in matches.items():
         if not mask:
-            assert len(matches) == len(values) == 1
-            return [values[0][1]]
+            continue
         if len(values) == 1:
             value, target = values[0]
             lines.append(f"if word & {mask:#x} == {value:#x} {{ return {target}; }}")
@@ -65,7 +67,7 @@ def identify(index: ET.Element, classes: Patterns) -> list[str]:
                 assert not (value ^ base) & held and not held & ~mask, encoding
                 matches[mask & ~held].append((value & ~held, f"Some(Code::{encoding})"))
             body = dispatch(matches, ["None"])
-            if 0 in matches:
+            if not any(matches):
                 param = "_"
         else:
             name = node.get("groupname", "root")

@@ -129,6 +129,7 @@ pub(super) fn deposit(wire: Wire, mut value: u64) -> Option<(u32, u32)> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
+    Fixed(Operand),
     Register(RegisterClass, u8),
     Modified(RegisterForm),
     StackRegister(RegisterClass, u8),
@@ -163,6 +164,7 @@ impl Slot {
             })
         };
         match self {
+            Self::Fixed(value) => value,
             Self::Register(class, start) => register(class, start),
             Self::Modified(form) => form.read(bits).into(),
             Self::StackRegister(class, start) if (bits >> start) & 31 == 31 => {
@@ -213,6 +215,7 @@ impl Slot {
 
     pub(super) fn encode(self, op: Operand) -> Result<(u32, u32), Error> {
         match (self, op) {
+            (Self::Fixed(expected), value) if expected == value => Ok((0, 0)),
             (Self::Modified(form), Operand::Register(r)) => form.encode(r),
             (
                 Self::Register(class, start),

@@ -4,6 +4,18 @@ use super::{Error, Operand};
 pub enum Hint {
     Balanced,
     NotBalanced,
+    Return,
+    Call,
+    Jump,
+    JumpCall,
+    Keep,
+    Stream,
+    NoPriority,
+    Priority,
+    NoStoreSharedStream,
+    StoreSharedStream,
+    Csync,
+    Dsync,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
