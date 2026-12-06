@@ -1,6 +1,7 @@
 import re
 from xml.etree import ElementTree as ET
 
+from .aarch64_decode import pattern
 from .aarch64_memory import Spans, span
 
 type Wire = tuple[tuple[int, int], ...]
@@ -56,14 +57,15 @@ def vector(
             ):
                 raw = cell.text or ""
                 assert len(raw) == width
-                n = int(raw, 2)
-                encoded = (encoded << width) | n
-                mask |= ((1 << width) - 1) << pos
-                value |= n << pos
+                part, n = pattern(raw, pos)
+                encoded = (encoded << width) | (n >> pos)
+                mask |= part
+                value |= n
             name = row.findtext("entry[@class='symbol']", "")
             if name == "RESERVED":
                 exclusions.append((mask, value))
             else:
+                assert mask.bit_count() == sum(width for _, width in columns)
                 entries[encoded] = arrangement(name)
     else:
         entries = [arrangement(shape)]

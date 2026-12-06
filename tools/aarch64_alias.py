@@ -134,6 +134,11 @@ def projection(
     equiv = alias.find("equivalent_to/asmtemplate")
     assert equiv is not None
     _, operands = "".join(equiv.itertext()).split(maxsplit=1)
+    if any(s.startswith("<V") for s in base_symbols):
+        # The arrangement belongs to its register operand on both sides of the alias.
+        base_symbols = [s for s in base_symbols if not s.startswith("<T")]
+        symbols = [s for s in symbols if not s.startswith("<T")]
+        operands = re.sub(r"(<V\w+>)\.<T\w*>", r"\1", operands)
     bare = False
     if base_symbols[-2:] in (["<shift>", "<amount>"], ["<extend>", "<amount>"]):
         del base_symbols[-2:]
@@ -365,7 +370,7 @@ def emit(rows: list[Form], ordered: list[Form]) -> list[str]:
             "];",
             "type Reader = fn(&Instruction) -> Operand;",
             "impl Spelling { pub(super) fn operands(self) -> &'static [Reader] {",
-            f"const OPERANDS: [&[Reader]; {len(spellings)}] = [",
+            f"static OPERANDS: [&[Reader]; {len(spellings)}] = [",
         ]
     )
     lines.extend(

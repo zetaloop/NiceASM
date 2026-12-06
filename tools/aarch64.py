@@ -270,6 +270,9 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "float2int",
                 "asimdperm",
                 "asimdext",
+                "asimdsame",
+                "asimdsamefp16",
+                "asimdmiscfp16",
                 "cryptoaes",
                 "crypto3_imm2",
                 "crypto3_imm6",
@@ -487,6 +490,10 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         elif term == "<index>":
                             parts = aarch64_vector.index(definitions[term], fields)
                             vector_slots.extend(operands([(term, parts)]))
+                        elif term == "0.0":
+                            vector_slots.append(
+                                "Slot::Fixed(Operand::Float(super::FloatImm::new(0.0)))"
+                            )
                         else:
                             vector_slots.extend(operands([(term, field_names[term])]))
                     slots = tuple(vector_slots)
