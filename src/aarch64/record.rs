@@ -1,4 +1,4 @@
-use super::{Decoder, Error, Instruction, decode, encode_word, generated};
+use super::{Decoder, Error, Instruction, decode, encode, encode_word, generated};
 
 /// An instruction as it was encoded at its original address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,6 +27,25 @@ impl Decoded {
 
     pub const fn word(&self) -> u32 {
         self.word
+    }
+
+    /// Edits at the original address, retaining noncanonical bits that keep their encoding role.
+    pub fn edit(
+        &mut self,
+        edit: impl FnOnce(&mut Instruction) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut instruction = self.instruction;
+        edit(&mut instruction)?;
+        let word = encode(&instruction, self.ip)?;
+        let before = generated::original_bits(self.instruction.code(), self.word);
+        let after = generated::original_bits(instruction.code(), word);
+        let shared = before
+            .into_iter()
+            .zip(after)
+            .fold(0, |mask, (a, b)| mask | (a & b));
+        self.word = (self.word & shared) | (word & !shared);
+        self.instruction = instruction;
+        Ok(())
     }
 
     /// Encodes the original word at `ip`, updating its PC-relative field.

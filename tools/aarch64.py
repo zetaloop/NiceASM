@@ -479,6 +479,27 @@ def generate(source: Path, output: Path) -> None:
         for value, form in entries:
             classes[form.group].append((mask, value, form.name))
     lines.extend(aarch64_decode.identify(index, classes))
+    semantic = []
+    original = []
+    for f in rows:
+        constrained, ones = f.should
+        if not (f.ignored or constrained or f.logical is not None):
+            continue
+        value = "bits"
+        if mask := f.ignored | constrained:
+            value += f" & !{mask:#x}"
+        rotation = "0"
+        if f.logical is not None:
+            field = f"super::immediate::unused_rotation(bits, {f.logical})"
+            rotation = f"{field}.unwrap()"
+            value += f" & !{field}?"
+        if ones:
+            value += f" | {ones:#x}"
+        semantic.append((f, f"Some({value})"))
+        # An edit may inherit bits only within the same role and should-be polarity.
+        original.append(
+            (f, f"[{f.ignored:#x}, {rotation}, {constrained & ~ones:#x}, {ones:#x}]")
+        )
     for name, ty, default, entries in (
         (
             "accepts",
@@ -496,26 +517,8 @@ def generate(source: Path, output: Path) -> None:
                 if f.excluded
             ],
         ),
-        (
-            "semantic_bits",
-            "Option<u32>",
-            "Some(bits)",
-            [
-                (
-                    f,
-                    f"Some(bits & !{f.ignored | f.should[0]:#x}"
-                    + (f" | {f.should[1]:#x}" if f.should[1] else "")
-                    + ")",
-                )
-                for f in rows
-                if f.ignored or f.should[0]
-            ]
-            + [
-                (f, f"super::immediate::canonical(bits, {f.logical})")
-                for f in rows
-                if f.logical is not None
-            ],
-        ),
+        ("semantic_bits", "Option<u32>", "Some(bits)", semantic),
+        ("original_bits", "[u32; 4]", "[0; 4]", original),
         (
             "deviates",
             "bool",

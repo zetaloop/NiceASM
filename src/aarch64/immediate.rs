@@ -15,9 +15,9 @@ fn element(raw: u32) -> Option<u32> {
     (size > 1 && raw & (size - 1) != size - 1).then_some(size)
 }
 
-pub(super) fn canonical(word: u32, start: u8) -> Option<u32> {
+pub(super) fn unused_rotation(word: u32, start: u8) -> Option<u32> {
     let size = element(word >> start)?;
-    Some(word & !((64 - size) << (start + 6)))
+    Some((64 - size) << (start + 6))
 }
 
 pub(super) fn mask(raw: u32, width: u32) -> u64 {
