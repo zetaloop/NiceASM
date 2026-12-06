@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import aarch64_alias, aarch64_decode
+from . import aarch64_alias, aarch64_decode, aarch64_selectors
 from . import aarch64_memory as memory
 
 type Span = tuple[int, int]
@@ -37,6 +37,7 @@ class Form:
     aliases: tuple[aarch64_alias.Alias, ...] = ()
     should: tuple[int, int] = (0, 0)
     logical: int | None = None
+    selector: aarch64_selectors.Selector | None = None
 
 
 def text(element: ET.Element) -> str:
@@ -118,7 +119,9 @@ def relative(
 
 
 def operands(
-    symbols: list[tuple[str, Wire]], scales: dict[Wire, int] | None = None
+    symbols: list[tuple[str, Wire]],
+    scales: dict[Wire, int] | None = None,
+    selection: aarch64_selectors.Selector | None = None,
 ) -> tuple[str, ...]:
     result = []
     tokens = iter(symbols)
@@ -137,10 +140,8 @@ def operands(
                 number, field = next(tokens)
                 assert number == "<t>"
                 slot = f"BitRegister({field[0][0]}, {parts[0][0]})"
-            case "<prfop>":
-                numeric = next(tokens)
-                assert numeric == ("<imm5>", parts)
-                slot = f"Prefetch({wire(parts)})"
+            case _ if selection is not None and name == selection.symbol:
+                slot = f"Selector(super::Selector::{selection.kind}, {wire(parts)})"
             case _ if re.fullmatch(r"<[WX][a-z]\|W?SP>", name):
                 ((start, width),) = parts
                 assert width == 5
@@ -160,12 +161,13 @@ def direct(
     mnemonic: str,
     symbols: list[tuple[str, Wire]],
     definitions: dict[str, ET.Element],
+    selection: aarch64_selectors.Selector | None,
 ) -> tuple[tuple[str, ...], tuple[aarch64_alias.Alias, ...]]:
     slots = []
     default = None
     template = enc.find("asmtemplate")
     assert template is not None
-    optional = re.search(r"\{(?:,\s*)?#?(<\w+>)\}$", text(template))
+    optional = re.search(r"\{(?:,\s*)?#?(<\w+>)(?:\|#<\w+>)?\}$", text(template))
     for name, parts in symbols:
         definition = definitions[name]
         if name == "<nb>":
@@ -181,8 +183,10 @@ def direct(
             assert all(hints)
             slots.append(f"Slot::Hint({start}, &[{', '.join(hints)}])")
         else:
-            slots.extend(operands([(name, parts)]))
+            slots.extend(operands([(name, parts)], selection=selection))
             if optional and optional[1] == name:
+                if selection and selection.symbol == name and selection.numeric:
+                    definition = definitions[selection.numeric]
                 if m := re.search(
                     r"Defaults to ([WX])(\d+|ZR) if absent", text(definition)
                 ):
@@ -232,6 +236,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
             "addsub_ext",
             "branch_reg",
             "exception",
+            "barriers",
         }:
             _, _, index_fields, _ = diagram(group.findall("regdiagram/box"))
             columns = [
@@ -293,6 +298,17 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                     )
                     for a in syntax
                 ]
+                template = enc.find("asmtemplate")
+                assert template is not None
+                selection = aarch64_selectors.selector(
+                    classes[name], text(template), definitions, fields, decode
+                )
+                if selection:
+                    symbols = [
+                        (s, selection.wire if s == selection.symbol else parts)
+                        for s, parts in symbols
+                        if s != selection.numeric
+                    ]
                 excluded = ()
                 ignored = 0
                 logical = None
@@ -317,13 +333,10 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         if symbol == "<Xn|SP>"
                     )
                     separate = symbols[:base]
-                    if separate[0][0] == "<rprfop>":
-                        ids = tuple(
-                            memory.span(ref, fields)
-                            for ref in names["operation"].split("::")
-                        )
-                        separate = [("<prfop>", ids), ("<imm5>", ids), *separate[2:]]
-                    slots = (*operands(separate), f"Slot::Memory({form})")
+                    slots = (
+                        *operands(separate, selection=selection),
+                        f"Slot::Memory({form})",
+                    )
                     target, branch = None, False
                 elif entry is not None and entry[0] == "addsub_immtags":
                     field, scale = re.findall(
@@ -414,11 +427,11 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                     target, branch = None, False
                 elif entry is not None:
                     slots, omitted = direct(
-                        enc, mnemonic.attrib["value"], symbols, definitions
+                        enc, mnemonic.attrib["value"], symbols, definitions, selection
                     )
                     target, branch = None, False
                 else:
-                    slots = operands(symbols)
+                    slots = operands(symbols, selection=selection)
                     target, branch = relative(
                         decode, execute, references["<label>"], fields
                     )
@@ -451,6 +464,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         + omitted,
                         should,
                         logical,
+                        selection,
                     )
                 )
     return sorted(result, key=lambda f: f.name)
@@ -498,6 +512,7 @@ def generate(source: Path, output: Path) -> None:
     lines = [
         "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback};"
     ]
+    lines.extend(aarch64_selectors.constants([f.selector for f in rows if f.selector]))
     for kind, items in (("Code", [f.name for f in rows]), ("Mnemonic", names)):
         lines.append(f"impl {kind} {{")
         for i, name in enumerate(items):

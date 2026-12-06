@@ -6,6 +6,7 @@ mod operand;
 mod record;
 mod register;
 mod relative;
+mod selector;
 
 use core::fmt;
 
@@ -13,12 +14,14 @@ use alias::Spelling;
 pub use alias::{Preferred, assemble};
 use memory::AddressForm;
 pub use memory::{Memory, Offset, Writeback};
-pub use operand::{Condition, Hint, Operand, ShiftedImm};
+pub use operand::{Condition, Operand, ShiftedImm};
 use operand::{Slot, extract};
 pub use record::{Decoded, decode_record};
 use register::RegisterForm;
 pub use register::{Modifier, ModifierKind, RegOperand, Register, RegisterClass};
 use relative::Relative;
+use selector::Selector;
+pub use selector::{Barrier, Hint, Prefetch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Code(u16);

@@ -1,7 +1,8 @@
 use core::num::NonZeroU8;
 
 use super::{
-    AddressForm, Error, Instruction, Memory, RegOperand, Register, RegisterClass, RegisterForm,
+    AddressForm, Barrier, Error, Hint, Instruction, Memory, Prefetch, RegOperand, Register,
+    RegisterClass, RegisterForm, Selector,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,12 +48,6 @@ impl Condition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Hint {
-    Balanced,
-    NotBalanced,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ShiftedImm {
     pub value: u64,
     pub shift: NonZeroU8,
@@ -65,7 +60,8 @@ pub enum Operand {
     ShiftedImmediate(ShiftedImm),
     Condition(Condition),
     Hint(Hint),
-    Prefetch(u8),
+    Prefetch(Prefetch),
+    Barrier(Barrier),
     Memory(Memory),
     /// Resolved address, or target page for ADRP.
     Address(u64),
@@ -80,12 +76,6 @@ impl From<Register> for Operand {
 impl From<RegOperand> for Operand {
     fn from(value: RegOperand) -> Self {
         Self::Register(value)
-    }
-}
-
-impl From<Hint> for Operand {
-    fn from(value: Hint) -> Self {
-        Self::Hint(value)
     }
 }
 
@@ -157,7 +147,7 @@ pub(super) enum Slot {
     Scaled(Wire, u8),
     Condition(Wire),
     Hint(u8, &'static [Hint]),
-    Prefetch(Wire),
+    Selector(Selector, Wire),
     Address,
     Memory(AddressForm),
 }
@@ -215,7 +205,7 @@ impl Slot {
             Self::Hint(start, values) => {
                 values[(bits >> start) as usize & (values.len() - 1)].into()
             }
-            Self::Prefetch(wire) => Operand::Prefetch(extract(wire, bits).0 as u8),
+            Self::Selector(kind, wire) => kind.read(extract(wire, bits).0 as u8),
             Self::Address => Operand::Address(inst.target),
             Self::Memory(form) => Operand::Memory(form.read(bits)),
         }
@@ -317,9 +307,7 @@ impl Slot {
                     ((values.len() - 1) as u32) << start,
                 ))
             }
-            (Self::Prefetch(w), Operand::Prefetch(v)) => {
-                deposit(w, u64::from(v)).ok_or(Error::Operand)
-            }
+            (Self::Selector(kind, w), op) => deposit(w, kind.value(op)?).ok_or(Error::Operand),
             (Self::Memory(form), Operand::Memory(mem)) => form.encode(mem),
             _ => Err(Error::Operand),
         }

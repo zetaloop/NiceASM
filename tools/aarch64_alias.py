@@ -96,6 +96,10 @@ def projection(
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     symbols = [a.text or "" for a in alias.findall("asmtemplate/a")]
     base_symbols = [a.text or "" for a in base.findall("asmtemplate/a")]
+    base_template = base.find("asmtemplate")
+    assert base_template is not None
+    if numeric := re.search(r"\|#(<\w+>)", "".join(base_template.itertext())):
+        base_symbols.remove(numeric[1])
     equiv = alias.find("equivalent_to/asmtemplate")
     assert equiv is not None
     _, operands = "".join(equiv.itertext()).split(maxsplit=1)
@@ -334,9 +338,8 @@ def emit(rows: list[Form], ordered: list[Form]) -> list[str]:
             lines.append(f"{pattern} if {test} => {{")
         else:
             lines.append(f"{pattern} => {{")
-            lines.append(
-                f"if ops.len() != {count} {{ return Err(Error::OperandCount); }}"
-            )
+            wrong_count = f"ops.len() != {count}" if count else "!ops.is_empty()"
+            lines.append(f"if {wrong_count} {{ return Err(Error::OperandCount); }}")
         lines.extend(setup)
         lines.append("Instruction::new(code, &[" + ",".join(values) + "]) }")
     lines.append("_ => Instruction::new(code, ops), } }")

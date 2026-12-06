@@ -1,0 +1,91 @@
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from xml.etree import ElementTree as ET
+
+from .aarch64_memory import Spans, declarations, span
+
+type Wire = tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
+class Selector:
+    symbol: str
+    kind: str
+    wire: Wire
+    numeric: str
+    names: tuple[tuple[str, int], ...]
+
+
+def selector(
+    group: str,
+    template: str,
+    definitions: dict[str, ET.Element],
+    fields: Spans,
+    decode: str,
+) -> Selector | None:
+    if "<rprfop>" in definitions:
+        symbol, kind = "<rprfop>", "RangePrefetch"
+        ref = declarations(decode)["operation"]
+    elif "<prfop>" in definitions:
+        symbol, kind = "<prfop>", "Prefetch"
+        ref = definitions[symbol].attrib["encodedin"]
+    elif group == "barriers" and "<option>" in definitions:
+        symbol = "<option>"
+        suffix = template.partition(symbol)[2]
+        kind = "BarrierNxs" if suffix == "nXS" else "Barrier"
+        ref = definitions[symbol].attrib["encodedin"]
+    else:
+        return None
+    wire = tuple(span(s.strip(), fields) for s in ref.strip("() ").split("::"))
+    alt = re.search(re.escape(symbol) + r"\|#(<\w+>)", template)
+    names = []
+    for table in definitions[symbol].findall(".//tgroup"):
+        columns = [
+            span(x.text or "", fields)
+            for x in table.findall("thead/row/entry[@class='bitfield']")
+        ]
+        for row in table.findall("tbody/row"):
+            name = row.findtext("entry[@class='symbol']", "")
+            if name == "RESERVED":
+                continue
+            word = 0
+            for (start, width), cell in zip(
+                columns, row.findall("entry[@class='bitfield']"), strict=True
+            ):
+                bits = cell.text or ""
+                assert len(bits) == width
+                word |= int(bits, 2) << start
+            value = 0
+            for start, width in wire:
+                value = (value << width) | ((word >> start) & ((1 << width) - 1))
+            names.append((name + ("_NXS" if kind == "BarrierNxs" else ""), value))
+    return Selector(symbol, kind, wire, alt[1] if alt else "", tuple(names))
+
+
+def constants(selectors: list[Selector]) -> list[str]:
+    kinds = {
+        "Prefetch": ("Prefetch", "Memory"),
+        "RangePrefetch": ("Prefetch", "Range"),
+        "Barrier": ("Barrier", "Access"),
+        "BarrierNxs": ("Barrier", "Nxs"),
+    }
+    names: defaultdict[str, dict[str, str]] = defaultdict(dict)
+    for selection in selectors:
+        ty, variant = kinds[selection.kind]
+        for name, value in selection.names:
+            expr = (
+                f"Self {{ bits: {value}, nxs: {str(variant == 'Nxs').lower()} }}"
+                if ty == "Barrier"
+                else f"Self::{variant}({value})"
+            )
+            old = names[ty].setdefault(name, expr)
+            assert old == expr
+    lines = []
+    for ty, items in sorted(names.items()):
+        lines.append(f"impl super::{ty} {{")
+        lines.extend(
+            f"pub const {name}: Self = {expr};" for name, expr in sorted(items.items())
+        )
+        lines.append("}")
+    return lines
