@@ -1,5 +1,10 @@
 use alloc::{vec, vec::Vec};
-use core::{fmt, iter::StepBy, mem, ops::Range};
+use core::{
+    fmt,
+    iter::StepBy,
+    mem,
+    ops::{Add, Range, Sub},
+};
 
 use super::assembler::{self, AssembleError};
 use super::decoder::AddressField;
@@ -77,16 +82,17 @@ pub struct Label(pub(crate) u32);
 /// The destination of a branch or IP-relative memory reference in a [`Block`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {
-    Label(Label),
-    /// A label in the block at this input index in [`encode_blocks`].
-    Block(usize, Label),
+    /// A local label plus a signed byte offset.
+    Label(Label, i64),
+    /// A label in the block at this input index in [`encode_blocks`], plus a signed byte offset.
+    Block(usize, Label, i64),
     Address(u64),
 }
 
 impl From<Label> for Target {
     #[inline]
     fn from(label: Label) -> Self {
-        Self::Label(label)
+        Self::Label(label, 0)
     }
 }
 
@@ -100,7 +106,52 @@ impl From<u64> for Target {
 impl From<(usize, Label)> for Target {
     #[inline]
     fn from((block, label): (usize, Label)) -> Self {
-        Self::Block(block, label)
+        Self::Block(block, label, 0)
+    }
+}
+
+impl Target {
+    #[inline]
+    fn offset(self, bytes: i64) -> Self {
+        match self {
+            Self::Label(label, offset) => Self::Label(label, offset.wrapping_add(bytes)),
+            Self::Block(block, label, offset) => {
+                Self::Block(block, label, offset.wrapping_add(bytes))
+            }
+            Self::Address(ip) => Self::Address(ip.wrapping_add_signed(bytes)),
+        }
+    }
+}
+
+impl Add<i64> for Target {
+    type Output = Self;
+    #[inline]
+    fn add(self, bytes: i64) -> Self {
+        self.offset(bytes)
+    }
+}
+
+impl Sub<i64> for Target {
+    type Output = Self;
+    #[inline]
+    fn sub(self, bytes: i64) -> Self {
+        self.offset(bytes.wrapping_neg())
+    }
+}
+
+impl Add<i64> for Label {
+    type Output = Target;
+    #[inline]
+    fn add(self, bytes: i64) -> Target {
+        Target::Label(self, bytes)
+    }
+}
+
+impl Sub<i64> for Label {
+    type Output = Target;
+    #[inline]
+    fn sub(self, bytes: i64) -> Target {
+        Target::Label(self, bytes.wrapping_neg())
     }
 }
 
@@ -545,11 +596,12 @@ struct Placement<'a> {
 }
 
 impl Placement<'_> {
-    fn label_ip(&self, label: Label) -> u64 {
+    fn label_ip(&self, label: Label, addend: i64) -> u64 {
         let (node, inner) = self.block.labels[label.0 as usize].expect("checked label");
         self.ip
             .wrapping_add(self.offsets[node as usize])
             .wrapping_add(u64::from(inner))
+            .wrapping_add_signed(addend)
             & self.mask
     }
 }
@@ -657,7 +709,7 @@ impl Block {
     /// Pre-allocates entry labels for editing or splicing, indexed by the supplied code-segment offsets.
     pub fn map_decoded(&mut self, instructions: &[impl BlockEntry]) -> DecodedMap {
         let mut map = DecodedMap::with_capacity(instructions.len());
-        map.extend(self, instructions, Target::Label);
+        map.extend(self, instructions, Target::from);
         map.index();
         map
     }
@@ -802,7 +854,7 @@ impl Block {
         if idx >= self.labels.len() {
             self.nodes.push(Node::Error {
                 item: self.items,
-                target: Some(Target::Label(label)),
+                target: Some(label.into()),
                 kind: BlockErrorKind::UnboundLabel(label),
             });
             return self;
@@ -810,7 +862,7 @@ impl Block {
         if self.labels[idx].is_some() {
             self.nodes.push(Node::Error {
                 item: self.items,
-                target: Some(Target::Label(label)),
+                target: Some(label.into()),
                 kind: BlockErrorKind::DuplicateLabel(label),
             });
             return self;
@@ -909,7 +961,7 @@ impl Block {
         let target = target.into();
         let probe_addr = match target {
             Target::Address(addr) => addr,
-            Target::Label(_) | Target::Block(..) => 0,
+            Target::Label(..) | Target::Block(..) => 0,
         };
         self.add_assembled(
             mnemonic,
@@ -1200,8 +1252,8 @@ impl Block {
     ) -> Result<(), BlockError> {
         let (block, label) = match target {
             Target::Address(_) => return Ok(()),
-            Target::Label(label) => (Some(self), label),
-            Target::Block(index, label) => (blocks.get(index).map(|&(b, _)| b), label),
+            Target::Label(label, _) => (Some(self), label),
+            Target::Block(index, label, _) => (blocks.get(index).map(|&(b, _)| b), label),
         };
         if block
             .and_then(|b| b.labels.get(label.0 as usize))
@@ -1218,6 +1270,18 @@ impl Block {
             ))
         }
     }
+
+    fn targets(&self) -> impl Iterator<Item = Target> + '_ {
+        self.nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::RipMem { target, .. }
+                | Node::AbsBranch { target, .. }
+                | Node::Branch { target, .. } => Some(*target),
+                _ => None,
+            })
+            .chain(self.fixups.iter().map(|f| f.target))
+    }
 }
 
 impl Placement<'_> {
@@ -1233,8 +1297,8 @@ impl Placement<'_> {
         let offsets = &self.offsets;
         match target {
             Target::Address(addr) => addr,
-            Target::Block(other, label) => blocks[other].label_ip(label),
-            Target::Label(lbl) => {
+            Target::Block(other, label, addend) => blocks[other].label_ip(label, addend),
+            Target::Label(lbl, addend) => {
                 let (t_node, t_inner) = self.block.labels[lbl.0 as usize].expect("checked label");
                 let t_idx = t_node as usize;
                 let base = if t_idx <= i {
@@ -1254,7 +1318,10 @@ impl Placement<'_> {
                     }
                     (offsets[t_idx] as i64 + shift) as u64
                 };
-                ip.wrapping_add(base).wrapping_add(u64::from(t_inner)) & mask
+                ip.wrapping_add(base)
+                    .wrapping_add(u64::from(t_inner))
+                    .wrapping_add_signed(addend)
+                    & mask
             }
         }
     }
@@ -1521,7 +1588,9 @@ impl Placement<'_> {
                     exact,
                 } => {
                     let target = match *target {
-                        Target::Block(owner, label) if owner == index => Target::Label(label),
+                        Target::Block(owner, label, addend) if owner == index => {
+                            Target::Label(label, addend)
+                        }
                         target => target,
                     };
                     let site = BranchSite {
@@ -1657,8 +1726,8 @@ impl Placement<'_> {
 
         let resolve = |target: Target| match target {
             Target::Address(addr) => addr,
-            Target::Label(lbl) => self.label_ip(lbl),
-            Target::Block(other, lbl) => blocks[other].label_ip(lbl),
+            Target::Label(lbl, addend) => self.label_ip(lbl, addend),
+            Target::Block(other, lbl, addend) => blocks[other].label_ip(lbl, addend),
         };
 
         let emit_res: Result<(), BlockError> = (|| {
@@ -1871,14 +1940,8 @@ fn with_spellings<T>(
         related[e.block] = true;
         while let Some(owner) = pending.pop() {
             let block = blocks[owner].0;
-            let targets = block.nodes.iter().filter_map(|node| match node {
-                Node::RipMem { target, .. }
-                | Node::AbsBranch { target, .. }
-                | Node::Branch { target, .. } => Some(*target),
-                _ => None,
-            });
-            for target in targets.chain(block.fixups.iter().map(|f| f.target)) {
-                if let Target::Block(other, _) = target
+            for target in block.targets() {
+                if let Target::Block(other, ..) = target
                     && !related[other]
                 {
                     related[other] = true;
@@ -1958,7 +2021,7 @@ pub fn relocate_blocks<E: BlockEntry>(
     for (i, &(list, _)) in blocks.iter().enumerate() {
         let mut block = Block::new(bitness);
         block.far_branch = far_branch;
-        map.extend(&mut block, list, |label| Target::Block(i, label));
+        map.extend(&mut block, list, |label| (i, label).into());
         built.push(block);
     }
     map.index();
