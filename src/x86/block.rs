@@ -269,6 +269,15 @@ impl DecodedMap {
         }
     }
 
+    /// The mapped instruction targets at an original code-segment offset.
+    pub fn targets(&self, ip: u64) -> impl Iterator<Item = Target> + '_ {
+        let start = self.entries.partition_point(|&(entry, _)| entry < ip);
+        self.entries[start..]
+            .iter()
+            .take_while(move |&&(entry, _)| entry == ip)
+            .map(|&(_, target)| target)
+    }
+
     #[inline]
     pub fn labels(&self) -> &[Label] {
         &self.labels
@@ -656,15 +665,9 @@ impl Block {
     /// Appends `instruction`, binding its direct branch target through `map` when it matches a mapped entry address.
     pub fn push_mapped(&mut self, map: &DecodedMap, instruction: impl BlockInput) -> &mut Self {
         if let Some(dest) = instruction.instruction().near_branch_target() {
-            let pos = map.entries.partition_point(|&(ip, _)| ip < dest);
-            if let Some(&(ip, target)) = map.entries.get(pos)
-                && ip == dest
-            {
-                if map
-                    .entries
-                    .get(pos + 1)
-                    .is_none_or(|&(next, _)| next != dest)
-                {
+            let mut targets = map.targets(dest);
+            if let Some(target) = targets.next() {
+                if targets.next().is_none() {
                     return self.push_target(instruction, target);
                 }
                 let item = self.next_item();
