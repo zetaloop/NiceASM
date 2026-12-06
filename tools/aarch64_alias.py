@@ -123,8 +123,8 @@ def projection(
             assert len(symbols) == len(base_symbols) == 2
             return (
                 (
-                    "inst.operand(0).unwrap()",
-                    f"Operand::Immediate(super::immediate::wide_value(inst.operand(1).unwrap(), {width}, {invert}))",
+                    readers[0],
+                    f"Operand::Immediate(super::immediate::wide_value({readers[1]}, {width}, {invert}))",
                 ),
                 (
                     "ops[0]",
@@ -157,7 +157,7 @@ def projection(
             )
 
     def imm(i: int) -> str:
-        return f"super::alias::immediate(inst, {i})"
+        return f"super::alias::number({readers[i]}).unwrap()"
 
     for i, (symbol, t) in enumerate(zip(base_symbols, terms, strict=True)):
         if t in slots:
@@ -166,12 +166,19 @@ def projection(
                 read[t] = readers[i]
                 write.append("Operand::Immediate(lsb)")
             else:
-                read.setdefault(t, readers[i])
-                write.append(
-                    f"ops[{j}].bare()?.into()"
-                    if bare and i + 1 == len(terms)
-                    else f"ops[{j}]"
-                )
+                if bare and i + 1 == len(terms):
+                    cls = register(t)
+                    account = explanations[t].find("account")
+                    assert cls and account is not None
+                    start, width = fields[account.attrib["encodedin"]]
+                    assert width == 5
+                    read[t] = (
+                        f"Slot::Register(RegisterClass::{cls}, {start}).read(inst)"
+                    )
+                    write.append(f"ops[{j}].bare()?.into()")
+                else:
+                    read.setdefault(t, readers[i])
+                    write.append(f"ops[{j}]")
         elif t in ("WZR", "XZR"):
             write.append(f"Register::{t}.into()")
         elif t.isdecimal():

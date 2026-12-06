@@ -71,13 +71,6 @@ pub(super) fn number(op: Operand) -> Result<u64, Error> {
     }
 }
 
-pub(super) fn immediate(inst: &Instruction, index: usize) -> u64 {
-    let Some(Operand::Immediate(v)) = inst.operand(index) else {
-        unreachable!()
-    };
-    v
-}
-
 pub(super) fn range(lsb: Operand, width: Operand, size: u64) -> Result<(u64, u64), Error> {
     let (lsb, width) = (number(lsb)?, number(width)?);
     if lsb < size && width > 0 && width <= size - lsb {
