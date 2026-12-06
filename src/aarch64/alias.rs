@@ -41,20 +41,24 @@ impl Instruction {
         }
     }
 
-    pub fn assemble(mnemonic: Mnemonic, operands: &[Operand], ip: u64) -> Result<Self, Error> {
-        select(mnemonic, operands, ip).map(|(i, _)| i)
+    /// Selects a base encoding for the supplied assembly mnemonic and operands.
+    pub fn assemble(mnemonic: Mnemonic, operands: &[Operand]) -> Result<Self, Error> {
+        select(mnemonic, operands, Ok)
     }
 }
 
 pub fn assemble(mnemonic: Mnemonic, operands: &[Operand], ip: u64) -> Result<u32, Error> {
-    select(mnemonic, operands, ip).map(|(_, word)| word)
+    select(mnemonic, operands, |inst| encode(&inst, ip))
 }
 
-fn select(mnemonic: Mnemonic, operands: &[Operand], ip: u64) -> Result<(Instruction, u32), Error> {
+fn select<T>(
+    mnemonic: Mnemonic,
+    operands: &[Operand],
+    finish: impl Fn(Instruction) -> Result<T, Error>,
+) -> Result<T, Error> {
     let mut error = Error::OperandCount;
     for &code in generated::candidates(mnemonic) {
-        match generated::construct(mnemonic, code, operands).and_then(|i| Ok((i, encode(&i, ip)?)))
-        {
+        match generated::construct(mnemonic, code, operands).and_then(&finish) {
             Ok(value) => return Ok(value),
             Err(Error::OperandCount) => {}
             Err(Error::Operand) if error != Error::OperandCount => {}
