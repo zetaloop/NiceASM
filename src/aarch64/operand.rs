@@ -169,6 +169,7 @@ pub(super) enum Slot {
     Vector(&'static VectorForm),
     List(&'static VectorForm, u8),
     Register(RegisterClass, u8),
+    Scalar(u8, u8, &'static [(Option<RegisterClass>, u8)]),
     Next(RegisterClass, u8),
     Pstate,
     SysOp,
@@ -244,6 +245,10 @@ impl Slot {
             }
             .into(),
             Self::Register(class, start) => register(class, start),
+            Self::Scalar(start, select, classes) => {
+                let field = (bits >> select) as usize & (classes.len() - 1);
+                register(classes[field].0.expect("allocated scalar width"), start)
+            }
             Self::Next(class, start) => next_register(class, bits, start).into(),
             Self::SysOp => super::SysOp::read(bits).into(),
             Self::System { start, write } => {
@@ -338,6 +343,21 @@ impl Slot {
                 form.encode(list.first)
             }
             (Self::Modified(form), Operand::Register(r)) => form.encode(r),
+            (Self::Scalar(start, select, classes), value) => {
+                let reg = value.bare()?;
+                if reg.number >= 32 {
+                    return Err(Error::Operand);
+                }
+                let (key, (_, mask)) = classes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, r)| r.0 == Some(reg.class))
+                    .ok_or(Error::Operand)?;
+                Ok((
+                    u32::from(reg.number) << start | (key as u32) << select,
+                    31 << start | u32::from(*mask) << select,
+                ))
+            }
             (
                 Self::Register(class, start),
                 Operand::Register(RegOperand {

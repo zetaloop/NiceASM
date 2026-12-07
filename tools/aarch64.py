@@ -274,6 +274,16 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 "asimdperm",
                 "asimdext",
                 "asimdimm",
+                "asisdshf",
+                "asisddiff",
+                "asisdsame",
+                "asisdsamefp16",
+                "asisdsame2",
+                "asisdmisc",
+                "asisdmiscfp16",
+                "asisdelem",
+                "asisdpair",
+                "asimdall",
                 "asimdtbl",
                 "asimdsame",
                 "asimdsame2",
@@ -360,6 +370,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     s: tuple(
                         f.strip()
                         for f in node.attrib["encodedin"].strip("() ").split("::")
+                        if f.strip()
                     )
                     for s, node in definitions.items()
                 }
@@ -630,7 +641,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         aarch64_vector.modified_immediate(syntax, definitions, fields),
                     )
                     target, branch = None, False
-                elif any(s.startswith("<V") for s, _ in symbols):
+                elif any(s.startswith("<V") or s == "<d>" for s, _ in symbols):
                     vector_slots = []
                     field_names = dict(symbols)
                     reserved = list(excluded)
@@ -641,7 +652,13 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         term = term.strip().removeprefix("#")
                         if not term:
                             continue
-                        if term.startswith(("<V", "V<", "{")):
+                        if scalar := re.fullmatch(r"([BHSDQ]|<V[ab]?>)(<[dnm]>)", term):
+                            slot, exclusions = aarch64_vector.scalar(
+                                scalar[1], scalar[2], definitions, fields
+                            )
+                            vector_slots.append(slot)
+                            reserved.extend(exclusions)
+                        elif term.startswith(("<V", "V<", "{")):
                             slot, exclusions = vector(
                                 term, fields, definitions, decode, mask, value, lanes
                             )
@@ -653,7 +670,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         elif (
                             term in {"<shift>", "<fbits>"}
                             and entry is not None
-                            and entry[0] == "asimdshf"
+                            and entry[0] in {"asimdshf", "asisdshf"}
                         ):
                             vector_slots.append(
                                 aarch64_vector.shift(definitions[term], fields, decode)

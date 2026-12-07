@@ -247,6 +247,33 @@ def shift(definition: ET.Element, fields: Spans, decode: str) -> str:
     return f"Slot::ElementShift {{start:{start},width:{width},right:{str(not forward).lower()} }}"
 
 
+def scalar(
+    kind: str, symbol: str, definitions: dict[str, ET.Element], fields: Spans
+) -> tuple[str, list[tuple[int, int]]]:
+    start, width = span(definitions[symbol].attrib["encodedin"], fields)
+    assert width == 5
+    if kind not in definitions:
+        return f"Slot::Register(RegisterClass::{kind},{start})", []
+    desc = definitions[kind]
+    if not desc.attrib["encodedin"]:
+        fixed = re.search(r"width specifier, ([BHSDQ])\.", "".join(desc.itertext()))
+        assert fixed
+        return f"Slot::Register(RegisterClass::{fixed[1]},{start})", []
+    pos, n = span(desc.attrib["encodedin"], fields)
+    entries = ["(None,0)"] * (1 << n)
+    exclusions = []
+    for key, mask, value, name in choices(desc, fields):
+        if name == "RESERVED":
+            exclusions.append((mask, value))
+        else:
+            assert name in {"B", "H", "S", "D", "Q", "W", "X"}
+            care, bits = pattern(key, 0)
+            for i in range(len(entries)):
+                if i & care == bits:
+                    entries[i] = f"(Some(RegisterClass::{name}),{care})"
+    return f"Slot::Scalar({start},{pos},&[{','.join(entries)}])", exclusions
+
+
 def numbers(definition: ET.Element, fields: Spans) -> tuple[str, list[tuple[int, int]]]:
     start, width = span(definition.attrib["encodedin"], fields)
     values = {}
