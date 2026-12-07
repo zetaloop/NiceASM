@@ -158,6 +158,7 @@ pub(super) enum Slot {
     StackRegister(RegisterClass, u8),
     BitRegister(u8, u8),
     Immediate(Wire),
+    Numbers(u8, u8, &'static [u16]),
     Float(u8),
     Fraction(Wire, u8),
     ElementShift {
@@ -237,6 +238,9 @@ impl Slot {
                 start,
             ),
             Self::Immediate(wire) => Operand::Immediate(u64::from(extract(wire, bits).0)),
+            Self::Numbers(start, mask, values) => {
+                Operand::Immediate(u64::from(values[usize::from((bits >> start) as u8 & mask)]))
+            }
             Self::Float(start) => Operand::Float(FloatImm::expand((bits >> start) as u8)),
             Self::Fraction(wire, bias) => {
                 Operand::Immediate(u64::from(bias) - u64::from(extract(wire, bits).0))
@@ -336,6 +340,13 @@ impl Slot {
                 Ok((u32::from(r.number) << start, (31 << start) | width_mask))
             }
             (Self::Immediate(w), Operand::Immediate(v)) => deposit(w, v).ok_or(Error::Operand),
+            (Self::Numbers(start, mask, values), Operand::Immediate(v)) => {
+                let code = values
+                    .iter()
+                    .position(|&n| u64::from(n) == v)
+                    .ok_or(Error::Operand)?;
+                Ok(((code as u32) << start, u32::from(mask) << start))
+            }
             (Self::Next(start), value) => (value.bare()? == next_register(word, start))
                 .then_some((0, 0))
                 .ok_or(Error::Operand),

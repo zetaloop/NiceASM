@@ -275,6 +275,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "asimdshf",
                 "asimdsamefp16",
                 "asimdmiscfp16",
+                "asimdmisc",
                 "cryptoaes",
                 "crypto3_imm2",
                 "crypto3_imm6",
@@ -596,6 +597,16 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                             vector_slots.append(
                                 "Slot::Fixed(Operand::Float(super::FloatImm::new(0.0)))"
                             )
+                        elif term.isdecimal():
+                            vector_slots.append(
+                                f"Slot::Fixed(Operand::Immediate({int(term)}))"
+                            )
+                        elif term in {"<shift>", "<rotate>"}:
+                            slot, exclusions = aarch64_vector.numbers(
+                                definitions[term], fields
+                            )
+                            vector_slots.append(slot)
+                            reserved.extend(exclusions)
                         else:
                             vector_slots.extend(operands([(term, field_names[term])]))
                     slots = tuple(vector_slots)

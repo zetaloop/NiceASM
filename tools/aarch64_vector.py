@@ -138,3 +138,22 @@ def shift(definition: ET.Element, fields: Spans, decode: str) -> str:
     forward = expr == f"UInt({source})-esize"
     assert forward or expr in (f"(esize*2)-UInt({source})", f"(2*esize)-UInt({source})")
     return f"Slot::ElementShift {{start:{start},width:{width},right:{str(not forward).lower()} }}"
+
+
+def numbers(definition: ET.Element, fields: Spans) -> tuple[str, list[tuple[int, int]]]:
+    start, width = span(definition.attrib["encodedin"], fields)
+    values = {}
+    excluded = []
+    for r in definition.findall(".//tbody/row"):
+        bits = r.findtext("entry[@class='bitfield']", "")
+        assert len(bits) == width
+        value = r.findtext("entry[@class='symbol']", "")
+        if value == "RESERVED":
+            excluded.append(pattern(bits, start))
+        else:
+            values[int(bits, 2)] = int(value)
+    assert sorted(values) == list(range(len(values)))
+    return (
+        f"Slot::Numbers({start},{(1 << width) - 1},&{[values[i] for i in range(len(values))]})",
+        excluded,
+    )
