@@ -36,6 +36,7 @@ pub(super) struct Element {
 
 #[derive(Clone, Copy)]
 pub(super) struct VectorForm {
+    pub class: RegisterClass,
     pub register: u8,
     pub shape: Wire,
     pub elements: &'static [Element],
@@ -46,7 +47,7 @@ impl VectorForm {
     pub fn read(self, word: u32) -> RegOperand {
         let element = &self.elements[extract(self.shape, word).0 as usize];
         let reg = Register {
-            class: RegisterClass::V,
+            class: self.class,
             number: (word >> self.register) as u8 & element.register_mask,
         };
         RegOperand::vector(reg, element.arrangement, element.lane.read(word))
@@ -54,8 +55,9 @@ impl VectorForm {
 
     pub fn encode(self, r: RegOperand) -> Result<(u32, u32), Error> {
         let arrangement = r.arrangement();
-        if r.register.class != RegisterClass::V
+        if r.register.class != self.class
             || r.modifier().is_some()
+            || r.predication().is_some()
             || (arrangement.is_none() && !self.shape.is_empty())
         {
             return Err(Error::Operand);

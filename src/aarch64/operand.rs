@@ -167,6 +167,12 @@ pub(super) fn deposit(wire: Wire, mut value: u64) -> Option<(u32, u32)> {
 pub(super) enum Slot {
     Fixed(Operand),
     Vector(&'static VectorForm),
+    Predicate {
+        register: u8,
+        mask: u8,
+        merge: bool,
+        select: u32,
+    },
     List(&'static VectorForm, u8),
     Register(RegisterClass, u8),
     Scalar(u8, u8, &'static [(Option<RegisterClass>, u8)]),
@@ -239,6 +245,26 @@ impl Slot {
             }
             Self::Fixed(value) => value,
             Self::Vector(form) => form.read(bits).into(),
+            Self::Predicate {
+                register,
+                mask,
+                merge,
+                select,
+            } => {
+                let p = Register {
+                    class: RegisterClass::P,
+                    number: (bits >> register) as u8 & mask,
+                };
+                RegOperand::predicate(
+                    p,
+                    if merge || bits & select != 0 {
+                        super::Predication::Merge
+                    } else {
+                        super::Predication::Zero
+                    },
+                )
+                .into()
+            }
             Self::List(form, count) => super::RegList {
                 first: form.read(bits),
                 count,
@@ -339,6 +365,25 @@ impl Slot {
             }
             (Self::Fixed(expected), value) if expected == value => Ok((0, 0)),
             (Self::Vector(form), Operand::Register(r)) => form.encode(r),
+            (
+                Self::Predicate {
+                    register,
+                    mask,
+                    merge,
+                    select,
+                },
+                Operand::Register(r),
+            ) if r.register.class == RegisterClass::P && r.register.number <= mask => {
+                let mode = r.predication().ok_or(Error::Operand)?;
+                let active = mode == super::Predication::Merge;
+                if select == 0 && active != merge {
+                    return Err(Error::Operand);
+                }
+                Ok((
+                    u32::from(r.register.number) << register | if active { select } else { 0 },
+                    u32::from(mask) << register | select,
+                ))
+            }
             (Self::List(form, count), Operand::List(list)) if count == list.count => {
                 form.encode(list.first)
             }

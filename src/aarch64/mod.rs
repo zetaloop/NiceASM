@@ -22,7 +22,9 @@ pub use operand::{Condition, ImmShift, Operand, ShiftedImm};
 use operand::{Slot, extract};
 pub use record::{Decoded, decode_record};
 use register::RegisterForm;
-pub use register::{Arrangement, Modifier, ModifierKind, RegOperand, Register, RegisterClass};
+pub use register::{
+    Arrangement, Modifier, ModifierKind, Predication, RegOperand, Register, RegisterClass,
+};
 use relative::Relative;
 use selector::Selector;
 pub use selector::{Barrier, Hint, Prefetch};

@@ -98,6 +98,24 @@ def vector(
     bits: int,
     lanes: Lanes,
 ) -> tuple[str, list[tuple[int, int]]]:
+    if "/" in operand:
+        symbol, mode = operand.split("/")
+        register, width = span(definitions[symbol].attrib["encodedin"], fields)
+        assert symbol.startswith("<P")
+        mode_mask = 0
+        if mode in definitions:
+            definition = definitions[mode]
+            start, n = span(definition.attrib["encodedin"], fields)
+            assert n == 1 and [
+                (k, v) for k, _, _, v in choices(definition, fields)
+            ] == [("0", "Z"), ("1", "M")]
+            mode_mask = 1 << start
+        else:
+            assert mode in {"M", "Z"}
+        return (
+            f"Slot::Predicate {{register:{register},mask:{(1 << width) - 1},merge:{str(mode == 'M').lower()},select:{mode_mask}}}",
+            [],
+        )
     count = 0
     if operand.startswith("{"):
         body, suffix = operand.split("}", 1)
@@ -114,11 +132,12 @@ def vector(
                 definition.itertext()
             )
     m = re.fullmatch(
-        r"(<V[a-z]\d?>|V<m>)(?:\.(<\w+>|\d*[BHSDQ]))?(?:\[(\d+|<\w+>)\])?", operand
+        r"(<[VZP][a-z]+\d?>|V<m>)(?:\.(<\w+>|\d*[BHSDQ]))?(?:\[(\d+|<\w+>)\])?", operand
     )
     if not m:
         raise ValueError(f"unsupported vector operand {operand}")
     symbol, shape, lane = m.groups()
+    cls = "V" if symbol.startswith("V") else symbol[1]
     symbol = symbol.removeprefix("V")
     exclusions = []
     columns = ()
@@ -208,7 +227,7 @@ def vector(
             f"super::vector::Element {{arrangement:{arr},unbound:{free},register_mask:{rmask},lane:Lane::L{number}}}"
         )
     (reg,) = starts
-    form = f"&super::vector::VectorForm {{ register: {reg}, shape: {wire(columns)}, elements: &[{', '.join(rows)}] }}"
+    form = f"&super::vector::VectorForm {{ class:RegisterClass::{cls},register: {reg}, shape: {wire(columns)}, elements: &[{', '.join(rows)}] }}"
     return (
         f"Slot::List({form}, {count})" if count else f"Slot::Vector({form})"
     ), exclusions

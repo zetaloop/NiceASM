@@ -253,6 +253,15 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 "compfault_regs",
                 "testfault",
                 "perm_undef",
+                "sve_int_bin_cons_arit_0",
+                "sve_int_bin_pred_arit_0",
+                "sve_int_bin_pred_arit_1",
+                "sve_int_bin_pred_arit_2",
+                "sve_int_bin_pred_div",
+                "sve_int_bin_pred_log",
+                "sve_int_movprfx_pred",
+                "sve_int_bin_cons_misc_0_d",
+                "sve_int_break",
                 "systeminstrswithreg",
                 "systemmove",
                 "systemmovepr",
@@ -646,7 +655,9 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         aarch64_vector.modified_immediate(syntax, definitions, fields),
                     )
                     target, branch = None, False
-                elif any(s.startswith("<V") or s == "<d>" for s, _ in symbols):
+                elif any(
+                    s.startswith(("<V", "<Z", "<P")) or s == "<d>" for s, _ in symbols
+                ):
                     vector_slots = []
                     field_names = dict(symbols)
                     reserved = list(excluded)
@@ -665,7 +676,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             )
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
-                        elif term.startswith(("<V", "V<", "{")):
+                        elif term.startswith(("<V", "V<", "<Z", "<P", "{")):
                             slot, exclusions = vector(
                                 term, fields, definitions, decode, mask, value, lanes
                             )
@@ -874,8 +885,8 @@ def generate(source: Path, output: Path) -> None:
         )
         lines.append("NAMES[self.0 as usize] } }")
     lines.append("impl Register {")
-    for cls in "WXBHSDQV":
-        for i in range(32):
+    for cls in "WXBHSDQVZP":
+        for i in range(16 if cls == "P" else 32):
             name = f"{cls}ZR" if i == 31 and cls in "WX" else f"{cls}{i}"
             lines.append(
                 f"pub const {name}: Self = Self {{ class: RegisterClass::{cls}, number: {i} }};"

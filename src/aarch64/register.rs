@@ -10,6 +10,8 @@ pub enum RegisterClass {
     D,
     Q,
     V,
+    Z,
+    P,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,7 +31,13 @@ impl Register {
     };
 
     pub const fn new(class: RegisterClass, number: u8) -> Option<Self> {
-        if number < 32 {
+        if number
+            < if matches!(class, RegisterClass::P) {
+                16
+            } else {
+                32
+            }
+        {
             Some(Self { class, number })
         } else {
             None
@@ -89,6 +97,7 @@ pub enum Arrangement {
     H,
     S,
     D,
+    Q,
     B2,
     B4,
     B8,
@@ -104,11 +113,18 @@ pub enum Arrangement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Predication {
+    Merge,
+    Zero,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum RegisterView {
     Plain,
     Modified(Modifier),
     Arranged(Arrangement),
     Lane(Option<Arrangement>, u8),
+    Predicate(Predication),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -127,6 +143,20 @@ impl From<Register> for RegOperand {
 }
 
 impl RegOperand {
+    pub const fn predicate(register: Register, predication: Predication) -> Self {
+        Self {
+            register,
+            view: RegisterView::Predicate(predication),
+        }
+    }
+
+    pub const fn predication(self) -> Option<Predication> {
+        match self.view {
+            RegisterView::Predicate(p) => Some(p),
+            _ => None,
+        }
+    }
+
     pub const fn modified(register: Register, kind: ModifierKind, amount: u8) -> Self {
         Self {
             register,
