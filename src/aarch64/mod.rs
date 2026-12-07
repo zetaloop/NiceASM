@@ -42,6 +42,7 @@ struct Form {
     mask: u32,
     branch: bool,
     upper: bool,
+    first: u8,
 }
 
 impl Code {
@@ -88,24 +89,29 @@ pub struct Instruction {
 
 impl Instruction {
     pub fn new(code: Code, operands: &[Operand]) -> Result<Self, Error> {
-        Self::from_operands(code, operands.iter().copied())?.checked()
+        Self::from_operands(code, operands)?.checked()
     }
 
-    fn from_operands(
-        code: Code,
-        operands: impl ExactSizeIterator<Item = Operand>,
-    ) -> Result<Self, Error> {
-        let slots = code.slots();
-        if operands.len() != slots.len() {
+    fn from_operands(code: Code, operands: &[Operand]) -> Result<Self, Error> {
+        if operands.len() != code.slots().len() {
             return Err(Error::OperandCount);
         }
+        Self::build(code, |i, _| operands[i])
+    }
+
+    fn build(code: Code, operand: impl Fn(usize, Slot) -> Operand) -> Result<Self, Error> {
+        let slots = code.slots();
+        let form = code.form();
         let mut result = Self {
             code,
             target: 0,
-            fields: code.form().value,
+            fields: form.value,
         };
-        let mut assigned = code.form().mask;
-        for (&slot, op) in slots.iter().zip(operands) {
+        let mut assigned = form.mask;
+        let first = usize::from(form.first);
+        for i in (first..slots.len()).chain(0..first) {
+            let slot = slots[i];
+            let op = operand(i, slot);
             if let (Slot::Address, Operand::Address(target)) = (slot, op) {
                 result.target = target;
                 continue;
@@ -153,11 +159,9 @@ impl Instruction {
         if index >= self.code.slots().len() {
             return Err(Error::OperandCount);
         }
-        let updated = Self::from_operands(
+        let updated = Self::build(
             self.code,
-            self.operands()
-                .enumerate()
-                .map(|(i, op)| if i == index { value } else { op }),
+            |i, slot| if i == index { value } else { slot.read(self) },
         )?
         .checked()?;
         *self = updated;

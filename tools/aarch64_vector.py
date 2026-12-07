@@ -8,6 +8,40 @@ type Wire = tuple[tuple[int, int], ...]
 type Lanes = dict[Wire | int | None, int]
 
 
+def register_operands(template: str) -> bool:
+    tokens = template.split(maxsplit=1)
+    if len(tokens) == 1:
+        return True
+    args = re.sub(r"\{,\s*<pattern>(?:\{,\s*MUL #<imm>\})?\}$", "", tokens[1])
+    return all(
+        re.fullmatch(
+            r"<[ZP][a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?|<[WXBDHSQ][a-z]+\d?>|(?:[BHSDQ]|<V[ab]?>|<R>)<[dnm]>",
+            arg.strip(),
+        )
+        for arg in args.split(",")
+    )
+
+
+def size_operand(terms: list[str], definitions: dict[str, ET.Element]) -> int:
+    # A GPR width may admit several element sizes. Encode the operand that selects one first.
+    fields: dict[str, bool] = {}
+    for i, term in enumerate(terms):
+        for symbol in re.findall(r"<\w+>", term):
+            rule = definitions[symbol]
+            labels = [
+                row.findtext("entry[@class='symbol']")
+                for row in rule.findall(".//tbody/row")
+                if row.findtext("entry[@class='symbol']") != "RESERVED"
+            ]
+            if labels:
+                field = rule.attrib["encodedin"]
+                unique = len(set(labels)) == len(labels)
+                if fields.get(field) is False and unique:
+                    return i
+                fields.setdefault(field, unique)
+    return 0
+
+
 def wire(parts: Wire) -> str:
     return "&[" + ", ".join(f"({start}, {width})" for start, width in parts) + "]"
 

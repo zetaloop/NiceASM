@@ -51,6 +51,7 @@ class Form:
     catch_all: bool = False
     upper: bool = False
     unused_index: tuple[str, bool] | None = None
+    first: int = 0
 
 
 def text(element: ET.Element) -> str:
@@ -254,128 +255,30 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
         for group in index.iterfind("iclass_sect")
         for row in group.iterfind(".//tr[@iformfile]")
     }
-    integer = {
+    scalable = {
         node.attrib["iclass"]
-        for group in ("dpreg", "dpimm")
+        for group in ("sve", "sme")
         for node in index.iterfind(
             f"hierarchy/node[@groupname='{group}']//node[@iclass]"
         )
     }
     for group in index.iterfind("iclass_sect"):
         kind = group.attrib["id"]
-        if (
-            kind in integer
-            or kind in memory.CLASSES
-            or kind
-            in {
-                "branch_reg",
-                "exception",
-                "compfault_imm",
-                "compfault_regs",
-                "testfault",
-                "perm_undef",
-                "sve_int_bin_cons_arit_0",
-                "sve_int_bin_pred_arit_0",
-                "sve_int_bin_pred_arit_1",
-                "sve_int_bin_pred_arit_2",
-                "sve_int_bin_pred_div",
-                "sve_int_bin_pred_log",
-                "sve_int_movprfx_pred",
-                "sve_int_bin_cons_misc_0_d",
-                "sve_int_break",
-                "sve_int_brkn",
-                "sve_int_brkp",
-                "sve_int_perm_bin_perm_pp",
-                "sve_int_perm_punpk",
-                "sve_int_perm_reverse_p",
-                "sve_int_pred_log",
-                "sve_int_ptest",
-                "sve_int_pfirst",
-                "sve_int_pnext",
-                "sve_int_pfalse",
-                "sve_int_rdffr",
-                "sve_int_rdffr_2",
-                "sve_int_wrffr",
-                "sve_int_sel_vvv",
-                "sve_int_bin_cons_log",
-                "sve_int_ptrue",
-                "sve_int_countvlv0",
-                "sve_int_countvlv1",
-                "sve_int_count",
-                "sve_int_pred_pattern_a",
-                "sve_int_pred_pattern_b",
-                "systeminstrswithreg",
-                "systemmove",
-                "systemmovepr",
-                "systeminstrs",
-                "syspairinstrs",
-                "pstate",
-                "tchange_imm",
-                "tchange_reg",
-                "barriers",
-                "hints",
-                "extendedhints",
-                "floatcmp",
-                "floatccmp",
-                "floatdp1",
-                "floatdp2",
-                "floatdp3",
-                "floatsel",
-                "floatimm",
-                "float2fix",
-                "float2int",
-                "asimdperm",
-                "asimdext",
-                "asimdimm",
-                "asimdins",
-                "asisdone",
-                "asisdshf",
-                "asisddiff",
-                "asisdsame",
-                "asisdsamefp16",
-                "asisdsame2",
-                "asisdmisc",
-                "asisdmiscfp16",
-                "asisdelem",
-                "asisdpair",
-                "asimdall",
-                "asimdtbl",
-                "asimdsame",
-                "asimdsame2",
-                "asimddiff",
-                "asimdelem",
-                "asimdshf",
-                "asimdsamefp16",
-                "asimdmiscfp16",
-                "asimdmisc",
-                "cryptoaes",
-                "crypto3_imm2",
-                "crypto3_imm6",
-                "crypto4",
-                "cryptosha2",
-                "cryptosha3",
-                "cryptosha512_2",
-                "cryptosha512_3",
-                "memcms",
-                "memset_go",
-            }
-        ):
-            _, _, index_fields, _ = diagram(group.findall("regdiagram/box"))
-            columns = [
-                index_fields[text(x)]
-                for x in group.findall(
-                    "instructiontable/thead/tr/th[@class='bitfields']"
-                )
-            ]
-            entries = group.findall(".//tr[@iformfile]")
-            for row in entries:
-                catch_all = len(entries) > 1 and all(
-                    not (c.text or "").strip()
-                    for c in row.findall("td[@class='bitfield']")
-                )
-                selected.setdefault(
-                    row.attrib["encname"], (kind, [], columns, catch_all)
-                )[1].append(row)
+        if not group.findall(".//tr[@iformfile]"):
+            continue
+        _, _, index_fields, _ = diagram(group.findall("regdiagram/box"))
+        columns = [
+            index_fields[text(x)]
+            for x in group.findall("instructiontable/thead/tr/th[@class='bitfields']")
+        ]
+        entries = group.findall(".//tr[@iformfile]")
+        for row in entries:
+            catch_all = len(entries) > 1 and all(
+                not (c.text or "").strip() for c in row.findall("td[@class='bitfield']")
+            )
+            selected.setdefault(row.attrib["encname"], (kind, [], columns, catch_all))[
+                1
+            ].append(row)
     shared = ET.parse(source / "shared_pseudocode.xml")
     checks = {
         m[1]: text(section)
@@ -407,7 +310,15 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 syntax = enc.findall("asmtemplate/a")
                 name = enc.attrib["name"]
                 entry = selected.get(name)
-                if entry is None and not any(a.text == "<label>" for a in syntax):
+                if entry is None:
+                    continue
+                template = enc.find("asmtemplate")
+                assert template is not None
+                if (
+                    entry[0] in scalable
+                    and entry[0] not in memory.CLASSES
+                    and not aarch64_vector.register_operands(text(template))
+                ):
                     continue
                 definitions = {
                     e.findtext("symbol", ""): node
@@ -436,8 +347,6 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     )
                     for a in syntax
                 ]
-                template = enc.find("asmtemplate")
-                assert template is not None
                 upper = text(template).split()[0].endswith("{2}")
                 if upper:
                     suffix = definitions["2"]
@@ -465,34 +374,34 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 logical = None
                 constraint = ""
                 preferred_register = None
+                first = 0
                 omitted = ()
-                if entry is not None:
-                    _, index_rows, columns, _ = entry
-                    selections = [
-                        memory.selection(
-                            row,
-                            columns,
-                            fields,
-                            decode,
-                            mask,
-                            value,
-                            enc.get("bitdiffs", ""),
-                        )
-                        for row in index_rows
+                _, index_rows, columns, _ = entry
+                selections = [
+                    memory.selection(
+                        row,
+                        columns,
+                        fields,
+                        decode,
+                        mask,
+                        value,
+                        enc.get("bitdiffs", ""),
+                    )
+                    for row in index_rows
+                ]
+                if len(selections) == 1:
+                    ((mask, value, excluded),) = selections
+                else:
+                    allocated = [
+                        p
+                        for m, v, ex in selections
+                        for p in aarch64_decode.remaining(m, v, ex)
                     ]
-                    if len(selections) == 1:
-                        ((mask, value, excluded),) = selections
-                    else:
-                        allocated = [
-                            p
-                            for m, v, ex in selections
-                            for p in aarch64_decode.remaining(m, v, ex)
-                        ]
-                        excluded = tuple(
-                            (m & ~mask, v & ~mask)
-                            for m, v in aarch64_decode.remaining(mask, value, allocated)
-                        )
-                if entry is not None and entry[0] in memory.CLASSES:
+                    excluded = tuple(
+                        (m & ~mask, v & ~mask)
+                        for m, v in aarch64_decode.remaining(mask, value, allocated)
+                    )
+                if entry[0] in memory.CLASSES:
                     body = decode + "\n" + post
                     names = constants | memory.declarations(body)
                     before, _, address = (
@@ -552,7 +461,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         f"Slot::Memory({form})",
                     )
                     target, branch = None, False
-                elif entry is not None and entry[0] in {
+                elif entry[0] in {
                     "systeminstrs",
                     "syspairinstrs",
                 }:
@@ -599,18 +508,18 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         if symbol not in {"<op0>", "<op1>", "<Cn>", "<Cm>", "<op2>"}
                     )
                     target, branch = None, False
-                elif entry is not None and entry[0] in {"memcms", "memset_go"}:
+                elif entry[0] in {"memcms", "memset_go"}:
                     slots = operands(symbols)
                     condition = memory.mops_constraints(checks, decode, execute)
                     constraint = aarch64_alias.condition(condition, fields, mask, value)
                     target, branch = None, False
-                elif entry is not None and entry[0] == "addsub_immtags":
+                elif entry[0] == "addsub_immtags":
                     field, scale = re.findall(
                         r"\bLSL\(ZeroExtend\{\d+\}\((\w+)\),\s*(\w+)\)", decode
                     )[0]
                     slots = operands(symbols, {(fields[field],): int(constants[scale])})
                     target, branch = None, False
-                elif entry is not None and entry[0] in {"addsub_imm", "movewide"}:
+                elif entry[0] in {"addsub_imm", "movewide"}:
                     assert tuple(s for s, _ in symbols[-2:]) == ("<imm>", "<shift>")
                     ((_, width),) = symbols[-2][1]
                     ((select, count),) = symbols[-1][1]
@@ -628,7 +537,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     slot = f"Slot::Shifted {{ wire:{wire(symbols[-2][1])}, width: {width}, select: {select}, count: {count}, step: {step}, kind:super::ImmShift::Lsl, infer: {str(infer).lower()} }}"
                     slots = (*operands(symbols[:-2]), slot)
                     target, branch = None, False
-                elif entry is not None and entry[0] == "log_imm":
+                elif entry[0] == "log_imm":
                     (n,) = re.findall(
                         r"DecodeBitMasks\{\w+\}\((\w+),\s*\w+,\s*\w+,\s*TRUE\)", decode
                     )
@@ -645,7 +554,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         f"Slot::Logical({logical}, {width})",
                     )
                     target, branch = None, False
-                elif entry is not None and entry[0] in {"minmax_imm", "compfault_imm"}:
+                elif entry[0] in {"minmax_imm", "compfault_imm"}:
                     symbol, parts = symbols[-1]
                     sign = re.search(
                         r"\bis an? (signed|unsigned) immediate\b",
@@ -660,7 +569,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     )
                     slots = (*operands(symbols[:-1]), slot)
                     target, branch = None, False
-                elif entry is not None and entry[0] in {
+                elif entry[0] in {
                     "log_shift",
                     "addsub_shift",
                     "addsub_ext",
@@ -690,7 +599,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             f"{reg}.preferred(inst.fields, {sp}).into()"
                         )
                     target, branch = None, False
-                elif entry is not None and entry[0] in {"bitfield", "extract"}:
+                elif entry[0] in {"bitfield", "extract"}:
                     size = 32 << ((value >> fields["sf"][0]) & 1)
                     for key in ("immr", "imms"):
                         if key in fields:
@@ -731,12 +640,12 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     slots = tuple(pattern_slots)
                     omitted = omissions(mnemonic.attrib["value"], name, slots, defaults)
                     target, branch = None, False
-                elif entry is not None and entry[0] == "asimdimm":
+                elif entry[0] == "asimdimm":
                     syntax = text(template)
-                    first = syntax.split(maxsplit=1)[1].split(",")[0].strip()
-                    if first.startswith("<V"):
+                    destination = syntax.split(maxsplit=1)[1].split(",")[0].strip()
+                    if destination.startswith("<V"):
                         dest, reserved = vector(
-                            first, fields, definitions, decode, mask, value, lanes
+                            destination, fields, definitions, decode, mask, value, lanes
                         )
                         excluded = tuple(dict.fromkeys((*excluded, *reserved)))
                     else:
@@ -746,7 +655,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         aarch64_vector.modified_immediate(syntax, definitions, fields),
                     )
                     target, branch = None, False
-                elif any(
+                elif (entry[0] in scalable and "<R>" in definitions) or any(
                     s.startswith(("<V", "<Z", "<P")) or s == "<d>" for s, _ in symbols
                 ):
                     vector_slots = []
@@ -755,6 +664,8 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     terms = re.findall(
                         r"\{[^}]+\}|[^,{}]+", text(template).split(maxsplit=1)[1]
                     )
+                    if entry[0] in scalable:
+                        first = aarch64_vector.size_operand(terms, definitions)
                     for term in terms:
                         term = term.strip().removeprefix("#")
                         if not term:
@@ -776,11 +687,10 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         elif term == "<index>":
                             parts = aarch64_vector.index(definitions[term], fields)
                             vector_slots.extend(operands([(term, parts)]))
-                        elif (
-                            term in {"<shift>", "<fbits>"}
-                            and entry is not None
-                            and entry[0] in {"asimdshf", "asisdshf"}
-                        ):
+                        elif term in {"<shift>", "<fbits>"} and entry[0] in {
+                            "asimdshf",
+                            "asisdshf",
+                        }:
                             vector_slots.append(
                                 aarch64_vector.shift(definitions[term], fields, decode)
                             )
@@ -803,7 +713,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     slots = tuple(vector_slots)
                     excluded = tuple(dict.fromkeys(reserved))
                     target, branch = None, False
-                elif entry is not None and entry[0] in {"floatimm", "float2fix"}:
+                elif entry[0] in {"floatimm", "float2fix"}:
                     names = memory.declarations(decode)
                     symbol, parts = symbols[-1]
                     if symbol == "<fbits>":
@@ -905,9 +815,10 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         should,
                         logical,
                         selection,
-                        entry is not None and entry[3],
+                        entry[3],
                         upper,
                         unused_index,
+                        first,
                     )
                     for ident, spelling, fixed, bits in identities
                 )
@@ -999,7 +910,7 @@ def generate(source: Path, output: Path) -> None:
     for f in rows:
         lines.append(
             f"Form {{ value: {f.value | f.should[1]:#010x}, mask: {f.mask | f.should[0]:#010x}, "
-            f"branch: {str(f.branch).lower()}, upper: {str(f.upper).lower()} }},"
+            f"branch: {str(f.branch).lower()}, upper: {str(f.upper).lower()}, first: {f.first} }},"
         )
     lines.append("];")
     lines.append(f"pub(super) static RELATIVE: [Relative; {len(targets)}] = [")

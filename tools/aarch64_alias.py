@@ -153,6 +153,12 @@ def projection(
     assert alias_template is not None
     if any(s.startswith(("<P", "<Z")) for s in symbols):
         written = "".join(alias_template.itertext()).split(maxsplit=1)[1]
+        if (
+            written.split()
+            == operands.split()
+            == "".join(base_template.itertext()).split(maxsplit=1)[1].split()
+        ):
+            return readers, tuple(f"ops[{i}]" for i in range(len(readers))), ()
         projection = scalable_registers(written, operands, readers)
         if projection is not None:
             return projection
@@ -522,7 +528,7 @@ def emit(rows: list[Form], ordered: list[Form], upper_names: set[str]) -> list[s
     for f in ordered:
         if f.catch_all:
             lines.append(
-                f"(_, Code::{f.name}, _) => Instruction::from_operands(code, ops.iter().copied()).and_then(|i| super::decode(i.fields, 0)),"
+                f"(_, Code::{f.name}, _) => Instruction::from_operands(code, ops).and_then(|i| super::decode(i.fields, 0)),"
             )
     lines.append(
         "_ if name != code.mnemonic() => Err(Error::OperandCount), _ => Instruction::new(code, ops), } }"
