@@ -146,7 +146,7 @@ pub(super) enum Slot {
     Vector(&'static VectorForm),
     List(&'static VectorForm, u8),
     Register(RegisterClass, u8),
-    Next(u8),
+    Next(RegisterClass, u8),
     Pstate,
     SysOp,
     PstateImmediate,
@@ -184,9 +184,9 @@ pub(super) enum Slot {
     Memory(AddressForm),
 }
 
-fn next_register(bits: u32, start: u8) -> Register {
+fn next_register(class: RegisterClass, bits: u32, start: u8) -> Register {
     Register {
-        class: RegisterClass::X,
+        class,
         number: (((bits >> start) as u8 & 31) + 1).min(31),
     }
 }
@@ -219,7 +219,7 @@ impl Slot {
             }
             .into(),
             Self::Register(class, start) => register(class, start),
-            Self::Next(start) => next_register(bits, start).into(),
+            Self::Next(class, start) => next_register(class, bits, start).into(),
             Self::SysOp => super::SysOp::read(bits).into(),
             Self::System { start, write } => {
                 SysReg::decode((bits >> start) as u16 | 0x8000, write).into()
@@ -347,9 +347,10 @@ impl Slot {
                     .ok_or(Error::Operand)?;
                 Ok(((code as u32) << start, u32::from(mask) << start))
             }
-            (Self::Next(start), value) => (value.bare()? == next_register(word, start))
-                .then_some((0, 0))
-                .ok_or(Error::Operand),
+            (Self::Next(class, start), value) => (value.bare()?
+                == next_register(class, word, start))
+            .then_some((0, 0))
+            .ok_or(Error::Operand),
             (Self::SysOp, Operand::SysOp(op)) => {
                 Ok((u32::from(op.encode(word)?) << 5, 0x3fff << 5))
             }

@@ -144,6 +144,7 @@ def projection(
     equiv = alias.find("equivalent_to/asmtemplate")
     assert equiv is not None
     _, operands = "".join(equiv.itertext()).split(maxsplit=1)
+    operands = operands.replace("[<Xn|SP>]", "<Xn|SP>")
     if "2" in base_symbols:
         base_symbols.remove("2")
         symbols.remove("2")

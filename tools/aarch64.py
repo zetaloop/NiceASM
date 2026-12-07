@@ -137,6 +137,10 @@ def operands(
                 ((start, width),) = parts
                 assert width == 5
                 slot = f"StackRegister(RegisterClass::{name[1]}, {start})"
+            case _ if re.fullmatch(r"<[WX]\([st]\+1\)>", name):
+                ((start, width),) = parts
+                assert width == 5
+                slot = f"Next(RegisterClass::{name[1]}, {start})"
             case _ if re.fullmatch(r"<[WXBHSDQ][a-z]\d?>", name):
                 ((start, width),) = parts
                 assert width == 5
@@ -433,7 +437,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     slots = tuple(
                         "Slot::SysOp"
                         if s == "<op1>"
-                        else f"Slot::Next({parts[0][0]})"
+                        else f"Slot::Next(RegisterClass::X, {parts[0][0]})"
                         if s == "<Xt2>"
                         else operands([(s, parts)])[0]
                         for s, parts in symbols
@@ -466,7 +470,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     slots = tuple(
                         f"Slot::System {{ start: {parts[-1][0]}, write: {str(transfer[1] == 'Write').lower()} }}"
                         if symbol == "<systemreg>"
-                        else f"Slot::Next({wire_parts[0][0]})"
+                        else f"Slot::Next(RegisterClass::X, {wire_parts[0][0]})"
                         if symbol == "<Xt+1>"
                         else operands([(symbol, wire_parts)])[0]
                         for symbol, wire_parts in symbols

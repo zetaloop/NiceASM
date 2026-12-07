@@ -5,6 +5,23 @@ from xml.etree import ElementTree as ET
 from .aarch64_decode import pattern, remaining
 
 CLASSES = {
+    "memop",
+    "memop_unpriv",
+    "memop_128",
+    "comswap",
+    "comswap_unpriv",
+    "comswappr",
+    "comswappr_unpriv",
+    "rcwcomswap",
+    "rcwcomswappr",
+    "ldstexclr",
+    "ldstexclr_unpriv",
+    "ldstexclp",
+    "ldstord",
+    "ldst_gcs",
+    "ldapstl_unscaled",
+    "ldapstl_simd",
+    "ldsttags",
     "ldst_pos",
     "ldst_unscaled",
     "ldst_unpriv",
@@ -100,7 +117,7 @@ def addressing(
     base, width = fields["Rn"]
     assert width == 5
     expr = names.get("offset")
-    if expr:
+    if expr and expr != "0":
         shift = 0
         if scaled := re.fullmatch(r"LSL\((.+),\s*([^,]+)\)", expr):
             expr, times = scaled.groups()
