@@ -111,7 +111,9 @@ def node_dispatch(
     return [*lines, "_ => {} }", *fallback]
 
 
-def identify(index: ET.Element, classes: Patterns) -> list[str]:
+def identify(
+    index: ET.Element, classes: Patterns, canonical: dict[str, str]
+) -> list[str]:
     lines = []
     paths = Counter(
         n.attrib["iclass"] for n in index.iterfind("hierarchy//node[@iclass]")
@@ -120,7 +122,6 @@ def identify(index: ET.Element, classes: Patterns) -> list[str]:
 
     def visit(node: ET.Element, held: int, base: int) -> str:
         matches: defaultdict[int, list[tuple[int, str]]] = defaultdict(list)
-        param = "word"
         if name := node.get("iclass"):
             if paths[name] > 1:
                 if name in emitted:
@@ -130,10 +131,11 @@ def identify(index: ET.Element, classes: Patterns) -> list[str]:
                 emitted.add(name)
             for mask, value, encoding in classes[name]:
                 assert not (value ^ base) & held and not held & ~mask, encoding
-                matches[mask & ~held].append((value & ~held, f"Some(Code::{encoding})"))
+                fields = canonical.get(encoding, "word")
+                matches[mask & ~held].append(
+                    (value & ~held, f"Some((Code::{encoding}, {fields}))")
+                )
             body = dispatch(matches, ["None"])
-            if not any(matches):
-                param = "_"
         else:
             name = node.get("groupname", "root")
             guards = []
@@ -169,11 +171,13 @@ def identify(index: ET.Element, classes: Patterns) -> list[str]:
                 else:
                     default = target
             body = node_dispatch(matches, [*guards, default])
-        lines.extend([f"fn id_{name}({param}: u32) -> Option<Code> {{", *body, "}"])
+        lines.extend([f"fn id_{name}(word: u32) -> Option<(Code,u32)> {{", *body, "}"])
         return f"id_{name}(word)"
 
     hierarchy = index.find("hierarchy")
     assert hierarchy is not None
     root = visit(hierarchy, 0, 0)
-    lines.append(f"pub(super) fn identify(word: u32) -> Option<Code> {{ {root} }}")
+    lines.append(
+        f"pub(super) fn identify(word: u32) -> Option<(Code,u32)> {{ {root} }}"
+    )
     return lines

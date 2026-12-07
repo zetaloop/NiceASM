@@ -752,30 +752,30 @@ def generate(source: Path, output: Path) -> None:
     for mask, entries in masks.items():
         for value, form in entries:
             classes[form.group].append((mask, value, form.name))
-    lines.extend(aarch64_decode.identify(index, classes))
-    semantic = []
+    canonical = {}
     original = []
     for f in rows:
         if "Slot::Pstate" in f.operands:
-            semantic.append((f, "super::PstateField::read(bits).map(|_|bits)"))
+            canonical[f.name] = "{ super::PstateField::read(word)?; word }"
         constrained, ones = f.should
         if not (f.ignored or constrained or f.logical is not None):
             continue
-        value = "bits"
+        value = "word"
         if mask := f.ignored | constrained:
             value += f" & !{mask:#x}"
         rotation = "0"
         if f.logical is not None:
             field = f"super::immediate::unused_rotation(bits, {f.logical})"
             rotation = f"{field}.unwrap()"
-            value += f" & !{field}?"
+            value += f" & !super::immediate::unused_rotation(word, {f.logical})?"
         if ones:
             value += f" | {ones:#x}"
-        semantic.append((f, f"Some({value})"))
+        canonical[f.name] = value
         # An edit may inherit bits only within the same role and should-be polarity.
         original.append(
             (f, f"[{f.ignored:#x}, {rotation}, {constrained & ~ones:#x}, {ones:#x}]")
         )
+    lines.extend(aarch64_decode.identify(index, classes, canonical))
     for name, ty, default, entries in (
         (
             "accepts",
@@ -792,9 +792,12 @@ def generate(source: Path, output: Path) -> None:
                 for f in rows
                 if f.excluded
             ]
-            + [(f, f"id_{f.group}(bits) == Some(code)") for f in rows if f.catch_all],
+            + [
+                (f, f"id_{f.group}(bits).is_some_and(|(c,_)| c == code)")
+                for f in rows
+                if f.catch_all
+            ],
         ),
-        ("semantic_bits", "Option<u32>", "Some(bits)", semantic),
         ("original_bits", "[u32; 4]", "[0; 4]", original),
         (
             "deviates",

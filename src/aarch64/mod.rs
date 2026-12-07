@@ -170,8 +170,7 @@ impl Instruction {
 
 /// Decodes an A64 word at the address of its first byte.
 pub fn decode(word: u32, ip: u64) -> Result<Instruction, Error> {
-    let code = generated::identify(word).ok_or(Error::UnknownInstruction)?;
-    let word = generated::semantic_bits(code, word).ok_or(Error::UnknownInstruction)?;
+    let (code, word) = generated::identify(word).ok_or(Error::UnknownInstruction)?;
     let (fields, target) = match code.relative() {
         Some(rule) => {
             let (raw, mask) = extract(rule.wire, word);
