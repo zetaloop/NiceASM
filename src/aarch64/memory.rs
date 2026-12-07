@@ -50,22 +50,28 @@ impl Memory {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum AddressForm {
-    Fixed {
-        base: u8,
-        offset: i8,
-        writeback: Writeback,
+pub(super) struct AddressForm {
+    pub base: u8,
+    pub writeback: Writeback,
+    pub offset: OffsetForm,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum OffsetForm {
+    Register(u8),
+    Multiple {
+        start: u8,
+        mask: u8,
+        unit: u8,
     },
+    Fixed(i8),
     Immediate {
-        base: u8,
         start: u8,
         width: u8,
         shift: u8,
         sign: Option<u8>,
-        writeback: Writeback,
     },
     Indexed {
-        base: u8,
         index: u8,
         option: u8,
         scaled: u8,
@@ -74,17 +80,9 @@ pub(super) enum AddressForm {
 }
 
 impl AddressForm {
-    fn base(self) -> u8 {
-        match self {
-            Self::Fixed { base, .. }
-            | Self::Immediate { base, .. }
-            | Self::Indexed { base, .. } => base,
-        }
-    }
-
     #[inline(always)]
     pub fn read(self, bits: u32) -> Memory {
-        let n = (bits >> self.base()) as u8 & 31;
+        let n = (bits >> self.base) as u8 & 31;
         let base = if n == 31 {
             Register::SP
         } else {
@@ -93,29 +91,34 @@ impl AddressForm {
                 number: n,
             }
         };
-        let (offset, writeback) = match self {
-            Self::Fixed {
-                offset, writeback, ..
-            } => (Offset::Immediate(i64::from(offset)), writeback),
-            Self::Immediate {
+        let offset = match self.offset {
+            OffsetForm::Register(index) => Offset::Register(
+                Register {
+                    class: RegisterClass::X,
+                    number: (bits >> index) as u8 & 31,
+                }
+                .into(),
+            ),
+            OffsetForm::Multiple { start, mask, unit } => {
+                Offset::Immediate(i64::from(unit) << ((bits >> start) as u8 & mask))
+            }
+            OffsetForm::Fixed(offset) => Offset::Immediate(i64::from(offset)),
+            OffsetForm::Immediate {
                 start,
                 width,
                 shift,
                 sign,
-                writeback,
-                ..
             } => {
                 let raw = (bits >> start) & ((1 << width) - 1);
                 let negative = sign.map_or(0, |s| i64::from((bits >> s) & 1) << width);
                 let value = i64::from(raw) - negative;
-                (Offset::Immediate(value << shift), writeback)
+                Offset::Immediate(value << shift)
             }
-            Self::Indexed {
+            OffsetForm::Indexed {
                 index,
                 option,
                 scaled,
                 shift,
-                ..
             } => {
                 let amount = if bits & (1 << scaled) == 0 { 0 } else { shift };
                 let mut reg = RegOperand::extended(
@@ -127,39 +130,47 @@ impl AddressForm {
                 if reg.modifier().is_some_and(|m| m.kind == ModifierKind::Uxtx) {
                     reg = RegOperand::modified(reg.register, ModifierKind::Lsl, amount);
                 }
-                (Offset::Register(reg), Writeback::None)
+                Offset::Register(reg)
             }
         };
         Memory {
             base,
             offset,
-            writeback,
+            writeback: self.writeback,
         }
     }
 
     pub fn encode(self, mem: Memory) -> Result<(u32, u32), Error> {
-        if mem.base.class != RegisterClass::X || mem.base == Register::XZR {
+        if mem.base.class != RegisterClass::X
+            || mem.base == Register::XZR
+            || mem.writeback != self.writeback
+        {
             return Err(Error::Operand);
         }
-        let base = self.base();
-        let (bits, mask) = match (self, mem.offset) {
+        let (bits, mask) = match (self.offset, mem.offset) {
+            (OffsetForm::Register(index), Offset::Register(r))
+                if r.register.class == RegisterClass::X
+                    && r.register.number < 32
+                    && r == r.register.into() =>
+            {
+                (u32::from(r.register.number) << index, 31 << index)
+            }
+            (OffsetForm::Multiple { start, mask, unit }, Offset::Immediate(n)) => {
+                let field = (0..=mask)
+                    .find(|s| i64::from(unit) << s == n)
+                    .ok_or(Error::Operand)?;
+                (u32::from(field) << start, u32::from(mask) << start)
+            }
+            (OffsetForm::Fixed(offset), Offset::Immediate(n)) if n == i64::from(offset) => (0, 0),
             (
-                Self::Fixed {
-                    offset, writeback, ..
-                },
-                Offset::Immediate(n),
-            ) if mem.writeback == writeback && n == i64::from(offset) => (0, 0),
-            (
-                Self::Immediate {
+                OffsetForm::Immediate {
                     start,
                     width,
                     shift,
                     sign,
-                    writeback,
-                    ..
                 },
                 Offset::Immediate(bytes),
-            ) if writeback == mem.writeback => {
+            ) => {
                 let value = bytes >> shift;
                 let limit = 1i64 << width;
                 if value << shift != bytes
@@ -176,15 +187,14 @@ impl AddressForm {
                 )
             }
             (
-                Self::Indexed {
+                OffsetForm::Indexed {
                     index,
                     option,
                     scaled,
                     shift,
-                    ..
                 },
                 Offset::Register(reg),
-            ) if mem.writeback == Writeback::None => {
+            ) => {
                 let (selector, amount) = reg.extension(RegisterClass::X)?;
                 if amount != 0 && amount != shift {
                     return Err(Error::Operand);
@@ -199,8 +209,8 @@ impl AddressForm {
             _ => return Err(Error::Operand),
         };
         Ok((
-            bits | u32::from(mem.base.number()) << base,
-            mask | 31 << base,
+            bits | u32::from(mem.base.number()) << self.base,
+            mask | 31 << self.base,
         ))
     }
 }

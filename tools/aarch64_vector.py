@@ -81,18 +81,16 @@ def vector(
 ) -> tuple[str, list[tuple[int, int]]]:
     count = 0
     if operand.startswith("{"):
-        registers = [
-            part.strip()
-            for part in operand.removeprefix("{").removesuffix("}").split(",")
-        ]
+        body, suffix = operand.split("}", 1)
+        registers = [part.strip() for part in body[1:].split(",")]
         count = len(registers)
-        operand = registers[0]
-        first, suffix = operand.split(".")
+        operand = registers[0] + suffix
+        first, list_shape = registers[0].split(".")
         field = definitions[first].attrib["encodedin"]
         for i, other in enumerate(registers[1:], 1):
             name, shape = other.split(".")
             definition = definitions[name]
-            assert shape == suffix and definition.attrib["encodedin"] == field
+            assert shape == list_shape and definition.attrib["encodedin"] == field
             assert f'encoded as "{field}" plus {i} modulo 32' in "".join(
                 definition.itertext()
             )
@@ -134,7 +132,14 @@ def vector(
         if lane and token in {"<Vm>", "<m>"} and "m" in names:
             expr = names["m"]
         elif token == lane:
-            if shape is None:
+            if count:
+                field = re.search(
+                    r'encoded in "([\w<>:]+)"', "".join(definitions[token].itertext())
+                )
+                assert field
+                expr = field[1].replace(":", "::").replace("<", "[").replace(">", "]")
+                assert f"UInt({expr})" in decode or expr in fields
+            elif shape is None:
                 source = re.fullmatch(
                     r"if (\w+) == '([01]+)' then UInt\(([^)]+)\) else UInt\(([^)]+)\)",
                     names["part"],

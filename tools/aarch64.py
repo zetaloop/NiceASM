@@ -415,7 +415,10 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 if entry is not None and entry[0] in memory.CLASSES:
                     body = decode + "\n" + post
                     names = constants | memory.declarations(body)
-                    syntax = text(template)
+                    before, _, address = (
+                        text(template).split(maxsplit=1)[1].rpartition("[")
+                    )
+                    syntax = "[" + address
                     writeback = (
                         "Post"
                         if re.search(r"\]\s*,", syntax)
@@ -424,7 +427,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         else "None"
                     )
                     form, redundant = memory.addressing(
-                        fields, names, mask, value, syntax, writeback
+                        fields, names, mask, value, syntax, writeback, definitions
                     )
                     if redundant:
                         ignored = 1 << redundant[0]
@@ -434,9 +437,22 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         for i, (symbol, _) in enumerate(symbols)
                         if symbol == "<Xn|SP>"
                     )
-                    separate = symbols[:base]
+                    if before.startswith("{"):
+                        slot, reserved = vector(
+                            before.rstrip(", "),
+                            fields,
+                            definitions,
+                            body,
+                            mask,
+                            value,
+                            lanes,
+                        )
+                        separate = (slot,)
+                        excluded = tuple(dict.fromkeys((*excluded, *reserved)))
+                    else:
+                        separate = operands(symbols[:base], selection=selection)
                     slots = (
-                        *operands(separate, selection=selection),
+                        *separate,
                         f"Slot::Memory({form})",
                     )
                     target, branch = None, False

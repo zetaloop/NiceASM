@@ -5,6 +5,10 @@ from xml.etree import ElementTree as ET
 from .aarch64_decode import pattern, remaining
 
 CLASSES = {
+    "asisdlse",
+    "asisdlsep",
+    "asisdlso",
+    "asisdlsop",
     "memop",
     "memop_unpriv",
     "memop_128",
@@ -119,10 +123,34 @@ def addressing(
     value: int,
     template: str,
     writeback: str,
+    definitions: dict[str, ET.Element],
 ) -> tuple[str, tuple[int, int] | None]:
     base, width = fields["Rn"]
     assert width == 5
+
+    def form(offset: str) -> str:
+        return f"AddressForm {{ base:{base}, offset:super::memory::OffsetForm::{offset}, writeback:Writeback::{writeback} }}"
+
     expr = names.get("offset")
+    post = re.search(r"\]\s*,\s*(<\w+>)$", template)
+    if post:
+        definition = definitions[post[1]]
+        start, width = fields[definition.attrib["encodedin"]]
+        if post[1] == "<Xm>":
+            assert width == 5
+            return form(f"Register({start})"), None
+        amounts = {
+            int(row.findtext("entry[@class='bitfield']", ""), 2): int(
+                row.findtext("entry[@class='symbol']", "").removeprefix("#")
+            )
+            for row in definition.findall(".//tbody/row")
+        }
+        unit = amounts[0]
+        assert amounts == {i: unit << i for i in range(1 << width)}
+        return (
+            form(f"Multiple {{start:{start},mask:{(1 << width) - 1},unit:{unit}}}"),
+            None,
+        )
     if (
         not re.search(r"#<\w+>", template.partition("[")[2])
         and "extend_type" not in names
@@ -130,7 +158,7 @@ def addressing(
         offset = re.search(r"#(-?\d+)", template.partition("[")[2])
         size = int(offset[1]) if offset else 0
         return (
-            f"AddressForm::Fixed {{base:{base},offset:{size},writeback:Writeback::{writeback}}}",
+            form(f"Fixed({size})"),
             None,
         )
     if expr and expr != "0":
@@ -155,7 +183,7 @@ def addressing(
         else:
             assert len(parts) == 1
         return (
-            f"AddressForm::Immediate {{ base: {base}, start: {start}, width: {size}, shift: {shift}, sign:{sign}, writeback: Writeback::{writeback} }}",
+            form(f"Immediate {{start:{start},width:{size},shift:{shift},sign:{sign}}}"),
             None,
         )
     if "shift" in names and "extend_type" in names:
@@ -167,7 +195,9 @@ def addressing(
         index, option, scaled_bit = (fields[k][0] for k in ("Rm", "option", "S"))
         ignored = (scaled_bit, 1) if shift == 0 else None
         return (
-            f"AddressForm::Indexed {{ base: {base}, index: {index}, option: {option}, scaled: {scaled_bit}, shift: {shift} }}",
+            form(
+                f"Indexed {{index:{index},option:{option},scaled:{scaled_bit},shift:{shift}}}"
+            ),
             ignored,
         )
     raise ValueError(f"unknown addressing form: {template}")
@@ -254,6 +284,8 @@ def selection(
         comparisons = []
         for term in terms:
             if match := re.fullmatch(r"([\w\[\]:]+) (==|!=) '?([01x]+)'?", term):
+                if not all(s.partition("[")[0] in fields for s in match[1].split("::")):
+                    break
                 test = [field(match[1], match[3])]
                 comparisons.append(test if match[2] == "==" else remaining(0, 0, test))
             elif member := re.fullmatch(r"([\w\[\]:]+) IN \{([01x',\s]+)\}", term):
