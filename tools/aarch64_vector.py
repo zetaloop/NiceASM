@@ -264,3 +264,34 @@ def numbers(definition: ET.Element, fields: Spans) -> tuple[str, list[tuple[int,
         f"Slot::Numbers({start},{(1 << width) - 1},&{[values[i] for i in range(len(values))]})",
         excluded,
     )
+
+
+def modified_immediate(
+    template: str, definitions: dict[str, ET.Element], fields: Spans
+) -> str:
+    imm = definitions.get("<imm8>")
+    if imm is None:
+        imm = definitions["<imm>"]
+    ref = imm.attrib["encodedin"]
+    parts = routing(ref, fields, {})
+    assert sum(w for _, w in parts) == 8
+    data = wire(parts)
+    if "<imm8>" not in definitions:
+        facts = " ".join("".join(imm.itertext()).split())
+        if "floating-point constant" in facts:
+            return f"Slot::Float({data})"
+        names = ref.strip("() ").split(" :: ")
+        assert "'" + "".join(n * 8 for n in names) + "'" in facts
+        return f"Slot::ByteMask({data})"
+    if "<amount>" not in definitions:
+        return f"Slot::Immediate({data})"
+    definition = definitions["<amount>"]
+    start, count = span(definition.attrib["encodedin"], fields)
+    m = re.search(r"\b(LSL|MSL) #<amount>", template)
+    assert m
+    values = {int(key, 2): int(n) for key, _, _, n in choices(definition, fields)}
+    base = values[0]
+    step = values[1] - base
+    assert values == {i: base + step * i for i in range(1 << count)}
+    assert base == (step if m[1] == "MSL" else 0)
+    return f"Slot::Shifted {{wire:{data},width:8,select:{start},count:{count},step:{step},kind:super::ImmShift::{m[1].title()},infer:false}}"

@@ -50,9 +50,35 @@ impl Condition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImmShift {
+    Lsl,
+    Msl,
+}
+
+impl ImmShift {
+    const fn operand(self, value: u64, amount: u8) -> Operand {
+        match NonZeroU8::new(amount) {
+            Some(shift) => Operand::ShiftedImmediate(ShiftedImm {
+                value,
+                shift,
+                kind: self,
+            }),
+            None => Operand::Immediate(value),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ShiftedImm {
     pub value: u64,
     pub shift: NonZeroU8,
+    pub kind: ImmShift,
+}
+
+impl From<ShiftedImm> for Operand {
+    fn from(imm: ShiftedImm) -> Self {
+        Self::ShiftedImmediate(imm)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -94,10 +120,7 @@ impl From<super::PstateField> for Operand {
 
 impl Operand {
     pub const fn shifted(value: u64, shift: u8) -> Self {
-        match NonZeroU8::new(shift) {
-            Some(shift) => Self::ShiftedImmediate(ShiftedImm { value, shift }),
-            None => Self::Immediate(value),
-        }
+        ImmShift::Lsl.operand(value, shift)
     }
 
     pub(super) fn bare(self) -> Result<Register, Error> {
@@ -159,7 +182,8 @@ pub(super) enum Slot {
     BitRegister(u8, u8),
     Immediate(Wire),
     Numbers(u8, u8, &'static [u16]),
-    Float(u8),
+    Float(Wire),
+    ByteMask(Wire),
     Fraction(Wire, u8),
     ElementShift {
         start: u8,
@@ -168,11 +192,12 @@ pub(super) enum Slot {
     },
     Signed(Wire, u8),
     Shifted {
-        start: u8,
+        wire: Wire,
         width: u8,
         select: u8,
         count: u8,
         step: u8,
+        kind: ImmShift,
         infer: bool,
     },
     Logical(u8, u8),
@@ -241,7 +266,13 @@ impl Slot {
             Self::Numbers(start, mask, values) => {
                 Operand::Immediate(u64::from(values[usize::from((bits >> start) as u8 & mask)]))
             }
-            Self::Float(start) => Operand::Float(FloatImm::expand((bits >> start) as u8)),
+            Self::Float(w) => Operand::Float(FloatImm::expand(extract(w, bits).0 as u8)),
+            Self::ByteMask(w) => {
+                let raw = extract(w, bits).0;
+                Operand::Immediate(u64::from_le_bytes(core::array::from_fn(|i| {
+                    0u8.wrapping_sub((raw >> i) as u8 & 1)
+                })))
+            }
             Self::Fraction(wire, bias) => {
                 Operand::Immediate(u64::from(bias) - u64::from(extract(wire, bits).0))
             }
@@ -259,15 +290,16 @@ impl Slot {
                 Operand::Immediate((((v << (32 - width)) as i32 >> (32 - width)) as i64) as u64)
             }
             Self::Shifted {
-                start,
-                width,
+                wire,
                 select,
                 count,
                 step,
+                kind,
                 ..
-            } => Operand::shifted(
-                u64::from((bits >> start) & ((1 << width) - 1)),
-                ((bits >> select) as u8 & ((1 << count) - 1)) * step,
+            } => kind.operand(
+                u64::from(extract(wire, bits).0),
+                (((bits >> select) as u8 & ((1 << count) - 1)) + u8::from(kind == ImmShift::Msl))
+                    * step,
             ),
             Self::Logical(start, width) => {
                 Operand::Immediate(super::immediate::mask(bits >> start, u32::from(width)))
@@ -358,10 +390,20 @@ impl Slot {
                 u32::from(r.encode(write)? & 0x7fff) << start,
                 0x7fff << start,
             )),
-            (Self::Float(start), Operand::Float(v)) => Ok((
-                u32::from(v.encode().ok_or(Error::Operand)?) << start,
-                255 << start,
-            )),
+            (Self::Float(w), Operand::Float(v)) => {
+                deposit(w, u64::from(v.encode().ok_or(Error::Operand)?)).ok_or(Error::Operand)
+            }
+            (Self::ByteMask(w), Operand::Immediate(v)) => {
+                let mut raw = 0;
+                for (i, b) in v.to_le_bytes().into_iter().enumerate() {
+                    match b {
+                        255 => raw |= 1 << i,
+                        0 => {}
+                        _ => return Err(Error::Operand),
+                    }
+                }
+                deposit(w, raw).ok_or(Error::Operand)
+            }
             (Self::Fraction(w, bias), Operand::Immediate(v)) => u64::from(bias)
                 .checked_sub(v)
                 .and_then(|n| deposit(w, n))
@@ -394,11 +436,12 @@ impl Slot {
             }
             (
                 Self::Shifted {
-                    start,
+                    wire,
                     width,
                     select,
                     count,
                     step,
+                    kind,
                     infer,
                 },
                 op,
@@ -409,17 +452,22 @@ impl Slot {
                     {
                         (v >> step, step)
                     }
-                    Operand::Immediate(v) => (v, 0),
-                    Operand::ShiftedImmediate(imm) => (imm.value, imm.shift.get()),
+                    Operand::Immediate(v) if kind == ImmShift::Lsl => (v, 0),
+                    Operand::ShiftedImmediate(imm) if imm.kind == kind => {
+                        (imm.value, imm.shift.get())
+                    }
                     _ => return Err(Error::Operand),
                 };
-                let field = shift / step;
-                if value >= 1 << width || !shift.is_multiple_of(step) || field >= 1 << count {
+                let field = (shift / step)
+                    .checked_sub(u8::from(kind == ImmShift::Msl))
+                    .ok_or(Error::Operand)?;
+                if !shift.is_multiple_of(step) || field >= 1 << count {
                     return Err(Error::Operand);
                 }
+                let (value, mask) = deposit(wire, value).ok_or(Error::Operand)?;
                 Ok((
-                    (value as u32) << start | u32::from(field) << select,
-                    ((1 << width) - 1) << start | ((1 << count) - 1) << select,
+                    value | u32::from(field) << select,
+                    mask | ((1 << count) - 1) << select,
                 ))
             }
             (Self::Logical(start, width), Operand::Immediate(value)) => {

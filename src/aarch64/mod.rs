@@ -18,7 +18,7 @@ pub use generated::system::PstateField;
 pub use immediate::FloatImm;
 use memory::AddressForm;
 pub use memory::{Memory, Offset, Writeback};
-pub use operand::{Condition, Operand, ShiftedImm};
+pub use operand::{Condition, ImmShift, Operand, ShiftedImm};
 use operand::{Slot, extract};
 pub use record::{Decoded, decode_record};
 use register::RegisterForm;

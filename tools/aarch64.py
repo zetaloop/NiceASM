@@ -273,6 +273,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 "float2int",
                 "asimdperm",
                 "asimdext",
+                "asimdimm",
                 "asimdtbl",
                 "asimdsame",
                 "asimdsame2",
@@ -528,7 +529,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     target, branch = None, False
                 elif entry is not None and entry[0] in {"addsub_imm", "movewide"}:
                     assert tuple(s for s, _ in symbols[-2:]) == ("<imm>", "<shift>")
-                    ((start, width),) = symbols[-2][1]
+                    ((_, width),) = symbols[-2][1]
                     ((select, count),) = symbols[-1][1]
                     names = memory.declarations(decode)
                     if match := re.fullmatch(
@@ -541,7 +542,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         pos = re.fullmatch(r"UInt\((\w+)\) << (\d+)", names["pos"])
                         assert pos and fields[pos[1]] == (select, count)
                         step, infer = 1 << int(pos[2]), False
-                    slot = f"Slot::Shifted {{ start: {start}, width: {width}, select: {select}, count: {count}, step: {step}, infer: {str(infer).lower()} }}"
+                    slot = f"Slot::Shifted {{ wire:{wire(symbols[-2][1])}, width: {width}, select: {select}, count: {count}, step: {step}, kind:super::ImmShift::Lsl, infer: {str(infer).lower()} }}"
                     slots = (*operands(symbols[:-2]), slot)
                     target, branch = None, False
                 elif entry is not None and entry[0] == "log_imm":
@@ -614,6 +615,21 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             mask |= (((1 << width) - 1) & ~(size - 1)) << start
                     slots = operands(symbols)
                     target, branch = None, False
+                elif entry is not None and entry[0] == "asimdimm":
+                    syntax = text(template)
+                    first = syntax.split(maxsplit=1)[1].split(",")[0].strip()
+                    if first.startswith("<V"):
+                        dest, reserved = vector(
+                            first, fields, definitions, decode, mask, value, lanes
+                        )
+                        excluded = tuple(dict.fromkeys((*excluded, *reserved)))
+                    else:
+                        (dest,) = operands(symbols[:1])
+                    slots = (
+                        dest,
+                        aarch64_vector.modified_immediate(syntax, definitions, fields),
+                    )
+                    target, branch = None, False
                 elif any(s.startswith("<V") for s, _ in symbols):
                     vector_slots = []
                     field_names = dict(symbols)
@@ -675,9 +691,9 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             r"VFPExpandImm\{\}\((\w+)\)", names["imm"]
                         )
                         assert expanded and parts == (fields[expanded[1]],)
-                        ((start, width),) = parts
+                        ((_, width),) = parts
                         assert width == 8
-                        slot = f"Slot::Float({start})"
+                        slot = f"Slot::Float({wire(parts)})"
                     slots = (*operands(symbols[:-1]), slot)
                     target, branch = None, False
                 elif "<label>" in references:
