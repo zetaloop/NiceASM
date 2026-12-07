@@ -5,21 +5,6 @@ from xml.etree import ElementTree as ET
 from .aarch64_decode import pattern, remaining
 
 CLASSES = {
-    "sve_mem_prfm_si",
-    "sve_mem_32b_pfill",
-    "sve_mem_32b_fill",
-    "sve_mem_pspill",
-    "sve_mem_spill",
-    "sve_mem_cld_si_q",
-    "sve_mem_cld_si",
-    "sve_mem_cldnf_si",
-    "sve_mem_cldnt_si",
-    "sve_mem_eld_si",
-    "sve_mem_eldq_si",
-    "sve_mem_estq_si",
-    "sve_mem_cst_si",
-    "sve_mem_cstnt_si",
-    "sve_mem_est_si",
     "asisdlse",
     "asisdlsep",
     "asisdlso",
@@ -223,16 +208,6 @@ def addressing(
         return form(
             f"Vector(&super::memory::VectorIndex {{register:{index_form},kind:super::ModifierKind::{kind},signed:{signed},amount:{amount},shift:{shift},mask:{mask_bits}}})"
         ), None
-    if vector_base and "<imm>" in template:
-        desc = definitions["<imm>"]
-        start, width = fields[desc.attrib["encodedin"]]
-        bounds = re.search(r"in the range 0 to (\d+)", "".join(desc.itertext()))
-        assert bounds
-        unit = int(bounds[1]) // ((1 << width) - 1)
-        assert unit.bit_count() == 1 and unit * ((1 << width) - 1) == int(bounds[1])
-        return form(
-            f"Immediate {{start:{start},width:{width},shift:{unit.bit_length() - 1},sign:None}}"
-        ), None
     if writeback == "None" and "<Xm>" in template and "extend_type" not in names:
         start, width = fields[definitions["<Xm>"].attrib["encodedin"]]
         assert width == 5
@@ -241,19 +216,40 @@ def addressing(
         return form(
             f"Register {{field:{start},shift:{amount[1] if amount else 0},optional:{str(implicit).lower()}}}"
         ), None
-    if "MUL VL" in template:
+    if "#<imm>" in template:
         definition = definitions["<imm>"]
-        parts = [
-            span(k.strip(), fields)
-            for k in definition.attrib["encodedin"].strip("() ").split("::")
-        ]
         desc = " ".join("".join(definition.itertext()).split())
-        bounds = re.search(r"in the range (-?\d+) to (-?\d+)", desc)
-        assert bounds
-        width = sum(w for _, w in parts)
-        scale = -int(bounds[1]) // (1 << (width - 1))
-        assert scale > 0 and int(bounds[2]) == scale * ((1 << (width - 1)) - 1)
-        return form(f"VectorLength {{wire:&{parts},width:{width},scale:{scale}}}"), None
+        if "MUL VL" in template or "immediate byte offset" in desc:
+            parts = [
+                span(k.strip(), fields)
+                for k in definition.attrib["encodedin"].strip("() ").split("::")
+            ]
+            bounds = re.search(r"in the range (-?\d+) to (\d+)", desc)
+            assert bounds
+            width = sum(w for _, w in parts)
+            low, high = map(int, bounds.groups())
+            scale = (high - low) // ((1 << width) - 1)
+            signed = low < 0
+            magnitude = width - int(signed)
+            limit = scale << magnitude
+            assert (
+                scale > 0 and low == (-limit if signed else 0) and high == limit - scale
+            )
+            if "MUL VL" in template:
+                assert signed
+                return form(
+                    f"VectorLength {{wire:&{parts},width:{width},scale:{scale}}}"
+                ), None
+            assert scale.bit_count() == 1
+            shift = scale.bit_length() - 1
+            if len(parts) == 1:
+                start, _ = parts[0]
+                sign = f"Some({start + width - 1})" if signed else "None"
+                return form(
+                    f"Immediate {{start:{start},width:{magnitude},shift:{shift},sign:{sign}}}"
+                ), None
+            assert not signed
+            return form(f"Unsigned {{wire:&{parts},shift:{shift}}}"), None
     post = re.search(r"\]\s*,\s*(<\w+>)$", template)
     if post:
         definition = definitions[post[1]]

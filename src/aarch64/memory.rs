@@ -124,6 +124,10 @@ impl VectorIndex {
 
 #[derive(Clone, Copy)]
 pub(super) enum OffsetForm {
+    Unsigned {
+        wire: super::operand::Wire,
+        shift: u8,
+    },
     Vector(&'static VectorIndex),
     VectorLength {
         wire: super::operand::Wire,
@@ -174,6 +178,9 @@ impl AddressForm {
             BaseForm::Vector(form) => form.read(bits),
         };
         let offset = match self.offset {
+            OffsetForm::Unsigned { wire, shift } => {
+                Offset::Immediate(i64::from(super::operand::extract(wire, bits).0) << shift)
+            }
             OffsetForm::Vector(index) => Offset::Register(index.read(bits)),
             OffsetForm::VectorLength { wire, width, scale } => {
                 let raw = super::operand::extract(wire, bits).0;
@@ -244,6 +251,11 @@ impl AddressForm {
             BaseForm::Vector(form) => form.encode(mem.base)?,
         };
         let (bits, mask) = match (self.offset, mem.offset) {
+            (OffsetForm::Unsigned { wire, shift }, Offset::Immediate(bytes))
+                if bytes >= 0 && bytes & ((1 << shift) - 1) == 0 =>
+            {
+                super::operand::deposit(wire, (bytes >> shift) as u64).ok_or(Error::Operand)?
+            }
             (OffsetForm::Vector(index), Offset::Register(r)) => index.encode(r)?,
             (
                 OffsetForm::VectorLength { wire, width, scale },

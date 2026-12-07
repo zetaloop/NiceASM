@@ -314,12 +314,16 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     continue
                 template = enc.find("asmtemplate")
                 assert template is not None
-                addressed = entry[0] in memory.CLASSES or (
-                    entry[0].startswith("sve_")
-                    and re.search(
-                        r"\[<(?:Zn>\.|Xn\|SP>, <(?:Zm>\.|Xm>))", text(template)
+                addressed = (
+                    entry[0] in memory.CLASSES
+                    or entry[0].startswith("sve_mem_")
+                    or (
+                        entry[0].startswith("sve_")
+                        and re.search(
+                            r"\[<(?:Zn>\.|Xn\|SP>, <(?:Zm>\.|Xm>))", text(template)
+                        )
+                        is not None
                     )
-                    is not None
                 )
                 if (
                     entry[0] in scalable
