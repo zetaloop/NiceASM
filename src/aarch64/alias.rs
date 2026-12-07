@@ -12,7 +12,8 @@ pub struct Preferred<'a> {
 
 impl Preferred<'_> {
     pub fn mnemonic(&self) -> Mnemonic {
-        generated::MNEMONICS[self.spelling.0 as usize]
+        self.instruction
+            .spell(generated::MNEMONICS[self.spelling.0 as usize])
     }
 
     #[inline]
@@ -57,8 +58,14 @@ fn select<T>(
     finish: impl Fn(Instruction) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let mut error = Error::OperandCount;
-    for &code in generated::candidates(mnemonic) {
-        match generated::construct(mnemonic, code, operands).and_then(&finish) {
+    let (base, candidates) = generated::candidates(mnemonic);
+    for &code in candidates {
+        match generated::construct(base, code, operands).and_then(|i| {
+            if i.spell(base) != mnemonic {
+                return Err(Error::Operand);
+            }
+            finish(i)
+        }) {
             Ok(value) => return Ok(value),
             Err(Error::OperandCount) => {}
             Err(Error::Operand) if error != Error::OperandCount => {}

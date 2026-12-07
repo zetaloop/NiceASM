@@ -345,7 +345,7 @@ def aliases(
     return tuple(result)
 
 
-def emit(rows: list[Form], ordered: list[Form]) -> list[str]:
+def emit(rows: list[Form], ordered: list[Form], upper_names: set[str]) -> list[str]:
     lines = ["use super::{Error, Instruction, Operand, Spelling};"]
     choices: defaultdict[str, list[str]] = defaultdict(list)
     for f in ordered:
@@ -413,11 +413,18 @@ def emit(rows: list[Form], ordered: list[Form]) -> list[str]:
         ]
     )
     lines.append(
-        "pub(super) fn candidates(name: Mnemonic) -> &'static [Code] { match name {"
+        "pub(super) fn candidates(name: Mnemonic) -> (Mnemonic,&'static [Code]) { match name {"
     )
     for name, codes in choices.items():
+        pattern = (
+            f"Mnemonic::{name} | Mnemonic::{name}2"
+            if name in upper_names
+            else f"Mnemonic::{name}"
+        )
         lines.append(
-            f"Mnemonic::{name} => &[" + ",".join(f"Code::{c}" for c in codes) + "],"
+            f"{pattern} => (Mnemonic::{name}, &["
+            + ",".join(f"Code::{c}" for c in codes)
+            + "]),"
         )
     lines.append("_ => unreachable!(), } }")
     lines.append(

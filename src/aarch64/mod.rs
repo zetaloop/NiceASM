@@ -39,6 +39,7 @@ struct Form {
     value: u32,
     mask: u32,
     branch: bool,
+    upper: bool,
 }
 
 impl Code {
@@ -130,7 +131,11 @@ impl Instruction {
     }
 
     pub const fn mnemonic(&self) -> Mnemonic {
-        self.code.mnemonic()
+        self.spell(self.code.mnemonic())
+    }
+
+    const fn spell(&self, base: Mnemonic) -> Mnemonic {
+        Mnemonic(base.0 + (self.code.form().upper as u16 & (self.fields >> 30) as u16))
     }
 
     #[inline(always)]

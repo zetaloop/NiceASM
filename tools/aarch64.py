@@ -49,6 +49,7 @@ class Form:
     logical: int | None = None
     selector: aarch64_selectors.Selector | None = None
     catch_all: bool = False
+    upper: bool = False
 
 
 def text(element: ET.Element) -> str:
@@ -270,6 +271,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "asimdext",
                 "asimdtbl",
                 "asimdsame",
+                "asimddiff",
                 "asimdsamefp16",
                 "asimdmiscfp16",
                 "cryptoaes",
@@ -349,6 +351,18 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 ]
                 template = enc.find("asmtemplate")
                 assert template is not None
+                upper = text(template).split()[0].endswith("{2}")
+                if upper:
+                    suffix = definitions["2"]
+                    assert fields[suffix.attrib["encodedin"]] == (30, 1)
+                    assert [
+                        (
+                            r.findtext("entry[@class='bitfield']"),
+                            r.findtext("entry[@class='symbol']"),
+                        )
+                        for r in suffix.findall(".//tbody/row")
+                    ] == [("0", "[absent]"), ("1", "[present]")]
+                    symbols = [(s, w) for s, w in symbols if s != "2"]
                 selection = aarch64_selectors.selector(
                     classes[name], text(template), definitions, fields, decode
                 )
@@ -655,6 +669,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         logical,
                         selection,
                         entry is not None and entry[3],
+                        upper,
                     )
                 )
     return sorted(result, key=lambda f: f.name)
@@ -674,7 +689,18 @@ def generate(source: Path, output: Path) -> None:
         ),
     )
     aliases = [a for f in ordered for a in f.aliases]
-    names = sorted({f.mnemonic for f in rows} | {a.mnemonic for a in aliases})
+    upper_names = {
+        n
+        for f in rows
+        if f.upper
+        for n in (f.mnemonic, *(a.mnemonic for a in f.aliases))
+    }
+    names = sorted(
+        {f.mnemonic for f in rows}
+        | {a.mnemonic for a in aliases}
+        | {n + "2" for n in upper_names}
+    )
+    assert all(names[names.index(n) + 1] == n + "2" for n in upper_names)
     masks: defaultdict[int, list[tuple[int, Form]]] = defaultdict(list)
     classes: aarch64_decode.Patterns = defaultdict(list)
     for form in rows:
@@ -732,7 +758,7 @@ def generate(source: Path, output: Path) -> None:
     for f in rows:
         lines.append(
             f"Form {{ value: {f.value | f.should[1]:#010x}, mask: {f.mask | f.should[0]:#010x}, "
-            f"branch: {str(f.branch).lower()} }},"
+            f"branch: {str(f.branch).lower()}, upper: {str(f.upper).lower()} }},"
         )
     lines.append("];")
     lines.append(f"pub(super) static RELATIVE: [Relative; {len(targets)}] = [")
@@ -827,7 +853,7 @@ def generate(source: Path, output: Path) -> None:
         for expr, codes in groups.items():
             lines.append(f"{' | '.join(codes)} => {expr},")
         lines.append(f"_ => {default}, }} }}")
-    lines.extend(aarch64_alias.emit(rows, ordered))
+    lines.extend(aarch64_alias.emit(rows, ordered, upper_names))
     output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(lines) + "\n")
     (output / "notice.xml").write_bytes((source / "notice.xml").read_bytes())
