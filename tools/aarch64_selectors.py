@@ -55,6 +55,8 @@ def selector(
     else:
         return None
     wire = tuple(span(s.strip(), fields) for s in ref.strip("() ").split("::"))
+    if kind == "Prefetch" and sum(width for _, width in wire) == 4:
+        kind = "ScalablePrefetch"
     alt = re.search(re.escape(symbol) + r"\|#(<\w+>)", template)
     names = []
     for table in definitions[symbol].findall(".//tgroup"):
@@ -89,7 +91,12 @@ def constants(selectors: list[Selector]) -> list[str]:
         "Pattern": ("PredicatePattern", ""),
     }
     names: defaultdict[str, dict[str, str]] = defaultdict(dict)
+    scalable: dict[int, str] = {}
     for selection in selectors:
+        if selection.kind == "ScalablePrefetch":
+            for name, value in selection.names:
+                assert scalable.setdefault(value, name) == name
+            continue
         ty, variant = kinds[selection.kind]
         for name, value in selection.names:
             expr = (
@@ -108,4 +115,14 @@ def constants(selectors: list[Selector]) -> list[str]:
             f"pub const {name}: Self = {expr};" for name, expr in sorted(items.items())
         )
         lines.append("}")
+    if scalable:
+        values = [
+            f"super::Prefetch::{scalable[i]}"
+            if i in scalable
+            else f"super::Prefetch::Scalable({i})"
+            for i in range(16)
+        ]
+        lines.append(
+            f"pub(super) const SCALABLE_PREFETCH: [super::Prefetch; 16] = [{','.join(values)}];"
+        )
     return lines

@@ -22,6 +22,8 @@ pub enum Hint {
 pub enum Prefetch {
     Memory(u8),
     Range(u8),
+    /// An unnamed SVE prefetch operation.
+    Scalable(u8),
 }
 
 /// A five-bit SVE predicate constraint, including its unnamed numeric encodings.
@@ -82,6 +84,7 @@ impl From<Barrier> for Operand {
 pub(super) enum Selector {
     Prefetch,
     RangePrefetch,
+    ScalablePrefetch,
     Barrier,
     BarrierNxs,
     Pattern,
@@ -93,6 +96,9 @@ impl Selector {
             Self::Pattern => PredicatePattern(value).into(),
             Self::Prefetch => Prefetch::Memory(value).into(),
             Self::RangePrefetch => Prefetch::Range(value).into(),
+            Self::ScalablePrefetch => {
+                super::generated::SCALABLE_PREFETCH[usize::from(value)].into()
+            }
             Self::Barrier | Self::BarrierNxs => Barrier {
                 bits: value,
                 nxs: matches!(self, Self::BarrierNxs),
@@ -104,6 +110,13 @@ impl Selector {
     pub fn value(self, operand: Operand) -> Result<u64, Error> {
         match (self, operand) {
             (Self::Pattern, Operand::Pattern(p)) => Ok(u64::from(p.0)),
+            (Self::ScalablePrefetch, Operand::Prefetch(hint)) => {
+                super::generated::SCALABLE_PREFETCH
+                    .iter()
+                    .position(|&h| h == hint)
+                    .map(|n| n as u64)
+                    .ok_or(Error::Operand)
+            }
             (Self::Prefetch, Operand::Prefetch(Prefetch::Memory(v)))
             | (Self::RangePrefetch, Operand::Prefetch(Prefetch::Range(v))) => Ok(u64::from(v)),
             (Self::Barrier, Operand::Barrier(Barrier { bits, nxs: false }))
@@ -111,7 +124,11 @@ impl Selector {
                 Ok(u64::from(bits))
             }
             (
-                Self::Prefetch | Self::RangePrefetch | Self::Barrier | Self::Pattern,
+                Self::Prefetch
+                | Self::RangePrefetch
+                | Self::ScalablePrefetch
+                | Self::Barrier
+                | Self::Pattern,
                 Operand::Immediate(v),
             ) => Ok(v),
             _ => Err(Error::Operand),

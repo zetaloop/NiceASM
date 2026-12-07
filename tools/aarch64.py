@@ -429,9 +429,16 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     if re.search(r"<[ZP]\w+>", before):
                         separate_list = []
                         for part in re.findall(r"\{[^}]+\}|[^,{}]+", before):
-                            if part.strip():
+                            part = part.strip()
+                            if selection and part == selection.symbol:
+                                separate_list.extend(
+                                    operands(
+                                        [(part, selection.wire)], selection=selection
+                                    )
+                                )
+                            elif part:
                                 slot, reserved = vector(
-                                    part.strip(),
+                                    part,
                                     fields,
                                     definitions,
                                     body,

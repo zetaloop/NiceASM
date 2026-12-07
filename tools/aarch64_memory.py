@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 from .aarch64_decode import pattern, remaining
 
 CLASSES = {
+    "sve_mem_prfm_si",
     "sve_mem_32b_pfill",
     "sve_mem_32b_fill",
     "sve_mem_pspill",
