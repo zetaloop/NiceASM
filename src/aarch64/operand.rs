@@ -348,14 +348,20 @@ impl Slot {
                 if reg.number >= 32 {
                     return Err(Error::Operand);
                 }
-                let (key, (_, mask)) = classes
-                    .iter()
-                    .enumerate()
-                    .find(|(_, r)| r.0 == Some(reg.class))
-                    .ok_or(Error::Operand)?;
+                let key = (word >> select) as usize & (classes.len() - 1);
+                let (key, class) = if classes[key].0 == Some(reg.class) {
+                    (key, &classes[key])
+                } else {
+                    classes
+                        .iter()
+                        .enumerate()
+                        .find(|(_, r)| r.0 == Some(reg.class))
+                        .ok_or(Error::Operand)?
+                };
+                let mask = u32::from(class.1);
                 Ok((
-                    u32::from(reg.number) << start | (key as u32) << select,
-                    31 << start | u32::from(*mask) << select,
+                    u32::from(reg.number) << start | ((key as u32) & mask) << select,
+                    31 << start | mask << select,
                 ))
             }
             (

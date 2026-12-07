@@ -31,6 +31,25 @@ def index(definition: ET.Element, fields: Spans) -> Wire:
     return ((start, width),)
 
 
+def unused_index(decode: str, fields: Spans) -> tuple[str, bool] | None:
+    m = re.search(r"// (\w+)\[(\d+|size-1):(0|size\+1)\] is IGNORED", decode)
+    if m is None:
+        return None
+    selector = re.search(r"LowestSetBitNZ\((\w+)\[\d+:0\]\)", decode)
+    assert selector
+    src, _ = fields[selector[1]]
+    dst, width = fields[m[1]]
+    marker = f"((bits >> {src}) & 15).isolate_lowest_one()"
+    high = m[3] == "size+1"
+    if high:
+        assert int(m[2]) + 1 == width
+        mask = f"({(1 << width) - 1} & !(({marker} << 1)-1))"
+    else:
+        assert m[2] == "size-1"
+        mask = f"({marker}-1)"
+    return f"{mask} << {dst}", high
+
+
 def choices(definition: ET.Element, fields: Spans):
     table = definition.find(".//tgroup")
     if table is None:
@@ -132,14 +151,7 @@ def vector(
         if lane and token in {"<Vm>", "<m>"} and "m" in names:
             expr = names["m"]
         elif token == lane:
-            if count:
-                field = re.search(
-                    r'encoded in "([\w<>:]+)"', "".join(definitions[token].itertext())
-                )
-                assert field
-                expr = field[1].replace(":", "::").replace("<", "[").replace(">", "]")
-                assert f"UInt({expr})" in decode or expr in fields
-            elif shape is None:
+            if shape is None:
                 source = re.fullmatch(
                     r"if (\w+) == '([01]+)' then UInt\(([^)]+)\) else UInt\(([^)]+)\)",
                     names["part"],
@@ -151,6 +163,11 @@ def vector(
                     == int(source[2], 2)
                     else source[4]
                 )
+            elif field := re.search(
+                r'encoded in (?:the )?"([\w<>:]+)"',
+                "".join(definitions[token].itertext()),
+            ):
+                expr = field[1].replace(":", "::").replace("<", "[").replace(">", "]")
             else:
                 expr = names.get("index", expr)
         return [(0, 0, expr)]

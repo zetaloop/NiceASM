@@ -144,6 +144,20 @@ def projection(
     equiv = alias.find("equivalent_to/asmtemplate")
     assert equiv is not None
     _, operands = "".join(equiv.itertext()).split(maxsplit=1)
+    if "[" in operands and any(s.startswith("<index") for s in base_symbols):
+        aliased = alias.find("asmtemplate")
+        assert aliased is not None
+        assert (
+            "".join(aliased.itertext()).split(maxsplit=1)[1].split() == operands.split()
+        )
+        args = tuple(f"ops[{i}]" for i in range(len(readers)))
+        checks = []
+        for i, term in enumerate(operands.split(",")):
+            if literal := re.search(r"\.([BHSD])\[", term):
+                checks.append(
+                    f"if !matches!(ops[{i}], Operand::Register(r) if r.arrangement()==Some(super::Arrangement::{literal[1]})) {{return Err(Error::Operand);}}"
+                )
+        return readers, args, tuple(checks)
     operands = operands.replace("[<Xn|SP>]", "<Xn|SP>")
     if "2" in base_symbols:
         base_symbols.remove("2")

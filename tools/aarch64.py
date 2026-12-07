@@ -50,6 +50,7 @@ class Form:
     selector: aarch64_selectors.Selector | None = None
     catch_all: bool = False
     upper: bool = False
+    unused_index: tuple[str, bool] | None = None
 
 
 def text(element: ET.Element) -> str:
@@ -274,6 +275,8 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 "asimdperm",
                 "asimdext",
                 "asimdimm",
+                "asimdins",
+                "asisdone",
                 "asisdshf",
                 "asisddiff",
                 "asisdsame",
@@ -406,6 +409,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     ]
                 excluded = ()
                 ignored = 0
+                unused_index = aarch64_vector.unused_index(decode, fields)
                 logical = None
                 constraint = ""
                 preferred_register = None
@@ -652,7 +656,9 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         term = term.strip().removeprefix("#")
                         if not term:
                             continue
-                        if scalar := re.fullmatch(r"([BHSDQ]|<V[ab]?>)(<[dnm]>)", term):
+                        if scalar := re.fullmatch(
+                            r"([BHSDQ]|<V[ab]?>|<R>)(<[dnm]>)", term
+                        ):
                             slot, exclusions = aarch64_vector.scalar(
                                 scalar[1], scalar[2], definitions, fields
                             )
@@ -798,6 +804,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         selection,
                         entry is not None and entry[3],
                         upper,
+                        unused_index,
                     )
                     for ident, spelling, fixed, bits in identities
                 )
@@ -917,7 +924,7 @@ def generate(source: Path, output: Path) -> None:
         if "Slot::Pstate" in f.operands:
             canonical[f.name] = "{ super::PstateField::read(word)?; word }"
         constrained, ones = f.should
-        if not (f.ignored or constrained or f.logical is not None):
+        if not (f.ignored or constrained or f.logical is not None or f.unused_index):
             continue
         value = "word"
         if mask := f.ignored | constrained:
@@ -927,12 +934,20 @@ def generate(source: Path, output: Path) -> None:
             field = f"super::immediate::unused_rotation(bits, {f.logical})"
             rotation = f"{field}.unwrap()"
             value += f" & !super::immediate::unused_rotation(word, {f.logical})?"
+        index_masks = ["0", "0"]
+        if f.unused_index:
+            expr, high = f.unused_index
+            index_masks[int(high)] = expr
+            value += f" & !({expr.replace('bits', 'word')})"
         if ones:
             value += f" | {ones:#x}"
         canonical[f.name] = value
         # An edit may inherit bits only within the same role and should-be polarity.
         original.append(
-            (f, f"[{f.ignored:#x}, {rotation}, {constrained & ~ones:#x}, {ones:#x}]")
+            (
+                f,
+                f"[{f.ignored:#x}, {rotation}, {constrained & ~ones:#x}, {ones:#x},{','.join(index_masks)}]",
+            )
         )
     lines.extend(aarch64_decode.identify(index, classes, canonical))
     for name, ty, default, entries in (
@@ -957,7 +972,7 @@ def generate(source: Path, output: Path) -> None:
                 if f.catch_all
             ],
         ),
-        ("original_bits", "[u32; 4]", "[0; 4]", original),
+        ("original_bits", "[u32; 6]", "[0; 6]", original),
         (
             "deviates",
             "bool",
