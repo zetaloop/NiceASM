@@ -13,13 +13,10 @@ def register_operands(template: str) -> bool:
     if len(tokens) == 1:
         return True
     args = re.sub(r"\{,\s*<pattern>(?:\{,\s*MUL #<imm>\})?\}$", "", tokens[1])
-    return all(
-        re.fullmatch(
-            r"<(?:Z|PN?)[a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?|<PNn>\[<imm>\]|<vl>|<[WXBDHSQ][a-z]+\d?>|(?:[BHSDQ]|<V[ab]?>|<R>)<[dnm]>",
-            arg.strip(),
-        )
-        for arg in args.split(",")
-    )
+    vector = r"<(?:Z|PN?)[a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?"
+    group = rf"\{{\s*{vector}(?:\s*[,-]\s*{vector})*\s*\}}"
+    term = rf"(?:{vector}|{group}|<PNn>\[<imm>\]|<vl>|<[WXBDHSQ][a-z]+\d?>|(?:[BHSDQ]|<V[ab]?>|<R>)<[dnm]>)"
+    return re.fullmatch(rf"{term}(?:\s*,\s*{term})*", args.strip()) is not None
 
 
 def size_operand(terms: list[str], definitions: dict[str, ET.Element]) -> int:
@@ -123,6 +120,40 @@ def routing(expr: str, fields: Spans, names: dict[str, str]) -> Wire:
     return tuple(spans)
 
 
+def number_field(
+    definition: ET.Element, expr: str, fields: Spans, names: dict[str, str]
+) -> tuple[int, int, int]:
+    # Register diagrams may interleave literal number bits with instruction fields.
+    offset = fixed = mask = shift = 0
+    starts = set()
+    if definition.tag == "account" and (
+        m := re.search(
+            r'encoded as "([\w:\']+)"(?: times (\d+))?(?: plus (\d+))?(?: modulo \d+)?\.',
+            "".join(definition.itertext()),
+        )
+    ):
+        expr = m[1].replace(":", "::")
+        scale = int(m[2] or 1)
+        assert scale.bit_count() == 1
+        shift = scale.bit_length() - 1
+        offset = int(m[3] or 0)
+    expr = expr.removeprefix("UInt(").strip("() ")
+    for field in reversed(expr.replace(" ", "").split("::")):
+        if re.fullmatch("'[01]+'", field):
+            fixed |= int(field[1:-1], 2) << shift
+            shift += len(field) - 2
+        else:
+            pos, width = span(
+                field if field in fields else names.get(field, field), fields
+            )
+            starts.add(pos - shift)
+            mask |= ((1 << width) - 1) << shift
+            shift += width
+    (start,) = starts
+    assert 0 <= start and shift <= 5, (expr, start)
+    return start, mask, fixed + offset
+
+
 def vector(
     operand: str,
     fields: Spans,
@@ -134,8 +165,9 @@ def vector(
 ) -> tuple[str, list[tuple[int, int]]]:
     if "/" in operand:
         symbol, mode = operand.split("/")
-        register, width = span(definitions[symbol].attrib["encodedin"], fields)
-        assert symbol.startswith("<P")
+        desc = definitions[symbol]
+        register, mask, base = number_field(desc, desc.attrib["encodedin"], fields, {})
+        cls = "PN" if symbol.startswith("<PN") else "P"
         mode_mask = 0
         if mode in definitions:
             definition = definitions[mode]
@@ -147,29 +179,43 @@ def vector(
         else:
             assert mode in {"M", "Z"}
         return (
-            f"Slot::Predicate {{register:{register},mask:{(1 << width) - 1},merge:{str(mode == 'M').lower()},select:{mode_mask}}}",
+            f"Slot::Predicate {{class:RegisterClass::{cls},register:{register},mask:{mask},fixed:{base},merge:{str(mode == 'M').lower()},select:{mode_mask}}}",
             [],
         )
     count = 0
+    stride = 1
     if operand.startswith("{"):
         body, suffix = operand.split("}", 1)
-        registers = [part.strip() for part in body[1:].split(",")]
+        registers = [part.strip() for part in re.split(r"[,-]", body[1:])]
         count = len(registers)
+        if "-" in body:
+            last = re.search(r"(\d+)>", registers[-1])
+            assert last
+            count = int(last[1])
         operand = registers[0] + suffix
-        first, list_shape = registers[0].split(".")
+        first, _, list_shape = registers[0].partition(".")
         field = definitions[first].attrib["encodedin"]
+        start, mask, base = number_field(definitions[first], field, fields, {})
         for i, other in enumerate(registers[1:], 1):
-            name, shape = other.split(".")
+            name, _, shape = other.partition(".")
             definition = definitions[name]
             assert shape == list_shape and definition.attrib["encodedin"] == field
-            assert f'encoded as "{field}" plus {i} modulo 32' in "".join(
-                definition.itertext()
-            )
+            pos, other_mask, next_base = number_field(definition, field, fields, {})
+            assert (pos, other_mask) == (start, mask)
+            index = count - 1 if "-" in body else i
+            delta = next_base - base
+            if delta:
+                if i == 1:
+                    stride, remainder = divmod(delta, index)
+                    assert stride > 0 and remainder == 0
+                assert delta == index * stride
+            else:
+                assert stride == 1
     form, exclusions = vector_form(
         operand, fields, definitions, decode, fixed, bits, lanes
     )
     return (
-        f"Slot::List({form}, {count})" if count else f"Slot::Vector({form})"
+        f"Slot::List({form}, {count},{stride})" if count else f"Slot::Vector({form})"
     ), exclusions
 
 
@@ -252,13 +298,13 @@ def vector_form(
     registers = expressions(symbol)
     indices = expressions(lane) if lane in definitions else []
 
-    def select(choices: list[tuple[int, int, str]], mask: int, value: int) -> Wire:
+    def select(choices: list[tuple[int, int, str]], mask: int, value: int) -> str:
         (expr,) = {
             text
             for test, expected, text in choices
             if not (test & mask & (expected ^ value))
         }
-        return routing(expr, fields, names)
+        return expr
 
     starts = set()
     rows = []
@@ -266,30 +312,21 @@ def vector_form(
         rmask = 0
         selector = None
         if (arr != "None" or not columns) and not ((bits ^ value) & fixed & mask):
-            register = select(registers, mask | fixed, value | bits)
-            start = register[-1][0]
-            n = sum(w for _, w in register)
-            assert (
-                n <= 5
-                and sum(((1 << w) - 1) << s for s, w in register)
-                == ((1 << n) - 1) << start
-            )
-            starts.add(start)
-            rmask = (1 << n) - 1
+            expr = select(registers, mask | fixed, value | bits)
+            start, rmask, base = number_field(definitions[symbol], expr, fields, names)
+            assert not base & rmask
+            starts.add((start, base))
             if indices:
-                selector = select(indices, mask | fixed, value | bits)
+                selector = routing(
+                    select(indices, mask | fixed, value | bits), fields, names
+                )
             elif lane:
                 selector = int(lane)
         number = lanes.setdefault(selector, len(lanes))
         rows.append(
             f"super::vector::Element {{arrangement:{arr},unbound:{free},register_mask:{rmask},lane:Lane::L{number}}}"
         )
-    (reg,) = starts
-    reg_bias = 0
-    if m := re.search(
-        r'encoded as "\w+" plus (\d+)\.', "".join(definitions[symbol].itertext())
-    ):
-        reg_bias = int(m[1])
+    ((reg, reg_bias),) = starts
     form = f"&super::vector::VectorForm {{ class:RegisterClass::{cls},register: {reg}, fixed:{reg_bias}, shape: {wire(columns)}, elements: &[{', '.join(rows)}] }}"
     return form, exclusions
 

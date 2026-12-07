@@ -170,12 +170,14 @@ pub(super) enum Slot {
     Fixed(Operand),
     Vector(&'static VectorForm),
     Predicate {
+        class: RegisterClass,
         register: u8,
         mask: u8,
+        fixed: u8,
         merge: bool,
         select: u32,
     },
-    List(&'static VectorForm, u8),
+    List(&'static VectorForm, u8, u8),
     Register(RegisterClass, u8),
     Scalar(u8, u8, &'static [(Option<RegisterClass>, u8)]),
     Next(RegisterClass, u8),
@@ -249,14 +251,16 @@ impl Slot {
             Self::Fixed(value) => value,
             Self::Vector(form) => form.read(bits).into(),
             Self::Predicate {
+                class,
                 register,
                 mask,
+                fixed,
                 merge,
                 select,
             } => {
                 let p = Register {
-                    class: RegisterClass::P,
-                    number: (bits >> register) as u8 & mask,
+                    class,
+                    number: (bits >> register) as u8 & mask | fixed,
                 };
                 RegOperand::predicate(
                     p,
@@ -268,9 +272,10 @@ impl Slot {
                 )
                 .into()
             }
-            Self::List(form, count) => super::RegList {
+            Self::List(form, count, stride) => super::RegList {
                 first: form.read(bits),
                 count,
+                stride,
             }
             .into(),
             Self::Register(class, start) => register(class, start),
@@ -373,24 +378,29 @@ impl Slot {
             (Self::Vector(form), Operand::Register(r)) => form.encode(r),
             (
                 Self::Predicate {
+                    class,
                     register,
                     mask,
+                    fixed,
                     merge,
                     select,
                 },
                 Operand::Register(r),
-            ) if r.register.class == RegisterClass::P && r.register.number <= mask => {
+            ) if r.register.class == class && r.register.number & !mask == fixed => {
                 let mode = r.predication().ok_or(Error::Operand)?;
                 let active = mode == super::Predication::Merge;
                 if select == 0 && active != merge {
                     return Err(Error::Operand);
                 }
                 Ok((
-                    u32::from(r.register.number) << register | if active { select } else { 0 },
+                    u32::from(r.register.number & mask) << register
+                        | if active { select } else { 0 },
                     u32::from(mask) << register | select,
                 ))
             }
-            (Self::List(form, count), Operand::List(list)) if count == list.count => {
+            (Self::List(form, count, stride), Operand::List(list))
+                if count == list.count && (count == 1 || stride == list.stride) =>
+            {
                 form.encode(list.first)
             }
             (Self::Modified(form), Operand::Register(r)) => form.encode(r),

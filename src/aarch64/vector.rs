@@ -3,18 +3,31 @@ use super::{
     operand::{Wire, deposit, extract},
 };
 
-/// Consecutive vector registers with a common arrangement and optional element index.
+/// An ordered register group with a common arrangement and optional element index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RegList {
     pub first: RegOperand,
     pub count: u8,
+    pub stride: u8,
 }
 
 impl RegList {
+    pub fn new(first: impl Into<RegOperand>, count: u8) -> Self {
+        Self {
+            first: first.into(),
+            count,
+            stride: 1,
+        }
+    }
+
     pub fn registers(self) -> impl ExactSizeIterator<Item = RegOperand> {
         (0..self.count).map(move |i| {
             let mut reg = self.first;
-            reg.register.number = reg.register.number.wrapping_add(i) & 31;
+            reg.register.number = reg
+                .register
+                .number
+                .wrapping_add(i.wrapping_mul(self.stride))
+                & (reg.register.class.count() - 1);
             reg
         })
     }

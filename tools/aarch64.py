@@ -317,6 +317,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 addressed = (
                     entry[0] in memory.CLASSES
                     or entry[0].startswith("sve_mem_")
+                    or ("<PNg>" in text(template) and "[<Xn|SP>" in text(template))
                     or (
                         entry[0].startswith("sve_")
                         and re.search(
