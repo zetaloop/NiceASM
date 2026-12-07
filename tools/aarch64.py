@@ -290,6 +290,8 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 "cryptosha3",
                 "cryptosha512_2",
                 "cryptosha512_3",
+                "memcms",
+                "memset_go",
             }
         ):
             _, _, index_fields, _ = diagram(group.findall("regdiagram/box"))
@@ -308,9 +310,19 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 selected.setdefault(
                     row.attrib["encname"], (kind, [], columns, catch_all)
                 )[1].append(row)
+    shared = ET.parse(source / "shared_pseudocode.xml")
+    checks = {
+        m[1]: text(section)
+        for section in shared.iter("pstext")
+        if (
+            m := re.search(
+                r"^func (Check\w+ConstrainedUnpredictable)\(", text(section), re.M
+            )
+        )
+    }
     constants = {
         name: val
-        for section in ET.parse(source / "shared_pseudocode.xml").iter("pstext")
+        for section in shared.iter("pstext")
         for name, val in re.findall(
             r"\bconstant\s+(\w+)\s*:[^=;]+=\s*(\d+);", text(section)
         )
@@ -502,6 +514,11 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         for symbol, wire_parts in symbols
                         if symbol not in {"<op0>", "<op1>", "<Cn>", "<Cm>", "<op2>"}
                     )
+                    target, branch = None, False
+                elif entry is not None and entry[0] in {"memcms", "memset_go"}:
+                    slots = operands(symbols)
+                    condition = memory.mops_constraints(checks, decode, execute)
+                    constraint = aarch64_alias.condition(condition, fields, mask, value)
                     target, branch = None, False
                 elif entry is not None and entry[0] == "addsub_immtags":
                     field, scale = re.findall(

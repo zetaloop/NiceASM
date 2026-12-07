@@ -85,18 +85,22 @@ def constant(
     return (value & bits) >> start
 
 
-def constraints(
-    source: str, names: dict[str, str], fields: Spans, writeback: str
-) -> str:
+def constraint_tests(source: str) -> list[str]:
     # ConstrainUnpredictable is an execution choice. Only its triggering predicate is needed.
     predicates = re.findall(
-        r"\bif\s+([^;\n]+?)\s+then\s+(?:(?:var|let)\s+\w+\s*:[^;=]+?=\s*|\w+\s*=\s*)ConstrainUnpredictable\(",
+        r"\bif\s+([^;]+?)\s+then\s+(?:(?:var|let)\s+\w+\s*:[^;=]+?=\s*|\w+\s*=\s*)ConstrainUnpredictable\(",
         source,
     )
     if len(predicates) != source.count("ConstrainUnpredictable("):
         raise ValueError("unsupported unpredictable constraint")
+    return [" ".join(expr.split()) for expr in predicates]
+
+
+def constraints(
+    source: str, names: dict[str, str], fields: Spans, writeback: str
+) -> str:
     parts: list[str] = []
-    for expr in predicates:
+    for expr in constraint_tests(source):
         if expr.startswith("wback && "):
             if writeback == "None":
                 continue
@@ -114,6 +118,35 @@ def constraints(
 
         parts.append(re.sub(r"\b[A-Za-z_]\w*\b", register, expr))
     return " || ".join(parts)
+
+
+def mops_constraints(shared: dict[str, str], decode: str, execute: str) -> str:
+    (call,) = re.finditer(r"\b(Check\w+ConstrainedUnpredictable)\(([^)]+)\);", execute)
+    source = shared[call[1]]
+    formals = re.search(r"^func \w+\(([^)]+)\)", source, re.M)
+    assert formals
+    params = dict(
+        zip(
+            (s.partition(":")[0].strip() for s in formals[1].split(",")),
+            (s.strip() for s in call[2].split(",")),
+            strict=True,
+        )
+    )
+    regs = dict(re.findall(r"(\w+\.\w+)\s*=\s*UInt\((\w+)\);", decode))
+    flags = dict(re.findall(r"(\w+\.\w+)\s*=\s*(TRUE|FALSE);", execute))
+
+    def actual(m: re.Match[str]) -> str:
+        first, sep, member = m[0].partition(".")
+        var = params[first] + sep + member
+        return flags[var] if var in flags else regs.get(var, var)
+
+    cases = []
+    for test in constraint_tests(source):
+        for group in alternatives(re.sub(r"\b[a-zA-Z_]\w*(?:\.\w+)?", actual, test)):
+            if any(t in {"FALSE", "!TRUE"} for t in group):
+                continue
+            cases.append(" && ".join(t for t in group if t not in {"TRUE", "!FALSE"}))
+    return " || ".join(cases)
 
 
 def addressing(
