@@ -329,6 +329,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 if (
                     entry[0] in scalable
                     and not addressed
+                    and entry[0] != "mortlach_zero"
                     and not aarch64_vector.register_operands(text(template))
                 ):
                     continue
@@ -413,7 +414,12 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         (m & ~mask, v & ~mask)
                         for m, v in aarch64_decode.remaining(mask, value, allocated)
                     )
-                if addressed:
+                if entry[0] == "mortlach_zero":
+                    ((symbol, ((start, width),)),) = symbols
+                    assert symbol == "<mask>" and width == 8
+                    slots = (f"Slot::TileMask({start})",)
+                    target, branch = None, False
+                elif addressed:
                     body = decode + "\n" + post
                     names = constants | memory.declarations(body)
                     before, _, address = (

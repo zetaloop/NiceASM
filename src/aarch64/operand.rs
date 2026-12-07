@@ -89,6 +89,7 @@ pub enum Operand {
     Pstate(super::PstateField),
     List(super::RegList),
     Tile(super::Tile),
+    TileMask(super::TileMask),
     Immediate(u64),
     Float(FloatImm),
     ShiftedImmediate(ShiftedImm),
@@ -168,6 +169,7 @@ pub(super) fn deposit(wire: Wire, mut value: u64) -> Option<(u32, u32)> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
+    TileMask(u8),
     Tile {
         start: u8,
         mask: u8,
@@ -245,6 +247,7 @@ impl Slot {
             })
         };
         match self {
+            Self::TileMask(start) => super::TileMask::from_bits((bits >> start) as u8).into(),
             Self::Tile {
                 start,
                 mask,
@@ -376,6 +379,9 @@ impl Slot {
 
     pub(super) fn encode(self, op: Operand, word: u32) -> Result<(u32, u32), Error> {
         match (self, op) {
+            (Self::TileMask(start), Operand::TileMask(m)) => {
+                Ok((u32::from(m.bits()) << start, 255 << start))
+            }
             (
                 Self::Tile {
                     start,

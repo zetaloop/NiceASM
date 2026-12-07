@@ -123,9 +123,10 @@ def identify(
     def visit(node: ET.Element, held: int, base: int) -> str:
         matches: defaultdict[int, list[tuple[int, str]]] = defaultdict(list)
         if name := node.get("iclass"):
+            function = f"id_{name}"
             if paths[name] > 1:
                 if name in emitted:
-                    return f"id_{name}(word)"
+                    return f"{function}(word)"
                 # A shared leaf must work for every incoming branch of the encoding index.
                 held = base = 0
                 emitted.add(name)
@@ -137,7 +138,9 @@ def identify(
                 )
             body = dispatch(matches, ["None"])
         else:
-            name = node.get("groupname", "root")
+            function = (
+                "identify" if node is hierarchy else f"group_{node.attrib['groupname']}"
+            )
             guards = []
             default = "None"
             for child in node.findall("node"):
@@ -171,9 +174,15 @@ def identify(
                 else:
                     default = target
             body = node_dispatch(matches, [*guards, default])
-        function = "pub(super) fn identify" if node is hierarchy else f"fn id_{name}"
-        lines.extend([f"{function}(word: u32) -> Option<(Code,u32)> {{", *body, "}"])
-        return f"id_{name}(word)"
+        visibility = "pub(super) " if node is hierarchy else ""
+        lines.extend(
+            [
+                f"{visibility}fn {function}(word: u32) -> Option<(Code,u32)> {{",
+                *body,
+                "}",
+            ]
+        )
+        return f"{function}(word)"
 
     hierarchy = index.find("hierarchy")
     assert hierarchy is not None
