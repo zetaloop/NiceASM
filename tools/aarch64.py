@@ -317,7 +317,10 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 addressed = (
                     entry[0] in memory.CLASSES
                     or entry[0].startswith("sve_mem_")
-                    or ("<PNg>" in text(template) and "[<Xn|SP>" in text(template))
+                    or (
+                        ("<PNg>" in text(template) or "<HV>" in text(template))
+                        and "[<Xn|SP>" in text(template)
+                    )
                     or (
                         entry[0].startswith("sve_")
                         and re.search(
@@ -330,6 +333,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     entry[0] in scalable
                     and not addressed
                     and entry[0] != "mortlach_zero"
+                    and "<HV>" not in text(template)
                     and not aarch64_vector.register_operands(text(template))
                 ):
                     continue
@@ -700,7 +704,8 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     field_names = dict(symbols)
                     reserved = list(excluded)
                     terms = re.findall(
-                        r"\{[^}]+\}|[^,{}]+", text(template).split(maxsplit=1)[1]
+                        r"\{[^}]+\}|(?:\[[^]]*\]|[^,{}\[])+",
+                        text(template).split(maxsplit=1)[1],
                     )
                     if entry[0] in scalable:
                         first = aarch64_vector.size_operand(terms, definitions)
@@ -716,13 +721,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             )
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
-                        elif tile := re.fullmatch(r"(<ZA[a-z]+>)\.([BHSDQ])", term):
-                            ((start, width),) = field_names[tile[1]]
-                            assert width == "BHSDQ".index(tile[2])
-                            vector_slots.append(
-                                f"Slot::Tile {{start:{start},mask:{(1 << width) - 1},element:super::Arrangement::{tile[2]} }}"
-                            )
-                        elif term.startswith(("<V", "V<", "<Z", "<P", "{")):
+                        elif term.startswith(("<V", "V<", "<Z", "<P", "{", "ZA0<HV>")):
                             slot, exclusions = vector(
                                 term, fields, definitions, decode, mask, value, lanes
                             )

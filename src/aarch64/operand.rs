@@ -89,6 +89,7 @@ pub enum Operand {
     Pstate(super::PstateField),
     List(super::RegList),
     Tile(super::Tile),
+    TileSlice(super::TileSlice),
     TileMask(super::TileMask),
     Immediate(u64),
     Float(FloatImm),
@@ -170,11 +171,8 @@ pub(super) fn deposit(wire: Wire, mut value: u64) -> Option<(u32, u32)> {
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
     TileMask(u8),
-    Tile {
-        start: u8,
-        mask: u8,
-        element: super::Arrangement,
-    },
+    Tile(super::matrix::TileForm),
+    TileSlice(&'static super::matrix::SliceForm),
     Fixed(Operand),
     Vector(&'static VectorForm),
     Predicate {
@@ -248,13 +246,8 @@ impl Slot {
         };
         match self {
             Self::TileMask(start) => super::TileMask::from_bits((bits >> start) as u8).into(),
-            Self::Tile {
-                start,
-                mask,
-                element,
-            } => super::Tile::new((bits >> start) as u8 & mask, element)
-                .unwrap()
-                .into(),
+            Self::Tile(form) => form.read(bits).into(),
+            Self::TileSlice(form) => form.read(bits).into(),
             Self::Pstate => super::PstateField::read(bits)
                 .expect("allocated PSTATE field")
                 .into(),
@@ -379,18 +372,10 @@ impl Slot {
 
     pub(super) fn encode(self, op: Operand, word: u32) -> Result<(u32, u32), Error> {
         match (self, op) {
+            (Self::TileSlice(form), Operand::TileSlice(s)) => form.encode(s),
+            (Self::Tile(form), Operand::Tile(tile)) => form.encode(tile),
             (Self::TileMask(start), Operand::TileMask(m)) => {
                 Ok((u32::from(m.bits()) << start, 255 << start))
-            }
-            (
-                Self::Tile {
-                    start,
-                    mask,
-                    element,
-                },
-                Operand::Tile(t),
-            ) if t.element() == element && t.number() <= mask => {
-                Ok((u32::from(t.number()) << start, u32::from(mask) << start))
             }
             (Self::Pstate, Operand::Pstate(field)) => Ok(field.encoding()),
             (Self::PstateImmediate, Operand::Immediate(v)) => {

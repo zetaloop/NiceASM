@@ -1,4 +1,4 @@
-use super::{Arrangement, Error, Operand};
+use super::{Arrangement, Error, Operand, Register, RegisterClass};
 
 /// One ZA tile. Its element width determines which rows of the array it occupies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,11 +31,122 @@ impl Tile {
     pub const fn element(self) -> Arrangement {
         self.element
     }
+
+    pub const fn slice(self, direction: SliceDirection, index: Register, offset: u8) -> TileSlice {
+        TileSlice {
+            tile: self,
+            direction,
+            index,
+            offset,
+            count: 1,
+        }
+    }
 }
 
 impl From<Tile> for Operand {
     fn from(tile: Tile) -> Self {
         Self::Tile(tile)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SliceDirection {
+    Horizontal,
+    Vertical,
+}
+
+/// One or more consecutive rows or columns of a ZA tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TileSlice {
+    pub tile: Tile,
+    pub direction: SliceDirection,
+    pub index: Register,
+    pub offset: u8,
+    pub count: u8,
+}
+
+impl From<TileSlice> for Operand {
+    fn from(slice: TileSlice) -> Self {
+        Self::TileSlice(slice)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TileForm {
+    pub element: Arrangement,
+    pub start: u8,
+    pub mask: u8,
+}
+
+impl TileForm {
+    pub fn read(self, word: u32) -> Tile {
+        Tile {
+            number: (word >> self.start) as u8 & self.mask,
+            element: self.element,
+        }
+    }
+
+    pub fn encode(self, tile: Tile) -> Result<(u32, u32), Error> {
+        if tile.element != self.element || tile.number > self.mask {
+            return Err(Error::Operand);
+        }
+        Ok((
+            u32::from(tile.number) << self.start,
+            u32::from(self.mask) << self.start,
+        ))
+    }
+}
+
+pub(super) struct SliceForm {
+    pub tile: TileForm,
+    pub vertical: u8,
+    pub index: (u8, u8, u8),
+    pub offset: (u8, u8),
+    pub count: u8,
+}
+
+impl SliceForm {
+    pub fn read(&self, word: u32) -> TileSlice {
+        let (shift, mask, base) = self.index;
+        let index = Register {
+            class: RegisterClass::W,
+            number: base + ((word >> shift) as u8 & mask),
+        };
+        let (shift, mask) = self.offset;
+        TileSlice {
+            tile: self.tile.read(word),
+            direction: if word & (1 << self.vertical) == 0 {
+                SliceDirection::Horizontal
+            } else {
+                SliceDirection::Vertical
+            },
+            index,
+            offset: ((word >> shift) as u8 & mask) * self.count,
+            count: self.count,
+        }
+    }
+
+    pub fn encode(&self, s: TileSlice) -> Result<(u32, u32), Error> {
+        let (shift, mask, base) = self.index;
+        if s.index.class != RegisterClass::W
+            || s.index.number & !mask != base
+            || s.count != self.count
+            || !s.offset.is_multiple_of(self.count)
+        {
+            return Err(Error::Operand);
+        }
+        let offset = s.offset / self.count;
+        let (start, limit) = self.offset;
+        if offset > limit {
+            return Err(Error::Operand);
+        }
+        let (bits, held) = self.tile.encode(s.tile)?;
+        Ok((
+            bits | u32::from(s.direction == SliceDirection::Vertical) << self.vertical
+                | u32::from(s.index.number & mask) << shift
+                | u32::from(offset) << start,
+            held | 1 << self.vertical | u32::from(mask) << shift | u32::from(limit) << start,
+        ))
     }
 }
 

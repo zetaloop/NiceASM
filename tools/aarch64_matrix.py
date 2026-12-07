@@ -1,0 +1,54 @@
+import re
+from xml.etree import ElementTree as ET
+
+from .aarch64_memory import Spans, span
+
+
+def operand(term: str, fields: Spans, definitions: dict[str, ET.Element]) -> str:
+    term = term.strip("{} ")
+    tile = re.fullmatch(
+        r"(ZA0|<ZA[a-z]+>)(<HV>)?\.([BHSDQ])(?:\[(<Ws>),\s*(<offs(?:1)?>)(?::(<offs\d+>))?\])?",
+        term,
+    )
+    assert tile, term
+    symbol, direction, element, index, first, last = tile.groups()
+
+    def field(name: str) -> tuple[int, int]:
+        ref = definitions[name].attrib["encodedin"]
+        if not ref:
+            return 0, 0
+        pos, n = span(ref, fields)
+        return pos, (1 << n) - 1
+
+    pos, mask = field(symbol) if symbol != "ZA0" else (0, 0)
+    assert mask == (1 << "BHSDQ".index(element)) - 1
+    form = f"super::matrix::TileForm {{element:super::Arrangement::{element},start:{pos},mask:{mask}}}"
+    if direction is None:
+        return f"Slot::Tile({form})"
+    vertical, one = field(direction)
+    choices = [
+        (r.findtext("entry[@class='bitfield']"), r.findtext("entry[@class='symbol']"))
+        for r in definitions[direction].findall(".//tbody/row")
+    ]
+    assert one == 1 and choices == [("0", "H"), ("1", "V")]
+    shift, mask = field(index)
+    ref = definitions[index].attrib["encodedin"]
+    bias = re.search(
+        rf'encoded as "{ref}" plus (\d+)', "".join(definitions[index].itertext())
+    )
+    assert bias
+    base = int(bias[1])
+    count = int(last.removeprefix("<offs").removesuffix(">")) if last else 1
+    start, limit = field(first)
+    if last:
+        assert (
+            definitions[first].attrib["encodedin"]
+            == definitions[last].attrib["encodedin"]
+        )
+        for name, delta in [(first, 0), (last, count - 1)]:
+            text = " ".join("".join(definitions[name].itertext()).split())
+            expected = f"times {count}" + (f" plus {delta}" if delta else "")
+            assert (expected if limit else f"implicit value {delta}") in text
+    elif not limit:
+        assert "implicit value 0" in "".join(definitions[first].itertext())
+    return f"Slot::TileSlice(&super::matrix::SliceForm {{tile:{form},vertical:{vertical},index:({shift},{mask},{base}),offset:({start},{limit}),count:{count}}})"

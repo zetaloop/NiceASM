@@ -1,6 +1,7 @@
 import re
 from xml.etree import ElementTree as ET
 
+from . import aarch64_matrix
 from .aarch64_decode import pattern
 from .aarch64_memory import Spans, constant, declarations, span
 
@@ -161,6 +162,8 @@ def vector(
     bits: int,
     lanes: Lanes,
 ) -> tuple[str, list[tuple[int, int]]]:
+    if re.match(r"(?:\{\s*)?(?:ZA0|<ZA[a-z]+>)", operand):
+        return aarch64_matrix.operand(operand, fields, definitions), []
     if "/" in operand:
         symbol, mode = operand.split("/")
         desc = definitions[symbol]
