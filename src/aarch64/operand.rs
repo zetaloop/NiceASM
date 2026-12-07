@@ -215,7 +215,7 @@ pub(super) enum Slot {
     Hint(u8, &'static [Hint]),
     Selector(Selector, Wire),
     Address,
-    Memory(AddressForm),
+    Memory(&'static AddressForm),
 }
 
 fn next_register(class: RegisterClass, bits: u32, start: u8) -> Register {

@@ -1,4 +1,6 @@
-use super::{Error, ModifierKind, RegOperand, Register, RegisterClass};
+use super::{
+    Error, Modifier, ModifierKind, RegOperand, Register, RegisterClass, vector::VectorForm,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Writeback {
@@ -35,16 +37,16 @@ impl From<RegOperand> for Offset {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Memory {
-    pub base: Register,
+    pub base: RegOperand,
     pub offset: Offset,
     pub writeback: Writeback,
 }
 
 impl Memory {
-    /// A base register plus a byte offset or register index, without writeback.
-    pub fn new(base: Register, offset: impl Into<Offset>) -> Self {
+    /// A scalar or arranged vector base with an offset, without writeback.
+    pub fn new(base: impl Into<RegOperand>, offset: impl Into<Offset>) -> Self {
         Self {
-            base,
+            base: base.into(),
             offset: offset.into(),
             writeback: Writeback::None,
         }
@@ -53,19 +55,86 @@ impl Memory {
 
 #[derive(Clone, Copy)]
 pub(super) struct AddressForm {
-    pub base: u8,
+    pub base: BaseForm,
     pub writeback: Writeback,
     pub offset: OffsetForm,
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum BaseForm {
+    Stack(u8),
+    Vector(&'static VectorForm),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct VectorIndex {
+    pub register: &'static VectorForm,
+    pub kind: ModifierKind,
+    pub signed: u32,
+    pub amount: u8,
+    pub shift: u8,
+    pub mask: u8,
+}
+
+impl VectorIndex {
+    fn read(self, word: u32) -> RegOperand {
+        let r = self.register.read(word);
+        let kind = if word & self.signed != 0 {
+            ModifierKind::Sxtw
+        } else {
+            self.kind
+        };
+        RegOperand::modified_vector(
+            r.register,
+            r.arrangement().unwrap(),
+            kind,
+            self.amount + ((word >> self.shift) as u8 & self.mask),
+        )
+    }
+
+    fn encode(self, r: RegOperand) -> Result<(u32, u32), Error> {
+        if r.index().is_some() || r.predication().is_some() {
+            return Err(Error::Operand);
+        }
+        let m = r.modifier().unwrap_or(Modifier {
+            kind: ModifierKind::Lsl,
+            amount: 0,
+        });
+        let signed = if m.kind == self.kind {
+            0
+        } else if m.kind == ModifierKind::Sxtw && self.signed != 0 {
+            self.signed
+        } else {
+            return Err(Error::Operand);
+        };
+        let shift = m
+            .amount
+            .checked_sub(self.amount)
+            .filter(|&v| v <= self.mask)
+            .ok_or(Error::Operand)?;
+        let (bits, mask) =
+            self.register
+                .encode(RegOperand::vector(r.register, r.arrangement(), None))?;
+        Ok((
+            bits | signed | u32::from(shift) << self.shift,
+            mask | self.signed | u32::from(self.mask) << self.shift,
+        ))
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum OffsetForm {
+    Vector(&'static VectorIndex),
     VectorLength {
         wire: super::operand::Wire,
         width: u8,
         scale: u8,
     },
-    Register(u8),
+    Register {
+        field: u8,
+        shift: u8,
+        optional: bool,
+    },
     Multiple {
         start: u8,
         mask: u8,
@@ -89,28 +158,36 @@ pub(super) enum OffsetForm {
 impl AddressForm {
     #[inline(always)]
     pub fn read(self, bits: u32) -> Memory {
-        let n = (bits >> self.base) as u8 & 31;
-        let base = if n == 31 {
-            Register::SP
-        } else {
-            Register {
-                class: RegisterClass::X,
-                number: n,
+        let base = match self.base {
+            BaseForm::Stack(start) => {
+                let n = (bits >> start) as u8 & 31;
+                if n == 31 {
+                    Register::SP
+                } else {
+                    Register {
+                        class: RegisterClass::X,
+                        number: n,
+                    }
+                }
+                .into()
             }
+            BaseForm::Vector(form) => form.read(bits),
         };
         let offset = match self.offset {
+            OffsetForm::Vector(index) => Offset::Register(index.read(bits)),
             OffsetForm::VectorLength { wire, width, scale } => {
                 let raw = super::operand::extract(wire, bits).0;
                 let signed = ((raw << (32 - width)) as i32) >> (32 - width);
                 Offset::VectorLength(i64::from(signed) * i64::from(scale))
             }
-            OffsetForm::Register(index) => Offset::Register(
+            OffsetForm::Register { field, shift, .. } => Offset::Register(RegOperand::modified(
                 Register {
                     class: RegisterClass::X,
-                    number: (bits >> index) as u8 & 31,
-                }
-                .into(),
-            ),
+                    number: (bits >> field) as u8 & 31,
+                },
+                ModifierKind::Lsl,
+                shift,
+            )),
             OffsetForm::Multiple { start, mask, unit } => {
                 Offset::Immediate(i64::from(unit) << ((bits >> start) as u8 & mask))
             }
@@ -153,13 +230,21 @@ impl AddressForm {
     }
 
     pub fn encode(self, mem: Memory) -> Result<(u32, u32), Error> {
-        if mem.base.class != RegisterClass::X
-            || mem.base == Register::XZR
-            || mem.writeback != self.writeback
-        {
+        if mem.writeback != self.writeback {
             return Err(Error::Operand);
         }
+        let (base, base_mask) = match self.base {
+            BaseForm::Stack(start) => {
+                let r = mem.base.register;
+                if r.class != RegisterClass::X || r == Register::XZR || mem.base != r.into() {
+                    return Err(Error::Operand);
+                }
+                (u32::from(r.number()) << start, 31 << start)
+            }
+            BaseForm::Vector(form) => form.encode(mem.base)?,
+        };
         let (bits, mask) = match (self.offset, mem.offset) {
+            (OffsetForm::Vector(index), Offset::Register(r)) => index.encode(r)?,
             (
                 OffsetForm::VectorLength { wire, width, scale },
                 Offset::VectorLength(v) | Offset::Immediate(v @ 0),
@@ -173,13 +258,21 @@ impl AddressForm {
                 super::operand::deposit(wire, raw as u64 & ((1 << width) - 1))
                     .ok_or(Error::Operand)?
             }
-            (OffsetForm::Register(index), Offset::Register(r))
+            (OffsetForm::Register { field, shift, .. }, Offset::Register(r))
                 if r.register.class == RegisterClass::X
                     && r.register.number < 32
-                    && r == r.register.into() =>
+                    && r == RegOperand::modified(r.register, ModifierKind::Lsl, shift) =>
             {
-                (u32::from(r.register.number) << index, 31 << index)
+                (u32::from(r.register.number) << field, 31 << field)
             }
+            (
+                OffsetForm::Register {
+                    field,
+                    optional: true,
+                    ..
+                },
+                Offset::Immediate(0),
+            ) => (31 << field, 31 << field),
             (OffsetForm::Multiple { start, mask, unit }, Offset::Immediate(n)) => {
                 let field = (0..=mask)
                     .find(|s| i64::from(unit) << s == n)
@@ -233,9 +326,9 @@ impl AddressForm {
             }
             _ => return Err(Error::Operand),
         };
-        Ok((
-            bits | u32::from(mem.base.number()) << self.base,
-            mask | 31 << self.base,
-        ))
+        if (base ^ bits) & base_mask & mask != 0 {
+            return Err(Error::Operand);
+        }
+        Ok((bits | base, mask | base_mask))
     }
 }

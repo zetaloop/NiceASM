@@ -314,9 +314,16 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     continue
                 template = enc.find("asmtemplate")
                 assert template is not None
+                addressed = entry[0] in memory.CLASSES or (
+                    entry[0].startswith("sve_")
+                    and re.search(
+                        r"\[<(?:Zn>\.|Xn\|SP>, <(?:Zm>\.|Xm>))", text(template)
+                    )
+                    is not None
+                )
                 if (
                     entry[0] in scalable
-                    and entry[0] not in memory.CLASSES
+                    and not addressed
                     and not aarch64_vector.register_operands(text(template))
                 ):
                     continue
@@ -401,7 +408,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         (m & ~mask, v & ~mask)
                         for m, v in aarch64_decode.remaining(mask, value, allocated)
                     )
-                if entry[0] in memory.CLASSES:
+                if addressed:
                     body = decode + "\n" + post
                     names = constants | memory.declarations(body)
                     before, _, address = (
@@ -415,8 +422,21 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         if "]!" in syntax
                         else "None"
                     )
+                    vectors = {}
+                    for term in re.findall(r"<Z[nm]>\.(?:[SD]|<T>)", syntax):
+                        vectors[term], reserved = aarch64_vector.vector_form(
+                            term, fields, definitions, body, mask, value, lanes
+                        )
+                        excluded = tuple(dict.fromkeys((*excluded, *reserved)))
                     form, redundant = memory.addressing(
-                        fields, names, mask, value, syntax, writeback, definitions
+                        fields,
+                        names,
+                        mask,
+                        value,
+                        syntax,
+                        writeback,
+                        definitions,
+                        vectors,
                     )
                     if redundant:
                         ignored = 1 << redundant[0]
@@ -424,7 +444,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     base = next(
                         i
                         for i, (symbol, _) in enumerate(symbols)
-                        if symbol == "<Xn|SP>"
+                        if symbol in {"<Xn|SP>", "<Zn>"}
                     )
                     if re.search(r"<[ZP]\w+>", before):
                         separate_list = []
@@ -465,7 +485,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         separate = operands(symbols[:base], selection=selection)
                     slots = (
                         *separate,
-                        f"Slot::Memory({form})",
+                        f"Slot::Memory(&{form})",
                     )
                     target, branch = None, False
                 elif entry[0] in {

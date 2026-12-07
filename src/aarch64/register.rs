@@ -121,7 +121,7 @@ pub enum Predication {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum RegisterView {
     Plain,
-    Modified(Modifier),
+    Modified(Option<Arrangement>, Modifier),
     Arranged(Arrangement),
     Lane(Option<Arrangement>, u8),
     Predicate(Predication),
@@ -158,12 +158,30 @@ impl RegOperand {
     }
 
     pub const fn modified(register: Register, kind: ModifierKind, amount: u8) -> Self {
+        Self::shifted(register, None, kind, amount)
+    }
+
+    pub const fn modified_vector(
+        register: Register,
+        arrangement: Arrangement,
+        kind: ModifierKind,
+        amount: u8,
+    ) -> Self {
+        Self::shifted(register, Some(arrangement), kind, amount)
+    }
+
+    const fn shifted(
+        register: Register,
+        arrangement: Option<Arrangement>,
+        kind: ModifierKind,
+        amount: u8,
+    ) -> Self {
+        if matches!(kind, ModifierKind::Lsl) && amount == 0 {
+            return Self::vector(register, arrangement, None);
+        }
         Self {
             register,
-            view: match (kind, amount) {
-                (ModifierKind::Lsl, 0) => RegisterView::Plain,
-                _ => RegisterView::Modified(Modifier { kind, amount }),
-            },
+            view: RegisterView::Modified(arrangement, Modifier { kind, amount }),
         }
     }
 
@@ -184,6 +202,7 @@ impl RegOperand {
         match self.view {
             RegisterView::Arranged(a) => Some(a),
             RegisterView::Lane(a, _) => a,
+            RegisterView::Modified(a, _) => a,
             _ => None,
         }
     }
@@ -197,7 +216,7 @@ impl RegOperand {
 
     pub const fn modifier(self) -> Option<Modifier> {
         match self.view {
-            RegisterView::Modified(m) => Some(m),
+            RegisterView::Modified(_, m) => Some(m),
             _ => None,
         }
     }
@@ -205,7 +224,7 @@ impl RegOperand {
     fn parts(self) -> Result<(ModifierKind, u8), Error> {
         match self.view {
             RegisterView::Plain => Ok((ModifierKind::Lsl, 0)),
-            RegisterView::Modified(m) => Ok((m.kind, m.amount)),
+            RegisterView::Modified(None, m) => Ok((m.kind, m.amount)),
             _ => Err(Error::Operand),
         }
     }

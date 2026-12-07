@@ -172,14 +172,75 @@ def addressing(
     template: str,
     writeback: str,
     definitions: dict[str, ET.Element],
+    vectors: dict[str, str],
 ) -> tuple[str, tuple[int, int] | None]:
-    base, width = fields["Rn"]
-    assert width == 5
+    vector_base = re.match(r"\[(<Zn>\.(?:[SD]|<T>))", template)
+    if vector_base:
+        base = f"Vector({vectors[vector_base[1]]})"
+    else:
+        start, width = fields["Rn"]
+        assert width == 5
+        base = f"Stack({start})"
 
     def form(offset: str) -> str:
-        return f"AddressForm {{ base:{base}, offset:super::memory::OffsetForm::{offset}, writeback:Writeback::{writeback} }}"
+        return f"AddressForm {{ base:super::memory::BaseForm::{base}, offset:super::memory::OffsetForm::{offset}, writeback:Writeback::{writeback} }}"
 
     expr = names.get("offset")
+    if index := re.search(r", (<Zm>\.(?:[SD]|<T>))", template):
+        signed = 0
+        kind = "Lsl"
+        if "<mod>" in template:
+            desc = definitions["<mod>"]
+            rows = {
+                row.findtext("entry[@class='bitfield']"): row.findtext(
+                    "entry[@class='symbol']"
+                )
+                for row in desc.findall(".//tbody/row")
+            }
+            if "SXTW" in rows.values():
+                assert rows == {"0": "UXTW", "1": "SXTW"}
+                bit, n = fields[desc.attrib["encodedin"]]
+                assert n == 1
+                signed = 1 << bit
+                kind = "Uxtw"
+            else:
+                assert set(rows.values()) == {"[absent]", "LSL"}
+        elif ext := re.search(r"\b([US]XTW)\b", template):
+            kind = ext[1].title()
+        shift = amount = mask_bits = 0
+        if "<amount>" in template:
+            desc = definitions["<amount>"]
+            shift, n = fields[desc.attrib["encodedin"]]
+            mask_bits = (1 << n) - 1
+            amounts = [
+                r.findtext("entry[@class='symbol']")
+                for r in desc.findall(".//tbody/row")
+            ]
+            assert amounts == ["[absent]", *(f"#{i}" for i in range(1, 1 << n))]
+        elif literal := re.search(r"#(\d+)", template):
+            amount = int(literal[1])
+        index_form = vectors[index[1]]
+        return form(
+            f"Vector(&super::memory::VectorIndex {{register:{index_form},kind:super::ModifierKind::{kind},signed:{signed},amount:{amount},shift:{shift},mask:{mask_bits}}})"
+        ), None
+    if vector_base and "<imm>" in template:
+        desc = definitions["<imm>"]
+        start, width = fields[desc.attrib["encodedin"]]
+        bounds = re.search(r"in the range 0 to (\d+)", "".join(desc.itertext()))
+        assert bounds
+        unit = int(bounds[1]) // ((1 << width) - 1)
+        assert unit.bit_count() == 1 and unit * ((1 << width) - 1) == int(bounds[1])
+        return form(
+            f"Immediate {{start:{start},width:{width},shift:{unit.bit_length() - 1},sign:None}}"
+        ), None
+    if writeback == "None" and "<Xm>" in template and "extend_type" not in names:
+        start, width = fields[definitions["<Xm>"].attrib["encodedin"]]
+        assert width == 5
+        amount = re.search(r"LSL #(\d+)", template)
+        implicit = "defaulting to XZR" in "".join(definitions["<Xm>"].itertext())
+        return form(
+            f"Register {{field:{start},shift:{amount[1] if amount else 0},optional:{str(implicit).lower()}}}"
+        ), None
     if "MUL VL" in template:
         definition = definitions["<imm>"]
         parts = [
@@ -199,7 +260,7 @@ def addressing(
         start, width = fields[definition.attrib["encodedin"]]
         if post[1] == "<Xm>":
             assert width == 5
-            return form(f"Register({start})"), None
+            return form(f"Register {{field:{start},shift:0,optional:false}}"), None
         amounts = {
             int(row.findtext("entry[@class='bitfield']", ""), 2): int(
                 row.findtext("entry[@class='symbol']", "").removeprefix("#")

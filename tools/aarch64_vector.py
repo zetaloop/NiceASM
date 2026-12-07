@@ -165,6 +165,23 @@ def vector(
             assert f'encoded as "{field}" plus {i} modulo 32' in "".join(
                 definition.itertext()
             )
+    form, exclusions = vector_form(
+        operand, fields, definitions, decode, fixed, bits, lanes
+    )
+    return (
+        f"Slot::List({form}, {count})" if count else f"Slot::Vector({form})"
+    ), exclusions
+
+
+def vector_form(
+    operand: str,
+    fields: Spans,
+    definitions: dict[str, ET.Element],
+    decode: str,
+    fixed: int,
+    bits: int,
+    lanes: Lanes,
+) -> tuple[str, list[tuple[int, int]]]:
     m = re.fullmatch(
         r"(<[VZP][a-z]+\d?>|V<m>)(?:\.(<\w+>|\d*[BHSDQ]))?(?:\[(\d+|<\w+>)\])?", operand
     )
@@ -262,9 +279,7 @@ def vector(
         )
     (reg,) = starts
     form = f"&super::vector::VectorForm {{ class:RegisterClass::{cls},register: {reg}, shape: {wire(columns)}, elements: &[{', '.join(rows)}] }}"
-    return (
-        f"Slot::List({form}, {count})" if count else f"Slot::Vector({form})"
-    ), exclusions
+    return form, exclusions
 
 
 def lane_methods(lanes: Lanes) -> list[str]:
