@@ -252,6 +252,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 "compfault_imm",
                 "compfault_regs",
                 "testfault",
+                "perm_undef",
                 "systeminstrswithreg",
                 "systemmove",
                 "systemmovepr",
