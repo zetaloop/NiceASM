@@ -88,6 +88,7 @@ pub enum Operand {
     SysOp(super::SysOp),
     Pstate(super::PstateField),
     List(super::RegList),
+    Tile(super::Tile),
     Immediate(u64),
     Float(FloatImm),
     ShiftedImmediate(ShiftedImm),
@@ -167,6 +168,11 @@ pub(super) fn deposit(wire: Wire, mut value: u64) -> Option<(u32, u32)> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
+    Tile {
+        start: u8,
+        mask: u8,
+        element: super::Arrangement,
+    },
     Fixed(Operand),
     Vector(&'static VectorForm),
     Predicate {
@@ -239,6 +245,13 @@ impl Slot {
             })
         };
         match self {
+            Self::Tile {
+                start,
+                mask,
+                element,
+            } => super::Tile::new((bits >> start) as u8 & mask, element)
+                .unwrap()
+                .into(),
             Self::Pstate => super::PstateField::read(bits)
                 .expect("allocated PSTATE field")
                 .into(),
@@ -363,6 +376,16 @@ impl Slot {
 
     pub(super) fn encode(self, op: Operand, word: u32) -> Result<(u32, u32), Error> {
         match (self, op) {
+            (
+                Self::Tile {
+                    start,
+                    mask,
+                    element,
+                },
+                Operand::Tile(t),
+            ) if t.element() == element && t.number() <= mask => {
+                Ok((u32::from(t.number()) << start, u32::from(mask) << start))
+            }
             (Self::Pstate, Operand::Pstate(field)) => Ok(field.encoding()),
             (Self::PstateImmediate, Operand::Immediate(v)) => {
                 let (_, selector) = super::PstateField::read(word)

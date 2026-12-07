@@ -1,6 +1,7 @@
 mod alias;
 mod generated;
 mod immediate;
+mod matrix;
 mod memory;
 mod operand;
 mod record;
@@ -16,6 +17,7 @@ use alias::Spelling;
 pub use alias::{Preferred, assemble};
 pub use generated::system::PstateField;
 pub use immediate::FloatImm;
+pub use matrix::Tile;
 use memory::AddressForm;
 pub use memory::{Memory, Offset, Writeback};
 pub use operand::{Condition, ImmShift, Operand, ShiftedImm};

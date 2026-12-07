@@ -44,6 +44,7 @@ pub(super) struct Element {
     pub arrangement: Option<Arrangement>,
     pub unbound: u8,
     pub register_mask: u8,
+    pub fixed: u8,
     pub lane: super::generated::Lane,
 }
 
@@ -51,7 +52,6 @@ pub(super) struct Element {
 pub(super) struct VectorForm {
     pub class: RegisterClass,
     pub register: u8,
-    pub fixed: u8,
     pub shape: Wire,
     pub elements: &'static [Element],
 }
@@ -62,7 +62,7 @@ impl VectorForm {
         let element = &self.elements[extract(self.shape, word).0 as usize];
         let reg = Register {
             class: self.class,
-            number: (word >> self.register) as u8 & element.register_mask | self.fixed,
+            number: (word >> self.register) as u8 & element.register_mask | element.fixed,
         };
         RegOperand::vector(reg, element.arrangement, element.lane.read(word))
     }
@@ -80,11 +80,10 @@ impl VectorForm {
             .elements
             .iter()
             .enumerate()
-            .find(|(_, e)| e.arrangement == arrangement)
+            .find(|(_, e)| {
+                e.arrangement == arrangement && r.register.number & !e.register_mask == e.fixed
+            })
             .ok_or(Error::Operand)?;
-        if r.register.number & !element.register_mask != self.fixed {
-            return Err(Error::Operand);
-        }
         let (shape_bits, mut shape_mask) =
             deposit(self.shape, shape as u64).ok_or(Error::Operand)?;
         let ignored = element.unbound;

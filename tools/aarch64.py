@@ -710,6 +710,12 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             )
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
+                        elif tile := re.fullmatch(r"(<ZA[a-z]+>)\.([BHSDQ])", term):
+                            ((start, width),) = field_names[tile[1]]
+                            assert width == "BHSDQ".index(tile[2])
+                            vector_slots.append(
+                                f"Slot::Tile {{start:{start},mask:{(1 << width) - 1},element:super::Arrangement::{tile[2]} }}"
+                            )
                         elif term.startswith(("<V", "V<", "<Z", "<P", "{")):
                             slot, exclusions = vector(
                                 term, fields, definitions, decode, mask, value, lanes
