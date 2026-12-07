@@ -1,4 +1,5 @@
 import re
+from itertools import product
 from xml.etree import ElementTree as ET
 
 from .aarch64_decode import pattern
@@ -141,6 +142,7 @@ def selection(
     decode: str,
     mask: int,
     value: int,
+    bitdiffs: str = "",
 ) -> tuple[int, int, tuple[tuple[int, int], ...]]:
     exclusions = []
     for (start, width), cell in zip(
@@ -172,29 +174,40 @@ def selection(
         assert not bits
         return tested, expected
 
-    for expr in re.findall(
+    predicates = re.findall(
         r"\bif ([^;\n]+?) then\s+EndOfDecode\(Decode_UNDEF\);", decode
-    ):
-        if member := re.fullmatch(r"([\w\[\]:]+) IN \{([01',\s]+)\}", expr):
-            exclusions.extend(
-                field(member[1], bits) for bits in re.findall(r"'([01]+)'", member[2])
-            )
-            continue
-        tested = ones = 0
+    )
+    forbidden = re.fullmatch(r"!\(([^()]+)\)", bitdiffs)
+    if forbidden:
+        predicates.append(forbidden[1])
+    for expr in predicates:
+        comparisons = []
         for term in expr.split(" && "):
-            match = re.fullmatch(r"([\w\[\]:]+) == '([01]+)'", term)
-            if match is None:
-                break
-            part, expected = field(match[1], match[2])
-            tested |= part
-            ones |= expected
-        else:
-            if (ones ^ value) & tested & mask:
-                continue
-            free = tested & ~mask
-            if free.bit_count() == 1:
-                mask |= free
-                value |= free & ~ones
+            if match := re.fullmatch(r"([\w\[\]:]+) == '?([01x]+)'?", term):
+                comparisons.append([field(match[1], match[2])])
+            elif member := re.fullmatch(r"([\w\[\]:]+) IN \{([01x',\s]+)\}", term):
+                comparisons.append(
+                    [
+                        field(member[1], bits)
+                        for bits in re.findall(r"[01x]+", member[2])
+                    ]
+                )
+            elif forbidden and expr == forbidden[1]:
+                raise ValueError(f"unsupported encoding constraint {bitdiffs}")
             else:
-                exclusions.append((free, ones & free))
+                break
+        else:
+            for terms in product(*comparisons):
+                tested = ones = 0
+                for part, expected in terms:
+                    tested |= part
+                    ones |= expected
+                if (ones ^ value) & tested & mask:
+                    continue
+                free = tested & ~mask
+                if free.bit_count() == 1:
+                    mask |= free
+                    value |= free & ~ones
+                else:
+                    exclusions.append((free, ones & free))
     return mask, value, tuple(exclusions)

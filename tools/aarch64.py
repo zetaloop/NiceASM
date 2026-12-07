@@ -140,6 +140,7 @@ def operands(
                 | "<mask>"
                 | "<nzcv>"
                 | "<imm6>"
+                | "<imm16>"
                 | "<index>"
                 | "<reason>"
             ):
@@ -272,6 +273,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "tchange_reg",
                 "barriers",
                 "hints",
+                "extendedhints",
                 "floatcmp",
                 "floatccmp",
                 "floatdp1",
@@ -380,7 +382,13 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 if entry is not None:
                     _, row, columns, _ = entry
                     mask, value, excluded = memory.selection(
-                        row, columns, fields, decode, mask, value
+                        row,
+                        columns,
+                        fields,
+                        decode,
+                        mask,
+                        value,
+                        enc.get("bitdiffs", ""),
                     )
                 if entry is not None and entry[0] in memory.CLASSES:
                     body = decode + "\n" + post

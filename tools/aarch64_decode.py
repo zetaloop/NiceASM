@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from xml.etree import ElementTree as ET
 
 type Patterns = dict[str, list[tuple[int, int, str]]]
@@ -60,11 +60,21 @@ def node_dispatch(
 
 def identify(index: ET.Element, classes: Patterns) -> list[str]:
     lines = []
+    paths = Counter(
+        n.attrib["iclass"] for n in index.iterfind("hierarchy//node[@iclass]")
+    )
+    emitted = set()
 
     def visit(node: ET.Element, held: int, base: int) -> str:
         matches: defaultdict[int, list[tuple[int, str]]] = defaultdict(list)
         param = "word"
         if name := node.get("iclass"):
+            if paths[name] > 1:
+                if name in emitted:
+                    return f"id_{name}(word)"
+                # A shared leaf must work for every incoming branch of the encoding index.
+                held = base = 0
+                emitted.add(name)
             for mask, value, encoding in classes[name]:
                 assert not (value ^ base) & held and not held & ~mask, encoding
                 matches[mask & ~held].append((value & ~held, f"Some(Code::{encoding})"))
