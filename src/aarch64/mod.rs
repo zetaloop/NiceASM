@@ -7,6 +7,7 @@ mod record;
 mod register;
 mod relative;
 mod selector;
+mod system;
 mod vector;
 
 use core::fmt;
@@ -24,6 +25,7 @@ pub use register::{Arrangement, Modifier, ModifierKind, RegOperand, Register, Re
 use relative::Relative;
 use selector::Selector;
 pub use selector::{Barrier, Hint, Prefetch};
+pub use system::SysReg;
 pub use vector::RegList;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

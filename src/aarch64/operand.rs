@@ -4,7 +4,7 @@ use super::register::RegisterView;
 use super::vector::VectorForm;
 use super::{
     AddressForm, Barrier, Error, FloatImm, Hint, Instruction, Memory, Prefetch, RegOperand,
-    Register, RegisterClass, RegisterForm, Selector,
+    Register, RegisterClass, RegisterForm, Selector, SysReg,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,6 +58,7 @@ pub struct ShiftedImm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
     Register(RegOperand),
+    System(SysReg),
     List(super::RegList),
     Immediate(u64),
     Float(FloatImm),
@@ -137,6 +138,11 @@ pub(super) enum Slot {
     Vector(&'static VectorForm),
     List(&'static VectorForm, u8),
     Register(RegisterClass, u8),
+    Next(u8),
+    System {
+        start: u8,
+        write: bool,
+    },
     Modified(RegisterForm),
     StackRegister(RegisterClass, u8),
     BitRegister(u8, u8),
@@ -180,6 +186,14 @@ impl Slot {
             }
             .into(),
             Self::Register(class, start) => register(class, start),
+            Self::Next(start) => Register {
+                class: RegisterClass::X,
+                number: ((bits >> start) as u8).wrapping_add(1) & 31,
+            }
+            .into(),
+            Self::System { start, write } => {
+                SysReg::decode((bits >> start) as u16 | 0x8000, write).into()
+            }
             Self::Modified(form) => form.read(bits).into(),
             Self::StackRegister(class, start) if (bits >> start) & 31 == 31 => {
                 Register { class, number: 32 }.into()
@@ -273,6 +287,20 @@ impl Slot {
                 Ok((u32::from(r.number) << start, (31 << start) | width_mask))
             }
             (Self::Immediate(w), Operand::Immediate(v)) => deposit(w, v).ok_or(Error::Operand),
+            (Self::Next(start), value) => {
+                let r = value.bare()?;
+                if r.class != RegisterClass::X || r.number >= 32 {
+                    return Err(Error::Operand);
+                }
+                Ok((
+                    u32::from(r.number.wrapping_sub(1) & 31) << start,
+                    31 << start,
+                ))
+            }
+            (Self::System { start, write }, Operand::System(r)) => Ok((
+                u32::from(r.encode(write)? & 0x7fff) << start,
+                0x7fff << start,
+            )),
             (Self::Float(start), Operand::Float(v)) => Ok((
                 u32::from(v.encode().ok_or(Error::Operand)?) << start,
                 255 << start,

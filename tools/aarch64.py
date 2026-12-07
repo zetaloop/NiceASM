@@ -1,6 +1,7 @@
 import re
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -269,6 +270,8 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "compfault_regs",
                 "testfault",
                 "systeminstrswithreg",
+                "systemmove",
+                "systemmovepr",
                 "tchange_imm",
                 "tchange_reg",
                 "barriers",
@@ -406,6 +409,32 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                     slots = (
                         *operands(separate, selection=selection),
                         f"Slot::Memory({form})",
+                    )
+                    target, branch = None, False
+                elif "<systemreg>" in definitions:
+                    parts = tuple(fields[s] for s in references["<systemreg>"])
+                    assert sum(w for _, w in parts) == 15
+                    assert all(
+                        lo == start + w for (lo, _), (start, w) in pairwise(parts)
+                    )
+                    assert re.search(
+                        r"sys_op0\s*:[^=;]+=\s*'1'\s*::\s*"
+                        + references["<systemreg>"][0]
+                        + r";",
+                        decode,
+                    )
+                    transfer = re.search(
+                        r"\bAArch64_SysReg(Read|Write)(?:128)?\(", execute
+                    )
+                    assert transfer is not None
+                    slots = tuple(
+                        f"Slot::System {{ start: {parts[-1][0]}, write: {str(transfer[1] == 'Write').lower()} }}"
+                        if symbol == "<systemreg>"
+                        else f"Slot::Next({wire_parts[0][0]})"
+                        if symbol == "<Xt+1>"
+                        else operands([(symbol, wire_parts)])[0]
+                        for symbol, wire_parts in symbols
+                        if symbol not in {"<op0>", "<op1>", "<Cn>", "<Cm>", "<op2>"}
                     )
                     target, branch = None, False
                 elif entry is not None and entry[0] == "addsub_immtags":
@@ -652,7 +681,8 @@ def generate(source: Path, output: Path) -> None:
             masks[mask].append((value, form))
     assert rows
     lines = [
-        "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback};"
+        "pub(super) mod system;",
+        "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback};",
     ]
     lines.extend(aarch64_selectors.constants([f.selector for f in rows if f.selector]))
     for kind, items in (("Code", [f.name for f in rows]), ("Mnemonic", names)):

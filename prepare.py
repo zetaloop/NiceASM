@@ -10,10 +10,11 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from collections.abc import Callable
 from http.client import HTTPResponse
 from pathlib import Path
 
-from tools import aarch64
+from tools import aarch64, aarch64_system
 from tools.x86 import generate
 
 ROOT = Path(__file__).parent
@@ -40,26 +41,32 @@ def arm_release() -> str:
     ).decode()
 
 
-def arm_source(cache: Path, release: str) -> Path:
-    bundle = f"ISA_A64_xml_A_profile_FAT-{release}"
+def arm_source(
+    cache: Path,
+    bundle: str,
+    directory: str,
+    prefix: Path,
+    include: Callable[[Path], bool],
+) -> Path:
     location = cache / bundle
     if not location.exists():
         print(f"Downloading {bundle}")
-        url = f"https://developer.arm.com/-/cdn-downloads/permalink/Exploration-Tools-A64-ISA/ISA_A64/{bundle}.tar.gz"
+        url = f"https://developer.arm.com/-/cdn-downloads/permalink/{directory}/{bundle}.tar.gz"
         with (
             tempfile.TemporaryDirectory(dir=cache) as tmp,
             fetch(url) as response,
             tarfile.open(fileobj=response, mode="r|*") as archive,
         ):
+            extracted = Path(tmp) / "source"
             for entry in archive:
                 path = Path(entry.name)
                 if (
                     entry.isfile()
-                    and path.parent == Path(bundle)
-                    and path.suffix == ".xml"
+                    and path.is_relative_to(prefix)
+                    and include(path.relative_to(prefix))
                 ):
-                    archive.extract(entry, tmp, filter="data")
-            (Path(tmp) / bundle).rename(location)
+                    archive.extract(entry, extracted, filter="data")
+            (extracted / prefix).rename(location)
     return location
 
 
@@ -111,5 +118,26 @@ subprocess.run(
 generated = ROOT / "src/x86/generated"
 generate(xed, mbuild, generated)
 (generated / "LICENSE").write_text((xed / "LICENSE").read_text())
-aarch64.generate(arm_source(cache, revisions["arm"]), ROOT / "src/aarch64/generated")
+release = revisions["arm"]
+isa = f"ISA_A64_xml_A_profile_FAT-{release}"
+source = arm_source(
+    cache,
+    isa,
+    "Exploration-Tools-A64-ISA/ISA_A64",
+    Path(isa),
+    lambda p: p.parent == Path(".") and p.suffix == ".xml",
+)
+descriptions = arm_source(
+    cache,
+    f"AARCHMRS_OPENSOURCE_A_profile_FAT-{release}",
+    "Exploration-Tools-OS-Machine-Readable-Data/AARCHMRS_BSD",
+    Path("."),
+    lambda p: p in (Path("Registers.json"), Path("docs/notice.html")),
+)
+destination = ROOT / "src/aarch64/generated"
+aarch64.generate(source, destination)
+aarch64_system.generate(descriptions / "Registers.json", destination / "system.rs")
+(destination / "NOTICE.html").write_bytes(
+    (descriptions / "docs/notice.html").read_bytes()
+)
 subprocess.run(["cargo", "fmt"], cwd=ROOT, check=True)
