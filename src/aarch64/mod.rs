@@ -174,6 +174,7 @@ impl Instruction {
 }
 
 /// Decodes an A64 word at the address of its first byte.
+#[inline]
 pub fn decode(word: u32, ip: u64) -> Result<Instruction, Error> {
     let (code, word) = generated::identify(word).ok_or(Error::UnknownInstruction)?;
     let (fields, target) = match code.relative() {
