@@ -3,8 +3,9 @@ import re
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from .aarch64_alias import Alias, document
-from .aarch64_decode import dispatch, pattern
+from .aarch64_alias import Alias, condition, document
+from .aarch64_decode import pattern
+from .aarch64_memory import Spans, span
 from .aarch64_sysop import operations
 
 FIELDS = ("op0", "op1", "CRn", "CRm", "op2")
@@ -83,14 +84,16 @@ def field_variant(name: str) -> str:
 
 def pstate(rows: list[dict]) -> list[str]:
     fields = []
-    ident = {}
     for row in rows:
         for accessor in row.get("accessors", ()):
             if accessor.get("name") != "A64.MSRimmediate":
                 continue
             for entry in accessor["encoding"]:
                 pieces = entry["encodings"]
-                assert pieces["op0"]["value"] == "'00'"
+                assert (
+                    pieces["op0"]["value"] == "'00'"
+                    and pieces["CRn"]["value"] == "'0100'"
+                )
                 selector = "".join(
                     pieces[k]["value"].strip("'") if k in pieces else "x" * w
                     for k, w in zip(FIELDS[1:], (3, 4, 4, 3), strict=True)
@@ -99,8 +102,17 @@ def pstate(rows: list[dict]) -> list[str]:
                 name = entry["asmvalue"]
                 variant = field_variant(name)
                 fields.append((variant, name, row["name"].upper(), bits, mask))
-                ident.setdefault(mask, []).append((bits, f"Some(Self::{variant})"))
     assert len(set(f[0] for f in fields)) == len(fields)
+    grid = {}
+    indices = []
+    for opcode in range(64):
+        row = []
+        for crm in range(16):
+            word = (opcode >> 3) << 16 | 4 << 12 | crm << 8 | (opcode & 7) << 5
+            hits = [v for v, _, _, bits, mask in fields if word & mask == bits]
+            assert len(hits) <= 1
+            row.append(f"Some(PstateField::{hits[0]})" if hits else "None")
+        indices.append(grid.setdefault(tuple(row), len(grid)))
     return [
         "#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)] #[repr(u8)] pub enum PstateField {",
         *(f"{variant}," for variant, *_ in fields),
@@ -115,12 +127,16 @@ def pstate(rows: list[dict]) -> list[str]:
         *(f"Self::{v}=>({bits:#x},{mask:#x})," for v, _, _, bits, mask in fields),
         "}}",
         "pub(crate) const fn read(word:u32)->Option<Self> {",
-        *dispatch(ident, ["None"]),
+        f"const ROW:[u8;64]={indices};",
+        f"const FIELDS:[[Option<PstateField>;16];{len(grid)}]=[{','.join('[' + ','.join(row) + ']' for row in grid)}];",
+        "let opcode=((word>>13)&56)|((word>>5)&7); FIELDS[ROW[opcode as usize]as usize][((word>>8)&15)as usize]",
         "}}",
     ]
 
 
-def pstate_aliases(source: Path, base: ET.Element, code: str) -> tuple[Alias, ...]:
+def pstate_aliases(
+    source: Path, base: ET.Element, code: str, fields: Spans, mask: int, value: int
+) -> tuple[Alias, ...]:
     aliases = []
     for ref in base.findall("alias_list/aliasref"):
         doc = document(source / ref.attrib["aliasfile"])
@@ -132,7 +148,12 @@ def pstate_aliases(source: Path, base: ET.Element, code: str) -> tuple[Alias, ..
         number = int("".join(equivalent.itertext()).split("#")[1])
         args = f"Operand::Immediate({number})"
         options = {}
-        for row in doc.findall("explanations/explanation//tbody/row"):
+        table = doc.find("explanations/explanation/definition//tgroup")
+        assert table is not None
+        start, width = span(
+            table.findtext("thead/row/entry[@class='bitfield']", ""), fields
+        )
+        for row in table.findall("tbody/row"):
             symbol = row.findtext("entry[@class='symbol']")
             if symbol == "RESERVED":
                 continue
@@ -142,20 +163,26 @@ def pstate_aliases(source: Path, base: ET.Element, code: str) -> tuple[Alias, ..
                 r"Maps to <pstatefield> (\w+)\.", "".join(description.itertext())
             )
             assert match
-            options[symbol] = f"super::PstateField::{field_variant(match[1])}"
+            raw = row.findtext("entry[@class='bitfield']", "")
+            assert len(raw) == width
+            options[symbol] = (
+                f"super::PstateField::{field_variant(match[1])}",
+                int(raw, 2) << start,
+            )
         absent = options.pop("[absent]")
         field_read = "Slot::Pstate.read(inst)"
-        prefix = f"Slot::PstateImmediate.read(inst) == {args}"
-        for count, fields in ((0, [absent]), (1, list(options.values()))):
-            allowed = " | ".join(fields)
-            matched = f"matches!({field_read}, Operand::Pstate({allowed}))"
+        prefix = condition(ref.findtext("aliaspref", ""), fields, mask, value)
+        for count, selected in ((0, [absent]), (1, list(options.values()))):
+            allowed = " | ".join(f for f, _ in selected)
+            values = " | ".join(hex(v) for _, v in selected)
+            matched = f"matches!(bits & {((1 << width) - 1) << start:#x}, {values})"
             aliases.append(
                 Alias(
                     name.attrib["value"],
                     code.upper(),
                     f"{prefix} && {matched}",
                     (field_read,) * count,
-                    ("ops[0]" if count else f"Operand::Pstate({absent})", args),
+                    ("ops[0]" if count else f"Operand::Pstate({absent[0]})", args),
                     (
                         f"if !matches!(ops[0],Operand::Pstate({allowed})) {{return Err(Error::Operand);}}",
                     )

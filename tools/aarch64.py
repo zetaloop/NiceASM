@@ -425,7 +425,9 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                     target, branch = None, False
                 elif "<pstatefield>" in definitions:
                     slots = ("Slot::Pstate", "Slot::PstateImmediate")
-                    omitted = aarch64_system.pstate_aliases(source, root, name)
+                    omitted = aarch64_system.pstate_aliases(
+                        source, root, name, fields, mask, value
+                    )
                     target, branch = None, False
                 elif "<systemreg>" in definitions:
                     parts = tuple(fields[s] for s in references["<systemreg>"])
