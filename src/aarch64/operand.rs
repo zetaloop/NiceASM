@@ -143,7 +143,7 @@ pub(super) enum Slot {
     Immediate(Wire),
     Float(u8),
     Fraction(Wire, u8),
-    Signed(u8, u8),
+    Signed(Wire, u8),
     Shifted {
         start: u8,
         width: u8,
@@ -198,8 +198,8 @@ impl Slot {
             Self::Fraction(wire, bias) => {
                 Operand::Immediate(u64::from(bias) - u64::from(extract(wire, bits).0))
             }
-            Self::Signed(start, width) => {
-                let v = bits >> start;
+            Self::Signed(w, width) => {
+                let v = extract(w, bits).0;
                 Operand::Immediate((((v << (32 - width)) as i32 >> (32 - width)) as i64) as u64)
             }
             Self::Shifted {
@@ -281,13 +281,12 @@ impl Slot {
                 .checked_sub(v)
                 .and_then(|n| deposit(w, n))
                 .ok_or(Error::Operand),
-            (Self::Signed(start, width), Operand::Immediate(v)) => {
+            (Self::Signed(w, width), Operand::Immediate(v)) => {
                 let extend = 64 - width;
                 if (((v << extend) as i64) >> extend) as u64 != v {
                     return Err(Error::Operand);
                 }
-                let mask = (1u32 << width) - 1;
-                Ok(((v as u32 & mask) << start, mask << start))
+                deposit(w, v & (u64::MAX >> extend)).ok_or(Error::Operand)
             }
             (
                 Self::Shifted {

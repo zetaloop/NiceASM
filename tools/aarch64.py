@@ -141,6 +141,7 @@ def operands(
                 | "<nzcv>"
                 | "<imm6>"
                 | "<index>"
+                | "<reason>"
             ):
                 if scales and parts in scales:
                     slot = f"Scaled({wire(parts)}, {scales[parts]})"
@@ -178,6 +179,12 @@ def direct(
     template = enc.find("asmtemplate")
     assert template is not None
     optional = re.search(r"\{(?:,\s*)?#?(<\w+>|\w+)(?:\|#<\w+>)?\}$", text(template))
+    if (
+        symbols
+        and not optional
+        and all(s not in aarch64_selectors.HINTS for s, _ in symbols)
+    ):
+        return operands(symbols, selection=selection), ()
     for name, parts in symbols:
         definition = definitions[name]
         if choices := aarch64_selectors.HINTS.get(name):
@@ -257,6 +264,9 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
             in {
                 "branch_reg",
                 "exception",
+                "compfault_imm",
+                "compfault_regs",
+                "testfault",
                 "barriers",
                 "hints",
                 "floatcmp",
@@ -428,15 +438,18 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         f"Slot::Logical({logical}, {width})",
                     )
                     target, branch = None, False
-                elif entry is not None and entry[0] == "minmax_imm":
-                    ((start, width),) = symbols[-1][1]
-                    (sign,) = re.findall(
-                        r"\bimm\s*:\s*integer\s*=\s*([SU])Int\(\w+\)", decode
+                elif entry is not None and entry[0] in {"minmax_imm", "compfault_imm"}:
+                    symbol, parts = symbols[-1]
+                    sign = re.search(
+                        r"\bis an? (signed|unsigned) immediate\b",
+                        text(definitions[symbol]),
+                        re.IGNORECASE,
                     )
+                    assert sign is not None, name
                     slot = (
-                        f"Slot::Signed({start}, {width})"
-                        if sign == "S"
-                        else f"Slot::Immediate({wire(symbols[-1][1])})"
+                        f"Slot::Signed({wire(parts)}, {sum(w for _, w in parts)})"
+                        if sign[1].lower() == "signed"
+                        else f"Slot::Immediate({wire(parts)})"
                     )
                     slots = (*operands(symbols[:-1]), slot)
                     target, branch = None, False
@@ -640,7 +653,7 @@ def generate(source: Path, output: Path) -> None:
         )
         lines.append("pub const fn name(self) -> &'static str {")
         lines.append(
-            f"const NAMES: [&str; {len(items)}] = ["
+            f"static NAMES: [&str; {len(items)}] = ["
             + ",".join(f'"{n}"' for n in items)
             + "];"
         )
@@ -653,11 +666,18 @@ def generate(source: Path, output: Path) -> None:
                 f"pub const {name}: Self = Self {{ class: RegisterClass::{cls}, number: {i} }};"
             )
     lines.append("}")
+    layouts = {
+        slots: i for i, slots in enumerate(dict.fromkeys(f.operands for f in rows))
+    }
+    width = 8 if len(layouts) <= 256 else 16
     lines.append("impl Code { pub(super) const fn slots(self) -> &'static [Slot] {")
-    lines.append(f"const SLOTS: [&[Slot]; {len(rows)}] = [")
-    for f in rows:
-        lines.append(f"&[{', '.join(f.operands)}],")
-    lines.append("]; SLOTS[self.0 as usize] } }")
+    lines.append(
+        f"const INDEX: [u{width}; {len(rows)}] = {[layouts[f.operands] for f in rows]};"
+    )
+    lines.append(f"const SLOTS: [&[Slot]; {len(layouts)}] = [")
+    for slots in layouts:
+        lines.append(f"&[{', '.join(slots)}],")
+    lines.append("]; SLOTS[INDEX[self.0 as usize] as usize] } }")
     lines.append(f"pub(super) static FORMS: [Form; {len(rows)}] = [")
     for f in rows:
         lines.append(

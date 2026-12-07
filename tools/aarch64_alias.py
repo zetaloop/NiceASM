@@ -266,19 +266,26 @@ def projection(
             assert size is not None and int(m[1]) == size - 1
             write.append(f"Operand::Immediate({size - 1} - shift)")
         elif symbol == "<imm>" and t == "<imm>":
-            # Compare-and-branch aliases name the immediate one above or below the field.
-            (key,) = (s for s in symbols if s in ("<immp1>", "<imms1>"))
-            account = "".join(explanations[key].itertext())
-            change = re.search(r'encoded as "imm6" (plus|minus) 1', account)
-            if not change:
-                raise ValueError(account)
+            field = base_definitions[symbol].attrib["encodedin"]
+            ((key, desc),) = (
+                (s, a)
+                for s in symbols
+                if (a := explanations[s].find("account")) is not None
+                and a.get("encodedin") == field
+            )
+            change = re.search(
+                r'encoded as "[^"]+" (plus|minus) (\d+)', "".join(desc.itertext())
+            )
+            if change is None:
+                raise ValueError(ET.tostring(desc, encoding="unicode"))
+            amount = int(change[2])
             if change[1] == "plus":
                 forward, inverse = "wrapping_add", "wrapping_sub"
             else:
                 forward, inverse = "wrapping_sub", "wrapping_add"
-            read[key] = f"Operand::Immediate({imm(i)}.{forward}(1))"
+            read[key] = f"Operand::Immediate({imm(i)}.{forward}({amount}))"
             write.append(
-                f"Operand::Immediate(super::alias::number(ops[{slots[key]}])?.{inverse}(1))"
+                f"Operand::Immediate(super::alias::number(ops[{slots[key]}])?.{inverse}({amount}))"
             )
         elif register(t) and (key := re.sub(r"^<X", "<W", t)) in slots:
             read[key] = f"super::alias::narrow({readers[i]})"
