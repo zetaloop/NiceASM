@@ -415,10 +415,20 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 if entry is not None and entry[0] in memory.CLASSES:
                     body = decode + "\n" + post
                     names = constants | memory.declarations(body)
-                    form, redundant = memory.addressing(fields, names, mask, value)
+                    syntax = text(template)
+                    writeback = (
+                        "Post"
+                        if re.search(r"\]\s*,", syntax)
+                        else "Pre"
+                        if "]!" in syntax
+                        else "None"
+                    )
+                    form, redundant = memory.addressing(
+                        fields, names, mask, value, syntax, writeback
+                    )
                     if redundant:
                         ignored = 1 << redundant[0]
-                    constraint = memory.constraints(body, names, fields)
+                    constraint = memory.constraints(body, names, fields, writeback)
                     base = next(
                         i
                         for i, (symbol, _) in enumerate(symbols)

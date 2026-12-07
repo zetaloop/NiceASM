@@ -51,13 +51,17 @@ impl Memory {
 
 #[derive(Clone, Copy)]
 pub(super) enum AddressForm {
-    Base(u8),
+    Fixed {
+        base: u8,
+        offset: i8,
+        writeback: Writeback,
+    },
     Immediate {
         base: u8,
         start: u8,
         width: u8,
         shift: u8,
-        signed: bool,
+        sign: Option<u8>,
         writeback: Writeback,
     },
     Indexed {
@@ -72,7 +76,9 @@ pub(super) enum AddressForm {
 impl AddressForm {
     fn base(self) -> u8 {
         match self {
-            Self::Base(base) | Self::Immediate { base, .. } | Self::Indexed { base, .. } => base,
+            Self::Fixed { base, .. }
+            | Self::Immediate { base, .. }
+            | Self::Indexed { base, .. } => base,
         }
     }
 
@@ -88,21 +94,20 @@ impl AddressForm {
             }
         };
         let (offset, writeback) = match self {
-            Self::Base(_) => (Offset::Immediate(0), Writeback::None),
+            Self::Fixed {
+                offset, writeback, ..
+            } => (Offset::Immediate(i64::from(offset)), writeback),
             Self::Immediate {
                 start,
                 width,
                 shift,
-                signed,
+                sign,
                 writeback,
                 ..
             } => {
                 let raw = (bits >> start) & ((1 << width) - 1);
-                let value = if signed {
-                    i64::from(((raw << (32 - width)) as i32) >> (32 - width))
-                } else {
-                    i64::from(raw)
-                };
+                let negative = sign.map_or(0, |s| i64::from((bits >> s) & 1) << width);
+                let value = i64::from(raw) - negative;
                 (Offset::Immediate(value << shift), writeback)
             }
             Self::Indexed {
@@ -138,28 +143,37 @@ impl AddressForm {
         }
         let base = self.base();
         let (bits, mask) = match (self, mem.offset) {
-            (Self::Base(_), Offset::Immediate(0)) if mem.writeback == Writeback::None => (0, 0),
+            (
+                Self::Fixed {
+                    offset, writeback, ..
+                },
+                Offset::Immediate(n),
+            ) if mem.writeback == writeback && n == i64::from(offset) => (0, 0),
             (
                 Self::Immediate {
                     start,
                     width,
                     shift,
-                    signed,
+                    sign,
                     writeback,
                     ..
                 },
                 Offset::Immediate(bytes),
             ) if writeback == mem.writeback => {
                 let value = bytes >> shift;
-                let limit = 1i64 << (width - u8::from(signed));
+                let limit = 1i64 << width;
                 if value << shift != bytes
                     || value >= limit
-                    || value < if signed { -limit } else { 0 }
+                    || value < if sign.is_some() { -limit } else { 0 }
                 {
                     return Err(Error::Operand);
                 }
                 let mask = (1u32 << width) - 1;
-                (((value as u32 & mask) << start), mask << start)
+                let sign_mask = sign.map_or(0, |s| 1 << s);
+                (
+                    ((value as u32 & mask) << start) | if value < 0 { sign_mask } else { 0 },
+                    (mask << start) | sign_mask,
+                )
             }
             (
                 Self::Indexed {

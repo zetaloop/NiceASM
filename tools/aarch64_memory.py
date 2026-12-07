@@ -21,6 +21,9 @@ CLASSES = {
     "ldst_gcs",
     "ldapstl_unscaled",
     "ldapstl_simd",
+    "ldapstl_writeback",
+    "ldiappstilp",
+    "ldst_pac",
     "ldsttags",
     "ldst_pos",
     "ldst_unscaled",
@@ -78,7 +81,9 @@ def constant(
     return (value & bits) >> start
 
 
-def constraints(source: str, names: dict[str, str], fields: Spans) -> str:
+def constraints(
+    source: str, names: dict[str, str], fields: Spans, writeback: str
+) -> str:
     # ConstrainUnpredictable is an execution choice. Only its triggering predicate is needed.
     predicates = re.findall(
         r"\bif\s+([^;\n]+?)\s+then\s+(?:(?:var|let)\s+\w+\s*:[^;=]+?=\s*|\w+\s*=\s*)ConstrainUnpredictable\(",
@@ -89,9 +94,8 @@ def constraints(source: str, names: dict[str, str], fields: Spans) -> str:
     parts: list[str] = []
     for expr in predicates:
         if expr.startswith("wback && "):
-            if names["wback"] == "FALSE":
+            if writeback == "None":
                 continue
-            assert names["wback"] == "TRUE"
             expr = expr.removeprefix("wback && ")
 
         def register(m: re.Match[str]) -> str:
@@ -113,10 +117,22 @@ def addressing(
     names: dict[str, str],
     mask: int,
     value: int,
+    template: str,
+    writeback: str,
 ) -> tuple[str, tuple[int, int] | None]:
     base, width = fields["Rn"]
     assert width == 5
     expr = names.get("offset")
+    if (
+        not re.search(r"#<\w+>", template.partition("[")[2])
+        and "extend_type" not in names
+    ):
+        offset = re.search(r"#(-?\d+)", template.partition("[")[2])
+        size = int(offset[1]) if offset else 0
+        return (
+            f"AddressForm::Fixed {{base:{base},offset:{size},writeback:Writeback::{writeback}}}",
+            None,
+        )
     if expr and expr != "0":
         shift = 0
         if scaled := re.fullmatch(r"LSL\((.+),\s*([^,]+)\)", expr):
@@ -125,16 +141,21 @@ def addressing(
         field = re.fullmatch(r"(Sign|Zero)Extend\{\d*\}\((\w+)\)", expr)
         if field is None:
             raise ValueError(f"unsupported memory offset: {expr}")
-        start, size = fields[field[2]]
-        wb = names.get("wback", names.get("writeback", "FALSE"))
-        post = names.get("postindex", "FALSE")
-        mode = {
-            ("FALSE", "FALSE"): "None",
-            ("TRUE", "FALSE"): "Pre",
-            ("TRUE", "TRUE"): "Post",
-        }[wb, post]
+        parts = [fields[k.strip()] for k in names.get(field[2], field[2]).split("::")]
+        start, size = parts[-1]
+        sign = "None"
+        if field[1] == "Sign":
+            if len(parts) == 1:
+                size -= 1
+                high = start + size
+            else:
+                (high, one), _ = parts
+                assert one == 1
+            sign = f"Some({high})"
+        else:
+            assert len(parts) == 1
         return (
-            f"AddressForm::Immediate {{ base: {base}, start: {start}, width: {size}, shift: {shift}, signed: {str(field[1] == 'Sign').lower()}, writeback: Writeback::{mode} }}",
+            f"AddressForm::Immediate {{ base: {base}, start: {start}, width: {size}, shift: {shift}, sign:{sign}, writeback: Writeback::{writeback} }}",
             None,
         )
     if "shift" in names and "extend_type" in names:
@@ -149,7 +170,7 @@ def addressing(
             f"AddressForm::Indexed {{ base: {base}, index: {index}, option: {option}, scaled: {scaled_bit}, shift: {shift} }}",
             ignored,
         )
-    return f"AddressForm::Base({base})", None
+    raise ValueError(f"unknown addressing form: {template}")
 
 
 def alternatives(expr: str) -> list[list[str]]:
