@@ -188,19 +188,19 @@ def generate(
     overrides = [(len(isa_sets), IBT), (isa_sets.index("I386"), escaped)]
     register_cases = defaultdict(list)
     for c, d in codes.items():
-        for i, op in enumerate(d.operands):
+        for op in d.operands:
             # Intel 386 PRM §14.2; SDM Vol. 3B, Architecture Compatibility: CR4 came after CR0..CR3.
             if "CR4" in op.registers:
                 register_cases[
                     (
-                        f"bits!=Bitness::Bits64 && inst.registers[{i}]==Register::CR4",
+                        "bits!=Bitness::Bits64 && (modrm >> 3 & 7) == 4",
                         len(isa_sets) + 1,
                     )
                 ].append(c)
             if d.isa_set == "I86" and d.opcode.map == 0 and op.registers & {"FS", "GS"}:
                 register_cases[
                     (
-                        f"bits==Bitness::Bits16 && matches!(inst.registers[{i}],Register::FS|Register::GS)",
+                        "bits==Bitness::Bits16 && matches!(modrm >> 3 & 7,4|5)",
                         isa_sets.index("I386"),
                     )
                 ].append(c)
@@ -213,7 +213,7 @@ def generate(
         for i, names in overrides
     )
     text.append(
-        f"pub(crate) fn basis(inst:&crate::x86::Instruction,bits:crate::x86::Bitness)->usize{{use crate::x86::{{Bitness,Code}};let code=inst.code();match code{{{special}{arms}_=>usize::from(code.isa_set().0)}}}}"
+        f"pub(crate) fn basis(code:crate::x86::Code,bits:crate::x86::Bitness,modrm:u8)->usize{{use crate::x86::{{Bitness,Code}};match code{{{special}{arms}_=>usize::from(code.isa_set().0)}}}}"
     )
     text.append("pub(crate) fn implied(f:Feature)->&'static [Feature]{match f{")
     for values in intervals.values():

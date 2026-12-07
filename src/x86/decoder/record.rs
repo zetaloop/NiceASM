@@ -2,7 +2,7 @@ use core::{fmt, ops::Range};
 
 use super::{Bitness, DecodeError, Decoder, DecoderOptions, Instruction, legacy};
 use crate::x86::{
-    EncodeError, Error, Feature, Register, Requirements,
+    Code, EncodeError, Error, Feature, Register, Requirements,
     encoder::{branch_form, relative::Reach},
     generated,
 };
@@ -65,6 +65,7 @@ pub struct Decoded {
     fields: [Option<FieldKind>; 15],
 }
 
+#[derive(Clone)]
 pub(crate) struct AddressField {
     offset: u8,
     width: u8,
@@ -74,13 +75,9 @@ pub(crate) struct AddressField {
 impl AddressField {
     pub(crate) fn write(&self, bytes: &mut [u8], ip: u64, target: u64) -> Result<(), EncodeError> {
         let value = if let Some(bits) = self.ip_bits {
-            Reach {
-                len: bytes.len() as u8,
-                width: self.width,
-                target: bits,
-            }
-            .delta(ip, target)
-            .ok_or(EncodeError::Displacement)?
+            Reach::new(bytes.len() as u8, self.width, bits)
+                .delta(ip, target)
+                .ok_or(EncodeError::Displacement)?
         } else if target <= u64::MAX >> (64 - 8 * self.width) {
             target
         } else {
@@ -208,13 +205,13 @@ impl Decoder<'_> {
 pub(crate) fn requirements(
     bitness: Bitness,
     bytes: &[u8],
-    inst: &Instruction,
+    code: Code,
     options: DecoderOptions,
     mut matches: impl FnMut(DecoderOptions) -> bool,
 ) -> Requirements {
     let head = Head::read(bytes, bitness, bitness == Bitness::Bits64 && options.apx);
-    let code = inst.code();
-    let mut result = Requirements::new(inst, bitness);
+    let mr = bytes.get(head.operands).copied().unwrap_or(0);
+    let mut result = Requirements::new(code, bitness, mr);
     let (mut first, mut last) = (0, 0);
     let mut required = None;
     let mut osz = 0;
@@ -237,7 +234,6 @@ pub(crate) fn requirements(
                 .last()
                 .is_some_and(|b| matches!(b, 0x48..=0x4f)),
     );
-    let mr = bytes.get(head.operands).copied().unwrap_or(0);
     if bitness == Bitness::Bits64 && head.lead == Some(FieldKind::Prefix) {
         match bytes[head.prefixes] {
             0xd5 => {
@@ -371,7 +367,7 @@ impl Decoded {
         requirements(
             self.bitness,
             self.bytes(),
-            &self.instruction,
+            self.instruction.code(),
             self.options,
             |options| {
                 if options == self.options {

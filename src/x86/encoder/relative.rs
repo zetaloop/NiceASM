@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::x86::{Bitness, Code, EncodeError, Instruction, generated::legacy};
+use legacy::HeadMask;
 
 #[derive(Clone, Copy)]
 pub(crate) enum BranchStep {
@@ -26,9 +27,9 @@ impl Branch {
         let mut heads = self.heads().iter().filter(|h| h.contexts & mode != 0);
         let first = heads.next().expect("recorded branch mode");
         // Canonical heads omit an inert 66; then both spellings wrap at the same width.
-        let mut widths = [first.target; 2];
+        let mut widths = [first.reach.ip_bits(); 2];
         for head in heads {
-            widths[usize::from(head.osz)] = head.target;
+            widths[usize::from(head.osz)] = head.reach.ip_bits();
         }
         widths
     }
@@ -39,8 +40,7 @@ pub(crate) struct Head {
     pub bytes: [u8; legacy::HEAD_BYTES],
     pub len: u8,
     pub opcode: u8,
-    pub width: u8,
-    pub target: u8,
+    pub reach: Reach,
     pub osz: bool,
     pub repeat: u8,
     pub hints: u8,
@@ -52,14 +52,15 @@ pub(crate) struct Plan {
     rep: u8,
     address: bool,
     head: &'static Head,
-    len: u8,
+    reach: Reach,
+    bit: HeadMask,
     delta: u64,
 }
 
 impl Plan {
     #[inline]
     pub(crate) const fn len(&self) -> u8 {
-        self.len
+        self.reach.len()
     }
 
     pub(crate) fn write_into(&self, opcode: u8, out: &mut [u8; 15]) -> usize {
@@ -85,7 +86,7 @@ impl Plan {
         let head_len = usize::from(self.head.len);
         out[n..n + head_len].copy_from_slice(&bytes[..head_len]);
         n += head_len;
-        let disp_len = usize::from(self.head.width);
+        let disp_len = usize::from(self.reach.width());
         out[n..n + disp_len].copy_from_slice(&self.delta.to_le_bytes()[..disp_len]);
         n + disp_len
     }
@@ -126,59 +127,100 @@ fn context_for(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Reach {
-    pub len: u8,
-    pub width: u8,
-    pub target: u8,
-}
+pub(crate) struct Reach(u8);
 
 impl Reach {
-    fn new(head: &Head, segment: Option<u8>, rep: u8, address: bool) -> Result<Self, EncodeError> {
-        let len = u8::from(segment.is_some())
-            + u8::from(rep != 0)
-            + u8::from(head.osz)
-            + u8::from(address)
-            + head.len
-            + head.width;
-        if len > 15 {
-            return Err(EncodeError::TooLong);
+    // A branch has a four-bit instruction length and two power-of-two widths in bytes.
+    pub(crate) const fn new(len: u8, width: u8, ip_bits: u8) -> Self {
+        Self(len | (width.ilog2() as u8) << 4 | (ip_bits.ilog2() as u8 - 3) << 6)
+    }
+
+    pub(crate) const fn len(self) -> u8 {
+        self.0 & 15
+    }
+    const fn width(self) -> u8 {
+        1 << (self.0 >> 4 & 3)
+    }
+    const fn ip_bits(self) -> u8 {
+        8 << (self.0 >> 6)
+    }
+
+    fn prefixed(self, n: u8) -> Result<Self, EncodeError> {
+        if self.len() + n > 15 {
+            Err(EncodeError::TooLong)
+        } else {
+            Ok(Self(self.0 + n))
         }
-        Ok(Self {
-            len,
-            width: head.width,
-            target: head.target,
-        })
     }
 
     pub(crate) fn delta(self, ip: u64, target: u64) -> Option<u64> {
-        let next = ip.wrapping_add(u64::from(self.len));
+        let next = ip.wrapping_add(u64::from(self.len()));
         let delta = target.wrapping_sub(next);
-        let shift = 64 - u32::from(self.width) * 8;
+        let shift = 64 - u32::from(self.width()) * 8;
         let signed = ((delta << shift) as i64) >> shift;
-        (next.wrapping_add_signed(signed) & (u64::MAX >> (64 - self.target)) == target)
+        (next.wrapping_add_signed(signed) & (u64::MAX >> (64 - self.ip_bits())) == target)
             .then_some(delta)
     }
 }
 
-pub(crate) fn shortest(
+fn spellings(
     form: &Branch,
     bits: Bitness,
     code: Code,
     inst: &Instruction,
-) -> Result<Reach, EncodeError> {
+) -> Result<impl Iterator<Item = Result<Plan, EncodeError>> + use<>, EncodeError> {
     if !code.supports_bitness(bits) {
         return Err(EncodeError::Bitness);
     }
     let (context, address, repeat) = context_for(form, bits, inst)?;
-    for head in form.heads() {
-        if head.contexts & context == 0 {
-            continue;
+    let segment = inst.segment();
+    Ok(form
+        .heads()
+        .iter()
+        .enumerate()
+        .filter(move |(_, head)| head.contexts & context != 0)
+        .map(move |(i, head)| {
+            let segment = super::segment_byte(segment, bits, head.hints)?;
+            let rep = repeat | head.repeat;
+            let reach = head
+                .reach
+                .prefixed(u8::from(segment.is_some()) + u8::from(rep != 0) + u8::from(address))?;
+            Ok(Plan {
+                segment,
+                rep,
+                address,
+                head,
+                reach,
+                bit: 1 << i,
+                delta: 0,
+            })
+        }))
+}
+
+pub(crate) fn choices(
+    form: &Branch,
+    bits: Bitness,
+    code: Code,
+    inst: &Instruction,
+    accept: Option<impl FnMut(Plan) -> bool>,
+) -> Result<(HeadMask, Reach), EncodeError> {
+    let mut plans = spellings(form, bits, code, inst)?;
+    let first = plans.next().ok_or(EncodeError::Displacement)??;
+    let mut shortest = first.reach;
+    let Some(mut accept) = accept else {
+        return Ok((HeadMask::MAX, shortest));
+    };
+    let mut allowed = 0;
+    for spelling in core::iter::once(Ok(first)).chain(plans) {
+        let p = spelling?;
+        if accept(p) {
+            if allowed == 0 {
+                shortest = p.reach;
+            }
+            allowed |= p.bit;
         }
-        let segment = super::segment_byte(inst.segment(), bits, head.hints)?;
-        let rep = repeat | head.repeat;
-        return Reach::new(head, segment, rep, address);
     }
-    Err(EncodeError::Displacement)
+    Ok((allowed, shortest))
 }
 
 pub(crate) fn plan(
@@ -187,35 +229,41 @@ pub(crate) fn plan(
     code: Code,
     inst: &Instruction,
     ip: u64,
-    mut target_at: impl FnMut(u8) -> Option<u64>,
+    target_at: impl FnMut(u8) -> Option<u64>,
 ) -> Result<Plan, EncodeError> {
-    if !code.supports_bitness(bits) {
-        return Err(EncodeError::Bitness);
-    }
-    let (context, address, repeat) = context_for(form, bits, inst)?;
-    for head in form.heads() {
-        if head.contexts & context == 0 {
+    plan_for(form, bits, code, inst, ip, target_at, HeadMask::MAX)?.ok_or(EncodeError::Displacement)
+}
+
+/// None means that a reachable spelling was rejected by the target.
+pub(crate) fn plan_for(
+    form: &Branch,
+    bits: Bitness,
+    code: Code,
+    inst: &Instruction,
+    ip: u64,
+    mut target_at: impl FnMut(u8) -> Option<u64>,
+    allowed: HeadMask,
+) -> Result<Option<Plan>, EncodeError> {
+    let mut rejected = false;
+    for spelling in spellings(form, bits, code, inst)? {
+        let mut plan = spelling?;
+        let Some(target) = target_at(plan.len()) else {
             continue;
+        };
+        let Some(delta) = plan.reach.delta(ip, target) else {
+            continue;
+        };
+        if allowed & plan.bit != 0 {
+            plan.delta = delta;
+            return Ok(Some(plan));
         }
-        let segment = super::segment_byte(inst.segment(), bits, head.hints)?;
-        let rep = repeat | head.repeat;
-        let reach = Reach::new(head, segment, rep, address)?;
-        let Some(target) = target_at(reach.len) else {
-            continue;
-        };
-        let Some(delta) = reach.delta(ip, target) else {
-            continue;
-        };
-        return Ok(Plan {
-            segment,
-            rep,
-            address,
-            head,
-            len: reach.len,
-            delta,
-        });
+        rejected = true;
     }
-    Err(EncodeError::Displacement)
+    if rejected {
+        Ok(None)
+    } else {
+        Err(EncodeError::Displacement)
+    }
 }
 
 pub(super) fn encode(

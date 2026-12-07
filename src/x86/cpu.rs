@@ -2,7 +2,7 @@
 use core::ops::RangeInclusive;
 
 use super::{
-    Bitness, Feature, Instruction, IsaSet, Register,
+    Bitness, Code, Feature, IsaSet, Register,
     generated::{
         cpu::{ALTERNATIVES, CPUID, GROUPS, SETS, TERMS, WORDS, basis, implied},
         legacy::AXES,
@@ -69,6 +69,51 @@ pub fn cpuid(
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Features {
+    known: [u64; WORDS],
+    present: [u64; WORDS],
+    check: Option<EncodingCheck>,
+}
+
+type EncodingCheck = fn(&Features, Bitness, Code, &[u8]) -> bool;
+
+impl Features {
+    pub fn capture(target: &mut impl super::AssemblyTarget) -> Self {
+        let mut features = Self::default();
+        if let Some(read) = target.cpu() {
+            // Taking the function address here keeps CPU tables out of unconstrained consumers.
+            features.check = Some(|features, bits, code, raw| {
+                super::encoder::encoding_requirements(bits, code, raw)
+                    .supported_by(|f| features.read(f))
+                    == Some(true)
+            });
+            for f in Feature::all().skip(1) {
+                if let Some(value) = read(f) {
+                    let i = usize::from(f.0);
+                    features.known[i / 64] |= 1 << (i % 64);
+                    features.present[i / 64] |= u64::from(value) << (i % 64);
+                }
+            }
+        }
+        features
+    }
+
+    pub fn active(&self) -> bool {
+        self.check.is_some()
+    }
+
+    fn read(&self, f: Feature) -> Option<bool> {
+        let i = usize::from(f.0);
+        let bit = 1 << (i % 64);
+        (self.known[i / 64] & bit != 0).then(|| self.present[i / 64] & bit != 0)
+    }
+
+    pub fn supports(&self, bits: Bitness, code: Code, raw: &[u8]) -> bool {
+        self.check.is_none_or(|check| check(self, bits, code, raw))
+    }
+}
+
 fn groups(i: usize) -> impl ExactSizeIterator<Item = &'static [Feature]> {
     ALTERNATIVES[usize::from(SETS[i])..usize::from(SETS[i + 1])]
         .iter()
@@ -122,9 +167,9 @@ pub struct Requirements {
 }
 
 impl Requirements {
-    pub(crate) fn new(inst: &Instruction, bits: Bitness) -> Self {
+    pub(crate) fn new(code: Code, bits: Bitness, modrm: u8) -> Self {
         Self {
-            basis: basis(inst, bits),
+            basis: basis(code, bits, modrm),
             selectors: [Feature::INVALID; AXES],
             count: 0,
             accepted: [true; 1 << AXES],

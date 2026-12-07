@@ -6,13 +6,14 @@ use core::{
     ops::{Add, Range, Sub},
 };
 
-use super::assembler::{self, AssembleError};
+use super::assembler::{self, AssembleError, AssemblyTarget};
+use super::cpu::Features;
 use super::decoder::AddressField;
 use super::encoder::{
     self, EncodeError,
     relative::{self, BranchStep},
 };
-use super::generated::legacy;
+use super::generated::legacy::{self, HeadMask};
 use super::instruction::MEMORY_SLOT;
 use super::{
     Bitness, Code, Condition, Decoded, FlowControl, Instruction, Mnemonic, Modifiers, Operand,
@@ -39,18 +40,57 @@ const NOPS_32: [&[u8]; 9] = [
     &[0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
 ];
 
-fn write_nops(bitness: Bitness, mut count: usize, out: &mut Vec<u8>) {
+fn write_nops(
+    block: &Block,
+    item: u32,
+    mut count: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), BlockError> {
+    let bitness = block.bitness;
     let table = if bitness == Bitness::Bits16 {
         &NOPS_16[..]
     } else {
         &NOPS_32[..]
     };
+    let mut allowed = (1u16 << (table.len() + 1)) - 2;
+    if block.features.active() && count != 0 {
+        for (i, &bytes) in table.iter().enumerate().take(count) {
+            let code = if bytes.ends_with(&[0x90]) {
+                Code::NOP_90
+            } else if (bitness == Bitness::Bits16) != (bytes[0] == 0x66) {
+                Code::NOP_RM16_0F1F
+            } else {
+                Code::NOP_RM32_0F1F
+            };
+            if !block.supports(code, bytes) {
+                allowed &= !(1 << (i + 1));
+            }
+        }
+    }
+    let minimum = allowed.trailing_zeros() as usize;
     out.reserve(count);
     while count > 0 {
-        let chunk = count.min(table.len());
+        let limit = count.min(table.len());
+        let chunk = if allowed & (1 << limit) != 0 && (count == limit || count - limit >= minimum) {
+            limit
+        } else {
+            (1..=limit)
+                .rev()
+                .find(|&n| allowed & (1 << n) != 0 && (count == n || count - n >= minimum))
+                .ok_or_else(|| unsupported(item, None))?
+        };
         out.extend_from_slice(table[chunk - 1]);
         count -= chunk;
     }
+    Ok(())
+}
+
+fn unsupported(item: u32, target: Option<Target>) -> BlockError {
+    BlockError::new(
+        item,
+        target,
+        BlockErrorKind::Assemble(AssembleError::UnsupportedTarget),
+    )
 }
 
 const fn unconditional_terminator(flow: FlowControl) -> bool {
@@ -410,6 +450,7 @@ impl BlockLayout {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Node {
     Fixed {
         start: u32,
@@ -417,6 +458,7 @@ pub(crate) enum Node {
     },
     Align {
         align: u32,
+        item: u32,
     },
     RipMem {
         item: u32,
@@ -435,6 +477,8 @@ pub(crate) enum Node {
         inst: Instruction,
         target: Target,
         exact: bool,
+        heads: HeadMask,
+        first: relative::Reach,
     },
     Error {
         item: u32,
@@ -443,6 +487,7 @@ pub(crate) enum Node {
     },
 }
 
+#[derive(Clone)]
 struct Fixup {
     item: u32,
     start: u32,
@@ -498,13 +543,14 @@ impl FarKind {
 
     fn write(
         self,
-        item: u32,
-        target: Target,
+        site: BranchSite<'_>,
+        block: &Block,
         cur_ip: u64,
         dest: u64,
         pool_ip: u64,
         out: &mut Vec<u8>,
     ) -> Result<(), BlockError> {
+        let at = out.len();
         let write_pool = |opcode_modrm: u8,
                           slot: u32,
                           bnd: bool,
@@ -516,8 +562,8 @@ impl FarKind {
             let delta = slot_va.wrapping_sub(at_ip.wrapping_add(inst_len)) as i64;
             let disp = i32::try_from(delta).map_err(|_| {
                 BlockError::new(
-                    item,
-                    Some(target),
+                    site.item,
+                    Some(site.target),
                     BlockErrorKind::Encode(EncodeError::Displacement),
                 )
             })?;
@@ -548,6 +594,80 @@ impl FarKind {
                 out.extend_from_slice(&dest.to_le_bytes());
                 Ok(())
             }
+        }?;
+        let bytes = &out[at..];
+        let (head, code) = match self {
+            Self::PoolJmp { .. } => (0, Code::JMP_RM64),
+            Self::PoolCall { .. } => (0, Code::CALL_NEAR_RM64),
+            Self::PoolJcc { .. } => (2, Code::JMP_RM64),
+            Self::AbsJmp => (0, Code::JMPABS_ABSBRU64_APX),
+            Self::AbsJcc { .. } => (2, Code::JMPABS_ABSBRU64_APX),
+        };
+        if !block.supports(code, &bytes[head..])
+            || head != 0
+                && !block.supports(legacy::JCC_SHORT[(bytes[0] & 15) as usize], &bytes[..head])
+        {
+            return Err(unsupported(site.item, Some(site.target)));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShortTest {
+    Loop,
+    Inverse(Condition),
+}
+
+impl ShortTest {
+    fn instruction(self, inst: &Instruction) -> Instruction {
+        let mut head = *inst;
+        if let Self::Inverse(c) = self {
+            head.header.code = legacy::JCC_SHORT[c.invert() as usize];
+            let hint = match head.segment() {
+                super::Register::CS => super::Register::DS,
+                super::Register::DS => super::Register::CS,
+                _ => return head,
+            };
+            head.set_segment(hint).expect("branch hint");
+        }
+        head
+    }
+
+    fn skip_len(self) -> u8 {
+        match self {
+            Self::Loop => 2,
+            Self::Inverse(_) => 0,
+        }
+    }
+
+    fn distance(self, tail_len: u8) -> u8 {
+        match self {
+            Self::Loop => 2,
+            Self::Inverse(_) => tail_len,
+        }
+    }
+
+    fn jump(self, code: Code, inst: &Instruction) -> Instruction {
+        let mut jump = Instruction::branch(code);
+        if matches!(self, Self::Inverse(_)) {
+            jump.set_repeat_prefix(inst.repeat_prefix());
+        }
+        jump
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LongJump {
+    Near(BranchRule, u8),
+    Far(FarKind),
+}
+
+impl LongJump {
+    fn len(self) -> u8 {
+        match self {
+            Self::Near(_, len) => len,
+            Self::Far(f) => f.len(),
         }
     }
 }
@@ -556,32 +676,50 @@ impl FarKind {
 enum BranchWork {
     None,
     Direct {
-        code: Code,
+        rule: BranchRule,
         len: u8,
-        first: relative::Reach,
     },
-    Loop {
+    Sequence {
+        test: ShortTest,
+        head: BranchRule,
         short_len: u8,
-        near_code: Code,
-        near_len: u8,
-    },
-    LoopFar {
-        short_len: u8,
-        far: FarKind,
+        tail: LongJump,
     },
     Far(FarKind),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BranchRule {
+    code: Code,
+    heads: HeadMask,
+    first: relative::Reach,
+}
+
+impl BranchRule {
+    fn plan(
+        self,
+        bits: Bitness,
+        inst: &Instruction,
+        ip: u64,
+        target_at: impl FnMut(u8) -> Option<u64>,
+    ) -> Result<relative::Plan, BlockErrorKind> {
+        let form = encoder::branch_form(self.code).expect("branch form");
+        relative::plan_for(form, bits, self.code, inst, ip, target_at, self.heads)
+            .map_err(BlockErrorKind::Encode)?
+            .ok_or(BlockErrorKind::Assemble(AssembleError::UnsupportedTarget))
+    }
 }
 
 impl BranchWork {
     fn len(self) -> u64 {
         match self {
             Self::Direct { len, .. } => len.into(),
-            Self::Loop {
+            Self::Sequence {
+                test,
                 short_len,
-                near_len,
+                tail,
                 ..
-            } => u64::from(short_len) + 2 + u64::from(near_len),
-            Self::LoopFar { short_len, far } => u64::from(short_len) + 2 + u64::from(far.len()),
+            } => u64::from(short_len + test.skip_len() + tail.len()),
             Self::Far(far) => far.len().into(),
             Self::None => unreachable!(),
         }
@@ -632,26 +770,28 @@ impl Widths<'_> {
     fn plan(
         &mut self,
         bits: Bitness,
-        code: Code,
+        rule: BranchRule,
         inst: &Instruction,
         ip: u64,
         target: impl Fn(u8) -> u64,
-    ) -> Result<u8, EncodeError> {
-        let form = encoder::branch_form(code).expect("branch form");
+    ) -> Result<u8, BlockErrorKind> {
+        let code = rule.code;
         let fixed = self.fixed(code);
-        let len = relative::plan(form, bits, code, inst, ip, |n| {
-            fixed.is_none_or(|f| f == n).then(|| target(n))
-        })?
-        .len();
+        let target_at = |n| fixed.is_none_or(|f| f == n).then(|| target(n));
+        let len = rule.plan(bits, inst, ip, target_at)?.len();
         let previous = match self.previous {
-            BranchWork::Direct { code: c, len, .. } if c == code => len,
-            BranchWork::Loop {
-                near_code,
-                near_len,
+            BranchWork::Direct { rule: r, len, .. } if r.code == code => len,
+            BranchWork::Sequence {
+                tail: LongJump::Near(near, near_len),
                 ..
-            } if near_code == code => near_len,
-            BranchWork::Loop { short_len, .. } | BranchWork::LoopFar { short_len, .. }
-                if code == self.original =>
+            } if near.code == code => near_len,
+            BranchWork::Sequence {
+                short_len, test, ..
+            } if code
+                == match test {
+                    ShortTest::Loop => self.original,
+                    ShortTest::Inverse(c) => legacy::JCC_SHORT[c.invert() as usize],
+                } =>
             {
                 short_len
             }
@@ -668,8 +808,10 @@ impl Widths<'_> {
 }
 
 /// An instruction sequence builder with symbolic labels, branch relaxation, and alignment.
+#[derive(Clone)]
 pub struct Block {
     bitness: Bitness,
+    features: Features,
     pub far_branch: FarBranch,
     /// Uses 32-bit label and continuation offsets for a 16-bit block even when its base is below 64 KiB.
     pub wide_ip: bool,
@@ -682,9 +824,15 @@ pub struct Block {
 }
 
 impl Block {
-    pub fn new(bitness: Bitness) -> Self {
+    /// Captures the supplied CPU capabilities once for instruction selection and layout.
+    pub fn new(mut target: impl AssemblyTarget) -> Self {
+        Self::with_features(target.bitness(), Features::capture(&mut target))
+    }
+
+    fn with_features(bitness: Bitness, features: Features) -> Self {
         Self {
             bitness,
+            features,
             far_branch: FarBranch::None,
             wide_ip: false,
             bytes: Vec::new(),
@@ -694,6 +842,44 @@ impl Block {
             items: 0,
             last_terminator_end: None,
         }
+    }
+
+    fn supports(&self, code: Code, bytes: &[u8]) -> bool {
+        self.features.supports(self.bitness, code, bytes)
+    }
+
+    fn branch_rule(&self, code: Code, inst: &Instruction) -> Result<BranchRule, EncodeError> {
+        let (heads, first) = relative::choices(
+            encoder::branch_form(code).expect("branch form"),
+            self.bitness,
+            code,
+            inst,
+            self.features.active().then_some(|plan: relative::Plan| {
+                let mut bytes = [0; 15];
+                let n = plan.write_into(code.opcode().byte, &mut bytes);
+                self.supports(code, &bytes[..n])
+            }),
+        )?;
+        Ok(BranchRule { code, heads, first })
+    }
+
+    fn add_branch(&mut self, item: u32, inst: Instruction, target: Target, exact: bool) {
+        let node = match self.branch_rule(inst.code(), &inst) {
+            Ok(rule) => Node::Branch {
+                item,
+                inst,
+                target,
+                exact,
+                heads: rule.heads,
+                first: rule.first,
+            },
+            Err(e) => Node::Error {
+                item,
+                target: Some(target),
+                kind: BlockErrorKind::Encode(e),
+            },
+        };
+        self.nodes.push(node);
     }
 
     /// Resets the block to empty while retaining its allocated buffers and layout settings.
@@ -739,10 +925,10 @@ impl Block {
     ///
     /// Returns the constructed block and one entry [`Label`] per input instruction.
     pub fn from_decoded<E: BlockEntry>(
-        bitness: Bitness,
+        target: impl AssemblyTarget,
         instructions: impl IntoIterator<Item = E>,
     ) -> (Self, Vec<Label>) {
-        let mut block = Self::new(bitness);
+        let mut block = Self::new(target);
         let labels = block.extend_decoded(instructions);
         (block, labels)
     }
@@ -974,12 +1160,12 @@ impl Block {
     /// Appends a symbolic unconditional jump starting from the shortest form.
     pub fn jmp(&mut self, target: impl Into<Target>) -> &mut Self {
         let item = self.next_item();
-        self.nodes.push(Node::Branch {
+        self.add_branch(
             item,
-            inst: Instruction::branch(Code::JMP_RELBRB),
-            target: target.into(),
-            exact: false,
-        });
+            Instruction::branch(Code::JMP_RELBRB),
+            target.into(),
+            false,
+        );
         self.last_terminator_end = Some(self.current_pos());
         self
     }
@@ -988,12 +1174,12 @@ impl Block {
     pub fn jcc(&mut self, condition: Condition, target: impl Into<Target>) -> &mut Self {
         let item = self.next_item();
         self.last_terminator_end = None;
-        self.nodes.push(Node::Branch {
+        self.add_branch(
             item,
-            inst: Instruction::branch(legacy::JCC_SHORT[condition as usize]),
-            target: target.into(),
-            exact: false,
-        });
+            Instruction::branch(legacy::JCC_SHORT[condition as usize]),
+            target.into(),
+            false,
+        );
         self
     }
 
@@ -1027,7 +1213,10 @@ impl Block {
                 kind: BlockErrorKind::InvalidAlignment(alignment),
             });
         } else if alignment > 1 {
-            self.nodes.push(Node::Align { align: alignment });
+            self.nodes.push(Node::Align {
+                align: alignment,
+                item,
+            });
         }
         self
     }
@@ -1100,13 +1289,16 @@ impl Block {
     ) -> &mut Self {
         let item = self.next_item();
         let mut buf = [0u8; 15];
-        let (instruction, len) = match assembler::select_into(
+        let deferred = matches!(operands, [Operand::Branch(_)]);
+        let mut accept = |code, raw: &[u8]| self.supports(code, raw);
+        let (instruction, len) = match assembler::select(
             self.bitness,
             mnemonic,
             operands,
             modifiers,
             None,
             &mut buf,
+            (self.features.active() && !deferred).then_some(&mut accept),
         ) {
             Ok(res) => res,
             Err(err) => {
@@ -1123,11 +1315,12 @@ impl Block {
         if let Some(dest) = instruction.near_branch_target() {
             let target = explicit_target.unwrap_or(Target::Address(dest));
             if encoder::branch_form(instruction.code()).is_some() {
-                self.nodes.push(Node::Branch {
+                self.add_branch(item, instruction, target, false);
+            } else if deferred && !self.supports(instruction.code(), &buf[..len]) {
+                self.nodes.push(Node::Error {
                     item,
-                    inst: instruction,
-                    target,
-                    exact: false,
+                    target: Some(target),
+                    kind: BlockErrorKind::Assemble(AssembleError::UnsupportedTarget),
                 });
             } else {
                 self.nodes.push(Node::AbsBranch {
@@ -1177,12 +1370,7 @@ impl Block {
         if let Some(dest) = instruction.near_branch_target() {
             let target = explicit_target.unwrap_or(Target::Address(dest));
             if encoder::branch_form(instruction.code()).is_some() {
-                self.nodes.push(Node::Branch {
-                    item,
-                    inst: instruction,
-                    target,
-                    exact,
-                });
+                self.add_branch(item, instruction, target, exact);
             } else {
                 let mut probe = instruction;
                 probe.values[0] = 0;
@@ -1309,7 +1497,7 @@ impl Placement<'_> {
                         if shift == 0 {
                             break;
                         }
-                        if let Node::Align { align } = self.block.nodes[k] {
+                        if let Node::Align { align, .. } = self.block.nodes[k] {
                             let new_s = (offsets[k] as i64 + shift) as u64;
                             let pad = (ip.wrapping_add(new_s) & mask).wrapping_neg()
                                 & (u64::from(align) - 1);
@@ -1372,87 +1560,83 @@ impl Block {
         }
     }
 
-    fn short_loop_head_len(
-        &self,
-        site: BranchSite<'_>,
-        cur_ip: u64,
-        mask: u64,
-        widths: &mut Widths<'_>,
-    ) -> Result<u8, BlockError> {
-        let code = site.inst.code();
-        if let Some(len) = widths.fixed(code) {
-            return Ok(len);
-        }
-        widths
-            .plan(self.bitness, code, site.inst, cur_ip, |len| {
-                cur_ip.wrapping_add(u64::from(len) + 2) & mask
-            })
-            .map_err(|e| site.err(e))
-    }
-
-    fn plan_loop(
+    fn plan_sequence(
         &self,
         site: BranchSite<'_>,
         place: (u64, u64),
         target_at: impl Fn(u64) -> u64,
-        mut near_code: Code,
+        test: ShortTest,
         pool: &mut Vec<Target>,
         widths: &mut Widths<'_>,
     ) -> Result<BranchWork, BlockError> {
         let (cur_ip, mask) = place;
-        let s_len = self.short_loop_head_len(site, cur_ip, mask, widths)?;
-        let near_ip = cur_ip.wrapping_add(u64::from(s_len) + 2) & mask;
-        let jmp_inst = Instruction::branch(near_code);
+        let error = |kind| BlockError::new(site.item, Some(site.target), kind);
+        let near_rule = |code| {
+            self.branch_rule(code, &test.jump(code, site.inst))
+                .map_err(|e| site.err(e))
+        };
+        let head_inst = test.instruction(site.inst);
+        let (head, tail) = match widths.previous {
+            BranchWork::Sequence { head, tail, .. } => (head, tail),
+            _ => {
+                let near = near_rule(legacy::JMP_NEAR[self.bitness as usize])?;
+                (
+                    self.branch_rule(head_inst.code(), &head_inst)
+                        .map_err(|e| site.err(e))?,
+                    LongJump::Near(near, near.first.len()),
+                )
+            }
+        };
+        let short_len = widths
+            .plan(self.bitness, head, &head_inst, cur_ip, |n| {
+                cur_ip.wrapping_add(u64::from(n + test.distance(tail.len()))) & mask
+            })
+            .map_err(error)?;
+        let seq = |tail| BranchWork::Sequence {
+            test,
+            head,
+            short_len,
+            tail,
+        };
+        let LongJump::Near(mut rule, _) = tail else {
+            return Ok(seq(tail));
+        };
+        let prefix = u64::from(short_len + test.skip_len());
+        let near_ip = cur_ip.wrapping_add(prefix) & mask;
         loop {
-            let near_form = encoder::branch_form(near_code).expect("valid near jmp");
-            match widths.plan(self.bitness, near_code, &jmp_inst, near_ip, |len| {
-                target_at(u64::from(s_len) + 2 + u64::from(len))
+            let code = rule.code;
+            let jump = test.jump(code, site.inst);
+            match widths.plan(self.bitness, rule, &jump, near_ip, |n| {
+                target_at(prefix + u64::from(n))
             }) {
-                Ok(near_len) => {
-                    return Ok(BranchWork::Loop {
-                        short_len: s_len,
-                        near_code,
-                        near_len,
-                    });
-                }
-                Err(EncodeError::Displacement) => {
-                    match legacy::branch_step(near_code, self.bitness) {
-                        BranchStep::Widen(wider) => near_code = wider,
-                        _ => {
-                            let near_site = BranchSite {
-                                item: site.item,
-                                inst: &jmp_inst,
-                                target: site.target,
-                            };
-                            if let Some(far) = self.promote_far(near_code, near_site, pool) {
-                                return Ok(BranchWork::LoopFar {
-                                    short_len: s_len,
-                                    far,
-                                });
-                            }
-                            return Ok(BranchWork::Loop {
-                                short_len: s_len,
-                                near_code,
-                                near_len: widths
-                                    .fixed(near_code)
-                                    .map_or_else(
-                                        || {
-                                            relative::shortest(
-                                                near_form,
-                                                self.bitness,
-                                                near_code,
-                                                &jmp_inst,
-                                            )
-                                            .map(|r| r.len)
-                                        },
-                                        Ok,
-                                    )
-                                    .map_err(|e| site.err(e))?,
-                            });
-                        }
+                Ok(len) => return Ok(seq(LongJump::Near(rule, len))),
+                Err(
+                    kind @ (BlockErrorKind::Encode(EncodeError::Displacement)
+                    | BlockErrorKind::Assemble(AssembleError::UnsupportedTarget)),
+                ) => {
+                    if let BranchStep::Widen(wider) = legacy::branch_step(code, self.bitness) {
+                        rule = near_rule(wider)?;
+                        continue;
                     }
+                    if let Some(far) = self.promote_far(
+                        code,
+                        BranchSite {
+                            inst: &jump,
+                            ..site
+                        },
+                        pool,
+                    ) {
+                        return Ok(seq(LongJump::Far(far)));
+                    }
+                    if !matches!(kind, BlockErrorKind::Encode(EncodeError::Displacement)) {
+                        return Err(error(kind));
+                    }
+                    return Ok(seq(LongJump::Near(
+                        rule,
+                        widths.fixed(code).unwrap_or(rule.first.len()),
+                    )));
                 }
-                Err(e) => return Err(site.err(e)),
+                Err(kind) => return Err(error(kind)),
             }
         }
     }
@@ -1498,7 +1682,7 @@ impl Block {
                     return Err(BlockError::new(*item, *target, *kind));
                 }
                 Node::Fixed { len, .. } => cur += u64::from(*len),
-                Node::Align { align } => {
+                Node::Align { align, .. } => {
                     cur += (ip.wrapping_add(cur) & mask).wrapping_neg() & (u64::from(*align) - 1);
                 }
                 Node::RipMem {
@@ -1511,21 +1695,24 @@ impl Block {
                     cur += u64::from(*len);
                 }
                 Node::Branch {
-                    item, inst, target, ..
+                    item,
+                    inst,
+                    target,
+                    heads,
+                    first,
+                    ..
                 } => {
                     self.check_label(*item, *target, blocks)?;
                     let code = inst.code();
-                    let form = encoder::branch_form(code).expect("branch node has branch form");
-                    let first =
-                        relative::shortest(form, self.bitness, code, inst).map_err(|e| {
-                            BlockError::new(*item, Some(*target), BlockErrorKind::Encode(e))
-                        })?;
                     works[i] = BranchWork::Direct {
-                        code,
-                        len: first.len,
-                        first,
+                        rule: BranchRule {
+                            code,
+                            heads: *heads,
+                            first: *first,
+                        },
+                        len: first.len(),
                     };
-                    cur += u64::from(first.len);
+                    cur += u64::from(first.len());
                 }
             }
             offsets.push(cur);
@@ -1575,7 +1762,7 @@ impl Placement<'_> {
             let cur_ip = ip.wrapping_add(cur) & mask;
             match node {
                 Node::Fixed { len, .. } => cur += u64::from(*len),
-                Node::Align { align } => {
+                Node::Align { align, .. } => {
                     cur += cur_ip.wrapping_neg() & (u64::from(*align) - 1);
                 }
                 Node::RipMem { len, .. } | Node::AbsBranch { len, .. } => {
@@ -1586,6 +1773,7 @@ impl Placement<'_> {
                     inst,
                     target,
                     exact,
+                    ..
                 } => {
                     let target = match *target {
                         Target::Block(owner, label, addend) if owner == index => {
@@ -1609,74 +1797,89 @@ impl Placement<'_> {
                         shorter,
                     };
                     let next = match prev {
-                        BranchWork::Direct { len, first, .. }
-                            if len == first.len
-                                && first.delta(cur_ip, target_at(u64::from(len))).is_some() =>
+                        BranchWork::Direct { len, rule }
+                            if rule.heads != 0
+                                && len == rule.first.len()
+                                && rule
+                                    .first
+                                    .delta(cur_ip, target_at(u64::from(len)))
+                                    .is_some() =>
                         {
                             prev
                         }
-                        BranchWork::Direct {
-                            mut code,
-                            mut first,
-                            ..
-                        } => loop {
-                            match widths.plan(block.bitness, code, inst, cur_ip, |len| {
+                        BranchWork::Direct { mut rule, .. } => loop {
+                            let code = rule.code;
+                            match widths.plan(block.bitness, rule, inst, cur_ip, |len| {
                                 target_at(u64::from(len))
                             }) {
-                                Ok(len) => break BranchWork::Direct { code, len, first },
-                                Err(EncodeError::Displacement) if *exact => break prev,
-                                Err(EncodeError::Displacement) => {
-                                    match legacy::branch_step(code, block.bitness) {
-                                        BranchStep::Widen(wider) => {
-                                            code = wider;
-                                            let form = encoder::branch_form(code)
-                                                .expect("valid branch code");
-                                            first =
-                                                relative::shortest(form, block.bitness, code, inst)
-                                                    .map_err(|e| site.err(e))?;
-                                        }
-                                        BranchStep::ShortLoop => {
-                                            break block.plan_loop(
-                                                site,
-                                                (cur_ip, mask),
-                                                target_at,
-                                                legacy::JMP_NEAR[block.bitness as usize],
-                                                pool,
-                                                &mut widths,
-                                            )?;
-                                        }
-                                        BranchStep::Terminal => {
-                                            if let Some(far) = block.promote_far(code, site, pool) {
-                                                break BranchWork::Far(far);
-                                            }
-                                            break BranchWork::Direct {
-                                                code,
-                                                len: widths.fixed(code).unwrap_or(first.len),
-                                                first,
-                                            };
-                                        }
-                                    }
+                                Ok(len) => break BranchWork::Direct { rule, len },
+                                Err(
+                                    BlockErrorKind::Encode(EncodeError::Displacement)
+                                    | BlockErrorKind::Assemble(AssembleError::UnsupportedTarget),
+                                ) if *exact => {
+                                    break prev;
                                 }
-                                Err(e) => return Err(site.err(e)),
+                                Err(BlockErrorKind::Assemble(AssembleError::UnsupportedTarget))
+                                    if !*exact
+                                        && code.opcode().map != 0
+                                        && let Some(cond) = inst.condition() =>
+                                {
+                                    break block.plan_sequence(
+                                        site,
+                                        (cur_ip, mask),
+                                        target_at,
+                                        ShortTest::Inverse(cond),
+                                        pool,
+                                        &mut widths,
+                                    )?;
+                                }
+                                Err(
+                                    kind @ (BlockErrorKind::Encode(EncodeError::Displacement)
+                                    | BlockErrorKind::Assemble(
+                                        AssembleError::UnsupportedTarget,
+                                    )),
+                                ) if !*exact => match legacy::branch_step(code, block.bitness) {
+                                    BranchStep::Widen(wider) => {
+                                        rule = block
+                                            .branch_rule(wider, inst)
+                                            .map_err(|e| site.err(e))?;
+                                    }
+                                    BranchStep::ShortLoop => {
+                                        break block.plan_sequence(
+                                            site,
+                                            (cur_ip, mask),
+                                            target_at,
+                                            ShortTest::Loop,
+                                            pool,
+                                            &mut widths,
+                                        )?;
+                                    }
+                                    BranchStep::Terminal => {
+                                        if let Some(far) = block.promote_far(code, site, pool) {
+                                            break BranchWork::Far(far);
+                                        }
+                                        if matches!(kind, BlockErrorKind::Assemble(_)) {
+                                            return Err(BlockError::new(*item, Some(target), kind));
+                                        }
+                                        break BranchWork::Direct {
+                                            rule,
+                                            len: widths.fixed(code).unwrap_or(rule.first.len()),
+                                        };
+                                    }
+                                },
+                                Err(kind) => {
+                                    return Err(BlockError::new(*item, Some(target), kind));
+                                }
                             }
                         },
-                        BranchWork::Loop { near_code, .. } => block.plan_loop(
+                        BranchWork::Sequence { test, .. } => block.plan_sequence(
                             site,
                             (cur_ip, mask),
                             target_at,
-                            near_code,
+                            test,
                             pool,
                             &mut widths,
                         )?,
-                        BranchWork::LoopFar { far, .. } => BranchWork::LoopFar {
-                            short_len: block.short_loop_head_len(
-                                site,
-                                cur_ip,
-                                mask,
-                                &mut widths,
-                            )?,
-                            far,
-                        },
                         BranchWork::Far(_) => prev,
                         BranchWork::None => unreachable!(),
                     };
@@ -1758,9 +1961,9 @@ impl Placement<'_> {
                                 })?;
                         }
                     }
-                    Node::Align { .. } => {
+                    Node::Align { item, .. } => {
                         let pad = (offsets[i + 1] - offsets[i]) as usize;
-                        write_nops(block.bitness, pad, output);
+                        write_nops(block, *item, pad, output)?;
                     }
                     Node::RipMem {
                         item,
@@ -1800,71 +2003,59 @@ impl Placement<'_> {
                         };
                         let dest = resolve(*target);
                         match works[i] {
-                            BranchWork::Direct { code, len, .. } => {
-                                let form = encoder::branch_form(code).expect("valid branch code");
-                                let p =
-                                    relative::plan(form, block.bitness, code, inst, cur_ip, |n| {
+                            BranchWork::Direct { rule, len, .. } => {
+                                let p = rule
+                                    .plan(block.bitness, inst, cur_ip, |n| {
                                         (n == len).then_some(dest)
                                     })
-                                    .map_err(|e| site.err(e))?;
+                                    .map_err(|kind| BlockError::new(*item, Some(*target), kind))?;
                                 debug_assert_eq!(p.len(), len);
-                                p.write(code.opcode().byte, output);
+                                p.write(rule.code.opcode().byte, output);
                             }
-                            BranchWork::Loop {
+                            BranchWork::Sequence {
+                                test,
+                                head: head_rule,
                                 short_len,
-                                near_code,
-                                near_len,
+                                tail,
                             } => {
-                                let near_ip = cur_ip.wrapping_add(u64::from(short_len) + 2) & mask;
-                                let orig_form =
-                                    encoder::branch_form(inst.code()).expect("valid short loop");
-                                let sp = relative::plan(
-                                    orig_form,
-                                    block.bitness,
-                                    inst.code(),
-                                    inst,
-                                    cur_ip,
-                                    |n| (n == short_len).then_some(near_ip),
-                                )
-                                .map_err(|e| site.err(e))?;
-                                debug_assert_eq!(sp.len(), short_len);
-                                sp.write(inst.code().opcode().byte, output);
-                                output.extend_from_slice(&[0xeb, near_len]);
-                                let jmp_inst = Instruction::branch(near_code);
-                                let near_form =
-                                    encoder::branch_form(near_code).expect("valid near jmp");
-                                let np = relative::plan(
-                                    near_form,
-                                    block.bitness,
-                                    near_code,
-                                    &jmp_inst,
-                                    near_ip,
-                                    |n| (n == near_len).then_some(dest),
-                                )
-                                .map_err(|e| site.err(e))?;
-                                debug_assert_eq!(np.len(), near_len);
-                                np.write(near_code.opcode().byte, output);
-                            }
-                            BranchWork::LoopFar { short_len, far } => {
-                                let near_ip = cur_ip.wrapping_add(u64::from(short_len) + 2) & mask;
-                                let orig_form =
-                                    encoder::branch_form(inst.code()).expect("valid short loop");
-                                let sp = relative::plan(
-                                    orig_form,
-                                    block.bitness,
-                                    inst.code(),
-                                    inst,
-                                    cur_ip,
-                                    |n| (n == short_len).then_some(near_ip),
-                                )
-                                .map_err(|e| site.err(e))?;
-                                debug_assert_eq!(sp.len(), short_len);
-                                sp.write(inst.code().opcode().byte, output);
-                                output.extend_from_slice(&[0xeb, far.len()]);
-                                far.write(*item, *target, near_ip, dest, pool_ip, output)?;
+                                let head = test.instruction(inst);
+                                let near_ip = cur_ip
+                                    .wrapping_add(u64::from(short_len + test.skip_len()))
+                                    & mask;
+                                let dst = cur_ip
+                                    .wrapping_add(u64::from(short_len + test.distance(tail.len())))
+                                    & mask;
+                                head_rule
+                                    .plan(block.bitness, &head, cur_ip, |n| {
+                                        (n == short_len).then_some(dst)
+                                    })
+                                    .map_err(|kind| BlockError::new(*item, Some(*target), kind))?
+                                    .write(head.code().opcode().byte, output);
+                                if matches!(test, ShortTest::Loop) {
+                                    let skip = [0xeb, tail.len()];
+                                    if !block.supports(Code::JMP_RELBRB, &skip) {
+                                        return Err(unsupported(*item, Some(*target)));
+                                    }
+                                    output.extend_from_slice(&skip);
+                                }
+                                match tail {
+                                    LongJump::Near(rule, len) => {
+                                        let jump = test.jump(rule.code, inst);
+                                        rule.plan(block.bitness, &jump, near_ip, |n| {
+                                            (n == len).then_some(dest)
+                                        })
+                                        .map_err(|kind| {
+                                            BlockError::new(*item, Some(*target), kind)
+                                        })?
+                                        .write(rule.code.opcode().byte, output);
+                                    }
+                                    LongJump::Far(far) => {
+                                        far.write(site, block, near_ip, dest, pool_ip, output)?
+                                    }
+                                }
                             }
                             BranchWork::Far(far) => {
-                                far.write(*item, *target, cur_ip, dest, pool_ip, output)?;
+                                far.write(site, block, cur_ip, dest, pool_ip, output)?;
                             }
                             BranchWork::None => unreachable!(),
                         }
@@ -1873,6 +2064,7 @@ impl Placement<'_> {
                 }
             }
 
+            let skip_at = output.len();
             if skip_len == 2 {
                 output.extend_from_slice(&[0xeb, pool_bytes as u8]);
             } else if skip_len == 5 {
@@ -1885,6 +2077,16 @@ impl Placement<'_> {
                 })?;
                 output.push(0xe9);
                 output.extend_from_slice(&disp.to_le_bytes());
+            }
+            if skip_len != 0 {
+                let code = if skip_len == 2 {
+                    Code::JMP_RELBRB
+                } else {
+                    legacy::JMP_NEAR[block.bitness as usize]
+                };
+                if !block.supports(code, &output[skip_at..]) {
+                    return Err(unsupported(block.items, None));
+                }
             }
 
             for &target in pool {
@@ -1931,7 +2133,13 @@ fn with_spellings<T>(
             path[used - 1].1
         });
         let Err(e) = &result else { return result };
-        if used == 0 || e.kind != BlockErrorKind::Encode(EncodeError::Displacement) {
+        if used == 0
+            || !matches!(
+                e.kind,
+                BlockErrorKind::Encode(EncodeError::Displacement)
+                    | BlockErrorKind::Assemble(AssembleError::UnsupportedTarget)
+            )
+        {
             return result;
         }
         // Only a block supplying a label to the failed layout can change its displacement.
@@ -2012,14 +2220,16 @@ pub fn encode_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayo
 ///
 /// Each layout's [`BlockLayout::label_offsets`] lists the starts of that block's instructions in input order.
 pub fn relocate_blocks<E: BlockEntry>(
-    bitness: Bitness,
+    mut target: impl AssemblyTarget,
     blocks: &[(&[E], u64)],
     far_branch: FarBranch,
 ) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
+    let bitness = target.bitness();
+    let features = Features::capture(&mut target);
     let mut map = DecodedMap::with_capacity(blocks.iter().map(|(list, _)| list.len()).sum());
     let mut built = Vec::with_capacity(blocks.len());
     for (i, &(list, _)) in blocks.iter().enumerate() {
-        let mut block = Block::new(bitness);
+        let mut block = Block::with_features(bitness, features);
         block.far_branch = far_branch;
         map.extend(&mut block, list, |label| (i, label).into());
         built.push(block);
@@ -2041,12 +2251,12 @@ pub fn relocate_blocks<E: BlockEntry>(
 
 /// Relocates decoded entries to `new_ip`. Original records retain their field positions and lengths.
 pub fn relocate(
-    bitness: Bitness,
+    target: impl AssemblyTarget,
     instructions: &[impl BlockEntry],
     new_ip: u64,
     far_branch: FarBranch,
 ) -> Result<(Vec<u8>, BlockLayout), BlockError> {
-    let mut block = Block::new(bitness);
+    let mut block = Block::new(target);
     block.far_branch = far_branch;
     block.push_decoded(instructions);
     block.encode(new_ip)
@@ -2054,13 +2264,13 @@ pub fn relocate(
 
 /// Relocates decoded entries to `new_ip`, appending into `output`.
 pub fn relocate_into(
-    bitness: Bitness,
+    target: impl AssemblyTarget,
     instructions: &[impl BlockEntry],
     new_ip: u64,
     far_branch: FarBranch,
     output: &mut Vec<u8>,
 ) -> Result<BlockLayout, BlockError> {
-    let mut block = Block::new(bitness);
+    let mut block = Block::new(target);
     block.far_branch = far_branch;
     block.push_decoded(instructions);
     block.encode_into(new_ip, output)

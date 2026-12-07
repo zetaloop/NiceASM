@@ -89,6 +89,7 @@ class RelativeForms:
         forms = {}
         heads = []
         rows = []
+        mask_bits = 0
         width = max(
             len(h.bytes) for choices in self.forms.values() for h in choices.values()
         )
@@ -101,6 +102,7 @@ class RelativeForms:
                 contexts |= bit
             group = tuple((h, masks[h]) for h in sorted(masks, key=self.order))
             if group not in forms:
+                mask_bits = max(mask_bits, len(group))
                 forms[group] = len(rows)
                 rows.append(
                     f"Branch {{ contexts:{contexts}, first:{len(heads)}, count:{len(group)} }}"
@@ -108,7 +110,7 @@ class RelativeForms:
                 for h, mask in group:
                     heads.append(
                         f"Head {{ contexts:{mask}, bytes:{list(h.bytes.ljust(width, bytes(1)))}, "
-                        f"len:{len(h.bytes)}, opcode:{h.opcode}, width:{h.width}, target:{h.target}, "
+                        f"len:{len(h.bytes)}, opcode:{h.opcode}, reach:Reach::new({len(h.bytes) + h.osz + h.width},{h.width},{h.target}), "
                         f"osz:{str(bool(h.osz)).lower()}, repeat:{h.repeat}, hints:{h.hints} }}"
                     )
             numbers[code] = offset + forms[group] + 1
@@ -170,8 +172,9 @@ class RelativeForms:
 
         text.extend(
             [
-                "use crate::x86::encoder::relative::{Branch,BranchStep,Head};",
+                "use crate::x86::encoder::relative::{Branch,BranchStep,Head,Reach};",
                 f"pub(crate) const HEAD_BYTES:usize={width};",
+                f"pub(crate) type HeadMask=u{next(n for n in (8, 16, 32, 64, 128) if mask_bits <= n)};",
                 f"pub(crate) static BRANCHES:[Branch;{len(rows)}]=[{','.join(rows)}];",
                 f"pub(crate) static HEADS:[Head;{len(heads)}]=[{','.join(heads)}];",
                 f"pub(crate) static JCC_SHORT:[Code;16]=[{jcc_short}];",

@@ -105,13 +105,6 @@ fn classes_fit(raw_id: u16, reg_bits: &[u32; OPERAND_SLOTS]) -> bool {
         == 0
 }
 
-fn on_cpu(
-    bits: Bitness,
-    read: &mut dyn FnMut(Feature) -> Option<bool>,
-) -> impl FnMut(&Instruction, &[u8]) -> bool {
-    move |inst, raw| encoding_requirements(bits, inst, raw).supported_by(&mut *read) == Some(true)
-}
-
 #[inline]
 pub(crate) fn select_into(
     mut target: impl AssemblyTarget,
@@ -122,23 +115,25 @@ pub(crate) fn select_into(
     out: &mut [u8; 15],
 ) -> Result<(Instruction, usize), AssembleError> {
     let bits = target.bitness();
-    match target.cpu() {
-        Some(read) => select(
-            bits,
-            mnemonic,
-            operands,
-            modifiers,
-            ip,
-            out,
-            Some(&mut on_cpu(bits, read)),
-        ),
-        None => select(bits, mnemonic, operands, modifiers, ip, out, None),
-    }
+    let mut accept = target.cpu().map(|read| {
+        move |code: Code, raw: &[u8]| {
+            encoding_requirements(bits, code, raw).supported_by(&mut *read) == Some(true)
+        }
+    });
+    select(
+        bits,
+        mnemonic,
+        operands,
+        modifiers,
+        ip,
+        out,
+        accept.as_mut().map(|f| f as &mut Candidate<'_>),
+    )
 }
 
-type Candidate<'a> = dyn FnMut(&Instruction, &[u8]) -> bool + 'a;
+pub(crate) type Candidate<'a> = dyn FnMut(Code, &[u8]) -> bool + 'a;
 
-fn select(
+pub(crate) fn select(
     bitness: Bitness,
     mnemonic: Mnemonic,
     operands: &[Operand],
@@ -327,10 +322,7 @@ fn select(
         };
         match encode_into(bitness, &template, eval_ip, &mut cand_buf) {
             Ok(len) => {
-                if accept
-                    .as_mut()
-                    .is_some_and(|f| !f(&template, &cand_buf[..len]))
-                {
+                if accept.as_mut().is_some_and(|f| !f(code, &cand_buf[..len])) {
                     target_rejected = true;
                     continue;
                 }
@@ -399,9 +391,7 @@ fn select(
                 layout: input_layout,
             };
             if let Ok(len) = encode_into(bitness, &template, eval_ip, &mut cand_buf)
-                && accept
-                    .as_mut()
-                    .is_none_or(|f| f(&template, &cand_buf[..len]))
+                && accept.as_mut().is_none_or(|f| f(code, &cand_buf[..len]))
             {
                 return Err(AssembleError::Operand(Error::MemorySize));
             }
