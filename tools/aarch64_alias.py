@@ -46,10 +46,12 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
 
     # A conjunction of literal field matches is one mask, minus what the Code already fixes.
     bits, ones = mask, value
-    for term in expr.split("&&"):
+    other = []
+    for term in expr.split("&&") if "||" not in expr else [expr]:
         m = re.fullmatch(r"(\w+)\s*==\s*'([01]+)'", term.strip())
         if not m:
-            break
+            other.append(term.strip())
+            continue
         start, width = span(m[1], fields)
         assert width == len(m[2])
         field_mask, expected = pattern(m[2], start)
@@ -57,9 +59,11 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
             return ""
         bits |= field_mask
         ones |= expected
-    else:
-        variable = bits & ~mask
-        return f"bits & {variable:#x} == {ones & variable:#x}" if variable else "true"
+    variable = bits & ~mask
+    literal = f"bits & {variable:#x} == {ones & variable:#x}"
+    if not other:
+        return literal if variable else "true"
+    expr = " && ".join(other)
 
     def field(token: str) -> str:
         lo, width = span(token, fields)
@@ -122,7 +126,8 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
             output.append(str(int(t[1:-1], 2)))
         else:
             output.append(t)
-    return " ".join(output)
+    result = " ".join(output)
+    return f"{literal} && ({result})" if variable else result
 
 
 def projection(
@@ -144,6 +149,13 @@ def projection(
     equiv = alias.find("equivalent_to/asmtemplate")
     assert equiv is not None
     _, operands = "".join(equiv.itertext()).split(maxsplit=1)
+    alias_template = alias.find("asmtemplate")
+    assert alias_template is not None
+    if any(s.startswith(("<P", "<Z")) for s in symbols):
+        written = "".join(alias_template.itertext()).split(maxsplit=1)[1]
+        projection = scalable_registers(written, operands, readers)
+        if projection is not None:
+            return projection
     if "[" in operands and any(s.startswith("<index") for s in base_symbols):
         aliased = alias.find("asmtemplate")
         assert aliased is not None
@@ -321,6 +333,53 @@ def projection(
         else:
             raise ValueError(f"{alias.attrib['name']}: {t}")
     return tuple(read[s] for s in symbols), tuple(write), tuple(setup)
+
+
+def scalable_registers(
+    written: str, equivalent: str, readers: tuple[str, ...]
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]] | None:
+    def terms(expr: str):
+        result = []
+        for term in expr.split(","):
+            m = re.fullmatch(r"(<[PZ]\w+>)(\.(?:[BHSDQ]|<T>)|/[MZ])?", term.strip())
+            if not m:
+                return []
+            result.append((m[1], m[2] or ""))
+        return result
+
+    def view(style: str) -> str:
+        if style.startswith("/"):
+            mode = {"M": "Merge", "Z": "Zero"}[style[1:]]
+            return (
+                f"super::register::RegisterView::Predicate(super::Predication::{mode})"
+            )
+        if style:
+            assert re.fullmatch(r"\.[BHSDQ]", style)
+            return f"super::register::RegisterView::Arranged(super::Arrangement::{style[1:]})"
+        return "super::register::RegisterView::Plain"
+
+    def convert(expr: str, before: str, after: str, result: str) -> str:
+        if before == after:
+            return expr
+        return (
+            f"super::alias::register_view({expr},{view(before)},{view(after)}){result}"
+        )
+
+    args = terms(written)
+    values = terms(equivalent)
+    if not args or not values:
+        return None
+    assert len(readers) == len(values)
+    slots = {s: (i, style) for i, (s, style) in enumerate(args)}
+    assert len(slots) == len(args)
+    read = {}
+    write = []
+    for (s, style), reader in zip(values, readers, strict=True):
+        i, requested = slots[s]
+        if s not in read or style == requested:
+            read[s] = convert(reader, style, requested, ".unwrap()")
+        write.append(convert(f"ops[{i}]", requested, style, "?"))
+    return tuple(read[s] for s, _ in args), tuple(write), ()
 
 
 def aliases(

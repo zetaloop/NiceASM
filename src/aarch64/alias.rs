@@ -82,6 +82,21 @@ pub(super) fn number(op: Operand) -> Result<u64, Error> {
     }
 }
 
+pub(super) fn register_view(
+    op: Operand,
+    from: super::register::RegisterView,
+    to: super::register::RegisterView,
+) -> Result<Operand, Error> {
+    if let Operand::Register(mut r) = op
+        && r.view == from
+    {
+        r.view = to;
+        Ok(r.into())
+    } else {
+        Err(Error::Operand)
+    }
+}
+
 pub(super) fn invert(op: Operand) -> Result<Operand, Error> {
     use super::Condition;
     match op {
