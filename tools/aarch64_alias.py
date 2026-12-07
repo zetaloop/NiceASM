@@ -14,10 +14,15 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
+class SystemSpelling:
+    registers: bool
+
+
+@dataclass(frozen=True)
 class Alias:
     mnemonic: str
     code: str
-    preferred: str
+    preferred: str | SystemSpelling
     read: tuple[str, ...]
     write: tuple[str, ...]
     setup: tuple[str, ...]
@@ -348,6 +353,7 @@ def emit(rows: list[Form], ordered: list[Form]) -> list[str]:
     spellings = [(f.mnemonic, f.readers) for f in rows]
     indices = {spelling: i for i, spelling in enumerate(spellings)}
     preferred = []
+    system: defaultdict[str, list[str]] = defaultdict(list)
     by_recipe: defaultdict[
         tuple[int, tuple[str, ...], tuple[str, ...]], list[Alias]
     ] = defaultdict(list)
@@ -363,8 +369,21 @@ def emit(rows: list[Form], ordered: list[Form]) -> list[str]:
             if spelling not in indices:
                 indices[spelling] = len(spellings)
                 spellings.append(spelling)
+            if isinstance(a.preferred, SystemSpelling):
+                system[a.code].append(
+                    f"(Mnemonic::{a.mnemonic},{str(a.preferred.registers).lower()}) => Spelling({indices[spelling]}),"
+                )
+                continue
             guard = "" if a.preferred == "true" else f" if {a.preferred}"
             preferred.append(f"Code::{a.code}{guard} => Spelling({indices[spelling]}),")
+    for code, cases in system.items():
+        preferred.extend(
+            [
+                f"Code::{code}=>match super::SysOp::spelling(bits,inst.mnemonic()) {{",
+                *cases,
+                "_=>Spelling(inst.code.0),},",
+            ]
+        )
     readers = {
         expr: i
         for i, expr in enumerate(dict.fromkeys(s for _, ops in spellings for s in ops))

@@ -136,7 +136,9 @@ descriptions = arm_source(
 )
 destination = ROOT / "src/aarch64/generated"
 aarch64.generate(source, destination)
-aarch64_system.generate(descriptions / "Registers.json", destination / "system.rs")
+aarch64_system.generate(
+    descriptions / "Registers.json", source, destination / "system.rs"
+)
 (destination / "NOTICE.html").write_bytes(
     (descriptions / "docs/notice.html").read_bytes()
 )

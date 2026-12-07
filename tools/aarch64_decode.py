@@ -1,7 +1,39 @@
+import re
 from collections import Counter, defaultdict
 from xml.etree import ElementTree as ET
 
 type Patterns = dict[str, list[tuple[int, int, str]]]
+
+
+def diagram(
+    boxes: list[ET.Element],
+) -> tuple[int, int, dict[str, tuple[int, int]], tuple[int, int]]:
+    mask = value = should = default = 0
+    fields: dict[str, tuple[int, int]] = {}
+    for box in boxes:
+        width = int(box.get("width", "1"))
+        start = int(box.attrib["hibit"]) + 1 - width
+        if name := box.get("name"):
+            fields[name] = start, width
+        bits = "".join(
+            c.text or "x" * int(c.get("colspan", "1")) for c in box.findall("c")
+        )
+        if bits.startswith("!= ") or set(bits) <= {"N", "Z"}:
+            # The encoding index supplies the complete negated field comparison.
+            continue
+        cells = re.findall(r"\([01]\)|[x01]", bits)
+        assert len(cells) == width and "".join(cells) == bits
+        should |= (
+            int("".join("1" if c.startswith("(") else "0" for c in cells), 2) << start
+        )
+        default |= int("".join("1" if c == "(1)" else "0" for c in cells), 2) << start
+        bits = "".join(c if len(c) == 1 else "x" for c in cells)
+        fixed = int("".join("0" if bit == "x" else "1" for bit in bits), 2) << start
+        ones = int(bits.replace("x", "0"), 2) << start
+        assert not (value ^ ones) & mask & fixed
+        mask |= fixed
+        value |= ones
+    return mask, value, fields, (should & ~mask, default & ~mask)
 
 
 def pattern(bits: str, start: int) -> tuple[int, int]:

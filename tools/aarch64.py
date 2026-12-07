@@ -9,10 +9,12 @@ from . import (
     aarch64_alias,
     aarch64_decode,
     aarch64_selectors,
+    aarch64_sysop,
     aarch64_system,
     aarch64_vector,
 )
 from . import aarch64_memory as memory
+from .aarch64_decode import diagram
 from .aarch64_vector import vector, wire
 
 type Span = tuple[int, int]
@@ -51,37 +53,6 @@ class Form:
 
 def text(element: ET.Element) -> str:
     return "".join(element.itertext())
-
-
-def diagram(
-    boxes: list[ET.Element],
-) -> tuple[int, int, dict[str, Span], tuple[int, int]]:
-    mask = value = should = default = 0
-    fields: dict[str, Span] = {}
-    for box in boxes:
-        width = int(box.get("width", "1"))
-        start = int(box.attrib["hibit"]) + 1 - width
-        if name := box.get("name"):
-            fields[name] = start, width
-        bits = "".join(
-            c.text or "x" * int(c.get("colspan", "1")) for c in box.findall("c")
-        )
-        if bits.startswith("!= ") or set(bits) <= {"N", "Z"}:
-            # The encoding index supplies the complete negated field comparison.
-            continue
-        cells = re.findall(r"\([01]\)|[x01]", bits)
-        assert len(cells) == width and "".join(cells) == bits
-        should |= (
-            int("".join("1" if c.startswith("(") else "0" for c in cells), 2) << start
-        )
-        default |= int("".join("1" if c == "(1)" else "0" for c in cells), 2) << start
-        bits = "".join(c if len(c) == 1 else "x" for c in cells)
-        fixed = int("".join("0" if bit == "x" else "1" for bit in bits), 2) << start
-        ones = int(bits.replace("x", "0"), 2) << start
-        assert not (value ^ ones) & mask & fixed
-        mask |= fixed
-        value |= ones
-    return mask, value, fields, (should & ~mask, default & ~mask)
 
 
 def relative(
@@ -278,6 +249,8 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "systeminstrswithreg",
                 "systemmove",
                 "systemmovepr",
+                "systeminstrs",
+                "syspairinstrs",
                 "pstate",
                 "tchange_imm",
                 "tchange_reg",
@@ -434,6 +407,21 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         *operands(separate, selection=selection),
                         f"Slot::Memory({form})",
                     )
+                    target, branch = None, False
+                elif entry is not None and entry[0] in {
+                    "systeminstrs",
+                    "syspairinstrs",
+                }:
+                    slots = tuple(
+                        "Slot::SysOp"
+                        if s == "<op1>"
+                        else f"Slot::Next({parts[0][0]})"
+                        if s == "<Xt2>"
+                        else operands([(s, parts)])[0]
+                        for s, parts in symbols
+                        if s not in {"<Cn>", "<Cm>", "<op2>"}
+                    )
+                    constraint = "super::SysOp::unpredictable(bits)"
                     target, branch = None, False
                 elif "<pstatefield>" in definitions:
                     slots = ("Slot::Pstate", "Slot::PstateImmediate")
@@ -630,6 +618,22 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 readers = tuple(f"{slot}.read(inst)" for slot in slots)
                 if preferred_register is not None:
                     readers = (*readers[:-1], preferred_register)
+                if "Slot::SysOp" in slots:
+                    spellings = aarch64_sysop.aliases(source, name.upper(), readers)
+                elif "Slot::Pstate" in slots:
+                    spellings = ()
+                else:
+                    spellings = aarch64_alias.aliases(
+                        source,
+                        root,
+                        enc,
+                        fields,
+                        mask,
+                        value,
+                        execute,
+                        readers,
+                        definitions,
+                    )
                 result.append(
                     Form(
                         name.upper(),
@@ -644,22 +648,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         excluded,
                         ignored,
                         constraint,
-                        (
-                            ()
-                            if "<pstatefield>" in definitions
-                            else aarch64_alias.aliases(
-                                source,
-                                root,
-                                enc,
-                                fields,
-                                mask,
-                                value,
-                                execute,
-                                readers,
-                                definitions,
-                            )
-                        )
-                        + omitted,
+                        spellings + omitted,
                         should,
                         logical,
                         selection,

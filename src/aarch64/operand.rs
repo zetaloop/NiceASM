@@ -59,6 +59,7 @@ pub struct ShiftedImm {
 pub enum Operand {
     Register(RegOperand),
     System(SysReg),
+    SysOp(super::SysOp),
     Pstate(super::PstateField),
     List(super::RegList),
     Immediate(u64),
@@ -147,6 +148,7 @@ pub(super) enum Slot {
     Register(RegisterClass, u8),
     Next(u8),
     Pstate,
+    SysOp,
     PstateImmediate,
     System {
         start: u8,
@@ -174,6 +176,13 @@ pub(super) enum Slot {
     Selector(Selector, Wire),
     Address,
     Memory(AddressForm),
+}
+
+fn next_register(bits: u32, start: u8) -> Register {
+    Register {
+        class: RegisterClass::X,
+        number: (((bits >> start) as u8 & 31) + 1).min(31),
+    }
 }
 
 impl Slot {
@@ -204,11 +213,8 @@ impl Slot {
             }
             .into(),
             Self::Register(class, start) => register(class, start),
-            Self::Next(start) => Register {
-                class: RegisterClass::X,
-                number: ((bits >> start) as u8).wrapping_add(1) & 31,
-            }
-            .into(),
+            Self::Next(start) => next_register(bits, start).into(),
+            Self::SysOp => super::SysOp::read(bits).into(),
             Self::System { start, write } => {
                 SysReg::decode((bits >> start) as u16 | 0x8000, write).into()
             }
@@ -316,15 +322,11 @@ impl Slot {
                 Ok((u32::from(r.number) << start, (31 << start) | width_mask))
             }
             (Self::Immediate(w), Operand::Immediate(v)) => deposit(w, v).ok_or(Error::Operand),
-            (Self::Next(start), value) => {
-                let r = value.bare()?;
-                if r.class != RegisterClass::X || r.number >= 32 {
-                    return Err(Error::Operand);
-                }
-                Ok((
-                    u32::from(r.number.wrapping_sub(1) & 31) << start,
-                    31 << start,
-                ))
+            (Self::Next(start), value) => (value.bare()? == next_register(word, start))
+                .then_some((0, 0))
+                .ok_or(Error::Operand),
+            (Self::SysOp, Operand::SysOp(op)) => {
+                Ok((u32::from(op.encode(word)?) << 5, 0x3fff << 5))
             }
             (Self::System { start, write }, Operand::System(r)) => Ok((
                 u32::from(r.encode(write)? & 0x7fff) << start,

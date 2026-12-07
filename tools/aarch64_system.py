@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 
 from .aarch64_alias import Alias, document
 from .aarch64_decode import dispatch, pattern
+from .aarch64_sysop import operations
 
 FIELDS = ("op0", "op1", "CRn", "CRm", "op2")
 
@@ -165,16 +166,26 @@ def pstate_aliases(source: Path, base: ET.Element, code: str) -> tuple[Alias, ..
     return tuple(aliases)
 
 
-def generate(source: Path, output: Path) -> None:
-    with source.open(encoding="utf-8") as f:
-        descriptions = json.load(f)
-    rows = registers(descriptions)
-    names = [name for _, name, _ in rows]
+def text_table(function: str, names: list[str]) -> list[str]:
     offsets = [0]
     for name in names:
         offsets.append(offsets[-1] + len(name.encode()))
     width = 16 if offsets[-1] < 65536 else 32
-    out = ["use super::super::SysReg;", "impl SysReg {"]
+    return [
+        f"pub(crate) fn {function}(index:u16)->&'static str{{const TEXT:&str={json.dumps(''.join(names))};",
+        f"static OFFSETS:[u{width};{len(offsets)}]={offsets}; let i=usize::from(index);&TEXT[OFFSETS[i]as usize..OFFSETS[i+1]as usize]}}",
+    ]
+
+
+def generate(source: Path, isa: Path, output: Path) -> None:
+    with source.open(encoding="utf-8") as f:
+        descriptions = json.load(f)
+    rows = registers(descriptions)
+    names = [name for _, name, _ in rows]
+    out = [
+        "use super::super::{Mnemonic,SysOp,SysReg,system::RegisterUse};",
+        "impl SysReg {",
+    ]
     out.extend(
         f"pub const {name.upper()}: Self = Self({i});" for i, name in enumerate(names)
     )
@@ -182,9 +193,22 @@ def generate(source: Path, output: Path) -> None:
         [
             "}",
             f"pub(crate) static REGISTERS:[(u16,u8);{len(rows)}]=[{','.join(f'({bits},{a})' for bits, _, a in rows)}];",
-            f"pub(crate) fn name(index:u16)->&'static str{{const TEXT:&str={json.dumps(''.join(names))};",
-            f"static OFFSETS:[u{width};{len(offsets)}]={offsets}; let i=usize::from(index);&TEXT[OFFSETS[i]as usize..OFFSETS[i+1]as usize]}}",
+            *text_table("name", names),
         ]
     )
     out.extend(pstate(descriptions))
+    ops = operations(descriptions, isa)
+    out.append("impl SysOp {")
+    out.extend(
+        f"pub const {g + '_' + n if n else g}:Self=Self({i});"
+        for i, (_, g, n, _) in enumerate(ops)
+    )
+    out.extend(
+        [
+            "}",
+            f"pub(crate) static OPERATIONS:[u16;{len(ops)}]={[k for k, *_ in ops]};",
+            f"pub(crate) static SPELLINGS:[(Mnemonic,RegisterUse);{len(ops)}]=[{','.join(f'(Mnemonic::{g},RegisterUse::{u})' for _, g, _, u in ops)}];",
+            *text_table("operation_name", [n or g for _, g, n, _ in ops]),
+        ]
+    )
     output.write_text("\n".join(out), encoding="utf-8")

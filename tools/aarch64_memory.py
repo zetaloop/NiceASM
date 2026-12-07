@@ -2,7 +2,7 @@ import re
 from itertools import product
 from xml.etree import ElementTree as ET
 
-from .aarch64_decode import pattern
+from .aarch64_decode import pattern, remaining
 
 CLASSES = {
     "ldst_pos",
@@ -183,8 +183,9 @@ def selection(
     for expr in predicates:
         comparisons = []
         for term in expr.split(" && "):
-            if match := re.fullmatch(r"([\w\[\]:]+) == '?([01x]+)'?", term):
-                comparisons.append([field(match[1], match[2])])
+            if match := re.fullmatch(r"([\w\[\]:]+) (==|!=) '?([01x]+)'?", term):
+                test = [field(match[1], match[3])]
+                comparisons.append(test if match[2] == "==" else remaining(0, 0, test))
             elif member := re.fullmatch(r"([\w\[\]:]+) IN \{([01x',\s]+)\}", term):
                 comparisons.append(
                     [
@@ -198,16 +199,17 @@ def selection(
                 break
         else:
             for terms in product(*comparisons):
-                tested = ones = 0
+                tested, ones = mask, value
                 for part, expected in terms:
+                    if (ones ^ expected) & tested & part:
+                        break
                     tested |= part
                     ones |= expected
-                if (ones ^ value) & tested & mask:
-                    continue
-                free = tested & ~mask
-                if free.bit_count() == 1:
-                    mask |= free
-                    value |= free & ~ones
                 else:
-                    exclusions.append((free, ones & free))
+                    free = tested & ~mask
+                    if free.bit_count() == 1:
+                        mask |= free
+                        value |= free & ~ones
+                    else:
+                        exclusions.append((free, ones & free))
     return mask, value, tuple(exclusions)

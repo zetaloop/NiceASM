@@ -26,7 +26,7 @@ pub use register::{Arrangement, Modifier, ModifierKind, RegOperand, Register, Re
 use relative::Relative;
 use selector::Selector;
 pub use selector::{Barrier, Hint, Prefetch};
-pub use system::SysReg;
+pub use system::{SysOp, SysReg};
 pub use vector::RegList;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
