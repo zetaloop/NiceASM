@@ -10,6 +10,8 @@ pub enum Writeback {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Offset {
     Immediate(i64),
+    /// The signed coefficient written before `MUL VL`.
+    VectorLength(i64),
     Register(RegOperand),
 }
 
@@ -58,6 +60,11 @@ pub(super) struct AddressForm {
 
 #[derive(Clone, Copy)]
 pub(super) enum OffsetForm {
+    VectorLength {
+        wire: super::operand::Wire,
+        width: u8,
+        scale: u8,
+    },
     Register(u8),
     Multiple {
         start: u8,
@@ -92,6 +99,11 @@ impl AddressForm {
             }
         };
         let offset = match self.offset {
+            OffsetForm::VectorLength { wire, width, scale } => {
+                let raw = super::operand::extract(wire, bits).0;
+                let signed = ((raw << (32 - width)) as i32) >> (32 - width);
+                Offset::VectorLength(i64::from(signed) * i64::from(scale))
+            }
             OffsetForm::Register(index) => Offset::Register(
                 Register {
                     class: RegisterClass::X,
@@ -148,6 +160,19 @@ impl AddressForm {
             return Err(Error::Operand);
         }
         let (bits, mask) = match (self.offset, mem.offset) {
+            (
+                OffsetForm::VectorLength { wire, width, scale },
+                Offset::VectorLength(v) | Offset::Immediate(v @ 0),
+            ) => {
+                let scale = i64::from(scale);
+                let raw = v / scale;
+                let limit = 1i64 << (width - 1);
+                if v % scale != 0 || !(-limit..limit).contains(&raw) {
+                    return Err(Error::Operand);
+                }
+                super::operand::deposit(wire, raw as u64 & ((1 << width) - 1))
+                    .ok_or(Error::Operand)?
+            }
             (OffsetForm::Register(index), Offset::Register(r))
                 if r.register.class == RegisterClass::X
                     && r.register.number < 32

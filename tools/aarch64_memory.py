@@ -5,6 +5,20 @@ from xml.etree import ElementTree as ET
 from .aarch64_decode import pattern, remaining
 
 CLASSES = {
+    "sve_mem_32b_pfill",
+    "sve_mem_32b_fill",
+    "sve_mem_pspill",
+    "sve_mem_spill",
+    "sve_mem_cld_si_q",
+    "sve_mem_cld_si",
+    "sve_mem_cldnf_si",
+    "sve_mem_cldnt_si",
+    "sve_mem_eld_si",
+    "sve_mem_eldq_si",
+    "sve_mem_estq_si",
+    "sve_mem_cst_si",
+    "sve_mem_cstnt_si",
+    "sve_mem_est_si",
     "asisdlse",
     "asisdlsep",
     "asisdlso",
@@ -165,6 +179,19 @@ def addressing(
         return f"AddressForm {{ base:{base}, offset:super::memory::OffsetForm::{offset}, writeback:Writeback::{writeback} }}"
 
     expr = names.get("offset")
+    if "MUL VL" in template:
+        definition = definitions["<imm>"]
+        parts = [
+            span(k.strip(), fields)
+            for k in definition.attrib["encodedin"].strip("() ").split("::")
+        ]
+        desc = " ".join("".join(definition.itertext()).split())
+        bounds = re.search(r"in the range (-?\d+) to (-?\d+)", desc)
+        assert bounds
+        width = sum(w for _, w in parts)
+        scale = -int(bounds[1]) // (1 << (width - 1))
+        assert scale > 0 and int(bounds[2]) == scale * ((1 << (width - 1)) - 1)
+        return form(f"VectorLength {{wire:&{parts},width:{width},scale:{scale}}}"), None
     post = re.search(r"\]\s*,\s*(<\w+>)$", template)
     if post:
         definition = definitions[post[1]]

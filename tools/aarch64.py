@@ -475,7 +475,23 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         for i, (symbol, _) in enumerate(symbols)
                         if symbol == "<Xn|SP>"
                     )
-                    if before.startswith("{"):
+                    if re.search(r"<[ZP]\w+>", before):
+                        separate_list = []
+                        for part in re.findall(r"\{[^}]+\}|[^,{}]+", before):
+                            if part.strip():
+                                slot, reserved = vector(
+                                    part.strip(),
+                                    fields,
+                                    definitions,
+                                    body,
+                                    mask,
+                                    value,
+                                    lanes,
+                                )
+                                separate_list.append(slot)
+                                excluded = tuple(dict.fromkeys((*excluded, *reserved)))
+                        separate = tuple(separate_list)
+                    elif before.startswith("{"):
                         slot, reserved = vector(
                             before.rstrip(", "),
                             fields,
