@@ -73,26 +73,31 @@ def vector(
             for t in table.findall("thead/row/entry[@class='bitfield']")
         )
         shape_wire = wire(columns)
-        entries = ["None"] * (1 << sum(width for _, width in columns))
+        width = sum(n for _, n in columns)
+        entries = [("None", 0)] * (1 << width)
         for row in table.findall("tbody/row"):
-            encoded = mask = value = 0
+            key = ""
+            mask = value = 0
             for (pos, width), cell in zip(
                 columns, row.findall("entry[@class='bitfield']"), strict=True
             ):
                 raw = cell.text or ""
                 assert len(raw) == width
                 part, n = pattern(raw, pos)
-                encoded = (encoded << width) | (n >> pos)
+                key += raw
                 mask |= part
                 value |= n
             name = row.findtext("entry[@class='symbol']", "")
             if name == "RESERVED":
                 exclusions.append((mask, value))
             else:
-                assert mask.bit_count() == sum(width for _, width in columns)
-                entries[encoded] = arrangement(name)
+                care, match = pattern(key, 0)
+                free = ((1 << len(key)) - 1) ^ care
+                for i in range(match, match + free + 1):
+                    if i & care == match:
+                        entries[i] = arrangement(name), free
     else:
-        entries = [arrangement(shape) if shape else "None"]
+        entries = [(arrangement(shape) if shape else "None", 0)]
     if lane is None:
         selector = "None"
     elif lane.isdecimal():
@@ -110,7 +115,26 @@ def vector(
             refs = source[3] if match else source[4]
         parts = tuple(span(part.strip(), fields) for part in refs.split("::"))
         selector = f"Field({wire(parts)})"
-    form = f"&super::vector::VectorForm {{ register: {reg}, shape: {shape_wire}, arrangements: &[{', '.join(entries)}], lane: super::vector::Lane::{selector} }}"
+    rows = ", ".join(f"({v},{ignored})" for v, ignored in entries)
+    form = f"&super::vector::VectorForm {{ register: {reg}, shape: {shape_wire}, arrangements: &[{rows}], lane: super::vector::Lane::{selector} }}"
     return (
         f"Slot::List({form}, {count})" if count else f"Slot::Vector({form})"
     ), exclusions
+
+
+def shift(definition: ET.Element, fields: Spans, decode: str) -> str:
+    parts = tuple(
+        span(s.strip(), fields)
+        for s in definition.attrib["encodedin"].strip("() ").split("::")
+    )
+    (high, nh), (start, nl) = parts
+    assert high == start + nl
+    width = nh + nl
+    var = declarations(decode)
+    source = re.sub(r"\s+", "", definition.attrib["encodedin"].strip("() "))
+    expr = next(
+        v.replace(" ", "") for k, v in var.items() if k in ("shift", "fracbits")
+    )
+    forward = expr == f"UInt({source})-esize"
+    assert forward or expr in (f"(esize*2)-UInt({source})", f"(2*esize)-UInt({source})")
+    return f"Slot::ElementShift {{start:{start},width:{width},right:{str(not forward).lower()} }}"

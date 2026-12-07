@@ -84,7 +84,10 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
     def lower(call: re.Match[str]) -> str:
         name, arguments = call.groups()
         args = [s.strip() for s in arguments.split(",")]
-        if name in ("IsZero", "IsOnes"):
+        if name == "BitCount":
+            (param,) = args
+            result = f"({field(param)}).count_ones()"
+        elif name in ("IsZero", "IsOnes"):
             (param,) = args
             limit = 0 if name == "IsZero" else (1 << span(param, fields)[1]) - 1
             result = f"({field(param)} == {limit})"
@@ -100,7 +103,9 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
 
     expr = re.sub(r"(\w+) IN \{('[01x]+'(?:,\s*'[01x]+')*)\}", membership, expr)
     expr = re.sub(
-        r"\b(BFXPreferred|MoveWidePreferred|IsZero|IsOnes)\(([^()]*)\)", lower, expr
+        r"\b(BFXPreferred|MoveWidePreferred|IsZero|IsOnes|BitCount)\(([^()]*)\)",
+        lower,
+        expr,
     )
     expr = re.sub(r"UInt\((\w+)\)", r"\1", expr)
     tokens = re.findall(r"\w+(?:\[\d+\])?|'\d+'|&&|\|\||==|!=|>=|<=|[!<>()+,]", expr)
@@ -139,6 +144,9 @@ def projection(
     equiv = alias.find("equivalent_to/asmtemplate")
     assert equiv is not None
     _, operands = "".join(equiv.itertext()).split(maxsplit=1)
+    if "2" in base_symbols:
+        base_symbols.remove("2")
+        symbols.remove("2")
     if any(s.startswith("<V") for s in base_symbols):
         # The arrangement belongs to its register operand on both sides of the alias.
         base_symbols = [s for s in base_symbols if not s.startswith("<T")]

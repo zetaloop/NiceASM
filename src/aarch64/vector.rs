@@ -37,7 +37,7 @@ pub(super) enum Lane {
 pub(super) struct VectorForm {
     pub register: u8,
     pub shape: Wire,
-    pub arrangements: &'static [Option<Arrangement>],
+    pub arrangements: &'static [(Option<Arrangement>, u8)],
     pub lane: Lane,
 }
 
@@ -48,7 +48,7 @@ impl VectorForm {
             class: RegisterClass::V,
             number: (word >> self.register) as u8 & 31,
         };
-        let arrangement = self.arrangements[extract(self.shape, word).0 as usize];
+        let arrangement = self.arrangements[extract(self.shape, word).0 as usize].0;
         let index = match self.lane {
             Lane::None => None,
             Lane::Fixed(i) => Some(i),
@@ -68,9 +68,16 @@ impl VectorForm {
         let shape = self
             .arrangements
             .iter()
-            .position(|&v| v == arrangement)
+            .position(|&(v, _)| v == arrangement)
             .ok_or(Error::Operand)?;
-        let (shape_bits, shape_mask) = deposit(self.shape, shape as u64).ok_or(Error::Operand)?;
+        let (shape_bits, mut shape_mask) =
+            deposit(self.shape, shape as u64).ok_or(Error::Operand)?;
+        let ignored = self.arrangements[shape].1;
+        if ignored != 0 {
+            shape_mask &= !deposit(self.shape, u64::from(ignored))
+                .ok_or(Error::Operand)?
+                .0;
+        }
         let (lane_bits, lane_mask) = match (self.lane, r.index()) {
             (Lane::None, None) => (0, 0),
             (Lane::Fixed(i), Some(n)) if i == n => (0, 0),

@@ -160,6 +160,11 @@ pub(super) enum Slot {
     Immediate(Wire),
     Float(u8),
     Fraction(Wire, u8),
+    ElementShift {
+        start: u8,
+        width: u8,
+        right: bool,
+    },
     Signed(Wire, u8),
     Shifted {
         start: u8,
@@ -235,6 +240,15 @@ impl Slot {
             Self::Float(start) => Operand::Float(FloatImm::expand((bits >> start) as u8)),
             Self::Fraction(wire, bias) => {
                 Operand::Immediate(u64::from(bias) - u64::from(extract(wire, bits).0))
+            }
+            Self::ElementShift {
+                start,
+                width,
+                right,
+            } => {
+                let raw = (bits >> start) & ((1 << width) - 1);
+                let size = raw.isolate_highest_one();
+                Operand::Immediate(u64::from(if right { 2 * size - raw } else { raw - size }))
             }
             Self::Signed(w, width) => {
                 let v = extract(w, bits).0;
@@ -340,6 +354,25 @@ impl Slot {
                 .checked_sub(v)
                 .and_then(|n| deposit(w, n))
                 .ok_or(Error::Operand),
+            (
+                Self::ElementShift {
+                    start,
+                    width,
+                    right,
+                },
+                Operand::Immediate(v),
+            ) => {
+                let mask = (1u32 << width) - 1;
+                let size = u64::from(((word >> start) & mask).isolate_highest_one());
+                let raw = if right && (1..=size).contains(&v) {
+                    2 * size - v
+                } else if !right && v < size {
+                    size + v
+                } else {
+                    return Err(Error::Operand);
+                };
+                Ok(((raw as u32) << start, mask << start))
+            }
             (Self::Signed(w, width), Operand::Immediate(v)) => {
                 let extend = 64 - width;
                 if (((v << extend) as i64) >> extend) as u64 != v {
