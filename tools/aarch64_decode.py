@@ -171,13 +171,11 @@ def identify(
                 else:
                     default = target
             body = node_dispatch(matches, [*guards, default])
-        lines.extend([f"fn id_{name}(word: u32) -> Option<(Code,u32)> {{", *body, "}"])
+        function = "pub(super) fn identify" if node is hierarchy else f"fn id_{name}"
+        lines.extend([f"{function}(word: u32) -> Option<(Code,u32)> {{", *body, "}"])
         return f"id_{name}(word)"
 
     hierarchy = index.find("hierarchy")
     assert hierarchy is not None
-    root = visit(hierarchy, 0, 0)
-    lines.append(
-        f"pub(super) fn identify(word: u32) -> Option<(Code,u32)> {{ {root} }}"
-    )
+    visit(hierarchy, 0, 0)
     return lines
