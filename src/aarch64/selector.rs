@@ -30,6 +30,22 @@ pub enum Prefetch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PredicatePattern(pub(super) u8);
 
+/// Number of vector lengths represented by a predicate-as-counter operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VectorCount(pub(super) u8);
+
+impl VectorCount {
+    pub const fn get(self) -> u8 {
+        2 << self.0
+    }
+}
+
+impl From<VectorCount> for Operand {
+    fn from(count: VectorCount) -> Self {
+        Self::VectorCount(count)
+    }
+}
+
 impl PredicatePattern {
     pub const fn new(bits: u8) -> Option<Self> {
         if bits < 32 { Some(Self(bits)) } else { None }
@@ -88,12 +104,14 @@ pub(super) enum Selector {
     Barrier,
     BarrierNxs,
     Pattern,
+    VectorCount,
 }
 
 impl Selector {
     pub fn read(self, value: u8) -> Operand {
         match self {
             Self::Pattern => PredicatePattern(value).into(),
+            Self::VectorCount => VectorCount(value).into(),
             Self::Prefetch => Prefetch::Memory(value).into(),
             Self::RangePrefetch => Prefetch::Range(value).into(),
             Self::ScalablePrefetch => {
@@ -110,6 +128,7 @@ impl Selector {
     pub fn value(self, operand: Operand) -> Result<u64, Error> {
         match (self, operand) {
             (Self::Pattern, Operand::Pattern(p)) => Ok(u64::from(p.0)),
+            (Self::VectorCount, Operand::VectorCount(count)) => Ok(u64::from(count.0)),
             (Self::ScalablePrefetch, Operand::Prefetch(hint)) => {
                 super::generated::SCALABLE_PREFETCH
                     .iter()

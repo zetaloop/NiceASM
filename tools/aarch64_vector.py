@@ -15,7 +15,7 @@ def register_operands(template: str) -> bool:
     args = re.sub(r"\{,\s*<pattern>(?:\{,\s*MUL #<imm>\})?\}$", "", tokens[1])
     return all(
         re.fullmatch(
-            r"<[ZP][a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?|<[WXBDHSQ][a-z]+\d?>|(?:[BHSDQ]|<V[ab]?>|<R>)<[dnm]>",
+            r"<(?:Z|PN?)[a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?|<PNn>\[<imm>\]|<vl>|<[WXBDHSQ][a-z]+\d?>|(?:[BHSDQ]|<V[ab]?>|<R>)<[dnm]>",
             arg.strip(),
         )
         for arg in args.split(",")
@@ -183,12 +183,19 @@ def vector_form(
     lanes: Lanes,
 ) -> tuple[str, list[tuple[int, int]]]:
     m = re.fullmatch(
-        r"(<[VZP][a-z]+\d?>|V<m>)(?:\.(<\w+>|\d*[BHSDQ]))?(?:\[(\d+|<\w+>)\])?", operand
+        r"(<(?:V|Z|PN?)[a-z]+\d?>|V<m>)(?:\.(<\w+>|\d*[BHSDQ]))?(?:\[(\d+|<\w+>)\])?",
+        operand,
     )
     if not m:
         raise ValueError(f"unsupported vector operand {operand}")
     symbol, shape, lane = m.groups()
-    cls = "V" if symbol.startswith("V") else symbol[1]
+    cls = (
+        "V"
+        if symbol.startswith("V")
+        else "PN"
+        if symbol.startswith("<PN")
+        else symbol[1]
+    )
     symbol = symbol.removeprefix("V")
     exclusions = []
     columns = ()
@@ -221,7 +228,7 @@ def vector_form(
         if lane and token in {"<Vm>", "<m>"} and "m" in names:
             expr = names["m"]
         elif token == lane:
-            if shape is None:
+            if shape is None and names.get("part", "").startswith("if "):
                 source = re.fullmatch(
                     r"if (\w+) == '([01]+)' then UInt\(([^)]+)\) else UInt\(([^)]+)\)",
                     names["part"],
@@ -239,7 +246,7 @@ def vector_form(
             ):
                 expr = field[1].replace(":", "::").replace("<", "[").replace(">", "]")
             else:
-                expr = names.get("index", expr)
+                expr = names.get("index", names.get("part", expr))
         return [(0, 0, expr)]
 
     registers = expressions(symbol)
@@ -278,7 +285,12 @@ def vector_form(
             f"super::vector::Element {{arrangement:{arr},unbound:{free},register_mask:{rmask},lane:Lane::L{number}}}"
         )
     (reg,) = starts
-    form = f"&super::vector::VectorForm {{ class:RegisterClass::{cls},register: {reg}, shape: {wire(columns)}, elements: &[{', '.join(rows)}] }}"
+    reg_bias = 0
+    if m := re.search(
+        r'encoded as "\w+" plus (\d+)\.', "".join(definitions[symbol].itertext())
+    ):
+        reg_bias = int(m[1])
+    form = f"&super::vector::VectorForm {{ class:RegisterClass::{cls},register: {reg}, fixed:{reg_bias}, shape: {wire(columns)}, elements: &[{', '.join(rows)}] }}"
     return form, exclusions
 
 

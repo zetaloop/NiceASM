@@ -38,6 +38,7 @@ pub(super) struct Element {
 pub(super) struct VectorForm {
     pub class: RegisterClass,
     pub register: u8,
+    pub fixed: u8,
     pub shape: Wire,
     pub elements: &'static [Element],
 }
@@ -48,7 +49,7 @@ impl VectorForm {
         let element = &self.elements[extract(self.shape, word).0 as usize];
         let reg = Register {
             class: self.class,
-            number: (word >> self.register) as u8 & element.register_mask,
+            number: (word >> self.register) as u8 & element.register_mask | self.fixed,
         };
         RegOperand::vector(reg, element.arrangement, element.lane.read(word))
     }
@@ -68,7 +69,7 @@ impl VectorForm {
             .enumerate()
             .find(|(_, e)| e.arrangement == arrangement)
             .ok_or(Error::Operand)?;
-        if r.register.number > element.register_mask {
+        if r.register.number & !element.register_mask != self.fixed {
             return Err(Error::Operand);
         }
         let (shape_bits, mut shape_mask) =
@@ -81,7 +82,9 @@ impl VectorForm {
         }
         let (lane_bits, lane_mask) = element.lane.encode(r.index()).ok_or(Error::Operand)?;
         Ok((
-            u32::from(r.register.number) << self.register | shape_bits | lane_bits,
+            u32::from(r.register.number & element.register_mask) << self.register
+                | shape_bits
+                | lane_bits,
             u32::from(element.register_mask) << self.register | shape_mask | lane_mask,
         ))
     }

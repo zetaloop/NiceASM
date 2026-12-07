@@ -12,6 +12,17 @@ pub enum RegisterClass {
     V,
     Z,
     P,
+    PN,
+}
+
+impl RegisterClass {
+    pub(super) const fn count(self) -> u8 {
+        if matches!(self, Self::P | Self::PN) {
+            16
+        } else {
+            32
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,13 +42,7 @@ impl Register {
     };
 
     pub const fn new(class: RegisterClass, number: u8) -> Option<Self> {
-        if number
-            < if matches!(class, RegisterClass::P) {
-                16
-            } else {
-                32
-            }
-        {
+        if number < class.count() {
             Some(Self { class, number })
         } else {
             None

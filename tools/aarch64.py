@@ -740,7 +740,11 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
                         else:
-                            vector_slots.extend(operands([(term, field_names[term])]))
+                            vector_slots.extend(
+                                operands(
+                                    [(term, field_names[term])], selection=selection
+                                )
+                            )
                     slots = tuple(vector_slots)
                     excluded = tuple(dict.fromkeys(reserved))
                     target, branch = None, False
@@ -918,8 +922,8 @@ def generate(source: Path, output: Path) -> None:
         )
         lines.append("NAMES[self.0 as usize] } }")
     lines.append("impl Register {")
-    for cls in "WXBHSDQVZP":
-        for i in range(16 if cls == "P" else 32):
+    for cls in (*"WXBHSDQVZP", "PN"):
+        for i in range(16 if cls in {"P", "PN"} else 32):
             name = f"{cls}ZR" if i == 31 and cls in "WX" else f"{cls}{i}"
             lines.append(
                 f"pub const {name}: Self = Self {{ class: RegisterClass::{cls}, number: {i} }};"

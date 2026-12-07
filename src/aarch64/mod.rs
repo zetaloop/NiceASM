@@ -27,7 +27,7 @@ pub use register::{
 };
 use relative::Relative;
 use selector::Selector;
-pub use selector::{Barrier, Hint, PredicatePattern, Prefetch};
+pub use selector::{Barrier, Hint, PredicatePattern, Prefetch, VectorCount};
 pub use system::{SysOp, SysReg};
 pub use vector::RegList;
 

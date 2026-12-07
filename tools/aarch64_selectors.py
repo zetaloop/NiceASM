@@ -47,6 +47,9 @@ def selector(
     elif "<pattern>" in definitions:
         symbol, kind = "<pattern>", "Pattern"
         ref = definitions[symbol].attrib["encodedin"]
+    elif "<vl>" in definitions:
+        symbol, kind = "<vl>", "VectorCount"
+        ref = definitions[symbol].attrib["encodedin"]
     elif group == "barriers" and "<option>" in definitions:
         symbol = "<option>"
         suffix = template.partition(symbol)[2]
@@ -79,6 +82,8 @@ def selector(
             for start, width in wire:
                 value = (value << width) | ((word >> start) & ((1 << width) - 1))
             names.append((name + ("_NXS" if kind == "BarrierNxs" else ""), value))
+    if kind == "VectorCount":
+        assert names == [("VLx2", 0), ("VLx4", 1)]
     return Selector(symbol, kind, wire, alt[1] if alt else "", tuple(names))
 
 
@@ -89,6 +94,7 @@ def constants(selectors: list[Selector]) -> list[str]:
         "Barrier": ("Barrier", "Access"),
         "BarrierNxs": ("Barrier", "Nxs"),
         "Pattern": ("PredicatePattern", ""),
+        "VectorCount": ("VectorCount", ""),
     }
     names: defaultdict[str, dict[str, str]] = defaultdict(dict)
     scalable: dict[int, str] = {}
@@ -106,7 +112,7 @@ def constants(selectors: list[Selector]) -> list[str]:
                 if variant
                 else f"Self({value})"
             )
-            old = names[ty].setdefault(name, expr)
+            old = names[ty].setdefault(name.upper(), expr)
             assert old == expr
     lines = []
     for ty, items in sorted(names.items()):

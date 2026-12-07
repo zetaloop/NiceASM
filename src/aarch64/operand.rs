@@ -95,6 +95,7 @@ pub enum Operand {
     Hint(Hint),
     Prefetch(Prefetch),
     Pattern(super::PredicatePattern),
+    VectorCount(super::VectorCount),
     Barrier(Barrier),
     Memory(Memory),
     /// Resolved address, or target page for ADRP.
