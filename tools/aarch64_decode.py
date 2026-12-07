@@ -9,6 +9,27 @@ def pattern(bits: str, start: int) -> tuple[int, int]:
     return mask << start, int(bits.replace("x", "0"), 2) << start
 
 
+def remaining(
+    mask: int, value: int, excluded: list[tuple[int, int]] | tuple[tuple[int, int], ...]
+) -> list[tuple[int, int]]:
+    patterns = [(mask, value)]
+    for bits, ones in excluded:
+        split = []
+        for mask, value in patterns:
+            if (ones ^ value) & bits & mask:
+                split.append((mask, value))
+                continue
+            free = bits & ~mask
+            while free:
+                bit = 1 << (free.bit_length() - 1)
+                mask |= bit
+                free ^= bit
+                value |= ones & bit
+                split.append((mask, value ^ bit))
+        patterns = split
+    return patterns
+
+
 def dispatch(
     matches: dict[int, list[tuple[int, str]]], fallback: list[str]
 ) -> list[str]:

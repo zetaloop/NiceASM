@@ -5,7 +5,13 @@ from itertools import pairwise
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import aarch64_alias, aarch64_decode, aarch64_selectors, aarch64_vector
+from . import (
+    aarch64_alias,
+    aarch64_decode,
+    aarch64_selectors,
+    aarch64_system,
+    aarch64_vector,
+)
 from . import aarch64_memory as memory
 from .aarch64_vector import vector, wire
 
@@ -272,6 +278,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "systeminstrswithreg",
                 "systemmove",
                 "systemmovepr",
+                "pstate",
                 "tchange_imm",
                 "tchange_reg",
                 "barriers",
@@ -315,7 +322,9 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                     not (c.text or "").strip()
                     for c in row.findall("td[@class='bitfield']")
                 )
-                selected[row.attrib["encname"]] = kind, row, columns, catch_all
+                selected.setdefault(
+                    row.attrib["encname"], (kind, [], columns, catch_all)
+                )[1].append(row)
     constants = {
         name: val
         for section in ET.parse(source / "shared_pseudocode.xml").iter("pstext")
@@ -383,16 +392,31 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 preferred_register = None
                 omitted = ()
                 if entry is not None:
-                    _, row, columns, _ = entry
-                    mask, value, excluded = memory.selection(
-                        row,
-                        columns,
-                        fields,
-                        decode,
-                        mask,
-                        value,
-                        enc.get("bitdiffs", ""),
-                    )
+                    _, index_rows, columns, _ = entry
+                    selections = [
+                        memory.selection(
+                            row,
+                            columns,
+                            fields,
+                            decode,
+                            mask,
+                            value,
+                            enc.get("bitdiffs", ""),
+                        )
+                        for row in index_rows
+                    ]
+                    if len(selections) == 1:
+                        ((mask, value, excluded),) = selections
+                    else:
+                        allocated = [
+                            p
+                            for m, v, ex in selections
+                            for p in aarch64_decode.remaining(m, v, ex)
+                        ]
+                        excluded = tuple(
+                            (m & ~mask, v & ~mask)
+                            for m, v in aarch64_decode.remaining(mask, value, allocated)
+                        )
                 if entry is not None and entry[0] in memory.CLASSES:
                     body = decode + "\n" + post
                     names = constants | memory.declarations(body)
@@ -410,6 +434,10 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         *operands(separate, selection=selection),
                         f"Slot::Memory({form})",
                     )
+                    target, branch = None, False
+                elif "<pstatefield>" in definitions:
+                    slots = ("Slot::Pstate", "Slot::PstateImmediate")
+                    omitted = aarch64_system.pstate_aliases(source, root, name)
                     target, branch = None, False
                 elif "<systemreg>" in definitions:
                     parts = tuple(fields[s] for s in references["<systemreg>"])
@@ -616,16 +644,20 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         excluded,
                         ignored,
                         constraint,
-                        aarch64_alias.aliases(
-                            source,
-                            root,
-                            enc,
-                            fields,
-                            mask,
-                            value,
-                            execute,
-                            readers,
-                            definitions,
+                        (
+                            ()
+                            if "<pstatefield>" in definitions
+                            else aarch64_alias.aliases(
+                                source,
+                                root,
+                                enc,
+                                fields,
+                                mask,
+                                value,
+                                execute,
+                                readers,
+                                definitions,
+                            )
                         )
                         + omitted,
                         should,
@@ -658,21 +690,7 @@ def generate(source: Path, output: Path) -> None:
         if form.catch_all:
             classes[form.group].append((form.mask, form.value, form.name))
             continue
-        patterns = [(form.mask, form.value)]
-        for bits, ones in form.excluded:
-            split = []
-            for mask, value in patterns:
-                if (ones ^ value) & bits & mask:
-                    split.append((mask, value))
-                    continue
-                free = bits & ~mask
-                while free:
-                    bit = 1 << (free.bit_length() - 1)
-                    mask |= bit
-                    free ^= bit
-                    value |= ones & bit
-                    split.append((mask, value ^ bit))
-            patterns = split
+        patterns = aarch64_decode.remaining(form.mask, form.value, form.excluded)
         assert patterns, form.name
         for mask, value in patterns:
             for held, group in masks.items():
@@ -749,6 +767,8 @@ def generate(source: Path, output: Path) -> None:
     semantic = []
     original = []
     for f in rows:
+        if "Slot::Pstate" in f.operands:
+            semantic.append((f, "super::PstateField::read(bits).map(|_|bits)"))
         constrained, ones = f.should
         if not (f.ignored or constrained or f.logical is not None):
             continue

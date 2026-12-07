@@ -14,6 +14,7 @@ use core::fmt;
 
 use alias::Spelling;
 pub use alias::{Preferred, assemble};
+pub use generated::system::PstateField;
 pub use immediate::FloatImm;
 use memory::AddressForm;
 pub use memory::{Memory, Offset, Writeback};
@@ -106,7 +107,7 @@ impl Instruction {
                 result.target = target;
                 continue;
             }
-            let (bits, mask) = slot.encode(op)?;
+            let (bits, mask) = slot.encode(op, result.fields)?;
             if (bits ^ result.fields) & assigned & mask != 0 {
                 return Err(Error::Operand);
             }

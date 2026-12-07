@@ -59,6 +59,7 @@ pub struct ShiftedImm {
 pub enum Operand {
     Register(RegOperand),
     System(SysReg),
+    Pstate(super::PstateField),
     List(super::RegList),
     Immediate(u64),
     Float(FloatImm),
@@ -81,6 +82,12 @@ impl From<Register> for Operand {
 impl From<RegOperand> for Operand {
     fn from(value: RegOperand) -> Self {
         Self::Register(value)
+    }
+}
+
+impl From<super::PstateField> for Operand {
+    fn from(field: super::PstateField) -> Self {
+        Self::Pstate(field)
     }
 }
 
@@ -139,6 +146,8 @@ pub(super) enum Slot {
     List(&'static VectorForm, u8),
     Register(RegisterClass, u8),
     Next(u8),
+    Pstate,
+    PstateImmediate,
     System {
         start: u8,
         write: bool,
@@ -178,6 +187,15 @@ impl Slot {
             })
         };
         match self {
+            Self::Pstate => super::PstateField::read(bits)
+                .expect("allocated PSTATE field")
+                .into(),
+            Self::PstateImmediate => {
+                let (_, mask) = super::PstateField::read(bits)
+                    .expect("allocated PSTATE field")
+                    .encoding();
+                Operand::Immediate(u64::from((bits & !mask) >> 8 & 15))
+            }
             Self::Fixed(value) => value,
             Self::Vector(form) => form.read(bits).into(),
             Self::List(form, count) => super::RegList {
@@ -245,8 +263,19 @@ impl Slot {
         }
     }
 
-    pub(super) fn encode(self, op: Operand) -> Result<(u32, u32), Error> {
+    pub(super) fn encode(self, op: Operand, word: u32) -> Result<(u32, u32), Error> {
         match (self, op) {
+            (Self::Pstate, Operand::Pstate(field)) => Ok(field.encoding()),
+            (Self::PstateImmediate, Operand::Immediate(v)) => {
+                let (_, selector) = super::PstateField::read(word)
+                    .ok_or(Error::Operand)?
+                    .encoding();
+                let mask = !selector & 0xf00;
+                if v > u64::from(mask >> 8) {
+                    return Err(Error::Operand);
+                }
+                Ok(((v as u32) << 8, mask))
+            }
             (Self::Fixed(expected), value) if expected == value => Ok((0, 0)),
             (Self::Vector(form), Operand::Register(r)) => form.encode(r),
             (Self::List(form, count), Operand::List(list)) if count == list.count => {

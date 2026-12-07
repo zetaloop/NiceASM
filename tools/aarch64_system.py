@@ -1,6 +1,10 @@
 import json
 import re
 from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from .aarch64_alias import Alias, document
+from .aarch64_decode import dispatch, pattern
 
 FIELDS = ("op0", "op1", "CRn", "CRm", "op2")
 
@@ -27,7 +31,7 @@ def value(node: dict, variable: str, index: int) -> int:
     return result
 
 
-def registers(source: Path) -> list[tuple[int, str, int]]:
+def registers(rows: list[dict]) -> list[tuple[int, str, int]]:
     entries: dict[tuple[int, str], int] = {}
     directions = {
         "A64.MRS": 1,
@@ -35,8 +39,6 @@ def registers(source: Path) -> list[tuple[int, str, int]]:
         "A64.MSRregister": 2,
         "A64.MSRRregister": 2,
     }
-    with source.open(encoding="utf-8") as f:
-        rows = json.load(f)
     for row in rows:
         if row.get("state") != "AArch64":
             continue
@@ -72,8 +74,101 @@ def registers(source: Path) -> list[tuple[int, str, int]]:
     return result
 
 
+def field_variant(name: str) -> str:
+    words = re.findall(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z][a-z]+", name)
+    assert "".join(words) == name
+    return "".join(w.capitalize() for w in words)
+
+
+def pstate(rows: list[dict]) -> list[str]:
+    fields = []
+    ident = {}
+    for row in rows:
+        for accessor in row.get("accessors", ()):
+            if accessor.get("name") != "A64.MSRimmediate":
+                continue
+            for entry in accessor["encoding"]:
+                pieces = entry["encodings"]
+                assert pieces["op0"]["value"] == "'00'"
+                selector = "".join(
+                    pieces[k]["value"].strip("'") if k in pieces else "x" * w
+                    for k, w in zip(FIELDS[1:], (3, 4, 4, 3), strict=True)
+                )
+                mask, bits = pattern(selector, 5)
+                name = entry["asmvalue"]
+                variant = field_variant(name)
+                fields.append((variant, name, row["name"].upper(), bits, mask))
+                ident.setdefault(mask, []).append((bits, f"Some(Self::{variant})"))
+    assert len(set(f[0] for f in fields)) == len(fields)
+    return [
+        "#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)] #[repr(u8)] pub enum PstateField {",
+        *(f"{variant}," for variant, *_ in fields),
+        "}",
+        "impl PstateField { pub const fn name(self)->&'static str {match self {",
+        *(f'Self::{v}=>"{name}",' for v, name, *_ in fields),
+        "}}",
+        "pub const fn register(self)->SysReg {match self {",
+        *(f"Self::{v}=>SysReg::{reg}," for v, _, reg, _, _ in fields),
+        "}}",
+        "pub(crate) const fn encoding(self)->(u32,u32) {match self {",
+        *(f"Self::{v}=>({bits:#x},{mask:#x})," for v, _, _, bits, mask in fields),
+        "}}",
+        "pub(crate) const fn read(word:u32)->Option<Self> {",
+        *dispatch(ident, ["None"]),
+        "}}",
+    ]
+
+
+def pstate_aliases(source: Path, base: ET.Element, code: str) -> tuple[Alias, ...]:
+    aliases = []
+    for ref in base.findall("alias_list/aliasref"):
+        doc = document(source / ref.attrib["aliasfile"])
+        enc = doc.find("classes/iclass/encoding")
+        assert enc is not None
+        name = enc.find("docvars/docvar[@key='alias_mnemonic']")
+        equivalent = enc.find("equivalent_to/asmtemplate")
+        assert name is not None and equivalent is not None
+        number = int("".join(equivalent.itertext()).split("#")[1])
+        args = f"Operand::Immediate({number})"
+        options = {}
+        for row in doc.findall("explanations/explanation//tbody/row"):
+            symbol = row.findtext("entry[@class='symbol']")
+            if symbol == "RESERVED":
+                continue
+            description = row.find("entry[@class='description']")
+            assert description is not None
+            match = re.search(
+                r"Maps to <pstatefield> (\w+)\.", "".join(description.itertext())
+            )
+            assert match
+            options[symbol] = f"super::PstateField::{field_variant(match[1])}"
+        absent = options.pop("[absent]")
+        field_read = "Slot::Pstate.read(inst)"
+        prefix = f"Slot::PstateImmediate.read(inst) == {args}"
+        for count, fields in ((0, [absent]), (1, list(options.values()))):
+            allowed = " | ".join(fields)
+            matched = f"matches!({field_read}, Operand::Pstate({allowed}))"
+            aliases.append(
+                Alias(
+                    name.attrib["value"],
+                    code.upper(),
+                    f"{prefix} && {matched}",
+                    (field_read,) * count,
+                    ("ops[0]" if count else f"Operand::Pstate({absent})", args),
+                    (
+                        f"if !matches!(ops[0],Operand::Pstate({allowed})) {{return Err(Error::Operand);}}",
+                    )
+                    if count
+                    else (),
+                )
+            )
+    return tuple(aliases)
+
+
 def generate(source: Path, output: Path) -> None:
-    rows = registers(source)
+    with source.open(encoding="utf-8") as f:
+        descriptions = json.load(f)
+    rows = registers(descriptions)
     names = [name for _, name, _ in rows]
     offsets = [0]
     for name in names:
@@ -91,4 +186,5 @@ def generate(source: Path, output: Path) -> None:
             f"static OFFSETS:[u{width};{len(offsets)}]={offsets}; let i=usize::from(index);&TEXT[OFFSETS[i]as usize..OFFSETS[i+1]as usize]}}",
         ]
     )
+    out.extend(pstate(descriptions))
     output.write_text("\n".join(out), encoding="utf-8")
