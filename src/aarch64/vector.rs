@@ -27,34 +27,29 @@ impl From<RegList> for Operand {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Lane {
-    None,
-    Fixed(u8),
-    Field(Wire),
+pub(super) struct Element {
+    pub arrangement: Option<Arrangement>,
+    pub unbound: u8,
+    pub register_mask: u8,
+    pub lane: super::generated::Lane,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct VectorForm {
     pub register: u8,
     pub shape: Wire,
-    pub arrangements: &'static [(Option<Arrangement>, u8)],
-    pub lane: Lane,
+    pub elements: &'static [Element],
 }
 
 impl VectorForm {
     #[inline(always)]
     pub fn read(self, word: u32) -> RegOperand {
+        let element = &self.elements[extract(self.shape, word).0 as usize];
         let reg = Register {
             class: RegisterClass::V,
-            number: (word >> self.register) as u8 & 31,
+            number: (word >> self.register) as u8 & element.register_mask,
         };
-        let arrangement = self.arrangements[extract(self.shape, word).0 as usize].0;
-        let index = match self.lane {
-            Lane::None => None,
-            Lane::Fixed(i) => Some(i),
-            Lane::Field(wire) => Some(extract(wire, word).0 as u8),
-        };
-        RegOperand::vector(reg, arrangement, index)
+        RegOperand::vector(reg, element.arrangement, element.lane.read(word))
     }
 
     pub fn encode(self, r: RegOperand) -> Result<(u32, u32), Error> {
@@ -65,28 +60,27 @@ impl VectorForm {
         {
             return Err(Error::Operand);
         }
-        let shape = self
-            .arrangements
+        let (shape, element) = self
+            .elements
             .iter()
-            .position(|&(v, _)| v == arrangement)
+            .enumerate()
+            .find(|(_, e)| e.arrangement == arrangement)
             .ok_or(Error::Operand)?;
+        if r.register.number > element.register_mask {
+            return Err(Error::Operand);
+        }
         let (shape_bits, mut shape_mask) =
             deposit(self.shape, shape as u64).ok_or(Error::Operand)?;
-        let ignored = self.arrangements[shape].1;
+        let ignored = element.unbound;
         if ignored != 0 {
             shape_mask &= !deposit(self.shape, u64::from(ignored))
                 .ok_or(Error::Operand)?
                 .0;
         }
-        let (lane_bits, lane_mask) = match (self.lane, r.index()) {
-            (Lane::None, None) => (0, 0),
-            (Lane::Fixed(i), Some(n)) if i == n => (0, 0),
-            (Lane::Field(w), Some(n)) => deposit(w, u64::from(n)).ok_or(Error::Operand)?,
-            _ => return Err(Error::Operand),
-        };
+        let (lane_bits, lane_mask) = element.lane.encode(r.index()).ok_or(Error::Operand)?;
         Ok((
             u32::from(r.register.number) << self.register | shape_bits | lane_bits,
-            31 << self.register | shape_mask | lane_mask,
+            u32::from(element.register_mask) << self.register | shape_mask | lane_mask,
         ))
     }
 }

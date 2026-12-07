@@ -135,6 +135,35 @@ def addressing(
     return f"AddressForm::Base({base})", None
 
 
+def alternatives(expr: str) -> list[list[str]]:
+    """Expand ASL boolean guards into alternatives of simultaneous field tests."""
+    depth = 0
+    operators: dict[str, list[int]] = {"||": [], "&&": []}
+    for m in re.finditer(r"\(|\)|\|\||&&", expr):
+        if m[0] == "(":
+            depth += 1
+        elif m[0] == ")":
+            depth -= 1
+        elif depth == 0:
+            operators[m[0]].append(m.start())
+    for op, positions in operators.items():
+        if positions:
+            terms = [
+                alternatives(expr[start + 2 : end].strip())
+                for start, end in zip(
+                    [-2, *positions], [*positions, len(expr)], strict=True
+                )
+            ]
+            if op == "||":
+                return [case for term in terms for case in term]
+            return [
+                [test for group in case for test in group] for case in product(*terms)
+            ]
+    if expr.startswith("(") and expr.endswith(")"):
+        return alternatives(expr[1:-1].strip())
+    return [[expr]]
+
+
 def selection(
     row: ET.Element,
     columns: list[tuple[int, int]],
@@ -174,15 +203,18 @@ def selection(
         assert not bits
         return tested, expected
 
+    # Conditions inside an ASL case apply only after its enclosing case has matched.
     predicates = re.findall(
-        r"\bif ([^;\n]+?) then\s+EndOfDecode\(Decode_UNDEF\);", decode
+        r"^if ([^;]+?) then\s+EndOfDecode\(Decode_UNDEF\);", decode, re.MULTILINE
     )
     forbidden = re.fullmatch(r"!\(([^()]+)\)", bitdiffs)
     if forbidden:
         predicates.append(forbidden[1])
-    for expr in predicates:
+    for expr, terms in (
+        (p, case) for p in predicates for case in alternatives(" ".join(p.split()))
+    ):
         comparisons = []
-        for term in expr.split(" && "):
+        for term in terms:
             if match := re.fullmatch(r"([\w\[\]:]+) (==|!=) '?([01x]+)'?", term):
                 test = [field(match[1], match[3])]
                 comparisons.append(test if match[2] == "==" else remaining(0, 0, test))

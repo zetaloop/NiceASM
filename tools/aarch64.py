@@ -220,7 +220,7 @@ def direct(
     return tuple(slots), ()
 
 
-def forms(source: Path, index: ET.Element) -> list[Form]:
+def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[Form]:
     result = []
     selected = {}
     classes = {
@@ -273,6 +273,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "asimdsame",
                 "asimdsame2",
                 "asimddiff",
+                "asimdelem",
                 "asimdshf",
                 "asimdsamefp16",
                 "asimdmiscfp16",
@@ -577,9 +578,9 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         term = term.strip().removeprefix("#")
                         if not term:
                             continue
-                        if term.startswith(("<V", "{")):
+                        if term.startswith(("<V", "V<", "{")):
                             slot, exclusions = vector(
-                                term, fields, definitions, decode, mask, value
+                                term, fields, definitions, decode, mask, value, lanes
                             )
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
@@ -725,7 +726,8 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
 
 def generate(source: Path, output: Path) -> None:
     index = ET.parse(source / "encodingindex.xml").getroot()
-    rows = forms(source, index)
+    lanes: aarch64_vector.Lanes = {}
+    rows = forms(source, index, lanes)
     targets = list(dict.fromkeys(f.relative for f in rows if f.relative is not None))
     # Bare registers use shifted-register forms; MOV constants try a halfword before a mask.
     ordered = sorted(
@@ -768,6 +770,7 @@ def generate(source: Path, output: Path) -> None:
         "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback};",
     ]
     lines.extend(aarch64_selectors.constants([f.selector for f in rows if f.selector]))
+    lines.extend(aarch64_vector.lane_methods(lanes))
     for kind, items in (("Code", [f.name for f in rows]), ("Mnemonic", names)):
         lines.append(f"impl {kind} {{")
         for i, name in enumerate(items):

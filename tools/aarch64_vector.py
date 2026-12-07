@@ -5,6 +5,7 @@ from .aarch64_decode import pattern
 from .aarch64_memory import Spans, constant, declarations, span
 
 type Wire = tuple[tuple[int, int], ...]
+type Lanes = dict[Wire | int | None, int]
 
 
 def wire(parts: Wire) -> str:
@@ -30,6 +31,45 @@ def index(definition: ET.Element, fields: Spans) -> Wire:
     return ((start, width),)
 
 
+def choices(definition: ET.Element, fields: Spans):
+    table = definition.find(".//tgroup")
+    if table is None:
+        return
+    columns = tuple(
+        span(c.text or "", fields)
+        for c in table.findall("thead/row/entry[@class='bitfield']")
+    )
+    for row in table.findall("tbody/row"):
+        mask = value = 0
+        key = ""
+        for (start, width), cell in zip(
+            columns, row.findall("entry[@class='bitfield']"), strict=True
+        ):
+            raw = cell.text or ""
+            assert len(raw) == width
+            bits, ones = pattern(raw, start)
+            mask |= bits
+            value |= ones
+            key += raw
+        yield key, mask, value, row.findtext("entry[@class='symbol']", "")
+
+
+def routing(expr: str, fields: Spans, names: dict[str, str]) -> Wire:
+    match = re.fullmatch(r"UInt\(([^()]+)\)", expr)
+    parts = (match[1] if match else expr.strip("() ")).replace(" ", "").split("::")
+    if re.fullmatch(r"'0+'", parts[0]):
+        parts.pop(0)
+    spans: list[tuple[int, int]] = []
+    for part in parts:
+        start, width = span(
+            names.get(part, part) if part not in fields else part, fields
+        )
+        if spans and spans[-1][0] == start + width:
+            width += spans.pop()[1]
+        spans.append((start, width))
+    return tuple(spans)
+
+
 def vector(
     operand: str,
     fields: Spans,
@@ -37,6 +77,7 @@ def vector(
     decode: str,
     fixed: int,
     bits: int,
+    lanes: Lanes,
 ) -> tuple[str, list[tuple[int, int]]]:
     count = 0
     if operand.startswith("{"):
@@ -56,38 +97,20 @@ def vector(
                 definition.itertext()
             )
     m = re.fullmatch(
-        r"(<V[a-z]\d?>)(?:\.(<\w+>|\d*[BHSDQ]))?(?:\[(\d+|<\w+>)\])?", operand
+        r"(<V[a-z]\d?>|V<m>)(?:\.(<\w+>|\d*[BHSDQ]))?(?:\[(\d+|<\w+>)\])?", operand
     )
     if not m:
         raise ValueError(f"unsupported vector operand {operand}")
     symbol, shape, lane = m.groups()
-    reg, width = span(definitions[symbol].attrib["encodedin"], fields)
-    assert width == 5
+    symbol = symbol.removeprefix("V")
     exclusions = []
-    shape_wire = "&[]"
+    columns = ()
     if shape in definitions:
-        table = definitions[shape].find(".//tgroup")
-        assert table is not None
-        columns = tuple(
-            span(t.text or "", fields)
-            for t in table.findall("thead/row/entry[@class='bitfield']")
-        )
-        shape_wire = wire(columns)
+        columns = routing(definitions[shape].attrib["encodedin"], fields, {})
         width = sum(n for _, n in columns)
-        entries = [("None", 0)] * (1 << width)
-        for row in table.findall("tbody/row"):
-            key = ""
-            mask = value = 0
-            for (pos, width), cell in zip(
-                columns, row.findall("entry[@class='bitfield']"), strict=True
-            ):
-                raw = cell.text or ""
-                assert len(raw) == width
-                part, n = pattern(raw, pos)
-                key += raw
-                mask |= part
-                value |= n
-            name = row.findtext("entry[@class='symbol']", "")
+        entries = [("None", 0, 0, 0)] * (1 << width)
+        for key, mask, value, name in choices(definitions[shape], fields):
+            assert len(key) == width
             if name == "RESERVED":
                 exclusions.append((mask, value))
             else:
@@ -95,31 +118,110 @@ def vector(
                 free = ((1 << len(key)) - 1) ^ care
                 for i in range(match, match + free + 1):
                     if i & care == match:
-                        entries[i] = arrangement(name), free
+                        entries[i] = arrangement(name), free, mask, value
     else:
-        entries = [(arrangement(shape) if shape else "None", 0)]
-    if lane is None:
-        selector = "None"
-    elif lane.isdecimal():
-        selector = f"Fixed({lane})"
-    else:
-        refs = definitions[lane].attrib["encodedin"].strip("() ")
-        if shape is None:
-            names = declarations(decode)
-            source = re.fullmatch(
-                r"if (\w+) == '([01]+)' then UInt\(([^)]+)\) else UInt\(([^)]+)\)",
-                names["part"],
+        entries = [(arrangement(shape) if shape else "None", 0, 0, 0)]
+    names = declarations(decode)
+
+    def expressions(token: str):
+        rows = list(choices(definitions[token], fields))
+        if rows:
+            exclusions.extend(
+                (mask, val) for _, mask, val, v in rows if v == "RESERVED"
             )
-            assert source
-            match = constant(source[1], names, fields, fixed, bits) == int(source[2], 2)
-            refs = source[3] if match else source[4]
-        parts = tuple(span(part.strip(), fields) for part in refs.split("::"))
-        selector = f"Field({wire(parts)})"
-    rows = ", ".join(f"({v},{ignored})" for v, ignored in entries)
-    form = f"&super::vector::VectorForm {{ register: {reg}, shape: {shape_wire}, arrangements: &[{rows}], lane: super::vector::Lane::{selector} }}"
+            return [(mask, val, v) for _, mask, val, v in rows if v != "RESERVED"]
+        expr = definitions[token].attrib["encodedin"]
+        if lane and token in {"<Vm>", "<m>"} and "m" in names:
+            expr = names["m"]
+        elif token == lane:
+            if shape is None:
+                source = re.fullmatch(
+                    r"if (\w+) == '([01]+)' then UInt\(([^)]+)\) else UInt\(([^)]+)\)",
+                    names["part"],
+                )
+                assert source
+                expr = (
+                    source[3]
+                    if constant(source[1], names, fields, fixed, bits)
+                    == int(source[2], 2)
+                    else source[4]
+                )
+            else:
+                expr = names.get("index", expr)
+        return [(0, 0, expr)]
+
+    registers = expressions(symbol)
+    indices = expressions(lane) if lane in definitions else []
+
+    def select(choices: list[tuple[int, int, str]], mask: int, value: int) -> Wire:
+        (expr,) = {
+            text
+            for test, expected, text in choices
+            if not (test & mask & (expected ^ value))
+        }
+        return routing(expr, fields, names)
+
+    starts = set()
+    rows = []
+    for arr, free, mask, value in entries:
+        rmask = 0
+        selector = None
+        if (arr != "None" or not columns) and not ((bits ^ value) & fixed & mask):
+            register = select(registers, mask | fixed, value | bits)
+            start = register[-1][0]
+            n = sum(w for _, w in register)
+            assert (
+                n <= 5
+                and sum(((1 << w) - 1) << s for s, w in register)
+                == ((1 << n) - 1) << start
+            )
+            starts.add(start)
+            rmask = (1 << n) - 1
+            if indices:
+                selector = select(indices, mask | fixed, value | bits)
+            elif lane:
+                selector = int(lane)
+        number = lanes.setdefault(selector, len(lanes))
+        rows.append(
+            f"super::vector::Element {{arrangement:{arr},unbound:{free},register_mask:{rmask},lane:Lane::L{number}}}"
+        )
+    (reg,) = starts
+    form = f"&super::vector::VectorForm {{ register: {reg}, shape: {wire(columns)}, elements: &[{', '.join(rows)}] }}"
     return (
         f"Slot::List({form}, {count})" if count else f"Slot::Vector({form})"
     ), exclusions
+
+
+def lane_methods(lanes: Lanes) -> list[str]:
+    read = []
+    write = []
+    for value, i in lanes.items():
+        case = f"Self::L{i}"
+        if value is None:
+            read.append(f"{case} => None,")
+            write.append(f"({case},None) => Some((0,0)),")
+        elif isinstance(value, int):
+            read.append(f"{case} => Some({value}),")
+            write.append(f"({case},Some({value})) => Some((0,0)),")
+        else:
+            parts = wire(value)
+            read.append(
+                f"{case} => Some(super::operand::extract({parts},bits).0 as u8),"
+            )
+            write.append(
+                f"({case},Some(n)) => super::operand::deposit({parts},u64::from(n)),"
+            )
+    return [
+        "#[derive(Clone,Copy)] pub(super) enum Lane {"
+        + ",".join(f"L{i}" for i in lanes.values())
+        + "}",
+        "impl Lane { #[inline] pub(super) fn read(self,bits:u32)->Option<u8>{ match self {",
+        *read,
+        "} }",
+        "pub(super) fn encode(self,index:Option<u8>)->Option<(u32,u32)>{ match (self,index) {",
+        *write,
+        "_=>None,} } }",
+    ]
 
 
 def shift(definition: ET.Element, fields: Spans, decode: str) -> str:
