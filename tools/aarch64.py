@@ -271,6 +271,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                 "asimdext",
                 "asimdtbl",
                 "asimdsame",
+                "asimdsame2",
                 "asimddiff",
                 "asimdshf",
                 "asimdsamefp16",
@@ -670,12 +671,38 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         readers,
                         definitions,
                     )
-                result.append(
+                operation = mnemonic.attrib["value"]
+                identities = [(name.upper(), operation, mask, value)]
+                if text(template).split()[0] == operation + "<bt>":
+                    suffix = definitions["<bt>"]
+                    start, width = fields[suffix.attrib["encodedin"]]
+                    assert (
+                        name.startswith(operation + "_")
+                        and not spellings
+                        and not omitted
+                    )
+                    identities = []
+                    for row in suffix.findall(".//tbody/row"):
+                        key = row.findtext("entry[@class='bitfield']", "")
+                        assert len(key) == width
+                        spelling = operation + row.findtext(
+                            "entry[@class='symbol']", ""
+                        )
+                        fixed, bits = aarch64_decode.pattern(key, start)
+                        identities.append(
+                            (
+                                spelling + name[len(operation) :].upper(),
+                                spelling,
+                                mask | fixed,
+                                value | bits,
+                            )
+                        )
+                result.extend(
                     Form(
-                        name.upper(),
-                        mnemonic.attrib["value"],
-                        mask,
-                        value,
+                        ident,
+                        spelling,
+                        fixed,
+                        bits,
                         target,
                         slots,
                         branch,
@@ -691,6 +718,7 @@ def forms(source: Path, index: ET.Element) -> list[Form]:
                         entry is not None and entry[3],
                         upper,
                     )
+                    for ident, spelling, fixed, bits in identities
                 )
     return sorted(result, key=lambda f: f.name)
 
