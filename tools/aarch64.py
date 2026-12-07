@@ -142,13 +142,43 @@ def operands(
                 ((start, width),) = parts
                 assert width == 5
                 slot = f"Next(RegisterClass::{name[1]}, {start})"
-            case _ if re.fullmatch(r"<[WXBHSDQ][a-z]\d?>", name):
+            case _ if re.fullmatch(r"<[WXBHSDQ][a-z]+\d?>", name):
                 ((start, width),) = parts
                 assert width == 5
                 slot = f"Register(RegisterClass::{name[1]}, {start})"
             case _:
                 raise ValueError(f"unknown operand {name}")
         result.append("Slot::" + slot)
+    return tuple(result)
+
+
+def omissions(
+    mnemonic: str,
+    code: str,
+    slots: tuple[str, ...],
+    defaults: list[tuple[Wire, int, str]],
+) -> tuple[aarch64_alias.Alias, ...]:
+    result = []
+    for j in range(len(defaults)):
+        count = len(slots) - len(defaults) + j
+        tests = []
+        for ((start, width),), raw, _ in defaults[j:]:
+            tests.append(
+                f"bits & {((1 << width) - 1) << start:#x} == {raw << start:#x}"
+            )
+        result.append(
+            aarch64_alias.Alias(
+                mnemonic,
+                code.upper(),
+                " && ".join(tests),
+                tuple(f"{s}.read(inst)" for s in slots[:count]),
+                (
+                    *(f"ops[{i}]" for i in range(count)),
+                    *(op for _, _, op in defaults[j:]),
+                ),
+                (),
+            )
+        )
     return tuple(result)
 
 
@@ -210,18 +240,9 @@ def direct(
         slots.append(f"Slot::Fixed({operand})")
     if optional:
         assert default is not None and symbols[-1][0] == optional[1]
-        ((start, width),) = symbols[-1][1]
-        raw, operand = default
-        count = len(slots) - 1
-        omission = aarch64_alias.Alias(
-            mnemonic,
-            enc.attrib["name"].upper(),
-            f"bits & {((1 << width) - 1) << start:#x} == {raw << start:#x}",
-            tuple(f"{s}.read(inst)" for s in slots[:-1]),
-            (*(f"ops[{i}]" for i in range(count)), operand),
-            (),
+        return tuple(slots), omissions(
+            mnemonic, enc.attrib["name"], tuple(slots), [(symbols[-1][1], *default)]
         )
-        return tuple(slots), (omission,)
     return tuple(slots), ()
 
 
@@ -277,6 +298,12 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 "sve_int_wrffr",
                 "sve_int_sel_vvv",
                 "sve_int_bin_cons_log",
+                "sve_int_ptrue",
+                "sve_int_countvlv0",
+                "sve_int_countvlv1",
+                "sve_int_count",
+                "sve_int_pred_pattern_a",
+                "sve_int_pred_pattern_b",
                 "systeminstrswithreg",
                 "systemmove",
                 "systemmovepr",
@@ -670,6 +697,39 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             start, width = fields[key]
                             mask |= (((1 << width) - 1) & ~(size - 1)) << start
                     slots = operands(symbols)
+                    target, branch = None, False
+                elif selection and selection.kind == "Pattern":
+                    prefix = text(template).split(maxsplit=1)[1].partition("{")[0]
+                    roles = dict(symbols)
+                    pattern_slots = []
+                    for term in prefix.split(","):
+                        term = term.strip()
+                        if term.startswith(("<Z", "<P")):
+                            slot, exclusions = vector(
+                                term, fields, definitions, decode, mask, value, lanes
+                            )
+                            excluded = tuple(dict.fromkeys((*excluded, *exclusions)))
+                        else:
+                            (slot,) = operands([(term, roles[term])])
+                        pattern_slots.append(slot)
+                    assert "defaulting to ALL" in text(definitions[selection.symbol])
+                    defaults = [
+                        (
+                            roles[selection.symbol],
+                            dict(selection.names)["ALL"],
+                            "super::PredicatePattern::ALL.into()",
+                        )
+                    ]
+                    pattern_slots.append(
+                        f"Slot::Selector(super::Selector::Pattern,{wire(roles[selection.symbol])})"
+                    )
+                    if "<imm>" in roles:
+                        imm = definitions["<imm>"].attrib["encodedin"]
+                        assert memory.declarations(decode)["imm"] == f"UInt({imm}) + 1"
+                        defaults.append((roles["<imm>"], 0, "Operand::Immediate(1)"))
+                        pattern_slots.append(f"Slot::Biased({wire(roles['<imm>'])},1)")
+                    slots = tuple(pattern_slots)
+                    omitted = omissions(mnemonic.attrib["value"], name, slots, defaults)
                     target, branch = None, False
                 elif entry is not None and entry[0] == "asimdimm":
                     syntax = text(template)

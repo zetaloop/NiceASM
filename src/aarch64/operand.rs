@@ -94,6 +94,7 @@ pub enum Operand {
     Condition(Condition),
     Hint(Hint),
     Prefetch(Prefetch),
+    Pattern(super::PredicatePattern),
     Barrier(Barrier),
     Memory(Memory),
     /// Resolved address, or target page for ADRP.
@@ -188,6 +189,7 @@ pub(super) enum Slot {
     StackRegister(RegisterClass, u8),
     BitRegister(u8, u8),
     Immediate(Wire),
+    Biased(Wire, u8),
     Numbers(u8, u8, &'static [u16]),
     Float(Wire),
     ByteMask(Wire),
@@ -294,6 +296,9 @@ impl Slot {
                 start,
             ),
             Self::Immediate(wire) => Operand::Immediate(u64::from(extract(wire, bits).0)),
+            Self::Biased(wire, bias) => {
+                Operand::Immediate(u64::from(extract(wire, bits).0) + u64::from(bias))
+            }
             Self::Numbers(start, mask, values) => {
                 Operand::Immediate(u64::from(values[usize::from((bits >> start) as u8 & mask)]))
             }
@@ -443,6 +448,10 @@ impl Slot {
                 Ok((u32::from(r.number) << start, (31 << start) | width_mask))
             }
             (Self::Immediate(w), Operand::Immediate(v)) => deposit(w, v).ok_or(Error::Operand),
+            (Self::Biased(w, bias), Operand::Immediate(v)) => v
+                .checked_sub(u64::from(bias))
+                .and_then(|n| deposit(w, n))
+                .ok_or(Error::Operand),
             (Self::Numbers(start, mask, values), Operand::Immediate(v)) => {
                 let code = values
                     .iter()

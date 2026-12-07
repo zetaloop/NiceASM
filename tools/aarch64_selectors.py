@@ -44,6 +44,9 @@ def selector(
     elif "<prfop>" in definitions:
         symbol, kind = "<prfop>", "Prefetch"
         ref = definitions[symbol].attrib["encodedin"]
+    elif "<pattern>" in definitions:
+        symbol, kind = "<pattern>", "Pattern"
+        ref = definitions[symbol].attrib["encodedin"]
     elif group == "barriers" and "<option>" in definitions:
         symbol = "<option>"
         suffix = template.partition(symbol)[2]
@@ -61,7 +64,7 @@ def selector(
         ]
         for row in table.findall("tbody/row"):
             name = row.findtext("entry[@class='symbol']", "")
-            if name == "RESERVED":
+            if name == "RESERVED" or name.startswith("#uimm"):
                 continue
             word = 0
             for (start, width), cell in zip(
@@ -83,6 +86,7 @@ def constants(selectors: list[Selector]) -> list[str]:
         "RangePrefetch": ("Prefetch", "Range"),
         "Barrier": ("Barrier", "Access"),
         "BarrierNxs": ("Barrier", "Nxs"),
+        "Pattern": ("PredicatePattern", ""),
     }
     names: defaultdict[str, dict[str, str]] = defaultdict(dict)
     for selection in selectors:
@@ -92,6 +96,8 @@ def constants(selectors: list[Selector]) -> list[str]:
                 f"Self {{ bits: {value}, nxs: {str(variant == 'Nxs').lower()} }}"
                 if ty == "Barrier"
                 else f"Self::{variant}({value})"
+                if variant
+                else f"Self({value})"
             )
             old = names[ty].setdefault(name, expr)
             assert old == expr

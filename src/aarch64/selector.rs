@@ -24,6 +24,26 @@ pub enum Prefetch {
     Range(u8),
 }
 
+/// A five-bit SVE predicate constraint, including its unnamed numeric encodings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PredicatePattern(pub(super) u8);
+
+impl PredicatePattern {
+    pub const fn new(bits: u8) -> Option<Self> {
+        if bits < 32 { Some(Self(bits)) } else { None }
+    }
+
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+}
+
+impl From<PredicatePattern> for Operand {
+    fn from(pattern: PredicatePattern) -> Self {
+        Self::Pattern(pattern)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Barrier {
     pub(super) bits: u8,
@@ -64,11 +84,13 @@ pub(super) enum Selector {
     RangePrefetch,
     Barrier,
     BarrierNxs,
+    Pattern,
 }
 
 impl Selector {
     pub fn read(self, value: u8) -> Operand {
         match self {
+            Self::Pattern => PredicatePattern(value).into(),
             Self::Prefetch => Prefetch::Memory(value).into(),
             Self::RangePrefetch => Prefetch::Range(value).into(),
             Self::Barrier | Self::BarrierNxs => Barrier {
@@ -81,13 +103,17 @@ impl Selector {
 
     pub fn value(self, operand: Operand) -> Result<u64, Error> {
         match (self, operand) {
+            (Self::Pattern, Operand::Pattern(p)) => Ok(u64::from(p.0)),
             (Self::Prefetch, Operand::Prefetch(Prefetch::Memory(v)))
             | (Self::RangePrefetch, Operand::Prefetch(Prefetch::Range(v))) => Ok(u64::from(v)),
             (Self::Barrier, Operand::Barrier(Barrier { bits, nxs: false }))
             | (Self::BarrierNxs, Operand::Barrier(Barrier { bits, nxs: true })) => {
                 Ok(u64::from(bits))
             }
-            (Self::Prefetch | Self::RangePrefetch | Self::Barrier, Operand::Immediate(v)) => Ok(v),
+            (
+                Self::Prefetch | Self::RangePrefetch | Self::Barrier | Self::Pattern,
+                Operand::Immediate(v),
+            ) => Ok(v),
             _ => Err(Error::Operand),
         }
     }
