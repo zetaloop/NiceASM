@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
+from . import aarch64_vector
 from .aarch64_decode import pattern
 from .aarch64_memory import Spans, span
 
@@ -90,7 +91,13 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
         args = [s.strip() for s in arguments.split(",")]
         if name == "BitCount":
             (param,) = args
-            result = f"({field(param)}).count_ones()"
+            result = (
+                "("
+                + " + ".join(
+                    f"({field(p.strip())}).count_ones()" for p in param.split("::")
+                )
+                + ")"
+            )
         elif name in ("IsZero", "IsOnes"):
             (param,) = args
             limit = 0 if name == "IsZero" else (1 << span(param, fields)[1]) - 1
@@ -151,6 +158,24 @@ def projection(
     _, operands = "".join(equiv.itertext()).split(maxsplit=1)
     alias_template = alias.find("asmtemplate")
     assert alias_template is not None
+    if re.fullmatch(r"<Zd>\.<T>,\s*<Zn>\.<T>\[0\]", operands) and symbols == [
+        "<Zd>",
+        "<T>",
+        "<V>",
+        "<n>",
+    ]:
+        definitions = {
+            s: n
+            for s, desc in explanations.items()
+            for n in desc
+            if "encodedin" in n.attrib
+        }
+        scalar, _ = aarch64_vector.scalar("<V>", "<n>", definitions, fields)
+        return (
+            (readers[0], f"{scalar}.read(inst)"),
+            ("ops[0]", "super::alias::vector_element(ops[1])?"),
+            (),
+        )
     if any(s.startswith(("<P", "<Z")) for s in symbols):
         written = "".join(alias_template.itertext()).split(maxsplit=1)[1]
         if (
@@ -412,6 +437,8 @@ def aliases(
                 for p in ref.findall("aliaspref")
                 if p.get("labels", a.get("label")) == a.get("label")
             ]
+            if len(prefs) > 1:
+                prefs = [p for p in prefs if p == a.findtext("equivalent_to/aliascond")]
             (pref,) = prefs
             desc = {
                 e.findtext("symbol", ""): e
@@ -442,15 +469,18 @@ def emit(rows: list[Form], ordered: list[Form], upper_names: set[str]) -> list[s
     indices = {spelling: i for i, spelling in enumerate(spellings)}
     preferred = []
     system: defaultdict[str, list[str]] = defaultdict(list)
-    by_recipe: defaultdict[
-        tuple[int, tuple[str, ...], tuple[str, ...]], list[Alias]
+    recipes: defaultdict[
+        tuple[str, str, int], list[tuple[tuple[str, ...], tuple[str, ...]]]
     ] = defaultdict(list)
     for f in ordered:
         for a in f.aliases:
             if a.mnemonic != f.mnemonic:
                 if a.code not in choices[a.mnemonic]:
                     choices[a.mnemonic].append(a.code)
-            by_recipe[len(a.read), a.write, a.setup].append(a)
+            recipe = a.write, a.setup
+            variants = recipes[a.mnemonic, a.code, len(a.read)]
+            if recipe not in variants:
+                variants.append(recipe)
             if not a.preferred:
                 continue
             spelling = (a.mnemonic, a.read)
@@ -518,13 +548,23 @@ def emit(rows: list[Form], ordered: list[Form], upper_names: set[str]) -> list[s
     lines.append(
         "pub(super) fn construct(name: Mnemonic, code: Code, ops: &[Operand]) -> Result<Instruction, Error> { match (name,code,ops.len()) {"
     )
-    for (count, values, setup), group in by_recipe.items():
+    by_recipe = defaultdict(list)
+    for key, variants in recipes.items():
+        by_recipe[tuple(variants)].append(key)
+    for variants, group in by_recipe.items():
         pattern = " | ".join(
-            f"(Mnemonic::{a.mnemonic},Code::{a.code},{count})" for a in group
+            f"(Mnemonic::{mnemonic},Code::{code},{count})"
+            for mnemonic, code, count in group
         )
         lines.append(f"{pattern} => {{")
-        lines.extend(setup)
-        lines.append("Instruction::new(code, &[" + ",".join(values) + "]) }")
+        for i, (values, setup) in enumerate(variants):
+            if len(variants) > 1:
+                lines.append("(|| {" if i == 0 else ".or_else(|_| {")
+            lines.extend(setup)
+            lines.append("Instruction::new(code, &[" + ",".join(values) + "])")
+            if len(variants) > 1:
+                lines.append("})()" if i == 0 else "})")
+        lines.append("}")
     for f in ordered:
         if f.catch_all:
             lines.append(

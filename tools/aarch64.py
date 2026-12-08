@@ -719,7 +719,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     field_names = dict(symbols)
                     reserved = list(excluded)
                     terms = re.findall(
-                        r"ZT0\{\[[^]]*\]\}|\{[^}]+\}|(?:\[[^]]*\]|[^,{}\[])+",
+                        r"ZT0\{\[[^]]*\]\}|\{[^}]+\}(?:\[[^]]*\])?|(?:\[[^]]*\]|[^,{}\[])+",
                         text(template).split(maxsplit=1)[1],
                     )
                     if entry[0] in scalable:

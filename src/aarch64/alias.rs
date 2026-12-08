@@ -97,6 +97,27 @@ pub(super) fn register_view(
     }
 }
 
+pub(super) fn vector_element(op: Operand) -> Result<Operand, Error> {
+    let r = op.bare()?;
+    let element = match r.class {
+        RegisterClass::B => super::Arrangement::B,
+        RegisterClass::H => super::Arrangement::H,
+        RegisterClass::S => super::Arrangement::S,
+        RegisterClass::D => super::Arrangement::D,
+        RegisterClass::Q => super::Arrangement::Q,
+        _ => return Err(Error::Operand),
+    };
+    Ok(super::RegOperand::vector(
+        Register {
+            class: RegisterClass::Z,
+            ..r
+        },
+        Some(element),
+        Some(0),
+    )
+    .into())
+}
+
 pub(super) fn invert(op: Operand) -> Result<Operand, Error> {
     use super::Condition;
     match op {

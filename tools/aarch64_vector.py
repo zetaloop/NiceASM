@@ -14,8 +14,9 @@ def register_operands(template: str) -> bool:
     if len(tokens) == 1:
         return True
     args = re.sub(r"\{,\s*<pattern>(?:\{,\s*MUL #<imm>\})?\}$", "", tokens[1])
-    vector = r"<(?:Z|PN?)[a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?"
-    group = rf"\{{\s*{vector}(?:\s*[,-]\s*{vector})*\s*\}}"
+    lane = r"(?:\[(?:<imm>|<index>)\])?"
+    vector = rf"<(?:Z|PN?)[a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?{lane}"
+    group = rf"\{{\s*{vector}(?:\s*[,-]\s*{vector})*\s*\}}{lane}"
     term = rf"(?:{vector}|{group}|<ZA[a-z]+>\.[BHSDQ]|<PNn>\[<imm>\]|<vl>|<[WXBDHSQ][a-z]+\d?>|(?:[BHSDQ]|<V[ab]?>|<R>)<[dnm]>)"
     return re.fullmatch(rf"{term}(?:\s*,\s*{term})*", args.strip()) is not None
 
@@ -331,7 +332,7 @@ def vector_form(
     for arr, free, mask, value in entries:
         rmask = base = 0
         selector = None
-        if (arr != "None" or not columns) and not ((bits ^ value) & fixed & mask):
+        if (arr != "None" or shape is None) and not ((bits ^ value) & fixed & mask):
             expr = select(registers, mask | fixed, value | bits)
             parts, base = numbers[expr]
             (start, rmask), *rest = parts.items()
@@ -340,9 +341,36 @@ def vector_form(
             assert not base & rmask
             starts.add(start)
             if indices:
-                selector = routing(
-                    select(indices, mask | fixed, value | bits), fields, names
-                )
+                if portion := re.fullmatch(
+                    r"UInt\((\w+)\[(\d+):\((\w+)\+1\)\]\)", names.get("index", "")
+                ):
+                    size = re.fullmatch(r"LowestSetBit\((\w+)\)", names[portion[3]])
+                    assert (
+                        size
+                        and shape in definitions
+                        and definitions[shape].get("encodedin") == size[1]
+                    )
+                    skip = (
+                        "BHSDQ".index(
+                            arr.removeprefix("Some(super::Arrangement::").removesuffix(
+                                ")"
+                            )
+                        )
+                        + 1
+                    )
+                    parts = list(routing(names[portion[1]], fields, names))
+                    assert sum(n for _, n in parts) == int(portion[2]) + 1
+                    while skip:
+                        start, width = parts.pop()
+                        taken = min(skip, width)
+                        if width > taken:
+                            parts.append((start + taken, width - taken))
+                        skip -= taken
+                    selector = tuple(parts)
+                else:
+                    selector = routing(
+                        select(indices, mask | fixed, value | bits), fields, names
+                    )
             elif lane:
                 selector = int(lane)
         number = lanes.setdefault(selector, len(lanes))

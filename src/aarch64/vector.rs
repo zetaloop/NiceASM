@@ -69,11 +69,7 @@ impl VectorForm {
 
     pub fn encode(self, r: RegOperand) -> Result<(u32, u32), Error> {
         let arrangement = r.arrangement();
-        if r.register.class != self.class
-            || r.modifier().is_some()
-            || r.predication().is_some()
-            || (arrangement.is_none() && !self.shape.is_empty())
-        {
+        if r.register.class != self.class || r.modifier().is_some() || r.predication().is_some() {
             return Err(Error::Operand);
         }
         let (shape, element) = self
