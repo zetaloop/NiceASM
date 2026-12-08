@@ -325,7 +325,7 @@ def vector_form(
             expr = names["m"]
         elif token == lane:
             branch = re.search(r"case ([\w:]+) of(.*?)\nend;", decode, re.S)
-            if branch:
+            if branch and shape in definitions:
                 cases = []
                 for part in re.split(r"\bwhen ", branch[2])[1:]:
                     key = part.partition(" =>")[0].strip("' ")
