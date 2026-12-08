@@ -585,7 +585,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         pos = re.fullmatch(r"UInt\((\w+)\) << (\d+)", names["pos"])
                         assert pos and fields[pos[1]] == (select, count)
                         step, infer = 1 << int(pos[2]), False
-                    slot = f"Slot::Shifted {{ wire:{wire(symbols[-2][1])}, width: {width}, select: {select}, count: {count}, step: {step}, kind:super::ImmShift::Lsl, infer: {str(infer).lower()} }}"
+                    slot = f"Slot::Shifted {{ wire:{wire(symbols[-2][1])}, width: {width}, select: {select}, count: {count}, step: {step}, kind:super::ImmShift::Lsl, infer: {str(infer).lower()},signed:false }}"
                     slots = (*operands(symbols[:-2]), slot)
                     target, branch = None, False
                 elif entry[0] == "log_imm":
@@ -723,7 +723,11 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         re.sub(
                             r"\{\[(<imm>)\]\}",
                             r"[\1]",
-                            text(template).partition(" ")[2].lstrip(),
+                            re.sub(
+                                r"\{,\s*<shift>\}$",
+                                "",
+                                text(template).partition(" ")[2].lstrip(),
+                            ),
                         ),
                     )
                     if entry[0] in scalable:
@@ -762,9 +766,15 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             parts = aarch64_vector.index(definitions[term], fields)
                             vector_slots.extend(operands([(term, parts)]))
                         elif re.fullmatch(r"<(?:imm\d?|const)>", term):
-                            slot, exclusions = aarch64_vector.numeric(
-                                definitions[term], fields, decode
-                            )
+                            if term == "<imm>" and "<shift>" in definitions:
+                                slot, exclusions = (
+                                    aarch64_vector.shifted(definitions, fields),
+                                    [],
+                                )
+                            else:
+                                slot, exclusions = aarch64_vector.numeric(
+                                    definitions[term], fields, decode
+                                )
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
                             if encoded_mask := re.fullmatch(

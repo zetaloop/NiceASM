@@ -221,6 +221,7 @@ pub(super) enum Slot {
         step: u8,
         kind: ImmShift,
         infer: bool,
+        signed: bool,
     },
     Logical(u8, u8),
     VectorLogical(u8),
@@ -346,13 +347,20 @@ impl Slot {
             }
             Self::Shifted {
                 wire,
+                width,
+                signed,
                 select,
                 count,
                 step,
                 kind,
                 ..
             } => kind.operand(
-                u64::from(extract(wire, bits).0),
+                if signed {
+                    let value = extract(wire, bits).0;
+                    (((value << (32 - width)) as i32 >> (32 - width)) as i64) as u64
+                } else {
+                    u64::from(extract(wire, bits).0)
+                },
                 (((bits >> select) as u8 & ((1 << count) - 1)) + u8::from(kind == ImmShift::Msl))
                     * step,
             ),
@@ -557,28 +565,43 @@ impl Slot {
                     step,
                     kind,
                     infer,
+                    signed,
                 },
                 op,
             ) => {
-                let (value, shift) = match op {
-                    Operand::Immediate(v)
-                        if infer && v >= 1 << width && v & ((1 << step) - 1) == 0 =>
-                    {
-                        (v >> step, step)
+                let fits = |v: u64| {
+                    if signed {
+                        (((v << (64 - width)) as i64) >> (64 - width)) as u64 == v
+                    } else {
+                        v < 1 << width
                     }
+                };
+                let (value, shift) = match op {
+                    Operand::Immediate(v) if infer && !fits(v) && v & ((1 << step) - 1) == 0 => (
+                        if signed {
+                            ((v as i64) >> step) as u64
+                        } else {
+                            v >> step
+                        },
+                        step,
+                    ),
                     Operand::Immediate(v) if kind == ImmShift::Lsl => (v, 0),
                     Operand::ShiftedImmediate(imm) if imm.kind == kind => {
                         (imm.value, imm.shift.get())
                     }
                     _ => return Err(Error::Operand),
                 };
+                if !fits(value) {
+                    return Err(Error::Operand);
+                }
                 let field = (shift / step)
                     .checked_sub(u8::from(kind == ImmShift::Msl))
                     .ok_or(Error::Operand)?;
                 if !shift.is_multiple_of(step) || field >= 1 << count {
                     return Err(Error::Operand);
                 }
-                let (value, mask) = deposit(wire, value).ok_or(Error::Operand)?;
+                let (value, mask) =
+                    deposit(wire, value & ((1 << width) - 1)).ok_or(Error::Operand)?;
                 Ok((
                     value | u32::from(field) << select,
                     mask | ((1 << count) - 1) << select,

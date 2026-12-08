@@ -14,8 +14,9 @@ def register_operands(template: str) -> bool:
     if len(tokens) == 1:
         return True
     args = re.sub(r"\{,\s*<pattern>(?:\{,\s*MUL #<imm>\})?\}$", "", tokens[1])
+    args = re.sub(r"\{,\s*<shift>\}$", "", args)
     lane = r"(?:\{?\[(?:<imm>|<index>)\]\}?)?"
-    vector = rf"<(?:Z|PN?)[a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?{lane}"
+    vector = rf"<(?:V|Z|PN?)[a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?{lane}"
     group = rf"\{{\s*{vector}(?:\s*[,-]\s*{vector})*\s*\}}{lane}"
     term = rf"(?:{vector}|{group}|<ZA[a-z]+>\.[BHSDQ]|<vl>|<[WXBDHSQ][a-z]+\d?(?:\|W?SP)?>|(?:[BHSDQ]|<V[ab]?>|<R>)<(?:dn|[dnm])>|#?<(?:imm\d?|const)>|#0\.0)"
     return re.fullmatch(rf"{term}(?:\s*,\s*{term})*", args.strip()) is not None
@@ -578,4 +579,15 @@ def modified_immediate(
     step = values[1] - base
     assert values == {i: base + step * i for i in range(1 << count)}
     assert base == (step if m[1] == "MSL" else 0)
-    return f"Slot::Shifted {{wire:{data},width:8,select:{start},count:{count},step:{step},kind:super::ImmShift::{m[1].title()},infer:false}}"
+    return f"Slot::Shifted {{wire:{data},width:8,select:{start},count:{count},step:{step},kind:super::ImmShift::{m[1].title()},infer:false,signed:false}}"
+
+
+def shifted(definitions: dict[str, ET.Element], fields: Spans) -> str:
+    data = routing(definitions["<imm>"].attrib["encodedin"], fields, {})
+    width = sum(n for _, n in data)
+    desc = "".join(definitions["<imm>"].itertext())
+    signed = "signed immediate" in desc and "unsigned immediate" not in desc
+    ((select, count),) = routing(definitions["<shift>"].attrib["encodedin"], fields, {})
+    rows = [(k, v) for k, _, _, v in choices(definitions["<shift>"], fields)]
+    assert rows == [("0", "LSL #0"), ("1", "LSL #8")]
+    return f"Slot::Shifted {{wire:{wire(data)},width:{width},select:{select},count:{count},step:8,kind:super::ImmShift::Lsl,infer:true,signed:{str(signed).lower()}}}"

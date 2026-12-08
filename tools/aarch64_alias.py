@@ -159,6 +159,26 @@ def projection(
     _, operands = "".join(equiv.itertext()).split(maxsplit=1)
     alias_template = alias.find("asmtemplate")
     assert alias_template is not None
+    written = "".join(alias_template.itertext()).partition(" ")[2].strip()
+    original = "".join(base_template.itertext()).split(maxsplit=1)[1]
+    if original.endswith("#<imm>{, <shift>}"):
+        if written.split() == operands.split() == original.split():
+            return readers, tuple(f"ops[{i}]" for i in range(len(readers))), ()
+        if written.endswith("#0.0") and operands.endswith("#0"):
+            assert (
+                written.rpartition(",")[0].split()
+                == operands.rpartition(",")[0].split()
+            )
+            return (
+                (*readers[:-1], "Operand::Float(super::FloatImm::new(0.0))"),
+                (
+                    *(f"ops[{i}]" for i in range(len(readers) - 1)),
+                    "Operand::Immediate(0)",
+                ),
+                (
+                    f"if ops[{len(readers) - 1}] != Operand::Float(super::FloatImm::new(0.0)) {{ return Err(Error::Operand); }}",
+                ),
+            )
     if re.fullmatch(r"<Zd>\.<T>,\s*<Zn>\.<T>\[0\]", operands) and symbols == [
         "<Zd>",
         "<T>",
