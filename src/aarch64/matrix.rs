@@ -71,6 +71,22 @@ impl From<TileSlice> for Operand {
     }
 }
 
+/// A selection of vectors in ZA, with adjacent vectors in each group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ArraySlice {
+    pub element: Option<Arrangement>,
+    pub index: Register,
+    pub offset: u8,
+    pub count: u8,
+    pub groups: u8,
+}
+
+impl From<ArraySlice> for Operand {
+    fn from(slice: ArraySlice) -> Self {
+        Self::ArraySlice(slice)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct TileForm {
     pub element: Arrangement,
@@ -97,22 +113,54 @@ impl TileForm {
     }
 }
 
-pub(super) struct SliceForm {
-    pub tile: TileForm,
-    pub vertical: u8,
+#[derive(Clone, Copy)]
+pub(super) struct SliceIndex {
     pub index: (u8, u8, u8),
     pub offset: (u8, u8),
     pub count: u8,
 }
 
-impl SliceForm {
-    pub fn read(&self, word: u32) -> TileSlice {
+impl SliceIndex {
+    fn read(self, word: u32) -> (Register, u8) {
         let (shift, mask, base) = self.index;
         let index = Register {
             class: RegisterClass::W,
             number: base + ((word >> shift) as u8 & mask),
         };
         let (shift, mask) = self.offset;
+        (index, ((word >> shift) as u8 & mask) * self.count)
+    }
+
+    fn encode(self, index: Register, offset: u8, count: u8) -> Result<(u32, u32), Error> {
+        let (shift, mask, base) = self.index;
+        if index.class != RegisterClass::W
+            || index.number & !mask != base
+            || count != self.count
+            || !offset.is_multiple_of(self.count)
+        {
+            return Err(Error::Operand);
+        }
+        let offset = offset / self.count;
+        let (start, limit) = self.offset;
+        if offset > limit {
+            return Err(Error::Operand);
+        }
+        Ok((
+            u32::from(index.number & mask) << shift | u32::from(offset) << start,
+            u32::from(mask) << shift | u32::from(limit) << start,
+        ))
+    }
+}
+
+pub(super) struct SliceForm {
+    pub tile: TileForm,
+    pub vertical: u8,
+    pub index: SliceIndex,
+}
+
+impl SliceForm {
+    pub fn read(&self, word: u32) -> TileSlice {
+        let (index, offset) = self.index.read(word);
         TileSlice {
             tile: self.tile.read(word),
             direction: if word & (1 << self.vertical) == 0 {
@@ -121,32 +169,44 @@ impl SliceForm {
                 SliceDirection::Vertical
             },
             index,
-            offset: ((word >> shift) as u8 & mask) * self.count,
-            count: self.count,
+            offset,
+            count: self.index.count,
         }
     }
 
     pub fn encode(&self, s: TileSlice) -> Result<(u32, u32), Error> {
-        let (shift, mask, base) = self.index;
-        if s.index.class != RegisterClass::W
-            || s.index.number & !mask != base
-            || s.count != self.count
-            || !s.offset.is_multiple_of(self.count)
-        {
-            return Err(Error::Operand);
-        }
-        let offset = s.offset / self.count;
-        let (start, limit) = self.offset;
-        if offset > limit {
-            return Err(Error::Operand);
-        }
+        let (index, index_mask) = self.index.encode(s.index, s.offset, s.count)?;
         let (bits, held) = self.tile.encode(s.tile)?;
         Ok((
-            bits | u32::from(s.direction == SliceDirection::Vertical) << self.vertical
-                | u32::from(s.index.number & mask) << shift
-                | u32::from(offset) << start,
-            held | 1 << self.vertical | u32::from(mask) << shift | u32::from(limit) << start,
+            bits | index | u32::from(s.direction == SliceDirection::Vertical) << self.vertical,
+            held | index_mask | 1 << self.vertical,
         ))
+    }
+}
+
+pub(super) struct ArrayForm {
+    pub element: Option<Arrangement>,
+    pub index: SliceIndex,
+    pub groups: u8,
+}
+
+impl ArrayForm {
+    pub fn read(&self, word: u32) -> ArraySlice {
+        let (index, offset) = self.index.read(word);
+        ArraySlice {
+            element: self.element,
+            index,
+            offset,
+            count: self.index.count,
+            groups: self.groups,
+        }
+    }
+
+    pub fn encode(&self, slice: ArraySlice) -> Result<(u32, u32), Error> {
+        if slice.element != self.element || slice.groups != self.groups {
+            return Err(Error::Operand);
+        }
+        self.index.encode(slice.index, slice.offset, slice.count)
     }
 }
 

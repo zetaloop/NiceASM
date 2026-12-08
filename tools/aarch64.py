@@ -318,7 +318,11 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     entry[0] in memory.CLASSES
                     or entry[0].startswith("sve_mem_")
                     or (
-                        ("<PNg>" in text(template) or "<HV>" in text(template))
+                        (
+                            "<PNg>" in text(template)
+                            or "<HV>" in text(template)
+                            or "ZA[<Wv>" in text(template)
+                        )
                         and "[<Xn|SP>" in text(template)
                     )
                     or (
@@ -334,6 +338,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     and not addressed
                     and entry[0] != "mortlach_zero"
                     and "<HV>" not in text(template)
+                    and not re.search(r"ZA(?:\.[BHSDQ])?\[<Wv>", text(template))
                     and not aarch64_vector.register_operands(text(template))
                 ):
                     continue
@@ -461,9 +466,11 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         for i, (symbol, _) in enumerate(symbols)
                         if symbol in {"<Xn|SP>", "<Zn>"}
                     )
-                    if re.search(r"<[ZP]\w+>", before):
+                    if re.search(r"<[ZP]\w+>|ZA\[<Wv>", before):
                         separate_list = []
-                        for part in re.findall(r"\{[^}]+\}|[^,{}]+", before):
+                        for part in re.findall(
+                            r"\{[^}]+\}|(?:\[[^]]*\]|[^,{}\[])+", before
+                        ):
                             part = part.strip()
                             if selection and part == selection.symbol:
                                 separate_list.extend(
@@ -697,8 +704,13 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         aarch64_vector.modified_immediate(syntax, definitions, fields),
                     )
                     target, branch = None, False
-                elif (entry[0] in scalable and "<R>" in definitions) or any(
-                    s.startswith(("<V", "<Z", "<P")) or s == "<d>" for s, _ in symbols
+                elif (
+                    (entry[0] in scalable and "<R>" in definitions)
+                    or "<Wv>" in definitions
+                    or any(
+                        s.startswith(("<V", "<Z", "<P")) or s == "<d>"
+                        for s, _ in symbols
+                    )
                 ):
                     vector_slots = []
                     field_names = dict(symbols)
@@ -721,7 +733,9 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             )
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
-                        elif term.startswith(("<V", "V<", "<Z", "<P", "{", "ZA0<HV>")):
+                        elif term.startswith(
+                            ("<V", "V<", "<Z", "<P", "{", "ZA0<HV>", "ZA.", "ZA[")
+                        ):
                             slot, exclusions = vector(
                                 term, fields, definitions, decode, mask, value, lanes
                             )
@@ -949,7 +963,7 @@ def generate(source: Path, output: Path) -> None:
     lines.append(
         f"const INDEX: [u{width}; {len(rows)}] = {[layouts[f.operands] for f in rows]};"
     )
-    lines.append(f"const SLOTS: [&[Slot]; {len(layouts)}] = [")
+    lines.append(f"static SLOTS: [&[Slot]; {len(layouts)}] = [")
     for slots in layouts:
         lines.append(f"&[{', '.join(slots)}],")
     lines.append("]; SLOTS[INDEX[self.0 as usize] as usize] } }")

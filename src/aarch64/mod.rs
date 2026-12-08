@@ -17,7 +17,7 @@ use alias::Spelling;
 pub use alias::{Preferred, assemble};
 pub use generated::system::PstateField;
 pub use immediate::FloatImm;
-pub use matrix::{SliceDirection, Tile, TileMask, TileSlice};
+pub use matrix::{ArraySlice, SliceDirection, Tile, TileMask, TileSlice};
 use memory::AddressForm;
 pub use memory::{Memory, Offset, Writeback};
 pub use operand::{Condition, ImmShift, Operand, ShiftedImm};

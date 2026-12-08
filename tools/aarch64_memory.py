@@ -216,8 +216,8 @@ def addressing(
         return form(
             f"Register {{field:{start},shift:{amount[1] if amount else 0},optional:{str(implicit).lower()}}}"
         ), None
-    if "#<imm>" in template:
-        definition = definitions["<imm>"]
+    if immediate := re.search(r"#(<(?:imm|offs)>)", template):
+        definition = definitions[immediate[1]]
         desc = " ".join("".join(definition.itertext()).split())
         if "MUL VL" in template or "immediate byte offset" in desc:
             parts = [
@@ -236,9 +236,8 @@ def addressing(
                 scale > 0 and low == (-limit if signed else 0) and high == limit - scale
             )
             if "MUL VL" in template:
-                assert signed
                 return form(
-                    f"VectorLength {{wire:&{parts},width:{width},scale:{scale}}}"
+                    f"VectorLength {{wire:&{parts},width:{width},scale:{scale},signed:{str(signed).lower()}}}"
                 ), None
             assert scale.bit_count() == 1
             shift = scale.bit_length() - 1

@@ -133,6 +133,7 @@ pub(super) enum OffsetForm {
         wire: super::operand::Wire,
         width: u8,
         scale: u8,
+        signed: bool,
     },
     Register {
         field: u8,
@@ -182,10 +183,19 @@ impl AddressForm {
                 Offset::Immediate(i64::from(super::operand::extract(wire, bits).0) << shift)
             }
             OffsetForm::Vector(index) => Offset::Register(index.read(bits)),
-            OffsetForm::VectorLength { wire, width, scale } => {
+            OffsetForm::VectorLength {
+                wire,
+                width,
+                scale,
+                signed,
+            } => {
                 let raw = super::operand::extract(wire, bits).0;
-                let signed = ((raw << (32 - width)) as i32) >> (32 - width);
-                Offset::VectorLength(i64::from(signed) * i64::from(scale))
+                let value = if signed {
+                    ((raw << (32 - width)) as i32) >> (32 - width)
+                } else {
+                    raw as i32
+                };
+                Offset::VectorLength(i64::from(value) * i64::from(scale))
             }
             OffsetForm::Register { field, shift, .. } => Offset::Register(RegOperand::modified(
                 Register {
@@ -258,13 +268,19 @@ impl AddressForm {
             }
             (OffsetForm::Vector(index), Offset::Register(r)) => index.encode(r)?,
             (
-                OffsetForm::VectorLength { wire, width, scale },
+                OffsetForm::VectorLength {
+                    wire,
+                    width,
+                    scale,
+                    signed,
+                },
                 Offset::VectorLength(v) | Offset::Immediate(v @ 0),
             ) => {
                 let scale = i64::from(scale);
                 let raw = v / scale;
-                let limit = 1i64 << (width - 1);
-                if v % scale != 0 || !(-limit..limit).contains(&raw) {
+                let limit = 1i64 << (width - u8::from(signed));
+                let min = if signed { -limit } else { 0 };
+                if v % scale != 0 || !(min..limit).contains(&raw) {
                     return Err(Error::Operand);
                 }
                 super::operand::deposit(wire, raw as u64 & ((1 << width) - 1))

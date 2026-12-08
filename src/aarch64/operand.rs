@@ -90,6 +90,7 @@ pub enum Operand {
     List(super::RegList),
     Tile(super::Tile),
     TileSlice(super::TileSlice),
+    ArraySlice(super::ArraySlice),
     TileMask(super::TileMask),
     Immediate(u64),
     Float(FloatImm),
@@ -173,6 +174,7 @@ pub(super) enum Slot {
     TileMask(u8),
     Tile(super::matrix::TileForm),
     TileSlice(&'static super::matrix::SliceForm),
+    ArraySlice(&'static super::matrix::ArrayForm),
     Fixed(Operand),
     Vector(&'static VectorForm),
     Predicate {
@@ -248,6 +250,7 @@ impl Slot {
             Self::TileMask(start) => super::TileMask::from_bits((bits >> start) as u8).into(),
             Self::Tile(form) => form.read(bits).into(),
             Self::TileSlice(form) => form.read(bits).into(),
+            Self::ArraySlice(form) => form.read(bits).into(),
             Self::Pstate => super::PstateField::read(bits)
                 .expect("allocated PSTATE field")
                 .into(),
@@ -373,6 +376,7 @@ impl Slot {
     pub(super) fn encode(self, op: Operand, word: u32) -> Result<(u32, u32), Error> {
         match (self, op) {
             (Self::TileSlice(form), Operand::TileSlice(s)) => form.encode(s),
+            (Self::ArraySlice(form), Operand::ArraySlice(s)) => form.encode(s),
             (Self::Tile(form), Operand::Tile(tile)) => form.encode(tile),
             (Self::TileMask(start), Operand::TileMask(m)) => {
                 Ok((u32::from(m.bits()) << start, 255 << start))
