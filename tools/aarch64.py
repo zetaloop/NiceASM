@@ -322,6 +322,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             "<PNg>" in text(template)
                             or "<HV>" in text(template)
                             or "ZA[<Wv>" in text(template)
+                            or "ZT0" in text(template)
                         )
                         and "[<Xn|SP>" in text(template)
                     )
@@ -339,6 +340,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     and entry[0] != "mortlach_zero"
                     and "<HV>" not in text(template)
                     and not re.search(r"ZA(?:\.[BHSDQ])?\[<Wv>", text(template))
+                    and "ZT0" not in text(template)
                     and not aarch64_vector.register_operands(text(template))
                 ):
                     continue
@@ -466,7 +468,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         for i, (symbol, _) in enumerate(symbols)
                         if symbol in {"<Xn|SP>", "<Zn>"}
                     )
-                    if re.search(r"<[ZP]\w+>|ZA\[<Wv>", before):
+                    if re.search(r"<[ZP]\w+>|ZA\[<Wv>|ZT0", before):
                         separate_list = []
                         for part in re.findall(
                             r"\{[^}]+\}|(?:\[[^]]*\]|[^,{}\[])+", before
@@ -707,6 +709,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                 elif (
                     (entry[0] in scalable and "<R>" in definitions)
                     or "<Wv>" in definitions
+                    or "ZT0" in text(template)
                     or any(
                         s.startswith(("<V", "<Z", "<P")) or s == "<d>"
                         for s, _ in symbols
@@ -716,7 +719,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     field_names = dict(symbols)
                     reserved = list(excluded)
                     terms = re.findall(
-                        r"\{[^}]+\}|(?:\[[^]]*\]|[^,{}\[])+",
+                        r"ZT0\{\[[^]]*\]\}|\{[^}]+\}|(?:\[[^]]*\]|[^,{}\[])+",
                         text(template).split(maxsplit=1)[1],
                     )
                     if entry[0] in scalable:
@@ -734,7 +737,17 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
                         elif term.startswith(
-                            ("<V", "V<", "<Z", "<P", "{", "ZA0<HV>", "ZA.", "ZA[")
+                            (
+                                "<V",
+                                "V<",
+                                "<Z",
+                                "<P",
+                                "{",
+                                "ZA0<HV>",
+                                "ZA.",
+                                "ZA[",
+                                "ZT0",
+                            )
                         ):
                             slot, exclusions = vector(
                                 term, fields, definitions, decode, mask, value, lanes
@@ -812,7 +825,14 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     for start, width in parts:
                         variable |= ((1 << width) - 1) << start
                 if variable | mask | should[0] != 0xFFFF_FFFF:
-                    raise ValueError(f"operand fields do not cover {name}")
+                    missing = 0xFFFF_FFFF & ~(variable | mask | should[0])
+                    allocated = aarch64_decode.remaining(mask, value, excluded)
+                    (fixed,) = {
+                        v & missing for m, v in allocated if m & missing == missing
+                    }
+                    assert all(m & missing == missing for m, _ in allocated), name
+                    mask |= missing
+                    value |= fixed
                 readers = tuple(f"{slot}.read(inst)" for slot in slots)
                 if preferred_register is not None:
                     readers = (*readers[:-1], preferred_register)

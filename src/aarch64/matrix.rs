@@ -1,5 +1,49 @@
 use super::{Arrangement, Error, Operand, Register, RegisterClass};
 
+/// The lookup table register or a slice of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Zt0 {
+    Whole,
+    ByteOffset(u8),
+    VectorLength(u8),
+}
+
+impl From<Zt0> for Operand {
+    fn from(table: Zt0) -> Self {
+        Self::Zt0(table)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TableForm {
+    Whole,
+    Bytes(u8),
+    VectorLength(u8),
+}
+
+impl TableForm {
+    pub fn read(self, word: u32) -> Zt0 {
+        match self {
+            Self::Whole => Zt0::Whole,
+            Self::Bytes(start) => Zt0::ByteOffset(((word >> start) as u8 & 7) * 8),
+            Self::VectorLength(start) => Zt0::VectorLength((word >> start) as u8 & 3),
+        }
+    }
+
+    pub fn encode(self, table: Zt0) -> Result<(u32, u32), Error> {
+        match (self, table) {
+            (Self::Whole, Zt0::Whole) => Ok((0, 0)),
+            (Self::Bytes(start), Zt0::ByteOffset(n)) if n <= 56 && n.is_multiple_of(8) => {
+                Ok((u32::from(n / 8) << start, 7 << start))
+            }
+            (Self::VectorLength(start), Zt0::VectorLength(n)) if n <= 3 => {
+                Ok((u32::from(n) << start, 3 << start))
+            }
+            _ => Err(Error::Operand),
+        }
+    }
+}
+
 /// One ZA tile. Its element width determines which rows of the array it occupies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tile {

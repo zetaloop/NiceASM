@@ -35,7 +35,23 @@ def operand(term: str, fields: Spans, definitions: dict[str, ET.Element]) -> str
             assert "implicit value 0" in "".join(definitions[first].itertext())
         return f"super::matrix::SliceIndex {{index:({shift},{mask},{base}),offset:({start},{limit}),count:{count}}}"
 
-    term = term.strip("{} ")
+    term = term.strip()
+    if term.startswith("{") and term.endswith("}"):
+        term = term[1:-1].strip()
+    if term == "ZT0":
+        return "Slot::Zt0(super::matrix::TableForm::Whole)"
+    if term == "ZT0[<offs>]":
+        start, mask = field("<offs>")
+        assert mask == 7 and "multiple of 8" in "".join(
+            definitions["<offs>"].itertext()
+        )
+        return f"Slot::Zt0(super::matrix::TableForm::Bytes({start}))"
+    if term == "ZT0{[<offs>, MUL VL]}":
+        start, mask = field("<offs>")
+        assert mask == 3 and "vector length offset" in "".join(
+            definitions["<offs>"].itertext()
+        )
+        return f"Slot::Zt0(super::matrix::TableForm::VectorLength({start}))"
     if array := re.fullmatch(
         r"ZA(?:\.([BHSDQ]))?\[(<Wv>),\s*(<offs(?:1)?>)(?::(<offs\d+>))?(?:\{?,\s*VGx([24])\}?)?\]",
         term,

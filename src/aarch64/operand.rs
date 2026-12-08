@@ -91,6 +91,7 @@ pub enum Operand {
     Tile(super::Tile),
     TileSlice(super::TileSlice),
     ArraySlice(super::ArraySlice),
+    Zt0(super::Zt0),
     TileMask(super::TileMask),
     Immediate(u64),
     Float(FloatImm),
@@ -175,6 +176,7 @@ pub(super) enum Slot {
     Tile(super::matrix::TileForm),
     TileSlice(&'static super::matrix::SliceForm),
     ArraySlice(&'static super::matrix::ArrayForm),
+    Zt0(super::matrix::TableForm),
     Fixed(Operand),
     Vector(&'static VectorForm),
     Predicate {
@@ -251,6 +253,7 @@ impl Slot {
             Self::Tile(form) => form.read(bits).into(),
             Self::TileSlice(form) => form.read(bits).into(),
             Self::ArraySlice(form) => form.read(bits).into(),
+            Self::Zt0(form) => form.read(bits).into(),
             Self::Pstate => super::PstateField::read(bits)
                 .expect("allocated PSTATE field")
                 .into(),
@@ -377,6 +380,7 @@ impl Slot {
         match (self, op) {
             (Self::TileSlice(form), Operand::TileSlice(s)) => form.encode(s),
             (Self::ArraySlice(form), Operand::ArraySlice(s)) => form.encode(s),
+            (Self::Zt0(form), Operand::Zt0(t)) => form.encode(t),
             (Self::Tile(form), Operand::Tile(tile)) => form.encode(tile),
             (Self::TileMask(start), Operand::TileMask(m)) => {
                 Ok((u32::from(m.bits()) << start, 255 << start))
@@ -417,7 +421,7 @@ impl Slot {
                 ))
             }
             (Self::List(form, count, stride), Operand::List(list))
-                if count == list.count && (count == 1 || stride == list.stride) =>
+                if count == list.count && stride == list.stride =>
             {
                 form.encode(list.first)
             }
