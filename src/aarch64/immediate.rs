@@ -51,6 +51,10 @@ pub(super) fn unused_rotation(word: u32, start: u8) -> Option<u32> {
     Some((64 - size) << (start + 6))
 }
 
+pub(super) fn vector_width(raw: u32) -> u32 {
+    element(raw).expect("allocated logical mask").max(8)
+}
+
 pub(super) fn mask(raw: u32, width: u32) -> u64 {
     let mut size = element(raw).unwrap();
     let mut bits = low((raw & (size - 1)) + 1);
@@ -63,8 +67,10 @@ pub(super) fn mask(raw: u32, width: u32) -> u64 {
 
 pub(super) fn encode_mask(value: u64, width: u32) -> Option<u32> {
     let mut v = sized(value, width)?;
-    if width == 32 {
-        v |= v << 32;
+    let mut repeated = width;
+    while repeated < 64 {
+        v |= v << repeated;
+        repeated *= 2;
     }
     // A bitmask has one circular run of ones per repeated element.
     let edges = v & !v.rotate_left(1);

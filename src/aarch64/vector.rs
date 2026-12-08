@@ -91,7 +91,7 @@ impl VectorForm {
         let (lane_bits, lane_mask) = element.lane.encode(r.index()).ok_or(Error::Operand)?;
         Ok((
             u32::from(r.register.number & element.register_mask) << self.register
-                | shape_bits
+                | (shape_bits & shape_mask)
                 | lane_bits,
             u32::from(element.register_mask) << self.register | shape_mask | lane_mask,
         ))

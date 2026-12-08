@@ -707,7 +707,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     )
                     target, branch = None, False
                 elif (
-                    (entry[0] in scalable and "<R>" in definitions)
+                    entry[0] in scalable
                     or "<Wv>" in definitions
                     or "ZT0" in text(template)
                     or any(
@@ -720,7 +720,11 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     reserved = list(excluded)
                     terms = re.findall(
                         r"ZT0\{\[[^]]*\]\}|\{[^}]+\}(?:\[[^]]*\])?|(?:\[[^]]*\]|[^,{}\[])+",
-                        text(template).split(maxsplit=1)[1],
+                        re.sub(
+                            r"\{\[(<imm>)\]\}",
+                            r"[\1]",
+                            text(template).partition(" ")[2].lstrip(),
+                        ),
                     )
                     if entry[0] in scalable:
                         first = aarch64_vector.size_operand(terms, definitions)
@@ -729,7 +733,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         if not term:
                             continue
                         if scalar := re.fullmatch(
-                            r"([BHSDQ]|<V[ab]?>|<R>)(<[dnm]>)", term
+                            r"([BHSDQ]|<V[ab]?>|<R>)(<(?:dn|[dnm])>)", term
                         ):
                             slot, exclusions = aarch64_vector.scalar(
                                 scalar[1], scalar[2], definitions, fields
@@ -757,6 +761,16 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         elif term == "<index>":
                             parts = aarch64_vector.index(definitions[term], fields)
                             vector_slots.extend(operands([(term, parts)]))
+                        elif re.fullmatch(r"<(?:imm\d?|const)>", term):
+                            slot, exclusions = aarch64_vector.numeric(
+                                definitions[term], fields, decode
+                            )
+                            vector_slots.append(slot)
+                            reserved.extend(exclusions)
+                            if encoded_mask := re.fullmatch(
+                                r"Slot::VectorLogical\((\d+)\)", slot
+                            ):
+                                logical = int(encoded_mask[1])
                         elif term in {"<shift>", "<fbits>"} and entry[0] in {
                             "asimdshf",
                             "asisdshf",

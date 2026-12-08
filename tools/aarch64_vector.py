@@ -14,10 +14,10 @@ def register_operands(template: str) -> bool:
     if len(tokens) == 1:
         return True
     args = re.sub(r"\{,\s*<pattern>(?:\{,\s*MUL #<imm>\})?\}$", "", tokens[1])
-    lane = r"(?:\[(?:<imm>|<index>)\])?"
+    lane = r"(?:\{?\[(?:<imm>|<index>)\]\}?)?"
     vector = rf"<(?:Z|PN?)[a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?{lane}"
     group = rf"\{{\s*{vector}(?:\s*[,-]\s*{vector})*\s*\}}{lane}"
-    term = rf"(?:{vector}|{group}|<ZA[a-z]+>\.[BHSDQ]|<PNn>\[<imm>\]|<vl>|<[WXBDHSQ][a-z]+\d?>|(?:[BHSDQ]|<V[ab]?>|<R>)<[dnm]>)"
+    term = rf"(?:{vector}|{group}|<ZA[a-z]+>\.[BHSDQ]|<vl>|<[WXBDHSQ][a-z]+\d?(?:\|W?SP)?>|(?:[BHSDQ]|<V[ab]?>|<R>)<(?:dn|[dnm])>|#?<(?:imm\d?|const)>|#0\.0)"
     return re.fullmatch(rf"{term}(?:\s*,\s*{term})*", args.strip()) is not None
 
 
@@ -249,16 +249,32 @@ def vector_form(
     exclusions = []
     columns = ()
     if shape in definitions:
-        columns = routing(definitions[shape].attrib["encodedin"], fields, {})
+        rules = list(choices(definitions[shape], fields))
+        used = 0
+        for _, mask, _, _ in rules:
+            used |= mask
+        # A shape table needs only the bits tested by its value table.
+        selected = []
+        for start, width in routing(definitions[shape].attrib["encodedin"], fields, {}):
+            for bit in reversed(range(start, start + width)):
+                if used & (1 << bit):
+                    if selected and selected[-1][0] == bit + 1:
+                        _, count = selected.pop()
+                        selected.append((bit, count + 1))
+                    else:
+                        selected.append((bit, 1))
+        columns = tuple(selected)
         width = sum(n for _, n in columns)
         entries = [("None", 0, 0, 0)] * (1 << width)
-        for key, mask, value, name in choices(definitions[shape], fields):
-            assert len(key) == width
+        for _, mask, value, name in rules:
             if name == "RESERVED":
                 exclusions.append((mask, value))
             else:
-                care, match = pattern(key, 0)
-                free = ((1 << len(key)) - 1) ^ care
+                care = match = 0
+                for start, n in columns:
+                    care = care << n | (mask >> start) & ((1 << n) - 1)
+                    match = match << n | (value >> start) & ((1 << n) - 1)
+                free = ((1 << width) - 1) ^ care
                 for i in range(match, match + free + 1):
                     if i & care == match:
                         entries[i] = arrangement(name), free, mask, value
@@ -374,11 +390,18 @@ def vector_form(
             elif lane:
                 selector = int(lane)
         number = lanes.setdefault(selector, len(lanes))
-        rows.append(
-            f"super::vector::Element {{arrangement:{arr},unbound:{free},register_mask:{rmask},fixed:{base},lane:Lane::L{number}}}"
-        )
+        rows.append((arr, free, rmask, base, number))
+    equivalent: dict[tuple[str, int, int, int], int] = {}
+    varying: dict[tuple[str, int, int, int], int] = {}
+    for i, (arr, _, rmask, base, number) in enumerate(rows):
+        key = arr, rmask, base, number
+        varying[key] = varying.get(key, 0) | (i ^ equivalent.setdefault(key, i))
+    entries = [
+        f"super::vector::Element {{arrangement:{arr},unbound:{free | varying[arr, rmask, base, number]},register_mask:{rmask},fixed:{base},lane:Lane::L{number}}}"
+        for arr, free, rmask, base, number in rows
+    ]
     (reg,) = starts
-    form = f"&super::vector::VectorForm {{ class:RegisterClass::{cls},register: {reg}, shape: {wire(columns)}, elements: &[{', '.join(rows)}] }}"
+    form = f"&super::vector::VectorForm {{ class:RegisterClass::{cls},register: {reg}, shape: {wire(columns)}, elements: &[{', '.join(entries)}] }}"
     return form, exclusions
 
 
@@ -429,7 +452,7 @@ def shift(definition: ET.Element, fields: Spans, decode: str) -> str:
     )
     forward = expr == f"UInt({source})-esize"
     assert forward or expr in (f"(esize*2)-UInt({source})", f"(2*esize)-UInt({source})")
-    return f"Slot::ElementShift {{start:{start},width:{width},right:{str(not forward).lower()} }}"
+    return f"Slot::ElementShift {{wire:&[({start},{width})],right:{str(not forward).lower()} }}"
 
 
 def scalar(
@@ -470,12 +493,61 @@ def numbers(definition: ET.Element, fields: Spans) -> tuple[str, list[tuple[int,
         if value == "RESERVED":
             excluded.append(pattern(bits, start))
         else:
-            values[int(bits, 2)] = int(value)
+            values[int(bits, 2)] = int(value.removeprefix("#"))
     assert sorted(values) == list(range(len(values)))
     return (
         f"Slot::Numbers({start},{(1 << width) - 1},&{[values[i] for i in range(len(values))]})",
         excluded,
     )
+
+
+def numeric(
+    definition: ET.Element, fields: Spans, decode: str
+) -> tuple[str, list[tuple[int, int]]]:
+    parts = routing(definition.attrib["encodedin"], fields, {})
+    if definition.find(".//tgroup") is not None:
+        labels = [
+            v.removeprefix("#")
+            for _, _, _, v in choices(definition, fields)
+            if v != "RESERVED"
+        ]
+        if any("." in label for label in labels):
+            ((start, width),) = parts
+            values = ["Operand::Float(super::FloatImm::new(0.0))"] * (1 << width)
+            excluded = []
+            for key, mask, bits, value in choices(definition, fields):
+                if value == "RESERVED":
+                    excluded.append((mask, bits))
+                else:
+                    values[int(key, 2)] = (
+                        f"Operand::Float(super::FloatImm::new({float(value.removeprefix('#'))}))"
+                    )
+            return f"Slot::Values({start},const {{&[{','.join(values)}]}})", excluded
+        return numbers(definition, fields)
+    width = sum(n for _, n in parts)
+    text = " ".join("".join(definition.itertext()).split())
+    if "floating-point" in text:
+        assert width == 8
+        return f"Slot::Float({wire(parts)})", []
+    if "signed immediate" in text and "unsigned immediate" not in text:
+        return f"Slot::Signed({wire(parts)},{width})", []
+    if "DecodeBitMasks" in decode and width == 13:
+        ((start, _),) = parts
+        return f"Slot::VectorLogical({start})", []
+    if "shift amount" in text:
+        names = declarations(decode)
+        expr = names.get("shift", names.get("rot", "")).replace(" ", "")
+        if names.get("esize", "").isdecimal():
+            size = int(names["esize"])
+            assert expr.startswith("esize-UInt(")
+            return f"Slot::Fraction({wire(parts)},{size})", []
+        forward = expr.startswith("UInt(") and expr.endswith("-esize")
+        assert forward or re.fullmatch(r"\(?[28]\*esize\)?-UInt\([\w:]+\)", expr), expr
+        return (
+            f"Slot::ElementShift {{wire:{wire(parts)},right:{str(not forward).lower()}}}",
+            [],
+        )
+    return f"Slot::Immediate({wire(parts)})", []
 
 
 def modified_immediate(

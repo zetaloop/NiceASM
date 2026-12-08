@@ -171,3 +171,33 @@ pub(super) fn extract_preferred(sf: u32, unsigned: u32, end: u32, start: u32) ->
                 _ => false,
             })
 }
+
+pub(super) fn sve_mask_preferred(field: u32) -> bool {
+    let value = super::immediate::mask(field, 64);
+    for width in [8, 16, 32, 64] {
+        if value.rotate_left(width) != value {
+            continue;
+        }
+        let signed = ((value << (64 - width)) as i64) >> (64 - width);
+        if i8::try_from(signed).is_ok() || signed % 256 == 0 && i8::try_from(signed / 256).is_ok() {
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn vector_complement(value: Operand, register: Operand) -> Result<Operand, Error> {
+    let Operand::Register(r) = register else {
+        return Err(Error::Operand);
+    };
+    let width = match r.arrangement() {
+        Some(super::Arrangement::B) => 8,
+        Some(super::Arrangement::H) => 16,
+        Some(super::Arrangement::S) => 32,
+        Some(super::Arrangement::D) => 64,
+        _ => return Err(Error::Operand),
+    };
+    Ok(Operand::Immediate(
+        !number(value)? & (u64::MAX >> (64 - width)),
+    ))
+}

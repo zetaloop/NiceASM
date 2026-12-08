@@ -106,6 +106,7 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
             function = {
                 "BFXPreferred": "alias::extract_preferred",
                 "MoveWidePreferred": "immediate::wide_preferred",
+                "SVEMoveMaskPreferred": "alias::sve_mask_preferred",
             }[name]
             result = f"super::{function}({', '.join(field(v) for v in args)})"
         key = f"call{len(calls)}"
@@ -114,7 +115,7 @@ def condition(expr: str, fields: Spans, mask: int, value: int) -> str:
 
     expr = re.sub(r"(\w+) IN \{('[01x]+'(?:,\s*'[01x]+')*)\}", membership, expr)
     expr = re.sub(
-        r"\b(BFXPreferred|MoveWidePreferred|IsZero|IsOnes|BitCount)\(([^()]*)\)",
+        r"\b(BFXPreferred|MoveWidePreferred|SVEMoveMaskPreferred|IsZero|IsOnes|BitCount)\(([^()]*)\)",
         lower,
         expr,
     )
@@ -187,6 +188,21 @@ def projection(
         projection = scalable_registers(written, operands, readers)
         if projection is not None:
             return projection
+        prefix, _, constant = operands.rpartition(",")
+        if re.fullmatch(r"\s*#\(-<const>\s*-\s*1\)", constant):
+            assert written.rpartition(",")[0].split() == prefix.split()
+            assert written.rpartition(",")[2].strip() == "#<const>"
+            return (
+                (
+                    *readers[:-1],
+                    f"super::alias::vector_complement({readers[-1]},{readers[0]}).unwrap()",
+                ),
+                (
+                    *(f"ops[{i}]" for i in range(len(readers) - 1)),
+                    f"super::alias::vector_complement(ops[{len(readers) - 1}],ops[0])?",
+                ),
+                (),
+            )
     if "[" in operands and any(s.startswith("<index") for s in base_symbols):
         aliased = alias.find("asmtemplate")
         assert aliased is not None

@@ -178,6 +178,7 @@ pub(super) enum Slot {
     ArraySlice(&'static super::matrix::ArrayForm),
     Zt0(super::matrix::TableForm),
     Fixed(Operand),
+    Values(u8, &'static [Operand]),
     Vector(&'static VectorForm),
     Predicate {
         class: RegisterClass,
@@ -208,8 +209,7 @@ pub(super) enum Slot {
     ByteMask(Wire),
     Fraction(Wire, u8),
     ElementShift {
-        start: u8,
-        width: u8,
+        wire: Wire,
         right: bool,
     },
     Signed(Wire, u8),
@@ -223,6 +223,7 @@ pub(super) enum Slot {
         infer: bool,
     },
     Logical(u8, u8),
+    VectorLogical(u8),
     Scaled(Wire, u8),
     Condition(Wire),
     Hint(u8, &'static [Hint]),
@@ -264,6 +265,7 @@ impl Slot {
                 Operand::Immediate(u64::from((bits & !mask) >> 8 & 15))
             }
             Self::Fixed(value) => value,
+            Self::Values(start, values) => values[(bits >> start) as usize & (values.len() - 1)],
             Self::Vector(form) => form.read(bits).into(),
             Self::Predicate {
                 class,
@@ -333,12 +335,8 @@ impl Slot {
             Self::Fraction(wire, bias) => {
                 Operand::Immediate(u64::from(bias) - u64::from(extract(wire, bits).0))
             }
-            Self::ElementShift {
-                start,
-                width,
-                right,
-            } => {
-                let raw = (bits >> start) & ((1 << width) - 1);
+            Self::ElementShift { wire, right } => {
+                let raw = extract(wire, bits).0;
                 let size = raw.isolate_highest_one();
                 Operand::Immediate(u64::from(if right { 2 * size - raw } else { raw - size }))
             }
@@ -361,6 +359,10 @@ impl Slot {
             Self::Logical(start, width) => {
                 Operand::Immediate(super::immediate::mask(bits >> start, u32::from(width)))
             }
+            Self::VectorLogical(start) => Operand::Immediate(super::immediate::mask(
+                bits >> start,
+                super::immediate::vector_width(bits >> start),
+            )),
             Self::Scaled(wire, shift) => {
                 Operand::Immediate(u64::from(extract(wire, bits).0) << shift)
             }
@@ -378,6 +380,13 @@ impl Slot {
 
     pub(super) fn encode(self, op: Operand, word: u32) -> Result<(u32, u32), Error> {
         match (self, op) {
+            (Self::Values(start, values), op) => {
+                let index = values.iter().position(|&v| v == op).ok_or(Error::Operand)?;
+                Ok((
+                    (index as u32) << start,
+                    ((values.len() - 1) as u32) << start,
+                ))
+            }
             (Self::TileSlice(form), Operand::TileSlice(s)) => form.encode(s),
             (Self::ArraySlice(form), Operand::ArraySlice(s)) => form.encode(s),
             (Self::Zt0(form), Operand::Zt0(t)) => form.encode(t),
@@ -521,16 +530,8 @@ impl Slot {
                 .checked_sub(v)
                 .and_then(|n| deposit(w, n))
                 .ok_or(Error::Operand),
-            (
-                Self::ElementShift {
-                    start,
-                    width,
-                    right,
-                },
-                Operand::Immediate(v),
-            ) => {
-                let mask = (1u32 << width) - 1;
-                let size = u64::from(((word >> start) & mask).isolate_highest_one());
+            (Self::ElementShift { wire, right }, Operand::Immediate(v)) => {
+                let size = u64::from(extract(wire, word).0.isolate_highest_one());
                 let raw = if right && (1..=size).contains(&v) {
                     2 * size - v
                 } else if !right && v < size {
@@ -538,7 +539,7 @@ impl Slot {
                 } else {
                     return Err(Error::Operand);
                 };
-                Ok(((raw as u32) << start, mask << start))
+                deposit(wire, raw).ok_or(Error::Operand)
             }
             (Self::Signed(w, width), Operand::Immediate(v)) => {
                 let extend = 64 - width;
@@ -586,6 +587,11 @@ impl Slot {
             (Self::Logical(start, width), Operand::Immediate(value)) => {
                 let code =
                     super::immediate::encode_mask(value, u32::from(width)).ok_or(Error::Operand)?;
+                Ok((code << start, 0x1fff << start))
+            }
+            (Self::VectorLogical(start), Operand::Immediate(value)) => {
+                let width = super::immediate::vector_width(word >> start);
+                let code = super::immediate::encode_mask(value, width).ok_or(Error::Operand)?;
                 Ok((code << start, 0x1fff << start))
             }
             (Self::Scaled(w, shift), Operand::Immediate(v)) if v & ((1 << shift) - 1) == 0 => {
