@@ -339,7 +339,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     and not addressed
                     and entry[0] != "mortlach_zero"
                     and "<HV>" not in text(template)
-                    and not re.search(r"ZA(?:\.[BHSDQ])?\[<Wv>", text(template))
+                    and not re.search(r"ZA(?:\.(?:[BHSDQ]|<T>))?\[<Wv>", text(template))
                     and "ZT0" not in text(template)
                     and not aarch64_vector.register_operands(text(template))
                 ):

@@ -229,7 +229,8 @@ impl SliceForm {
 }
 
 pub(super) struct ArrayForm {
-    pub element: Option<Arrangement>,
+    pub elements: &'static [Option<Arrangement>],
+    pub size_bit: u8,
     pub index: SliceIndex,
     pub groups: u8,
 }
@@ -238,7 +239,7 @@ impl ArrayForm {
     pub fn read(&self, word: u32) -> ArraySlice {
         let (index, offset) = self.index.read(word);
         ArraySlice {
-            element: self.element,
+            element: self.elements[((word >> self.size_bit) as usize) & (self.elements.len() - 1)],
             index,
             offset,
             count: self.index.count,
@@ -247,10 +248,19 @@ impl ArrayForm {
     }
 
     pub fn encode(&self, slice: ArraySlice) -> Result<(u32, u32), Error> {
-        if slice.element != self.element || slice.groups != self.groups {
+        if slice.groups != self.groups {
             return Err(Error::Operand);
         }
-        self.index.encode(slice.index, slice.offset, slice.count)
+        let size = self
+            .elements
+            .iter()
+            .position(|&e| e == slice.element)
+            .ok_or(Error::Operand)?;
+        let (bits, mask) = self.index.encode(slice.index, slice.offset, slice.count)?;
+        Ok((
+            bits | (size as u32) << self.size_bit,
+            mask | ((self.elements.len() - 1) as u32) << self.size_bit,
+        ))
     }
 }
 

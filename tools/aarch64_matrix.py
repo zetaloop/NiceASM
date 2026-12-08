@@ -53,12 +53,26 @@ def operand(term: str, fields: Spans, definitions: dict[str, ET.Element]) -> str
         )
         return f"Slot::Zt0(super::matrix::TableForm::VectorLength({start}))"
     if array := re.fullmatch(
-        r"ZA(?:\.([BHSDQ]))?\[(<Wv>),\s*(<offs(?:1)?>)(?::(<offs\d+>))?(?:\{?,\s*VGx([24])\}?)?\]",
+        r"ZA(?:\.([BHSDQ]|<T>))?\[(<Wv>),\s*(<offs(?:1)?>)(?::(<offs\d+>))?(?:\{?,\s*VGx([24])\}?)?\]",
         term,
     ):
         element, index, first, last, groups = array.groups()
-        width = f"Some(super::Arrangement::{element})" if element else "None"
-        return f"Slot::ArraySlice(&super::matrix::ArrayForm {{element:{width},index:{slice_index(index, first, last)},groups:{groups or 1}}})"
+        size_bit = 0
+        if element == "<T>":
+            size_bit, mask = field(element)
+            assert mask == 1
+            rows = [
+                (
+                    r.findtext("entry[@class='bitfield']"),
+                    r.findtext("entry[@class='symbol']"),
+                )
+                for r in definitions[element].findall(".//tbody/row")
+            ]
+            assert rows == [("0", "S"), ("1", "D")]
+            widths = "Some(super::Arrangement::S),Some(super::Arrangement::D)"
+        else:
+            widths = f"Some(super::Arrangement::{element})" if element else "None"
+        return f"Slot::ArraySlice(&super::matrix::ArrayForm {{elements:&[{widths}],size_bit:{size_bit},index:{slice_index(index, first, last)},groups:{groups or 1}}})"
     tile = re.fullmatch(
         r"(ZA0|<ZA[a-z]+>)(<HV>)?\.([BHSDQ])(?:\[(<Ws>),\s*(<offs(?:1)?>)(?::(<offs\d+>))?\])?",
         term,
