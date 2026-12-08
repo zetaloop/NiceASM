@@ -858,6 +858,12 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     mask |= missing
                     value |= fixed
                 readers = tuple(f"{slot}.read(inst)" for slot in slots)
+                readers = tuple(
+                    f"Operand::Memory({slot.removeprefix('Slot::Memory(&').removesuffix(')')}.preferred(inst.fields))"
+                    if slot.startswith("Slot::Memory(&") and "optional:true" in slot
+                    else reader
+                    for slot, reader in zip(slots, readers, strict=True)
+                )
                 if preferred_register is not None:
                     readers = (*readers[:-1], preferred_register)
                 if "Slot::SysOp" in slots:
