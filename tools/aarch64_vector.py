@@ -15,7 +15,7 @@ def register_operands(template: str) -> bool:
         return True
     args = re.sub(r"\{,\s*<pattern>(?:\{,\s*MUL #<imm>\})?\}$", "", tokens[1])
     args = re.sub(r"\{,\s*<shift>\}$", "", args)
-    lane = r"(?:\{?\[(?:<imm>|<index>)\]\}?)?"
+    lane = r"(?:\{?\[(?:<Wv>,\s*)?(?:<imm>|<index>)\]\}?)?"
     vector = rf"<(?:V|Z|PN?)[a-z]+\d?>(?:\.(?:[BHSDQ]|<T[a-z]*>)|/(?:M|Z|<ZM>))?{lane}"
     group = rf"\{{\s*{vector}(?:\s*[,-]\s*{vector})*\s*\}}{lane}"
     term = rf"(?:{vector}|{group}|<ZA[a-z]+>\.[BHSDQ]|<vl>|<[WXBDHSQ][a-z]+\d?(?:\|W?SP)?>|(?:[BHSDQ]|<V[ab]?>|<R>)<(?:dn|[dnm])>|#?<(?:imm\d?|const)>|#0\.0)"
@@ -114,6 +114,18 @@ def routing(expr: str, fields: Spans, names: dict[str, str]) -> Wire:
         parts.pop(0)
     spans: list[tuple[int, int]] = []
     for part in parts:
+        if local := re.fullmatch(r"(\w+)\[(\d+)(?::(\d+))?\]", part):
+            if local[1] not in fields:
+                hi, lo = int(local[2]), int(local[3] or local[2])
+                parts = routing(names[local[1]], fields, names)
+                end = sum(n for _, n in parts)
+                for start, width in parts:
+                    begin = end - width
+                    low, high = max(lo, begin), min(hi + 1, end)
+                    if low < high:
+                        spans.append((start + low - begin, high - low))
+                    end = begin
+                continue
         start, width = span(
             names.get(part, part) if part not in fields else part, fields
         )
@@ -166,6 +178,24 @@ def vector(
 ) -> tuple[str, list[tuple[int, int]]]:
     if re.match(r"(?:\{\s*)?(?:ZA(?:0|\.|\[)|<ZA[a-z]+>|ZT0)", operand):
         return aarch64_matrix.operand(operand, fields, definitions), []
+    if dynamic := re.fullmatch(r"(<Pm>\.<T>)\[(<Wv>),\s*(<imm>)\]", operand):
+        desc = definitions[dynamic[2]]
+        start, width = span(desc.attrib["encodedin"], fields)
+        assert (
+            width == 2
+            and f'encoded as "{desc.attrib["encodedin"]}" plus 12'
+            in "".join(desc.itertext())
+        )
+        form, excluded = vector_form(
+            f"{dynamic[1]}[{dynamic[3]}]",
+            fields,
+            definitions,
+            decode,
+            fixed,
+            bits,
+            lanes,
+        )
+        return f"Slot::PredicateSlice({form},{start})", excluded
     if "/" in operand:
         symbol, mode = operand.split("/")
         desc = definitions[symbol]
@@ -294,6 +324,24 @@ def vector_form(
         if lane and token in {"<Vm>", "<m>"} and "m" in names:
             expr = names["m"]
         elif token == lane:
+            branch = re.search(r"case ([\w:]+) of(.*?)\nend;", decode, re.S)
+            if branch:
+                cases = []
+                for part in re.split(r"\bwhen ", branch[2])[1:]:
+                    key = part.partition(" =>")[0].strip("' ")
+                    assigned = re.search(r"\b(?:imm|index) = (UInt\([^;]+\));", part)
+                    if assigned:
+                        high = 0
+                        tested = expected = 0
+                        for start, width in routing(branch[1], fields, names):
+                            mask, value = pattern(key[high : high + width], start)
+                            tested |= mask
+                            expected |= value
+                            high += width
+                        assert high == len(key)
+                        cases.append((tested, expected, assigned[1]))
+                if cases:
+                    return cases
             if shape is None and names.get("part", "").startswith("if "):
                 source = re.fullmatch(
                     r"if (\w+) == '([01]+)' then UInt\(([^)]+)\) else UInt\(([^)]+)\)",

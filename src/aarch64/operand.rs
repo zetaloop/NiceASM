@@ -84,6 +84,7 @@ impl From<ShiftedImm> for Operand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
     Register(RegOperand),
+    PredicateSlice(super::PredicateSlice),
     System(SysReg),
     SysOp(super::SysOp),
     Pstate(super::PstateField),
@@ -180,6 +181,7 @@ pub(super) enum Slot {
     Fixed(Operand),
     Values(u8, &'static [Operand]),
     Vector(&'static VectorForm),
+    PredicateSlice(&'static VectorForm, u8),
     Predicate {
         class: RegisterClass,
         register: u8,
@@ -268,6 +270,19 @@ impl Slot {
             Self::Fixed(value) => value,
             Self::Values(start, values) => values[(bits >> start) as usize & (values.len() - 1)],
             Self::Vector(form) => form.read(bits).into(),
+            Self::PredicateSlice(form, index) => {
+                let r = form.read(bits);
+                super::PredicateSlice {
+                    register: r.register,
+                    element: r.arrangement().unwrap(),
+                    index: Register {
+                        class: RegisterClass::W,
+                        number: 12 + ((bits >> index) as u8 & 3),
+                    },
+                    offset: r.index().unwrap(),
+                }
+                .into()
+            }
             Self::Predicate {
                 class,
                 register,
@@ -388,6 +403,20 @@ impl Slot {
 
     pub(super) fn encode(self, op: Operand, word: u32) -> Result<(u32, u32), Error> {
         match (self, op) {
+            (Self::PredicateSlice(form, start), Operand::PredicateSlice(s)) => {
+                if s.index.class != RegisterClass::W || s.index.number & !3 != 12 {
+                    return Err(Error::Operand);
+                }
+                let (bits, mask) = form.encode(RegOperand::vector(
+                    s.register,
+                    Some(s.element),
+                    Some(s.offset),
+                ))?;
+                Ok((
+                    bits | u32::from(s.index.number & 3) << start,
+                    mask | 3 << start,
+                ))
+            }
             (Self::Values(start, values), op) => {
                 let index = values.iter().position(|&v| v == op).ok_or(Error::Operand)?;
                 Ok((

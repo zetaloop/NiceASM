@@ -25,7 +25,8 @@ use operand::{Slot, extract};
 pub use record::{Decoded, decode_record};
 use register::RegisterForm;
 pub use register::{
-    Arrangement, Modifier, ModifierKind, Predication, RegOperand, Register, RegisterClass,
+    Arrangement, Modifier, ModifierKind, PredicateSlice, Predication, RegOperand, Register,
+    RegisterClass,
 };
 use relative::Relative;
 use selector::Selector;

@@ -138,6 +138,21 @@ pub struct RegOperand {
     pub(super) view: RegisterView,
 }
 
+/// An element selected from a predicate by a register value plus an offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PredicateSlice {
+    pub register: Register,
+    pub element: Arrangement,
+    pub index: Register,
+    pub offset: u8,
+}
+
+impl From<PredicateSlice> for super::Operand {
+    fn from(slice: PredicateSlice) -> Self {
+        Self::PredicateSlice(slice)
+    }
+}
+
 impl From<Register> for RegOperand {
     fn from(register: Register) -> Self {
         Self {
