@@ -1,4 +1,5 @@
 use super::{Arrangement, Error, Operand, Register, RegisterClass};
+use core::ops::Range;
 
 /// The lookup table register or a slice of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -133,6 +134,80 @@ pub struct ArraySlice {
     pub offset: u8,
     pub count: u8,
     pub groups: u8,
+}
+
+fn byte_runs(
+    start: usize,
+    stride: usize,
+    size: usize,
+    count: usize,
+) -> impl ExactSizeIterator<Item = Range<usize>> + DoubleEndedIterator {
+    (0..count).map(move |i| {
+        let pos = start + i * stride;
+        pos..pos + size
+    })
+}
+
+impl TileSlice {
+    /// Byte ranges in row-major ZA for a streaming vector length in bytes and the value of the index register.
+    pub fn byte_ranges(
+        self,
+        svl_bytes: usize,
+        index: u32,
+    ) -> Option<impl ExactSizeIterator<Item = Range<usize>> + DoubleEndedIterator> {
+        let bytes = usize::from(self.tile.element.element_bytes());
+        let count = usize::from(self.count);
+        let dim = svl_bytes / bytes;
+        svl_bytes.checked_mul(svl_bytes)?;
+        if count == 0
+            || dim < count
+            || !svl_bytes.is_multiple_of(bytes)
+            || !dim.is_multiple_of(count)
+        {
+            return None;
+        }
+        let base = (u64::from(index) / count as u64 * count as u64 + u64::from(self.offset))
+            % (dim as u64);
+        let base = base as usize;
+        if base + count > dim {
+            return None;
+        }
+        let stride = bytes * svl_bytes;
+        let start = usize::from(self.tile.number) * svl_bytes;
+        Some(match self.direction {
+            SliceDirection::Horizontal => {
+                byte_runs(start + base * stride, stride, svl_bytes, count)
+            }
+            SliceDirection::Vertical => byte_runs(start + base * bytes, stride, count * bytes, dim),
+        })
+    }
+}
+
+impl ArraySlice {
+    /// Byte ranges in row-major ZA for a streaming vector length in bytes and the value of the index register.
+    pub fn byte_ranges(
+        self,
+        svl_bytes: usize,
+        index: u32,
+    ) -> Option<impl ExactSizeIterator<Item = Range<usize>> + DoubleEndedIterator> {
+        let groups = usize::from(self.groups);
+        let count = usize::from(self.count);
+        svl_bytes.checked_mul(svl_bytes)?;
+        if groups == 0 || count == 0 || !svl_bytes.is_multiple_of(groups) {
+            return None;
+        }
+        let stride = svl_bytes / groups;
+        if stride < count || !stride.is_multiple_of(count) {
+            return None;
+        }
+        let first = ((u64::from(index) + u64::from(self.offset)) % stride as u64) as usize;
+        Some(byte_runs(
+            (first - first % count) * svl_bytes,
+            stride * svl_bytes,
+            count * svl_bytes,
+            groups,
+        ))
+    }
 }
 
 impl From<ArraySlice> for Operand {
