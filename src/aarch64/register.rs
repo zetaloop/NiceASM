@@ -57,6 +57,19 @@ impl Register {
     pub const fn number(self) -> u8 {
         if self.number == 32 { 31 } else { self.number }
     }
+
+    /// The shared architectural register, or `None` for WZR and XZR.
+    /// WSP and SP refer to the currently selected stack pointer.
+    pub const fn root(self) -> Option<Self> {
+        use RegisterClass::*;
+        let class = match self.class {
+            W | X if self.number == 31 => return None,
+            W | X => X,
+            B | H | S | D | Q | V | Z => Z,
+            P | PN => P,
+        };
+        Some(Self { class, ..self })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -115,6 +128,18 @@ pub enum Arrangement {
     D1,
     D2,
     Q1,
+}
+
+impl Arrangement {
+    pub const fn element_bytes(self) -> u8 {
+        match self {
+            Self::B | Self::B2 | Self::B4 | Self::B8 | Self::B16 => 1,
+            Self::H | Self::H2 | Self::H4 | Self::H8 => 2,
+            Self::S | Self::S2 | Self::S4 => 4,
+            Self::D | Self::D1 | Self::D2 => 8,
+            Self::Q | Self::Q1 => 16,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

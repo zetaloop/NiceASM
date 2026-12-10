@@ -54,15 +54,8 @@ pub struct Tile {
 
 impl Tile {
     pub const fn new(number: u8, element: Arrangement) -> Option<Self> {
-        let count = match element {
-            Arrangement::B => 1,
-            Arrangement::H => 2,
-            Arrangement::S => 4,
-            Arrangement::D => 8,
-            Arrangement::Q => 16,
-            _ => return None,
-        };
-        if number < count {
+        use Arrangement::{B, D, H, Q, S};
+        if matches!(element, B | H | S | D | Q) && number < element.element_bytes() {
             Some(Self { number, element })
         } else {
             None
@@ -75,6 +68,22 @@ impl Tile {
 
     pub const fn element(self) -> Arrangement {
         self.element
+    }
+
+    /// Physical ZA row numbers at the specified streaming vector length in bytes.
+    pub fn rows(
+        self,
+        svl_bytes: usize,
+    ) -> impl ExactSizeIterator<Item = usize> + DoubleEndedIterator {
+        (usize::from(self.number)..svl_bytes).step_by(usize::from(self.element.element_bytes()))
+    }
+
+    /// Whether the two tiles contain any of the same ZA rows, at any architectural SVL.
+    pub const fn overlaps(self, other: Self) -> bool {
+        let a = self.element.element_bytes();
+        let b = other.element.element_bytes();
+        let stride = if a < b { a } else { b };
+        self.number % stride == other.number % stride
     }
 
     pub const fn slice(self, direction: SliceDirection, index: Register, offset: u8) -> TileSlice {
