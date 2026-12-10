@@ -131,4 +131,34 @@ def constants(selectors: list[Selector]) -> list[str]:
         lines.append(
             f"pub(super) const SCALABLE_PREFETCH: [super::Prefetch; 16] = [{','.join(values)}];"
         )
+    for function, signature, kinds in [
+        (
+            "prefetch_name",
+            "n:u8,range:bool",
+            {"Prefetch": "false", "RangePrefetch": "true"},
+        ),
+        ("barrier_name", "n:u8,nxs:bool", {"Barrier": "false", "BarrierNxs": "true"}),
+        ("pattern_name", "n:u8", {"Pattern": ""}),
+    ]:
+        cases = {}
+        for selection in selectors:
+            if selection.kind not in kinds:
+                continue
+            for name, n in selection.names:
+                flag = kinds[selection.kind]
+                key = f"({n},{flag})" if flag else str(n)
+                spelling = name.replace("_NXS", "nXS")
+                assert cases.setdefault(key, spelling) == spelling
+        subject = (
+            "(n,range)"
+            if function == "prefetch_name"
+            else "(n,nxs)"
+            if function == "barrier_name"
+            else "n"
+        )
+        lines.append(
+            f"pub(super) fn {function}({signature})->Option<&'static str>{{match {subject}{{"
+        )
+        lines.extend(f'{key}=>Some("{name}"),' for key, name in cases.items())
+        lines.append("_=>None,}}")
     return lines

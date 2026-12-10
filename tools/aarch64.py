@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 from . import (
     aarch64_alias,
     aarch64_decode,
+    aarch64_format,
     aarch64_selectors,
     aarch64_sysop,
     aarch64_system,
@@ -52,6 +53,7 @@ class Form:
     upper: bool = False
     unused_index: tuple[str, bool] | None = None
     first: int = 0
+    template: str = ""
 
 
 def text(element: ET.Element) -> str:
@@ -924,6 +926,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         upper,
                         unused_index,
                         first,
+                        text(template),
                     )
                     for ident, spelling, fixed, bits in identities
                 )
@@ -992,13 +995,20 @@ def generate(source: Path, output: Path) -> None:
         )
         lines.append("NAMES[self.0 as usize] } }")
     lines.append("impl Register {")
+    register_names = {}
     for cls in (*"WXBHSDQVZP", "PN"):
+        group = []
         for i in range(16 if cls in {"P", "PN"} else 32):
             name = f"{cls}ZR" if i == 31 and cls in "WX" else f"{cls}{i}"
+            group.append(name)
             lines.append(
                 f"pub const {name}: Self = Self {{ class: RegisterClass::{cls}, number: {i} }};"
             )
+        if cls in "WX":
+            group.append("WSP" if cls == "W" else "SP")
+        register_names[cls] = group
     lines.append("}")
+    lines.extend(aarch64_format.spellings(names, register_names))
     layouts = {
         slots: i for i, slots in enumerate(dict.fromkeys(f.operands for f in rows))
     }
@@ -1119,6 +1129,7 @@ def generate(source: Path, output: Path) -> None:
             lines.append(f"{' | '.join(codes)} => {expr},")
         lines.append(f"_ => {default}, }} }}")
     lines.extend(aarch64_alias.emit(rows, ordered, upper_names))
+    lines.extend(aarch64_format.generate(rows))
     output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(lines) + "\n")
     (output / "notice.xml").write_bytes((source / "notice.xml").read_bytes())

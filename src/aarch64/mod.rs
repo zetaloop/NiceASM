@@ -1,4 +1,5 @@
 mod alias;
+mod formatter;
 mod generated;
 mod immediate;
 mod matrix;
@@ -15,6 +16,7 @@ use core::fmt;
 
 use alias::Spelling;
 pub use alias::{Preferred, assemble};
+pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::system::PstateField;
 pub use immediate::FloatImm;
 pub use matrix::{ArraySlice, SliceDirection, Tile, TileMask, TileSlice, Zt0};
