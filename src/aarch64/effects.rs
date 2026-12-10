@@ -1,4 +1,66 @@
-use super::{Instruction, SysReg, generated};
+use super::{Instruction, Register, SysReg, generated};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExceptionLevel {
+    EL0,
+    EL1,
+    EL2,
+    EL3,
+}
+
+/// Known execution state for resolving architectural register accesses.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Mode {
+    pub el: Option<ExceptionLevel>,
+    pub spsel: Option<bool>,
+}
+
+/// Architectural storage shared by different operand spellings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Storage {
+    Register(Register),
+    Stack(ExceptionLevel),
+    System(SysReg),
+    Ffr,
+    Za,
+    Zt0,
+}
+
+impl Mode {
+    pub const fn stack_pointer(self) -> Storage {
+        match (self.el, self.spsel) {
+            (Some(ExceptionLevel::EL0), _) | (_, Some(false)) => {
+                Storage::Stack(ExceptionLevel::EL0)
+            }
+            (Some(el), Some(true)) => Storage::Stack(el),
+            _ => Storage::Register(Register::SP),
+        }
+    }
+}
+
+impl Register {
+    pub const fn storage(self, mode: Mode) -> Option<Storage> {
+        match self.root() {
+            Some(Self::SP) => Some(mode.stack_pointer()),
+            Some(r) => Some(Storage::Register(r)),
+            None => None,
+        }
+    }
+}
+
+impl SysReg {
+    pub const fn storage(self) -> Storage {
+        const EL0: SysReg = SysReg(SysReg::SP_EL0.selector());
+        const EL1: SysReg = SysReg(SysReg::SP_EL1.selector());
+        const EL2: SysReg = SysReg(SysReg::SP_EL2.selector());
+        match self {
+            Self::SP_EL0 | EL0 => Storage::Stack(ExceptionLevel::EL0),
+            Self::SP_EL1 | EL1 => Storage::Stack(ExceptionLevel::EL1),
+            Self::SP_EL2 | EL2 => Storage::Stack(ExceptionLevel::EL2),
+            _ => Storage::System(self),
+        }
+    }
+}
 
 /// The execution effects of a concrete instruction.
 #[derive(Debug, Clone, Copy)]
