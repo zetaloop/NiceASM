@@ -29,6 +29,40 @@ pub enum Condition {
 }
 
 impl Condition {
+    /// Mask of the architectural NZCV register bits used by this condition.
+    pub const fn flags_read(self) -> u32 {
+        let bits = match self {
+            Self::Eq | Self::Ne => 0b0100,
+            Self::Cs | Self::Cc => 0b0010,
+            Self::Mi | Self::Pl => 0b1000,
+            Self::Vs | Self::Vc => 0b0001,
+            Self::Hi | Self::Ls => 0b0110,
+            Self::Ge | Self::Lt => 0b1001,
+            Self::Gt | Self::Le => 0b1101,
+            Self::Al | Self::Nv => 0,
+        };
+        bits << 28
+    }
+
+    /// Evaluates this condition with N, Z, C and V in bits 31 through 28.
+    pub const fn holds(self, nzcv: u32) -> bool {
+        let neg = nzcv >> 31 != 0;
+        let zero = nzcv & (1 << 30) != 0;
+        let carry = nzcv & (1 << 29) != 0;
+        let overflow = nzcv & (1 << 28) != 0;
+        let base = match self {
+            Self::Eq | Self::Ne => zero,
+            Self::Cs | Self::Cc => carry,
+            Self::Mi | Self::Pl => neg,
+            Self::Vs | Self::Vc => overflow,
+            Self::Hi | Self::Ls => carry && !zero,
+            Self::Ge | Self::Lt => neg == overflow,
+            Self::Gt | Self::Le => neg == overflow && !zero,
+            Self::Al | Self::Nv => return true,
+        };
+        base ^ (self as u8 & 1 != 0)
+    }
+
     pub(super) const ALL: [Self; 16] = [
         Self::Eq,
         Self::Ne,

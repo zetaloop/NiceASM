@@ -1055,6 +1055,21 @@ def generate(source: Path, output: Path) -> None:
     ]
     lines.append(f"const INDEX: [u8; {len(rows)}] = {indices};")
     lines.append("RELATIVE.get(INDEX[self.0 as usize] as usize) } }")
+    conditions: defaultdict[str, list[str]] = defaultdict(list)
+    for f in rows:
+        for slot in f.operands:
+            if slot.startswith("Slot::Condition("):
+                conditions[slot].append(f.name)
+    lines.append(
+        "impl Code {pub(super) fn condition(self, inst:&Instruction)->Option<super::Condition>{let operand=match self {"
+    )
+    lines.extend(
+        " | ".join(f"Self::{name}" for name in codes) + f"=>{slot}.read(inst),"
+        for slot, codes in conditions.items()
+    )
+    lines.append(
+        "_=>return None,};let Operand::Condition(c)=operand else {unreachable!()};Some(c)}}"
+    )
     page_fields: defaultdict[str, list[str]] = defaultdict(list)
     for f in rows:
         if f.group == "ldst_pos" or (f.group == "addsub_imm" and f.mnemonic == "ADD"):

@@ -183,6 +183,11 @@ impl Instruction {
         self.code.form().branch.then_some(self.target)
     }
 
+    /// The NZCV condition of the base encoding, before preferred-alias inversion.
+    pub fn condition(&self) -> Option<Condition> {
+        self.code.condition(self)
+    }
+
     /// Whether the architecture leaves the execution of this operand combination constrained unpredictable.
     pub fn unpredictable(&self) -> bool {
         generated::unpredictable(self.code, self.fields)
