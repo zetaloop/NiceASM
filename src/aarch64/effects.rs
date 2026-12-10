@@ -50,14 +50,16 @@ impl Register {
 
 impl SysReg {
     pub const fn storage(self) -> Storage {
-        const EL0: SysReg = SysReg(SysReg::SP_EL0.selector());
-        const EL1: SysReg = SysReg(SysReg::SP_EL1.selector());
-        const EL2: SysReg = SysReg(SysReg::SP_EL2.selector());
-        match self {
-            Self::SP_EL0 | EL0 => Storage::Stack(ExceptionLevel::EL0),
-            Self::SP_EL1 | EL1 => Storage::Stack(ExceptionLevel::EL1),
-            Self::SP_EL2 | EL2 => Storage::Stack(ExceptionLevel::EL2),
-            _ => Storage::System(self),
+        let register = if self.0 & 0x8000 != 0 {
+            Self::lookup(self.0, 3)
+        } else {
+            self
+        };
+        match register {
+            Self::SP_EL0 => Storage::Stack(ExceptionLevel::EL0),
+            Self::SP_EL1 => Storage::Stack(ExceptionLevel::EL1),
+            Self::SP_EL2 => Storage::Stack(ExceptionLevel::EL2),
+            _ => Storage::System(register),
         }
     }
 }

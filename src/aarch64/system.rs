@@ -24,7 +24,7 @@ impl SysReg {
 
     pub(super) const fn selector(self) -> u16 {
         if self.0 & 0x8000 == 0 {
-            system::REGISTERS[self.0 as usize].0
+            system::REGISTERS[self.0 as usize]
         } else {
             self.0
         }
@@ -41,27 +41,33 @@ impl SysReg {
         )
     }
 
-    pub(super) fn decode(raw: u16, write: bool) -> Self {
-        let rows = &system::REGISTERS;
-        let start = rows.partition_point(|&(bits, _)| bits < raw);
-        for (i, &(bits, access)) in rows[start..].iter().enumerate() {
-            if bits != raw {
-                break;
-            }
-            if access & (1 << u8::from(write)) != 0 {
-                return Self((start + i) as u16);
-            }
+    pub(super) const fn lookup(raw: u16, access: u8) -> Self {
+        let page = system::PAGES[((raw & 0x7fff) >> 6) as usize] as usize;
+        let read = system::READABLE[page];
+        let write = system::WRITABLE[page];
+        let allowed = match access {
+            1 => read,
+            2 => write,
+            _ => read & write,
+        };
+        let bit = 1u64 << (raw & 63);
+        if allowed & bit == 0 {
+            return system::alternate(raw, access);
         }
-        Self(raw)
+        Self(system::STARTS[page] + ((read | write) & (bit - 1)).count_ones() as u16)
+    }
+
+    pub(super) fn decode(raw: u16, write: bool) -> Self {
+        Self::lookup(raw, 1 << u8::from(write))
     }
 
     pub(super) fn encode(self, write: bool) -> Result<u16, Error> {
         if self.0 & 0x8000 != 0 {
             return Ok(self.0);
         }
-        let (raw, access) = system::REGISTERS[usize::from(self.0)];
-        (access & (1 << u8::from(write)) != 0)
-            .then_some(raw)
+        let index = usize::from(self.0);
+        (system::ACCESS[index] & (1 << u8::from(write)) != 0)
+            .then_some(system::REGISTERS[index])
             .ok_or(Error::Operand)
     }
 }

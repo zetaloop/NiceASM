@@ -208,7 +208,32 @@ def generate(source: Path, isa: Path, output: Path) -> None:
     with source.open(encoding="utf-8") as f:
         descriptions = json.load(f)
     rows = registers(descriptions)
+    primary = []
+    aliases = []
+    for row in rows:
+        if primary and primary[-1][0] == row[0]:
+            aliases.append(row)
+        else:
+            primary.append(row)
+    rows = primary + aliases
     names = [name for _, name, _ in rows]
+    selectors = [s for s, _, _ in rows]
+    directory = [0] * 512
+    readable = [0]
+    writable = [0]
+    starts = [0]
+    for i, (raw, _, access) in enumerate(primary):
+        page = (raw & 0x7FFF) >> 6
+        if not directory[page]:
+            directory[page] = len(starts)
+            readable.append(0)
+            writable.append(0)
+            starts.append(i)
+        bit = 1 << (raw & 63)
+        if access & 1:
+            readable[-1] |= bit
+        if access & 2:
+            writable[-1] |= bit
     out = [
         "use super::super::{Mnemonic,SysOp,SysReg,system::RegisterUse};",
         "impl SysReg {",
@@ -219,7 +244,18 @@ def generate(source: Path, isa: Path, output: Path) -> None:
     out.extend(
         [
             "}",
-            f"pub(crate) static REGISTERS:[(u16,u8);{len(rows)}]=[{','.join(f'({bits},{a})' for bits, _, a in rows)}];",
+            f"pub(crate) static REGISTERS:[u16;{len(rows)}]={selectors};",
+            f"pub(crate) static ACCESS:[u8;{len(rows)}]={[a for _, _, a in rows]};",
+            f"pub(crate) static PAGES:[u{8 if len(starts) <= 256 else 16};{len(directory)}]={directory};",
+            f"pub(crate) static READABLE:[u64;{len(readable)}]={readable};",
+            f"pub(crate) static WRITABLE:[u64;{len(writable)}]={writable};",
+            f"pub(crate) static STARTS:[u16;{len(starts)}]={starts};",
+            "pub(crate) const fn alternate(raw:u16,access:u8)->SysReg {match raw {",
+            *(
+                f"{raw} if access & {a} == access => SysReg({i}),"
+                for i, (raw, _, a) in enumerate(aliases, len(primary))
+            ),
+            "_=>SysReg(raw),}}",
             *text_table("name", names),
         ]
     )
