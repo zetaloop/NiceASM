@@ -53,6 +53,18 @@ impl Memory {
     }
 }
 
+impl From<Register> for Memory {
+    fn from(base: Register) -> Self {
+        Self::new(base, 0)
+    }
+}
+
+impl From<RegOperand> for Memory {
+    fn from(base: RegOperand) -> Self {
+        Self::new(base, 0)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct AddressForm {
     pub base: BaseForm,

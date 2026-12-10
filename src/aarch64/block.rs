@@ -3,7 +3,9 @@ use core::{fmt, ops::Range};
 
 pub use crate::label::{DecodedMap, Label, Target};
 
-use super::{Code, Decoded, Error, Instruction, Relative, Slot, memory::OffsetForm};
+use super::{
+    Code, Decoded, Error, Instruction, Mnemonic, Operand, Relative, Slot, memory::OffsetForm,
+};
 
 pub trait BlockInput {
     fn instruction(&self) -> &Instruction;
@@ -248,12 +250,14 @@ impl Block {
         Self::default()
     }
 
-    fn for_entries(n: usize) -> Self {
-        Self {
-            data: Vec::with_capacity(4 * n),
-            nodes: Vec::with_capacity(2 * n),
-            ..Self::default()
-        }
+    fn reserve_entries(&mut self, n: usize) {
+        self.data.reserve(4 * n);
+        self.nodes.reserve(2 * n);
+    }
+
+    /// Whether no code, data, or pending emission has been appended.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.iter().all(|node| matches!(node, Node::Place(_)))
     }
 
     pub fn clear(&mut self) {
@@ -298,12 +302,27 @@ impl Block {
     }
 
     pub fn from_decoded(entries: &[impl BlockEntry]) -> (Self, Vec<Label>) {
-        let mut block = Self::for_entries(entries.len());
-        let map = block.map_decoded(entries);
+        let mut block = Self::new();
+        let labels = block.extend_decoded_slice(entries);
+        (block, labels)
+    }
+
+    pub fn extend_decoded<E: BlockEntry>(
+        &mut self,
+        entries: impl IntoIterator<Item = E>,
+    ) -> Vec<Label> {
+        let entries: Vec<_> = entries.into_iter().collect();
+        self.extend_decoded_slice(&entries)
+    }
+
+    /// Imports a sequence and binds direct transfers between its entries.
+    pub fn extend_decoded_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
+        self.reserve_entries(entries.len());
+        let map = self.map_decoded(entries);
         for (entry, &label) in entries.iter().zip(map.labels()) {
-            block.place(label).push_mapped(&map, entry.entry().1);
+            self.place(label).push_mapped(&map, entry.entry().1);
         }
-        (block, map.into_labels())
+        map.into_labels()
     }
 
     pub fn place(&mut self, label: Label) -> &mut Self {
@@ -365,6 +384,73 @@ impl Block {
 
     pub fn push_exact_target(&mut self, inst: Instruction, target: impl Into<Target>) -> &mut Self {
         self.add(inst, Some(target.into()), true)
+    }
+
+    fn assembled(
+        &mut self,
+        mnemonic: Mnemonic,
+        operands: &[Operand],
+        target: Option<Target>,
+    ) -> Option<Instruction> {
+        match Instruction::assemble(mnemonic, operands) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                self.nodes
+                    .push(Node::Error(BlockErrorKind::Encode(e), target));
+                None
+            }
+        }
+    }
+
+    pub fn emit(&mut self, mnemonic: Mnemonic, operands: &[Operand]) -> &mut Self {
+        if let Some(i) = self.assembled(mnemonic, operands, None) {
+            self.push(i);
+        }
+        self
+    }
+
+    /// Assembles the complete operand list and replaces its PC-relative target.
+    pub fn emit_target(
+        &mut self,
+        mnemonic: Mnemonic,
+        operands: &[Operand],
+        target: impl Into<Target>,
+    ) -> &mut Self {
+        let target = target.into();
+        if let Some(i) = self.assembled(mnemonic, operands, Some(target)) {
+            self.push_target(i, target);
+        }
+        self
+    }
+
+    /// Assembles the complete operand list and binds its page-offset field.
+    pub fn emit_lo12(
+        &mut self,
+        mnemonic: Mnemonic,
+        operands: &[Operand],
+        target: impl Into<Target>,
+    ) -> &mut Self {
+        let target = target.into();
+        if let Some(i) = self.assembled(mnemonic, operands, Some(target)) {
+            self.push_lo12(i, target);
+        }
+        self
+    }
+
+    /// Appends a direct branch with a single target operand.
+    pub fn branch(&mut self, mnemonic: Mnemonic, target: impl Into<Target>) -> &mut Self {
+        let target = target.into();
+        if let Some(i) = self.assembled(mnemonic, &[Operand::Address(0)], Some(target)) {
+            if i.branch_target().is_some() {
+                self.push_target(i, target);
+            } else {
+                self.nodes.push(Node::Error(
+                    BlockErrorKind::Encode(Error::Operand),
+                    Some(target),
+                ));
+            }
+        }
+        self
     }
 
     fn add(&mut self, input: impl BlockInput, target: Option<Target>, exact: bool) -> &mut Self {
@@ -648,7 +734,8 @@ pub fn relocate_blocks<E: BlockEntry>(
         .iter()
         .enumerate()
         .map(|(i, (list, _))| {
-            let mut block = Block::for_entries(list.len());
+            let mut block = Block::new();
+            block.reserve_entries(list.len());
             map.extend(list.iter().map(|e| (e.entry().0, block.label())), |l| {
                 (i, l).into()
             });
@@ -675,4 +762,13 @@ pub fn relocate(
     ip: u64,
 ) -> Result<(Vec<u8>, BlockLayout), BlockError> {
     Block::from_decoded(entries).0.encode(ip)
+}
+
+/// Appends relocated instructions to `output`, leaving its original contents intact on error.
+pub fn relocate_into(
+    entries: &[impl BlockEntry],
+    ip: u64,
+    output: &mut Vec<u8>,
+) -> Result<BlockLayout, BlockError> {
+    Block::from_decoded(entries).0.encode_into(ip, output)
 }
