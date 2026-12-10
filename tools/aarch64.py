@@ -1050,6 +1050,19 @@ def generate(source: Path, output: Path) -> None:
     ]
     lines.append(f"const INDEX: [u8; {len(rows)}] = {indices};")
     lines.append("RELATIVE.get(INDEX[self.0 as usize] as usize) } }")
+    page_fields: defaultdict[str, list[str]] = defaultdict(list)
+    for f in rows:
+        if f.group == "ldst_pos" or (f.group == "addsub_imm" and f.mnemonic == "ADD"):
+            page_fields[f.operands[-1]].append(f.name)
+    lines.append(
+        "impl Code { pub(super) fn page_field(self)->Option<(u8,u8,u32)>{ match self {"
+    )
+    lines.extend(
+        " | ".join(f"Self::{name}" for name in names)
+        + f" => Some(const {{{slot}.page_field()}}),"
+        for slot, names in page_fields.items()
+    )
+    lines.append("_=>None, } } }")
     for mask, entries in masks.items():
         for value, form in entries:
             classes[form.group].append((mask, value, form.name))

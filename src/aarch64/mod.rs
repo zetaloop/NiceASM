@@ -1,4 +1,5 @@
 mod alias;
+mod block;
 mod formatter;
 mod generated;
 mod immediate;
@@ -16,6 +17,9 @@ use core::fmt;
 
 use alias::Spelling;
 pub use alias::{Preferred, assemble};
+pub use block::{
+    Block, BlockError, BlockErrorKind, BlockInput, BlockLayout, Label, Target, encode_blocks,
+};
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::system::PstateField;
 pub use immediate::FloatImm;
