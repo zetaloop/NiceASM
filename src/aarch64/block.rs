@@ -1,7 +1,7 @@
 use alloc::{vec, vec::Vec};
 use core::{fmt, ops::Range};
 
-pub use crate::label::{Label, Target};
+pub use crate::label::{DecodedMap, Label, Target};
 
 use super::{Decoded, Error, Instruction, Relative, Slot, memory::OffsetForm};
 
@@ -36,11 +36,42 @@ impl<T: BlockInput + ?Sized> BlockInput for &T {
     }
 }
 
+/// An instruction and its address in the source block.
+pub trait BlockEntry {
+    type Input: BlockInput;
+    fn entry(&self) -> (u64, &Self::Input);
+}
+
+impl BlockEntry for (u64, Instruction) {
+    type Input = Instruction;
+
+    fn entry(&self) -> (u64, &Instruction) {
+        (self.0, &self.1)
+    }
+}
+
+impl BlockEntry for Decoded {
+    type Input = Self;
+
+    fn entry(&self) -> (u64, &Self) {
+        (self.ip(), self)
+    }
+}
+
+impl<T: BlockEntry + ?Sized> BlockEntry for &T {
+    type Input = T::Input;
+
+    fn entry(&self) -> (u64, &Self::Input) {
+        (*self).entry()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockErrorKind {
     Encode(Error),
     UnboundLabel(Label),
     DuplicateLabel(Label),
+    AmbiguousTarget(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +89,9 @@ impl fmt::Display for BlockError {
             BlockErrorKind::Encode(e) => fmt::Display::fmt(&e, f),
             BlockErrorKind::UnboundLabel(l) => write!(f, "unbound label {}", l.0),
             BlockErrorKind::DuplicateLabel(l) => write!(f, "duplicate label {}", l.0),
+            BlockErrorKind::AmbiguousTarget(ip) => {
+                write!(f, "ambiguous decoded branch target {ip:#x}")
+            }
         }
     }
 }
@@ -149,7 +183,7 @@ enum Node {
         field: Field,
         target: Target,
     },
-    Error(Error, Target),
+    Error(BlockErrorKind, Target),
 }
 
 #[derive(Default, Clone)]
@@ -174,6 +208,41 @@ impl Block {
         let label = Label(self.labels);
         self.labels += 1;
         label
+    }
+
+    pub fn map_decoded(&mut self, entries: &[impl BlockEntry]) -> DecodedMap {
+        let mut map = DecodedMap::with_capacity(entries.len());
+        map.extend(
+            entries.iter().map(|e| (e.entry().0, self.label())),
+            Target::from,
+        );
+        map.index();
+        map
+    }
+
+    /// Binds direct control transfers to unique source entries; data addresses stay fixed.
+    pub fn push_mapped(&mut self, map: &DecodedMap, input: impl BlockInput) -> &mut Self {
+        if let Some(ip) = input.instruction().branch_target() {
+            let mut targets = map.targets(ip);
+            if let Some(target) = targets.next() {
+                if targets.next().is_none() {
+                    return self.push_target(input, target);
+                }
+                self.nodes
+                    .push(Node::Error(BlockErrorKind::AmbiguousTarget(ip), ip.into()));
+                return self;
+            }
+        }
+        self.push(input)
+    }
+
+    pub fn from_decoded(entries: &[impl BlockEntry]) -> (Self, Vec<Label>) {
+        let mut block = Self::new();
+        let map = block.map_decoded(entries);
+        for (entry, &label) in entries.iter().zip(map.labels()) {
+            block.place(label).push_mapped(&map, entry.entry().1);
+        }
+        (block, map.into_labels())
     }
 
     pub fn place(&mut self, label: Label) -> &mut Self {
@@ -218,7 +287,7 @@ impl Block {
                     target,
                 }
             } else {
-                Node::Error(Error::Alignment, target)
+                Node::Error(BlockErrorKind::Encode(Error::Alignment), target)
             });
             return self;
         }
@@ -235,7 +304,7 @@ impl Block {
                 field: Field::Relative(rule),
                 target,
             },
-            None => Node::Error(Error::Operand, target),
+            None => Node::Error(BlockErrorKind::Encode(Error::Operand), target),
         });
         self
     }
@@ -250,7 +319,7 @@ impl Block {
                 field: Field::Low12 { start, scale },
                 target,
             },
-            None => Node::Error(Error::Operand, target),
+            None => Node::Error(BlockErrorKind::Encode(Error::Operand), target),
         });
         self
     }
@@ -275,7 +344,7 @@ impl Block {
             match node {
                 Node::Fixed { data, .. } => layout.len += data.len(),
                 Node::Word { .. } => layout.len += 4,
-                Node::Error(e, t) => return Err(error(BlockErrorKind::Encode(*e), Some(*t))),
+                Node::Error(kind, t) => return Err(error(*kind, Some(*t))),
                 Node::Place(l) => {
                     let pos = layout
                         .labels
@@ -370,4 +439,42 @@ pub fn encode_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayo
         })
         .collect::<Result<Vec<_>, BlockError>>()?;
     Ok(bytes.into_iter().zip(layouts).collect())
+}
+
+/// Relocates a set of blocks together, rebinding direct branches across their original entries.
+pub fn relocate_blocks<E: BlockEntry>(
+    blocks: &[(&[E], u64)],
+) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
+    let mut map = DecodedMap::with_capacity(blocks.iter().map(|(list, _)| list.len()).sum());
+    let mut built: Vec<_> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, (list, _))| {
+            let mut block = Block::new();
+            map.extend(list.iter().map(|e| (e.entry().0, block.label())), |l| {
+                (i, l).into()
+            });
+            block
+        })
+        .collect();
+    map.index();
+    let mut labels = map.labels().iter();
+    for (b, (entries, _)) in built.iter_mut().zip(blocks) {
+        for (entry, &label) in entries.iter().zip(&mut labels) {
+            b.place(label).push_mapped(&map, entry.entry().1);
+        }
+    }
+    let placed: Vec<_> = built
+        .iter()
+        .zip(blocks)
+        .map(|(b, (_, ip))| (b, *ip))
+        .collect();
+    encode_blocks(&placed)
+}
+
+pub fn relocate(
+    entries: &[impl BlockEntry],
+    ip: u64,
+) -> Result<(Vec<u8>, BlockLayout), BlockError> {
+    Block::from_decoded(entries).0.encode(ip)
 }

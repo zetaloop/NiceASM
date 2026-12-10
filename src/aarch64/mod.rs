@@ -18,7 +18,8 @@ use core::fmt;
 use alias::Spelling;
 pub use alias::{Preferred, assemble};
 pub use block::{
-    Block, BlockError, BlockErrorKind, BlockInput, BlockLayout, Label, Target, encode_blocks,
+    Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, Label,
+    Target, encode_blocks, relocate, relocate_blocks,
 };
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::system::PstateField;

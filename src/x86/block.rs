@@ -1,7 +1,7 @@
 use alloc::{vec, vec::Vec};
 use core::{fmt, iter::StepBy, mem, ops::Range};
 
-pub use crate::label::{Label, Target};
+pub use crate::label::{DecodedMap, Label, Target};
 
 use super::assembler::{self, AssembleError, AssemblyTarget};
 use super::cpu::Features;
@@ -240,75 +240,6 @@ impl<T: BlockEntry + ?Sized> BlockEntry for &T {
 
     fn entry(&self) -> (u64, &Self::Input) {
         (*self).entry()
-    }
-}
-
-/// Pre-allocated entry labels and original-IP index for splicing or instrumenting a decoded sequence.
-pub struct DecodedMap {
-    labels: Vec<Label>,
-    entries: Vec<(u64, Target)>,
-}
-
-impl DecodedMap {
-    fn with_capacity(n: usize) -> Self {
-        Self {
-            labels: Vec::with_capacity(n),
-            entries: Vec::with_capacity(n),
-        }
-    }
-
-    fn extend(
-        &mut self,
-        block: &mut Block,
-        instructions: &[impl BlockEntry],
-        target: impl Fn(Label) -> Target,
-    ) {
-        block.labels.reserve(instructions.len());
-        for entry in instructions {
-            let label = block.label();
-            self.labels.push(label);
-            self.entries.push((entry.entry().0, target(label)));
-        }
-    }
-
-    fn index(&mut self) {
-        if !self.entries.is_sorted_by_key(|&(ip, _)| ip) {
-            self.entries.sort_unstable_by_key(|&(ip, _)| ip);
-        }
-    }
-
-    /// The mapped instruction targets at an original code-segment offset.
-    pub fn targets(&self, ip: u64) -> impl Iterator<Item = Target> + '_ {
-        let start = self.entries.partition_point(|&(entry, _)| entry < ip);
-        self.entries[start..]
-            .iter()
-            .take_while(move |&&(entry, _)| entry == ip)
-            .map(|&(_, target)| target)
-    }
-
-    #[inline]
-    pub fn labels(&self) -> &[Label] {
-        &self.labels
-    }
-
-    #[inline]
-    pub fn label(&self, index: usize) -> Label {
-        self.labels[index]
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.labels.len()
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.labels.is_empty()
-    }
-
-    #[inline]
-    pub fn into_labels(self) -> Vec<Label> {
-        self.labels
     }
 }
 
@@ -812,7 +743,11 @@ impl Block {
     /// Pre-allocates entry labels for editing or splicing, indexed by the supplied code-segment offsets.
     pub fn map_decoded(&mut self, instructions: &[impl BlockEntry]) -> DecodedMap {
         let mut map = DecodedMap::with_capacity(instructions.len());
-        map.extend(self, instructions, Target::from);
+        self.labels.reserve(instructions.len());
+        map.extend(
+            instructions.iter().map(|e| (e.entry().0, self.label())),
+            Target::from,
+        );
         map.index();
         map
     }
@@ -2148,7 +2083,10 @@ pub fn relocate_blocks<E: BlockEntry>(
     for (i, &(list, _)) in blocks.iter().enumerate() {
         let mut block = Block::with_features(bitness, features);
         block.far_branch = far_branch;
-        map.extend(&mut block, list, |label| (i, label).into());
+        block.labels.reserve(list.len());
+        map.extend(list.iter().map(|e| (e.entry().0, block.label())), |label| {
+            (i, label).into()
+        });
         built.push(block);
     }
     map.index();
