@@ -243,6 +243,18 @@ fn next_register(class: RegisterClass, bits: u32, start: u8) -> Register {
 }
 
 impl Slot {
+    #[inline]
+    pub(super) fn preferred(self, inst: &Instruction) -> Operand {
+        match self {
+            Self::Memory(form) => Operand::Memory(form.preferred(inst.fields)),
+            Self::Zt0(form) => match form.read(inst.fields) {
+                super::Zt0::VectorLength(0) => super::Zt0::Whole.into(),
+                table => table.into(),
+            },
+            _ => self.read(inst),
+        }
+    }
+
     #[inline(always)]
     pub(super) fn read(self, inst: &Instruction) -> Operand {
         let bits = inst.fields;

@@ -33,6 +33,7 @@ impl TableForm {
     pub fn encode(self, table: Zt0) -> Result<(u32, u32), Error> {
         match (self, table) {
             (Self::Whole, Zt0::Whole) => Ok((0, 0)),
+            (Self::VectorLength(start), Zt0::Whole) => Ok((0, 3 << start)),
             (Self::Bytes(start), Zt0::ByteOffset(n)) if n <= 56 && n.is_multiple_of(8) => {
                 Ok((u32::from(n / 8) << start, 7 << start))
             }
