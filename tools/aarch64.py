@@ -249,7 +249,7 @@ def direct(
     return tuple(slots), ()
 
 
-def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[Form]:
+def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> list[Form]:
     result = []
     selected = {}
     classes = {
@@ -449,7 +449,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     vectors = {}
                     for term in re.findall(r"<Z[nm]>\.(?:[SD]|<T>)", syntax):
                         vectors[term], reserved = aarch64_vector.vector_form(
-                            term, fields, definitions, body, mask, value, lanes
+                            term, fields, definitions, body, mask, value, tables
                         )
                         excluded = tuple(dict.fromkeys((*excluded, *reserved)))
                     form, redundant = memory.addressing(
@@ -490,7 +490,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                                     body,
                                     mask,
                                     value,
-                                    lanes,
+                                    tables,
                                 )
                                 separate_list.append(slot)
                                 excluded = tuple(dict.fromkeys((*excluded, *reserved)))
@@ -503,7 +503,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             body,
                             mask,
                             value,
-                            lanes,
+                            tables,
                         )
                         separate = (slot,)
                         excluded = tuple(dict.fromkeys((*excluded, *reserved)))
@@ -668,7 +668,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                         term = term.strip()
                         if term.startswith(("<Z", "<P")):
                             slot, exclusions = vector(
-                                term, fields, definitions, decode, mask, value, lanes
+                                term, fields, definitions, decode, mask, value, tables
                             )
                             excluded = tuple(dict.fromkeys((*excluded, *exclusions)))
                         else:
@@ -698,7 +698,13 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                     destination = syntax.split(maxsplit=1)[1].split(",")[0].strip()
                     if destination.startswith("<V"):
                         dest, reserved = vector(
-                            destination, fields, definitions, decode, mask, value, lanes
+                            destination,
+                            fields,
+                            definitions,
+                            decode,
+                            mask,
+                            value,
+                            tables,
                         )
                         excluded = tuple(dict.fromkeys((*excluded, *reserved)))
                     else:
@@ -760,7 +766,7 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
                             )
                         ):
                             slot, exclusions = vector(
-                                term, fields, definitions, decode, mask, value, lanes
+                                term, fields, definitions, decode, mask, value, tables
                             )
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
@@ -935,8 +941,8 @@ def forms(source: Path, index: ET.Element, lanes: aarch64_vector.Lanes) -> list[
 
 def generate(source: Path, output: Path) -> None:
     index = ET.parse(source / "encodingindex.xml").getroot()
-    lanes: aarch64_vector.Lanes = {}
-    rows = forms(source, index, lanes)
+    vectors = aarch64_vector.Tables()
+    rows = forms(source, index, vectors)
     targets = list(dict.fromkeys(f.relative for f in rows if f.relative is not None))
     # Bare registers use shifted-register forms; MOV constants try a halfword before a mask.
     ordered = sorted(
@@ -979,7 +985,7 @@ def generate(source: Path, output: Path) -> None:
         "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback};",
     ]
     lines.extend(aarch64_selectors.constants([f.selector for f in rows if f.selector]))
-    lines.extend(aarch64_vector.lane_methods(lanes))
+    lines.extend(vectors.emit())
     for kind, items in (("Code", [f.name for f in rows]), ("Mnemonic", names)):
         lines.append(f"impl {kind} {{")
         for i, name in enumerate(items):

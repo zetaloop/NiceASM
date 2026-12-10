@@ -9,6 +9,26 @@ type Wire = tuple[tuple[int, int], ...]
 type Lanes = dict[Wire | int | None, int]
 
 
+class Tables:
+    def __init__(self) -> None:
+        self.lanes: Lanes = {}
+        self.elements: dict[tuple[str, ...], int] = {}
+        self.forms: dict[str, int] = {}
+
+    def emit(self) -> list[str]:
+        return [
+            *lane_methods(self.lanes),
+            *(
+                f"const ELEMENTS_{i}:[super::vector::Element;{len(rows)}]=[{','.join(rows)}];"
+                for rows, i in self.elements.items()
+            ),
+            *(
+                f"const VECTOR_{i}:super::vector::VectorForm={form};"
+                for form, i in self.forms.items()
+            ),
+        ]
+
+
 def register_operands(template: str) -> bool:
     tokens = template.split(maxsplit=1)
     if len(tokens) == 1:
@@ -174,7 +194,7 @@ def vector(
     decode: str,
     fixed: int,
     bits: int,
-    lanes: Lanes,
+    tables: Tables,
 ) -> tuple[str, list[tuple[int, int]]]:
     if re.match(r"(?:\{\s*)?(?:ZA(?:0|\.|\[)|<ZA[a-z]+>|ZT0)", operand):
         return aarch64_matrix.operand(operand, fields, definitions), []
@@ -193,7 +213,7 @@ def vector(
             decode,
             fixed,
             bits,
-            lanes,
+            tables,
         )
         return f"Slot::PredicateSlice({form},{start})", excluded
     if "/" in operand:
@@ -246,7 +266,7 @@ def vector(
             else:
                 assert stride == 1
     form, exclusions = vector_form(
-        operand, fields, definitions, decode, fixed, bits, lanes
+        operand, fields, definitions, decode, fixed, bits, tables
     )
     return (
         f"Slot::List({form}, {count},{stride})" if count else f"Slot::Vector({form})"
@@ -260,7 +280,7 @@ def vector_form(
     decode: str,
     fixed: int,
     bits: int,
-    lanes: Lanes,
+    tables: Tables,
 ) -> tuple[str, list[tuple[int, int]]]:
     m = re.fullmatch(
         r"(<(?:V|Z|PN?)[a-z]+\d?>|V<m>)(?:\.(<\w+>|\d*[BHSDQ]))?(?:\[(\d+|<\w+>)\])?",
@@ -438,20 +458,22 @@ def vector_form(
                     )
             elif lane:
                 selector = int(lane)
-        number = lanes.setdefault(selector, len(lanes))
+        number = tables.lanes.setdefault(selector, len(tables.lanes))
         rows.append((arr, free, rmask, base, number))
     equivalent: dict[tuple[str, int, int, int], int] = {}
     varying: dict[tuple[str, int, int, int], int] = {}
     for i, (arr, _, rmask, base, number) in enumerate(rows):
         key = arr, rmask, base, number
         varying[key] = varying.get(key, 0) | (i ^ equivalent.setdefault(key, i))
-    entries = [
+    entries = tuple(
         f"super::vector::Element {{arrangement:{arr},unbound:{free | varying[arr, rmask, base, number]},register_mask:{rmask},fixed:{base},lane:Lane::L{number}}}"
         for arr, free, rmask, base, number in rows
-    ]
+    )
     (reg,) = starts
-    form = f"&super::vector::VectorForm {{ class:RegisterClass::{cls},register: {reg}, shape: {wire(columns)}, elements: &[{', '.join(entries)}] }}"
-    return form, exclusions
+    elements = tables.elements.setdefault(entries, len(tables.elements))
+    form = f"super::vector::VectorForm {{ class:RegisterClass::{cls},register:{reg},shape:{wire(columns)},elements:&ELEMENTS_{elements} }}"
+    index = tables.forms.setdefault(form, len(tables.forms))
+    return f"&VECTOR_{index}", exclusions
 
 
 def lane_methods(lanes: Lanes) -> list[str]:
