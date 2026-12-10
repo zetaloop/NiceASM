@@ -449,7 +449,15 @@ def registers(
                                 add("Reg", "r" if o.rw == "r" else "cw", "XCR0")
                             else:
                                 value = reg or lookup(nt, mode, easz, eosz)
-                                add("Reg", o.rw, value)
+                                if d.flow == "ConditionalBranch" and value in {
+                                    "IP",
+                                    "EIP",
+                                    "RIP",
+                                }:
+                                    add("Reg", "cr", value)
+                                    add("Reg", "cw", value)
+                                else:
+                                    add("Reg", o.rw, value)
                 if "MXCSR" in attrs and not any(t[1] == "MXCSR" for t in terms):
                     add("Mxcsr", "rcw")
                 if "X87_CONTROL" in attrs and not any(
