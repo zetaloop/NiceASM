@@ -22,12 +22,16 @@ impl SysReg {
         (self.0 & 0x8000 == 0).then(|| system::name(self.0))
     }
 
-    pub const fn fields(self) -> (u8, u8, u8, u8, u8) {
-        let raw = if self.0 & 0x8000 == 0 {
+    pub(super) const fn selector(self) -> u16 {
+        if self.0 & 0x8000 == 0 {
             system::REGISTERS[self.0 as usize].0
         } else {
             self.0
-        };
+        }
+    }
+
+    pub const fn fields(self) -> (u8, u8, u8, u8, u8) {
+        let raw = self.selector();
         (
             (raw >> 14) as u8,
             (raw >> 11) as u8 & 7,

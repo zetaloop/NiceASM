@@ -1,5 +1,6 @@
 mod alias;
 mod block;
+mod effects;
 mod formatter;
 mod generated;
 mod immediate;
@@ -21,6 +22,7 @@ pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
 };
+pub use effects::{Effects, FlagEffects};
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::system::PstateField;
 pub use immediate::FloatImm;

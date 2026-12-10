@@ -9,6 +9,7 @@ from . import (
     aarch64_alias,
     aarch64_branch,
     aarch64_decode,
+    aarch64_effects,
     aarch64_format,
     aarch64_selectors,
     aarch64_sysop,
@@ -56,6 +57,7 @@ class Form:
     first: int = 0
     template: str = ""
     expansion: str = ""
+    nzcv: str = ""
 
 
 def text(element: ET.Element) -> str:
@@ -284,6 +286,7 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
                 1
             ].append(row)
     shared = ET.parse(source / "shared_pseudocode.xml")
+    parameter_flags = aarch64_effects.parameter_reads(shared.getroot())
     checks = {
         m[1]: text(section)
         for section in shared.iter("pstext")
@@ -304,6 +307,9 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
         {r.attrib["iformfile"] for r in index.iterfind(".//tr[@iformfile]")}
     ):
         root = ET.parse(source / filename).getroot()
+        operation_asl = "\n".join(
+            text(s) for s in root.findall("ps_section/ps[@secttype='Operation']/pstext")
+        )
         execute = "\n".join(text(s) for s in root.findall("ps_section/ps/pstext"))
         post = "\n".join(
             text(s) for s in root.findall("ps_section/ps/pstext[@section='Postdecode']")
@@ -938,6 +944,15 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
                         aarch64_branch.expansion(entry[0], decode, fields, bits)
                         if branch
                         else "",
+                        aarch64_effects.nzcv(
+                            operation_asl,
+                            decode,
+                            fields,
+                            fixed,
+                            bits,
+                            parameter_flags,
+                            slots,
+                        ),
                     )
                     for ident, spelling, fixed, bits in identities
                 )
@@ -1180,6 +1195,7 @@ def generate(source: Path, output: Path) -> None:
             lines.append(f"{' | '.join(codes)} => {expr},")
         lines.append(f"_ => {default}, }} }}")
     lines.extend(aarch64_alias.emit(rows, ordered, upper_names))
+    lines.extend(aarch64_effects.emit(rows))
     lines.extend(aarch64_format.generate(rows))
     output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(lines) + "\n")
