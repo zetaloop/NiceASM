@@ -3,7 +3,7 @@ use core::{fmt, ops::Range};
 
 pub use crate::label::{DecodedMap, Label, Target};
 
-use super::{Decoded, Error, Instruction, Relative, Slot, memory::OffsetForm};
+use super::{Code, Decoded, Error, Instruction, Relative, Slot, memory::OffsetForm};
 
 pub trait BlockInput {
     fn instruction(&self) -> &Instruction;
@@ -128,8 +128,54 @@ impl BlockLayout {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Long {
+    Direct,
+    Skip(u32),
+    Taken,
+}
+
+impl Long {
+    fn len(self) -> u8 {
+        match self {
+            Self::Direct => 4,
+            Self::Skip(_) => 8,
+            Self::Taken => 12,
+        }
+    }
+    fn write(
+        self,
+        word: u32,
+        rule: &Relative,
+        ip: u64,
+        address: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        let b = Code::B_ONLY_BRANCH_IMM;
+        let direct = b.relative().unwrap();
+        let last = ip.wrapping_add(u64::from(self.len() - 4));
+        let jump = direct.encode(b.form().value, last, address)?;
+        match self {
+            Self::Direct => {}
+            Self::Skip(inverse) => {
+                out.extend_from_slice(&rule.encode(inverse, ip, ip.wrapping_add(8))?.to_le_bytes())
+            }
+            Self::Taken => {
+                out.extend_from_slice(&rule.encode(word, ip, ip.wrapping_add(8))?.to_le_bytes());
+                out.extend_from_slice(
+                    &direct
+                        .encode(b.form().value, ip.wrapping_add(4), ip.wrapping_add(12))?
+                        .to_le_bytes(),
+                );
+            }
+        }
+        out.extend_from_slice(&jump.to_le_bytes());
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Field {
-    Relative(&'static Relative),
+    Relative(&'static Relative, Option<Code>),
     Low12 { start: u8, scale: u8 },
 }
 
@@ -159,7 +205,7 @@ impl Slot {
 impl Field {
     fn apply(self, word: u32, ip: u64, address: u64) -> Result<u32, Error> {
         match self {
-            Self::Relative(rule) => rule.encode(word, ip, rule.base(address)),
+            Self::Relative(rule, _) => rule.encode(word, ip, rule.base(address)),
             Self::Low12 { start, scale } => {
                 let low = (address & 0xfff) as u32;
                 if low & ((1 << scale) - 1) != 0 {
@@ -191,6 +237,7 @@ pub struct Block {
     data: Vec<u8>,
     nodes: Vec<Node>,
     labels: u32,
+    relaxable: bool,
 }
 
 impl Block {
@@ -198,10 +245,19 @@ impl Block {
         Self::default()
     }
 
+    fn for_entries(n: usize) -> Self {
+        Self {
+            data: Vec::with_capacity(4 * n),
+            nodes: Vec::with_capacity(2 * n),
+            ..Self::default()
+        }
+    }
+
     pub fn clear(&mut self) {
         self.data.clear();
         self.nodes.clear();
         self.labels = 0;
+        self.relaxable = false;
     }
 
     pub fn label(&mut self) -> Label {
@@ -237,7 +293,7 @@ impl Block {
     }
 
     pub fn from_decoded(entries: &[impl BlockEntry]) -> (Self, Vec<Label>) {
-        let mut block = Self::new();
+        let mut block = Self::for_entries(entries.len());
         let map = block.map_decoded(entries);
         for (entry, &label) in entries.iter().zip(map.labels()) {
             block.place(label).push_mapped(&map, entry.entry().1);
@@ -275,37 +331,46 @@ impl Block {
         self.fixed(data, false)
     }
 
+    /// Semantic conditional branches can expand into direct transfers. Original records keep their word.
     pub fn push(&mut self, input: impl BlockInput) -> &mut Self {
-        let inst = input.instruction();
-        let word = input.record().map_or(inst.fields, Decoded::word);
-        if let Some(rule) = inst.code().relative() {
-            let target = Target::Address(inst.target);
-            self.nodes.push(if rule.base(inst.target) == inst.target {
-                Node::Word {
-                    word,
-                    field: Field::Relative(rule),
-                    target,
-                }
-            } else {
-                Node::Error(BlockErrorKind::Encode(Error::Alignment), target)
-            });
-            return self;
-        }
-        self.fixed(&word.to_le_bytes(), true)
+        self.add(input, None, false)
     }
 
     /// Binds an explicit PC-relative operand. ADRP selects the page of the resolved address.
     pub fn push_target(&mut self, input: impl BlockInput, target: impl Into<Target>) -> &mut Self {
+        self.add(input, Some(target.into()), false)
+    }
+
+    pub fn push_exact(&mut self, inst: Instruction) -> &mut Self {
+        self.add(inst, None, true)
+    }
+
+    pub fn push_exact_target(&mut self, inst: Instruction, target: impl Into<Target>) -> &mut Self {
+        self.add(inst, Some(target.into()), true)
+    }
+
+    fn add(&mut self, input: impl BlockInput, target: Option<Target>, exact: bool) -> &mut Self {
         let inst = input.instruction();
-        let target = target.into();
-        self.nodes.push(match inst.code.relative() {
-            Some(rule) => Node::Word {
-                word: input.record().map_or(inst.fields, Decoded::word),
-                field: Field::Relative(rule),
-                target,
-            },
-            None => Node::Error(BlockErrorKind::Encode(Error::Operand), target),
-        });
+        let record = input.record();
+        let word = record.map_or(inst.fields, Decoded::word);
+        let node = if let Some(rule) = inst.code.relative() {
+            if target.is_none() && rule.base(inst.target) != inst.target {
+                Node::Error(BlockErrorKind::Encode(Error::Alignment), inst.target.into())
+            } else {
+                let code = (!exact && record.is_none()).then_some(inst.code);
+                self.relaxable |= code.is_some();
+                Node::Word {
+                    word,
+                    field: Field::Relative(rule, code),
+                    target: target.unwrap_or(Target::Address(inst.target)),
+                }
+            }
+        } else if let Some(t) = target {
+            Node::Error(BlockErrorKind::Encode(Error::Operand), t)
+        } else {
+            return self.fixed(&word.to_le_bytes(), true);
+        };
+        self.nodes.push(node);
         self
     }
 
@@ -324,13 +389,18 @@ impl Block {
         self
     }
 
-    fn layout(&self, block: usize, ip: u64) -> Result<BlockLayout, BlockError> {
+    fn layout(
+        &self,
+        block: usize,
+        ip: u64,
+        wide: &[Option<Long>],
+    ) -> Result<BlockLayout, BlockError> {
         let mut layout = BlockLayout {
             ip,
             len: 0,
             labels: vec![None; self.labels as usize],
         };
-        for node in &self.nodes {
+        for (i, node) in self.nodes.iter().enumerate() {
             let at = ip.wrapping_add(layout.len as u64);
             let error = |kind, target| BlockError {
                 block,
@@ -343,7 +413,7 @@ impl Block {
             }
             match node {
                 Node::Fixed { data, .. } => layout.len += data.len(),
-                Node::Word { .. } => layout.len += 4,
+                Node::Word { .. } => layout.len += width(wide, i),
                 Node::Error(kind, t) => return Err(error(*kind, Some(*t))),
                 Node::Place(l) => {
                     let pos = layout
@@ -363,11 +433,12 @@ impl Block {
         &self,
         block: usize,
         layouts: &[BlockLayout],
+        wide: &[Option<Long>],
         out: &mut Vec<u8>,
     ) -> Result<(), BlockError> {
         let start = out.len();
         out.reserve(layouts[block].len);
-        for node in &self.nodes {
+        for (i, node) in self.nodes.iter().enumerate() {
             match node {
                 Node::Fixed { data, .. } => out.extend_from_slice(&self.data[data.clone()]),
                 Node::Place(_) => {}
@@ -378,31 +449,26 @@ impl Block {
                     target,
                 } => {
                     let ip = layouts[block].ip.wrapping_add((out.len() - start) as u64);
-                    let resolve = |b: usize, l: Label, n: i64| {
-                        layouts
-                            .get(b)
-                            .and_then(|layout| layout.label_ip(l))
-                            .map(|addr| addr.wrapping_add_signed(n))
-                            .ok_or(BlockErrorKind::UnboundLabel(l))
-                    };
-                    let address = match *target {
-                        Target::Address(n) => Ok(n),
-                        Target::Label(l, n) => resolve(block, l, n),
-                        Target::Block(b, l, n) => resolve(b, l, n),
-                    };
-                    match address
-                        .and_then(|a| field.apply(*word, ip, a).map_err(BlockErrorKind::Encode))
-                    {
-                        Ok(word) => out.extend_from_slice(&word.to_le_bytes()),
-                        Err(kind) => {
-                            out.truncate(start);
-                            return Err(BlockError {
-                                block,
-                                ip,
-                                target: Some(*target),
-                                kind,
-                            });
+                    let result = address(layouts, block, *target).and_then(|a| {
+                        if let Some(Some(long)) = wide.get(i)
+                            && let Field::Relative(rule, _) = field
+                        {
+                            long.write(*word, rule, ip, a, out)
+                        } else {
+                            field
+                                .apply(*word, ip, a)
+                                .map(|w| out.extend_from_slice(&w.to_le_bytes()))
                         }
+                        .map_err(BlockErrorKind::Encode)
+                    });
+                    if let Err(kind) = result {
+                        out.truncate(start);
+                        return Err(BlockError {
+                            block,
+                            ip,
+                            target: Some(*target),
+                            kind,
+                        });
                     }
                 }
             }
@@ -417,27 +483,124 @@ impl Block {
     }
 
     pub fn encode_into(&self, ip: u64, out: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
-        let layout = self.layout(0, ip)?;
-        self.write(0, core::slice::from_ref(&layout), out)?;
+        let mut layout = self.layout(0, ip, &[])?;
+        match self.write(0, core::slice::from_ref(&layout), &[], out) {
+            Ok(()) => return Ok(layout),
+            Err(e) if self.relaxable && e.may_move() => {}
+            Err(e) => return Err(e),
+        }
+        let mut wide = Vec::new();
+        settle(
+            &[(self, ip)],
+            core::slice::from_mut(&mut layout),
+            core::slice::from_mut(&mut wide),
+        )?;
+        self.write(0, core::slice::from_ref(&layout), &wide, out)?;
         Ok(layout)
     }
 }
 
+fn address(layouts: &[BlockLayout], block: usize, target: Target) -> Result<u64, BlockErrorKind> {
+    let (b, l, n) = match target {
+        Target::Address(ip) => return Ok(ip),
+        Target::Label(l, n) => (block, l, n),
+        Target::Block(b, l, n) => (b, l, n),
+    };
+    layouts
+        .get(b)
+        .and_then(|b| b.label_ip(l))
+        .map(|a| a.wrapping_add_signed(n))
+        .ok_or(BlockErrorKind::UnboundLabel(l))
+}
+
+impl BlockError {
+    fn may_move(&self) -> bool {
+        matches!(
+            self.kind,
+            BlockErrorKind::Encode(Error::Alignment | Error::Displacement)
+        )
+    }
+}
+
+fn width(wide: &[Option<Long>], i: usize) -> usize {
+    wide.get(i)
+        .copied()
+        .flatten()
+        .map_or(4, |long| usize::from(long.len()))
+}
+
+fn settle(
+    blocks: &[(&Block, u64)],
+    layouts: &mut [BlockLayout],
+    wide: &mut [Vec<Option<Long>>],
+) -> Result<(), BlockError> {
+    loop {
+        let mut changed = false;
+        for (b, &(block, base)) in blocks.iter().enumerate() {
+            if !block.relaxable {
+                continue;
+            }
+            let mut ip = base;
+            for (i, node) in block.nodes.iter().enumerate() {
+                match node {
+                    Node::Fixed { data, .. } => ip = ip.wrapping_add(data.len() as u64),
+                    Node::Word {
+                        word,
+                        field,
+                        target,
+                    } => {
+                        let len = width(&wide[b], i);
+                        if let Field::Relative(rule, Some(code)) = *field
+                            && wide[b].get(i).is_none_or(Option::is_none)
+                            && let Ok(dest) = address(layouts, b, *target)
+                            && rule.encode(*word, ip, dest) == Err(Error::Displacement)
+                            && let Some(long) = code.expansion(*word)
+                        {
+                            wide[b].resize(block.nodes.len(), None);
+                            wide[b][i] = Some(long);
+                            changed |= long.len() > 4;
+                        }
+                        ip = ip.wrapping_add(len as u64);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+        for (i, &(b, ip)) in blocks.iter().enumerate() {
+            layouts[i] = b.layout(i, ip, &wide[i])?;
+        }
+    }
+}
+
 pub fn encode_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
-    let layouts = blocks
+    let mut layouts = blocks
         .iter()
         .enumerate()
-        .map(|(i, (b, ip))| b.layout(i, *ip))
+        .map(|(i, (b, ip))| b.layout(i, *ip, &[]))
         .collect::<Result<Vec<_>, _>>()?;
-    let bytes = blocks
-        .iter()
-        .enumerate()
-        .map(|(i, (b, _))| {
-            let mut out = Vec::new();
-            b.write(i, &layouts, &mut out)?;
-            Ok(out)
-        })
-        .collect::<Result<Vec<_>, BlockError>>()?;
+    let emit = |layouts: &[BlockLayout], wide: &[Vec<Option<Long>>]| {
+        blocks
+            .iter()
+            .enumerate()
+            .map(|(i, (b, _))| {
+                let mut out = Vec::new();
+                b.write(i, layouts, wide.get(i).map_or(&[], Vec::as_slice), &mut out)?;
+                Ok(out)
+            })
+            .collect::<Result<Vec<_>, BlockError>>()
+    };
+    let bytes = match emit(&layouts, &[]) {
+        Ok(out) => out,
+        Err(e) if e.may_move() && blocks.iter().any(|(b, _)| b.relaxable) => {
+            let mut wide = vec![Vec::new(); blocks.len()];
+            settle(blocks, &mut layouts, &mut wide)?;
+            emit(&layouts, &wide)?
+        }
+        Err(e) => return Err(e),
+    };
     Ok(bytes.into_iter().zip(layouts).collect())
 }
 
@@ -450,7 +613,7 @@ pub fn relocate_blocks<E: BlockEntry>(
         .iter()
         .enumerate()
         .map(|(i, (list, _))| {
-            let mut block = Block::new();
+            let mut block = Block::for_entries(list.len());
             map.extend(list.iter().map(|e| (e.entry().0, block.label())), |l| {
                 (i, l).into()
             });

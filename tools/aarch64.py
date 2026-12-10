@@ -7,6 +7,7 @@ from xml.etree import ElementTree as ET
 
 from . import (
     aarch64_alias,
+    aarch64_branch,
     aarch64_decode,
     aarch64_format,
     aarch64_selectors,
@@ -54,6 +55,7 @@ class Form:
     unused_index: tuple[str, bool] | None = None
     first: int = 0
     template: str = ""
+    expansion: str = ""
 
 
 def text(element: ET.Element) -> str:
@@ -933,6 +935,9 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
                         unused_index,
                         first,
                         text(template),
+                        aarch64_branch.expansion(entry[0], decode, fields, bits)
+                        if branch
+                        else "",
                     )
                     for ident, spelling, fixed, bits in identities
                 )
@@ -1063,6 +1068,18 @@ def generate(source: Path, output: Path) -> None:
         for slot, names in page_fields.items()
     )
     lines.append("_=>None, } } }")
+    expansions: defaultdict[str, list[str]] = defaultdict(list)
+    for f in rows:
+        if f.expansion:
+            expansions[f.expansion].append(f.name)
+    lines.append(
+        "impl Code {pub(super) fn expansion(self, word:u32)->Option<super::block::Long>{use super::block::Long;Some(match self {"
+    )
+    lines.extend(
+        " | ".join(f"Self::{name}" for name in codes) + f"=>{expr},"
+        for expr, codes in expansions.items()
+    )
+    lines.append("_=>return None,})}}")
     for mask, entries in masks.items():
         for value, form in entries:
             classes[form.group].append((mask, value, form.name))
