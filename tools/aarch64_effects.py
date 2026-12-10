@@ -137,15 +137,16 @@ def nzcv(
 
 
 def emit(forms: list[Form]) -> list[str]:
-    rules: defaultdict[str, list[str]] = defaultdict(list)
+    rules: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
     for f in forms:
         if f.nzcv:
-            rules[f.nzcv].append(f.name)
+            guard = f" if !({f.unpredictable})" if f.constraint_skips else ""
+            rules[f.nzcv, guard].append(f.name)
     return [
-        "pub(super) fn flag_effects(inst:&Instruction)->super::FlagEffects {use super::FlagEffects as F;match inst.code {",
+        "pub(super) fn flag_effects(inst:&Instruction)->super::FlagEffects {use super::FlagEffects as F;let bits=inst.fields;match inst.code {",
         *(
-            " | ".join(f"Code::{n}" for n in ns) + f"=>{rule},"
-            for rule, ns in rules.items()
+            " | ".join(f"Code::{n}" for n in ns) + f"{guard}=>{rule},"
+            for (rule, guard), ns in rules.items()
         ),
         "_=>F::default(),}}",
     ]

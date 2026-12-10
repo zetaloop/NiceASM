@@ -58,6 +58,7 @@ class Form:
     template: str = ""
     expansion: str = ""
     nzcv: str = ""
+    constraint_skips: bool = False
 
 
 def text(element: ET.Element) -> str:
@@ -407,6 +408,7 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
                 unused_index = aarch64_vector.unused_index(decode, fields)
                 logical = None
                 constraint = ""
+                constraint_skips = False
                 preferred_register = None
                 first = 0
                 omitted = ()
@@ -571,7 +573,9 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
                     target, branch = None, False
                 elif entry[0] in {"memcms", "memset_go"}:
                     slots = operands(symbols)
-                    condition = memory.mops_constraints(checks, decode, execute)
+                    condition, constraint_skips = memory.mops_constraints(
+                        checks, decode, execute
+                    )
                     constraint = aarch64_alias.condition(condition, fields, mask, value)
                     target, branch = None, False
                 elif entry[0] == "addsub_immtags":
@@ -953,6 +957,7 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
                             parameter_flags,
                             slots,
                         ),
+                        constraint_skips,
                     )
                     for ident, spelling, fixed, bits in identities
                 )

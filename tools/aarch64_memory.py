@@ -120,7 +120,9 @@ def constraints(
     return " || ".join(parts)
 
 
-def mops_constraints(shared: dict[str, str], decode: str, execute: str) -> str:
+def mops_constraints(
+    shared: dict[str, str], decode: str, execute: str
+) -> tuple[str, bool]:
     (call,) = re.finditer(r"\b(Check\w+ConstrainedUnpredictable)\(([^)]+)\);", execute)
     source = shared[call[1]]
     formals = re.search(r"^func \w+\(([^)]+)\)", source, re.M)
@@ -146,7 +148,12 @@ def mops_constraints(shared: dict[str, str], decode: str, execute: str) -> str:
             if any(t in {"FALSE", "!TRUE"} for t in group):
                 continue
             cases.append(" && ".join(t for t in group if t not in {"TRUE", "!FALSE"}))
-    return " || ".join(cases)
+    outcomes = re.findall(r"when Constraint_\w+\s*=>\s*([^;]+);", source)
+    assert outcomes
+    stops = all(
+        action.strip() in {"Undefined()", "ExecuteAsNOP()"} for action in outcomes
+    )
+    return " || ".join(cases), stops
 
 
 def addressing(
