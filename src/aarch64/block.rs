@@ -69,6 +69,7 @@ impl<T: BlockEntry + ?Sized> BlockEntry for &T {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockErrorKind {
     Encode(Error),
+    InvalidAlignment(u32),
     UnboundLabel(Label),
     DuplicateLabel(Label),
     AmbiguousTarget(u64),
@@ -87,6 +88,7 @@ impl fmt::Display for BlockError {
         write!(f, "block {} at {:#x}: ", self.block, self.ip)?;
         match self.kind {
             BlockErrorKind::Encode(e) => fmt::Display::fmt(&e, f),
+            BlockErrorKind::InvalidAlignment(n) => write!(f, "alignment {n} is not a power of two"),
             BlockErrorKind::UnboundLabel(l) => write!(f, "unbound label {}", l.0),
             BlockErrorKind::DuplicateLabel(l) => write!(f, "duplicate label {}", l.0),
             BlockErrorKind::AmbiguousTarget(ip) => {
@@ -224,12 +226,13 @@ enum Node {
         code: bool,
     },
     Place(Label),
+    Align(u32),
     Word {
         word: u32,
         field: Field,
         target: Target,
     },
-    Error(BlockErrorKind, Target),
+    Error(BlockErrorKind, Option<Target>),
 }
 
 #[derive(Default, Clone)]
@@ -284,8 +287,10 @@ impl Block {
                 if targets.next().is_none() {
                     return self.push_target(input, target);
                 }
-                self.nodes
-                    .push(Node::Error(BlockErrorKind::AmbiguousTarget(ip), ip.into()));
+                self.nodes.push(Node::Error(
+                    BlockErrorKind::AmbiguousTarget(ip),
+                    Some(ip.into()),
+                ));
                 return self;
             }
         }
@@ -331,6 +336,19 @@ impl Block {
         self.fixed(data, false)
     }
 
+    /// Aligns the next byte at its final address, filling aligned words with NOPs.
+    pub fn align(&mut self, alignment: u32) -> &mut Self {
+        if !alignment.is_power_of_two() {
+            self.nodes.push(Node::Error(
+                BlockErrorKind::InvalidAlignment(alignment),
+                None,
+            ));
+        } else if alignment > 1 {
+            self.nodes.push(Node::Align(alignment));
+        }
+        self
+    }
+
     /// Semantic conditional branches can expand into direct transfers. Original records keep their word.
     pub fn push(&mut self, input: impl BlockInput) -> &mut Self {
         self.add(input, None, false)
@@ -355,7 +373,10 @@ impl Block {
         let word = record.map_or(inst.fields, Decoded::word);
         let node = if let Some(rule) = inst.code.relative() {
             if target.is_none() && rule.base(inst.target) != inst.target {
-                Node::Error(BlockErrorKind::Encode(Error::Alignment), inst.target.into())
+                Node::Error(
+                    BlockErrorKind::Encode(Error::Alignment),
+                    Some(inst.target.into()),
+                )
             } else {
                 let code = (!exact && record.is_none()).then_some(inst.code);
                 self.relaxable |= code.is_some();
@@ -366,7 +387,7 @@ impl Block {
                 }
             }
         } else if let Some(t) = target {
-            Node::Error(BlockErrorKind::Encode(Error::Operand), t)
+            Node::Error(BlockErrorKind::Encode(Error::Operand), Some(t))
         } else {
             return self.fixed(&word.to_le_bytes(), true);
         };
@@ -384,7 +405,7 @@ impl Block {
                 field: Field::Low12 { start, scale },
                 target,
             },
-            None => Node::Error(BlockErrorKind::Encode(Error::Operand), target),
+            None => Node::Error(BlockErrorKind::Encode(Error::Operand), Some(target)),
         });
         self
     }
@@ -413,8 +434,9 @@ impl Block {
             }
             match node {
                 Node::Fixed { data, .. } => layout.len += data.len(),
+                Node::Align(n) => layout.len += padding(at, *n),
                 Node::Word { .. } => layout.len += width(wide, i),
-                Node::Error(kind, t) => return Err(error(*kind, Some(*t))),
+                Node::Error(kind, t) => return Err(error(*kind, *t)),
                 Node::Place(l) => {
                     let pos = layout
                         .labels
@@ -441,6 +463,14 @@ impl Block {
         for (i, node) in self.nodes.iter().enumerate() {
             match node {
                 Node::Fixed { data, .. } => out.extend_from_slice(&self.data[data.clone()]),
+                Node::Align(n) => {
+                    let ip = layouts[block].ip.wrapping_add((out.len() - start) as u64);
+                    let pad = padding(ip, *n);
+                    out.resize(out.len() + pad % 4, 0);
+                    for _ in 0..pad / 4 {
+                        out.extend_from_slice(&Code::NOP_HI_HINTS.form().value.to_le_bytes());
+                    }
+                }
                 Node::Place(_) => {}
                 Node::Error(..) => unreachable!(),
                 Node::Word {
@@ -529,6 +559,10 @@ fn width(wide: &[Option<Long>], i: usize) -> usize {
         .map_or(4, |long| usize::from(long.len()))
 }
 
+fn padding(ip: u64, alignment: u32) -> usize {
+    (ip.wrapping_neg() & u64::from(alignment - 1)) as usize
+}
+
 fn settle(
     blocks: &[(&Block, u64)],
     layouts: &mut [BlockLayout],
@@ -544,6 +578,7 @@ fn settle(
             for (i, node) in block.nodes.iter().enumerate() {
                 match node {
                     Node::Fixed { data, .. } => ip = ip.wrapping_add(data.len() as u64),
+                    Node::Align(n) => ip = ip.wrapping_add(padding(ip, *n) as u64),
                     Node::Word {
                         word,
                         field,
