@@ -1,6 +1,6 @@
 use core::ops::Range;
 
-use super::{Access, Bitness, Effects, FlagEffects, Register, generated};
+use super::{Access, Bitness, Effects, FlagEffects, Register, Runs, generated};
 
 /// Selected bit ranges of a named register, from least to most significant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,7 +27,18 @@ impl RegisterBits {
         })
     }
 
-    pub fn ranges(self) -> impl Iterator<Item = Range<u16>> {
+    /// Groups the selected bit intervals by width and stride.
+    pub fn runs(self) -> impl Iterator<Item = Runs> {
+        let unit = u32::from(self.unit);
+        Runs::from_mask(self.mask.get().into()).map(move |r| Runs {
+            first: u32::from(self.first) + r.first * unit,
+            size: r.size * unit,
+            stride: r.stride * unit,
+            count: r.count,
+        })
+    }
+
+    pub fn ranges(self) -> impl Iterator<Item = Range<u32>> {
         let mut mask = self.mask.get();
         core::iter::from_fn(move || {
             if mask == 0 {
@@ -36,10 +47,8 @@ impl RegisterBits {
             let start = mask.trailing_zeros();
             let len = (mask >> start).trailing_ones();
             mask &= !(u64::MAX >> (64 - len) << start);
-            Some(
-                self.first + start as u16 * self.unit
-                    ..self.first + (start + len) as u16 * self.unit,
-            )
+            let first = u32::from(self.first) + start * u32::from(self.unit);
+            Some(first..first + len * u32::from(self.unit))
         })
     }
 }

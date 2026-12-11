@@ -17,6 +17,7 @@ mod stack;
 mod state;
 mod vex;
 
+pub use crate::Runs;
 pub use address::{Address, AddressInput, ExecutionMode, Mode, ShadowStacks};
 pub use assembler::{AssembleError, AssemblyTarget, assemble, assemble_with};
 pub use block::{

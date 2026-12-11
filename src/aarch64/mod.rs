@@ -16,6 +16,7 @@ mod vector;
 
 use core::fmt;
 
+pub use crate::Runs;
 use alias::Spelling;
 pub use alias::{Preferred, assemble};
 pub use block::{
