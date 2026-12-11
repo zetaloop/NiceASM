@@ -7,6 +7,22 @@ use super::{
     Register, RegisterClass, RegisterForm, Selector, SysReg,
 };
 
+/// A condition flag, numbered by its position in NZCV.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Flag {
+    N = 31,
+    Z = 30,
+    C = 29,
+    V = 28,
+}
+
+impl Flag {
+    pub const fn mask(self) -> u32 {
+        1 << self as u8
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Condition {
@@ -31,25 +47,25 @@ pub enum Condition {
 impl Condition {
     /// Mask of the architectural NZCV register bits used by this condition.
     pub const fn flags_read(self) -> u32 {
-        let bits = match self {
-            Self::Eq | Self::Ne => 0b0100,
-            Self::Cs | Self::Cc => 0b0010,
-            Self::Mi | Self::Pl => 0b1000,
-            Self::Vs | Self::Vc => 0b0001,
-            Self::Hi | Self::Ls => 0b0110,
-            Self::Ge | Self::Lt => 0b1001,
-            Self::Gt | Self::Le => 0b1101,
+        use Flag::*;
+        match self {
+            Self::Eq | Self::Ne => Z.mask(),
+            Self::Cs | Self::Cc => C.mask(),
+            Self::Mi | Self::Pl => N.mask(),
+            Self::Vs | Self::Vc => V.mask(),
+            Self::Hi | Self::Ls => C.mask() | Z.mask(),
+            Self::Ge | Self::Lt => N.mask() | V.mask(),
+            Self::Gt | Self::Le => N.mask() | V.mask() | Z.mask(),
             Self::Al | Self::Nv => 0,
-        };
-        bits << 28
+        }
     }
 
     /// Evaluates this condition with N, Z, C and V in bits 31 through 28.
     pub const fn holds(self, nzcv: u32) -> bool {
-        let neg = nzcv >> 31 != 0;
-        let zero = nzcv & (1 << 30) != 0;
-        let carry = nzcv & (1 << 29) != 0;
-        let overflow = nzcv & (1 << 28) != 0;
+        let neg = nzcv & Flag::N.mask() != 0;
+        let zero = nzcv & Flag::Z.mask() != 0;
+        let carry = nzcv & Flag::C.mask() != 0;
+        let overflow = nzcv & Flag::V.mask() != 0;
         let base = match self {
             Self::Eq | Self::Ne => zero,
             Self::Cs | Self::Cc => carry,
@@ -61,6 +77,28 @@ impl Condition {
             Self::Al | Self::Nv => return true,
         };
         base ^ (self as u8 & 1 != 0)
+    }
+
+    /// Evaluates the condition as far as the supplied flag values determine it.
+    pub fn evaluate(self, mut read: impl FnMut(Flag) -> Option<bool>) -> Option<bool> {
+        let inputs = self.flags_read();
+        // In every compound test using Z, a set Z decides the result on its own.
+        let zero = if inputs & Flag::Z.mask() != 0 {
+            match read(Flag::Z) {
+                Some(true) => return Some(self.holds(Flag::Z.mask())),
+                z => z,
+            }
+        } else {
+            Some(false)
+        };
+        let mut flags = 0;
+        for flag in [Flag::C, Flag::N, Flag::V] {
+            if inputs & flag.mask() != 0 && read(flag)? {
+                flags |= flag.mask();
+            }
+        }
+        let result = self.holds(flags);
+        (zero.is_some() || result == self.holds(flags | Flag::Z.mask())).then_some(result)
     }
 
     pub(super) const ALL: [Self; 16] = [
