@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from . import aarch64_storage
 from .aarch64_alias import Alias, condition, document
 from .aarch64_decode import pattern
 from .aarch64_memory import Spans, span
@@ -33,7 +34,9 @@ def value(node: dict, variable: str, index: int) -> int:
     return result
 
 
-def registers(rows: list[dict]) -> list[tuple[int, str, int]]:
+def registers(
+    rows: list[dict], accessors: list[tuple[str, dict, int]]
+) -> list[tuple[int, str, int]]:
     entries: dict[tuple[int, str], int] = {}
     directions = {
         "A64.MRS": 1,
@@ -65,6 +68,7 @@ def registers(rows: list[dict]) -> list[tuple[int, str, int]]:
                             raw = raw << width | n
                         assert raw & 0x8000
                         key = raw, name
+                        accessors.append((name.upper(), accessor, i))
                         entries[key] = entries.get(key, 0) | permission
     shared = {}
     result = []
@@ -207,7 +211,8 @@ def text_table(function: str, names: list[str]) -> list[str]:
 def generate(source: Path, isa: Path, output: Path) -> None:
     with source.open(encoding="utf-8") as f:
         descriptions = json.load(f)
-    rows = registers(descriptions)
+    accessors: list[tuple[str, dict, int]] = []
+    rows = registers(descriptions, accessors)
     primary = []
     aliases = []
     for row in rows:
@@ -260,6 +265,7 @@ def generate(source: Path, isa: Path, output: Path) -> None:
         ]
     )
     out.extend(pstate(descriptions))
+    out.extend(aarch64_storage.emit(accessors, [n.upper() for n in names]))
     ops = operations(descriptions, isa)
     out.append("impl SysOp {")
     out.extend(

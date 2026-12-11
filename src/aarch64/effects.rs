@@ -16,6 +16,12 @@ pub enum ExceptionLevel {
 pub struct Mode {
     pub el: Option<ExceptionLevel>,
     pub spsel: Option<bool>,
+    /// Effective host state of EL2 (ELIsInHost(EL2)).
+    pub el2_host: Option<bool>,
+    /// Effective `HCR_EL2.[NV2, NV1, NV]` in bits 2:0.
+    pub nvx: Option<u8>,
+    /// Effective `HCRX_EL2.NVTGE`.
+    pub nvtge: Option<bool>,
 }
 
 /// Architectural storage shared by different operand spellings.
@@ -24,12 +30,34 @@ pub enum Storage {
     Register(Register),
     Stack(ExceptionLevel),
     System(SysReg),
+    /// The access selector is known, but its backing storage depends on execution state.
+    Selector(SysReg),
     Ffr,
     Za,
     Zt0,
 }
 
 impl Mode {
+    const fn contexts(self) -> u128 {
+        // One byte per (EL, host) pair, one bit for each effective NVx value.
+        let mut bits = u64::MAX;
+        if let Some(el) = self.el {
+            bits &= 0xffff << (16 * el as u8);
+        }
+        if let Some(host) = self.el2_host {
+            bits &= 0x00ff_00ff_00ff_00ff << (8 * host as u8);
+        }
+        if let Some(nvx) = self.nvx {
+            bits &= 0x0101_0101_0101_0101 << (nvx & 7);
+        }
+        let bits = bits as u128;
+        match self.nvtge {
+            Some(false) => bits,
+            Some(true) => bits << 64,
+            None => bits | (bits << 64),
+        }
+    }
+
     pub const fn stack_pointer(self) -> Storage {
         match (self.el, self.spsel) {
             (Some(ExceptionLevel::EL0), _) | (_, Some(false)) => {
@@ -51,19 +79,54 @@ impl Register {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Binding {
+    Register(SysReg),
+    Memory,
+    Unresolved,
+}
+
 impl SysReg {
-    pub const fn storage(self) -> Storage {
+    pub(super) const fn binding(self, mode: Mode) -> Option<Binding> {
+        use generated::system::{CONTEXTS, OFFSETS, ROUTES};
+        if self.0 & 0x8000 != 0 {
+            return Some(Binding::Register(self));
+        }
+        let mut i = OFFSETS[self.0 as usize] as usize;
+        let end = OFFSETS[self.0 as usize + 1] as usize;
+        if i == end {
+            return Some(Binding::Register(self));
+        }
+        let contexts = mode.contexts();
+        let mut result = None;
+        while i < end {
+            let (mask, binding) = ROUTES[i];
+            if CONTEXTS[mask as usize] & contexts != 0 {
+                if result.is_some() {
+                    return Some(Binding::Unresolved);
+                }
+                result = Some(binding);
+            }
+            i += 1;
+        }
+        result
+    }
+
+    /// Resolves the selected bank. A memory redirection or an unavailable route has no register storage.
+    pub const fn storage(self, mode: Mode) -> Option<Storage> {
         let register = if self.0 & 0x8000 != 0 {
             Self::lookup(self.0, 3)
         } else {
             self
         };
-        match register {
-            Self::SP_EL0 => Storage::Stack(ExceptionLevel::EL0),
-            Self::SP_EL1 => Storage::Stack(ExceptionLevel::EL1),
-            Self::SP_EL2 => Storage::Stack(ExceptionLevel::EL2),
-            _ => Storage::System(register),
-        }
+        Some(match register.binding(mode) {
+            Some(Binding::Register(Self::SP_EL0)) => Storage::Stack(ExceptionLevel::EL0),
+            Some(Binding::Register(Self::SP_EL1)) => Storage::Stack(ExceptionLevel::EL1),
+            Some(Binding::Register(Self::SP_EL2)) => Storage::Stack(ExceptionLevel::EL2),
+            Some(Binding::Register(r)) => Storage::System(r),
+            Some(Binding::Unresolved) => Storage::Selector(register),
+            Some(Binding::Memory) | None => return None,
+        })
     }
 }
 
