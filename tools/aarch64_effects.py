@@ -36,6 +36,48 @@ def parameter_reads(shared: ET.Element) -> dict[str, int]:
     return reads
 
 
+def branch_test(
+    op: str, decode: str, fields: Spans, mask: int, value: int, slots: tuple[str, ...]
+) -> str:
+    if "ConditionHolds(" in op:
+        return "input::condition(values,inst.condition().unwrap())"
+    names = declarations(decode)
+    operands = slots[1:] if "AArch64_ConditionalFault(" in op else slots
+    left = f"{operands[0]}.read(inst)"
+    right = f"{operands[1]}.read(inst)"
+    if bit := re.search(r"if operand1?\[bit_pos\] (==|!=) '([01])' then", op):
+        set_bit = (bit[1] == "==") == (bit[2] == "1")
+        return f"input::test_bit(values,{left},{right},{str(set_bit).lower()})"
+    width = 64
+    if "cmp_op" in names:
+        assert names["cmp_op"] in {"Cmp_EQ", "Cmp_NE"}
+        condition = names["cmp_op"].removeprefix("Cmp_").title()
+    elif zero := re.search(r"if (!?)IsZero\(operand1\) then", op):
+        condition = "Ne" if zero[1] else "Eq"
+        right = "Operand::Immediate(0)"
+    else:
+        case = re.search(r"case (\w+) of\s*when '[01]+' => (?:cmp|op) = Cmp_", decode)
+        assert case
+        cc = constant(case[1], names, fields, mask, value)
+        cmp, unsigned = next(
+            (kind, u == "TRUE")
+            for key, kind, u in re.findall(
+                r"when '([01]+)' => (?:cmp|op) = Cmp_(\w+); unsigned = (TRUE|FALSE);",
+                decode,
+            )
+            if int(key, 2) == cc
+        )
+        condition = cmp.title()
+        if unsigned:
+            condition = {"GT": "Hi", "GE": "Cs", "LT": "Cc", "EQ": "Eq", "NE": "Ne"}[
+                cmp
+            ]
+        size = re.fullmatch(r"(\d+) << UInt\((\w+)\)", names["datasize"])
+        assert size
+        width = int(size[1]) << constant(size[2], names, fields, mask, value)
+    return f"input::compare(values,{left},{right},{width},Condition::{condition})"
+
+
 def nzcv(
     op: str,
     decode: str,
@@ -56,37 +98,8 @@ def nzcv(
         return "F::masks(15,0)"
     if "AArch64_ConditionalFault(" in op:
         if "ConditionHolds(" in op:
-            return "F::fault_condition(inst)"
-
-        def source(var: str) -> str:
-            start, width = span(
-                names[var].removeprefix("UInt(").removesuffix(")"), fields
-            )
-            assert width == 5
-            return f"((inst.fields >> {start}) & 31)" if start else "(inst.fields & 31)"
-
-        left = source("t")
-        if test := re.search(r"if operand\[bit_pos\] (==|!=) '0' then", op):
-            return f"F::save(({left}==31).then_some({str(test[1] == '==').lower()}))"
-        case = re.search(r"case (\w+) of\s*when '[01]+' => cmp = Cmp_", decode)
-        assert case
-        cc = constant(case[1], names, fields, mask, word)
-        cmp, unsigned = next(
-            (op, u == "TRUE")
-            for raw, op, u in re.findall(
-                r"when '([01]+)' => cmp = Cmp_(\w+); unsigned = (TRUE|FALSE);", decode
-            )
-            if int(raw, 2) == cc
-        )
-
-        if "m" in names:
-            equal = cmp in {"EQ", "GE"}
-            return f"F::save(({left} == {source('m')}).then_some({str(equal).lower()}))"
-        operator = {"LT": "<", "GT": ">", "EQ": "==", "NE": "!="}[cmp]
-        assert len(slots) == 3
-        zero = f"Some(0i64 {operator} (imm as i64))"
-        end = "(imm==0).then_some(false)" if unsigned and cmp == "LT" else "None"
-        return f"{{let Operand::Immediate(imm)={slots[-1]}.read(inst) else {{unreachable!()}}; F::save(if {left}==31 {{{zero}}}else{{{end}}})}}"
+            return "F::fault_condition(inst,values)"
+        return f"F::save({branch_test(op, decode, fields, mask, word, slots)})"
     if "if setflags then" in op:
         enabled = names["setflags"]
         assert enabled in {"TRUE", "FALSE"}
@@ -118,11 +131,7 @@ def nzcv(
         field = f"(inst.fields >> {start})" if start else "inst.fields"
         return f"F::masks(0,({field} & 15) as u8)"
     if "if term then" in op and "PSTATE.V = (NOT PSTATE.C)" in op:
-        # If both register operands are identical, the comparison is already known.
-        a, _ = span(names["n"].removeprefix("UInt(").removesuffix(")"), fields)
-        b, _ = span(names["m"].removeprefix("UInt(").removesuffix(")"), fields)
-        assert names["cmp_op"] in {"Cmp_EQ", "Cmp_NE"}
-        return f"F::terminate(inst.fields,{a},{b},{str(names['cmp_op'] == 'Cmp_NE').lower()})"
+        return f"F::terminate({branch_test(op, decode, fields, mask, word, slots)})"
     if "AArch64_SysRegRead(" in op or "AArch64_SysRegWrite(" in op:
         return f"F::system(inst.fields,{fields['op2'][0]},{str('AArch64_SysRegWrite(' in op).lower()})"
     read = write = 0
@@ -143,7 +152,7 @@ def emit(forms: list[Form]) -> list[str]:
             guard = f" if !({f.unpredictable})" if f.constraint_skips else ""
             rules[f.nzcv, guard].append(f.name)
     return [
-        "pub(super) fn flag_effects(inst:&Instruction)->super::FlagEffects {use super::FlagEffects as F;let bits=inst.fields;match inst.code {",
+        "pub(super) fn flag_effects(inst:&Instruction,values:&impl super::RegisterValues)->super::FlagEffects {use super::{Condition,FlagEffects as F,effects::input};let bits=inst.fields;match inst.code {",
         *(
             " | ".join(f"Code::{n}" for n in ns) + f"{guard}=>{rule},"
             for (rule, guard), ns in rules.items()

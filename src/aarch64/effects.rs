@@ -1,4 +1,7 @@
+pub(super) mod input;
+
 use super::{Instruction, Register, SysReg, generated};
+pub use input::{RegisterInput, RegisterValues, Snapshot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExceptionLevel {
@@ -66,13 +69,17 @@ impl SysReg {
 
 /// The execution effects of a concrete instruction.
 #[derive(Debug, Clone, Copy)]
-pub struct Effects<'a> {
+pub struct Effects<'a, V = ()> {
     instruction: &'a Instruction,
+    values: V,
 }
 
 impl Instruction {
     pub const fn effects(&self) -> Effects<'_> {
-        Effects { instruction: self }
+        Effects {
+            instruction: self,
+            values: (),
+        }
     }
 }
 
@@ -87,10 +94,21 @@ pub struct FlagEffects {
     pub conditional_read: u32,
 }
 
-impl Effects<'_> {
+impl<'a, V: RegisterValues> Effects<'a, V> {
+    /// Supplies register inputs on demand. Return `None` for an unknown value.
+    pub fn with_registers<F: Fn(RegisterInput) -> Option<u64>>(
+        self,
+        read: F,
+    ) -> Effects<'a, Snapshot<F>> {
+        Effects {
+            instruction: self.instruction,
+            values: Snapshot(read),
+        }
+    }
+
     /// NZCV data accesses, including state saved or restored by an explicit exception transfer.
     pub fn flags(&self) -> FlagEffects {
-        generated::flag_effects(self.instruction)
+        generated::flag_effects(self.instruction, &self.values)
     }
 }
 
@@ -125,23 +143,22 @@ impl FlagEffects {
         }
     }
 
-    pub(super) fn fault_condition(inst: &Instruction) -> Self {
-        let tested = inst.condition().unwrap().flags_read();
-        let mut flags = Self::masks(15, 0);
-        if tested != 0 {
-            flags.conditional_read = flags.read & !tested;
-        }
+    pub(super) fn fault_condition(inst: &Instruction, values: &impl RegisterValues) -> Self {
+        let c = inst.condition().unwrap();
+        let mut flags = Self::save(input::condition(values, c));
+        flags.read |= c.flags_read();
+        flags.conditional_read &= !c.flags_read();
         flags
     }
 
-    pub(super) fn terminate(word: u32, left: u8, right: u8, ne: bool) -> Self {
-        if ((word >> left) ^ (word >> right)) & 31 == 0 {
-            Self::masks(if ne { 2 } else { 0 }, 9)
-        } else {
-            Self {
+    pub(super) fn terminate(taken: Option<bool>) -> Self {
+        match taken {
+            Some(true) => Self::masks(0, 9),
+            Some(false) => Self::masks(2, 9),
+            None => Self {
                 written: 9 << 28,
                 ..Self::possible_read(2)
-            }
+            },
         }
     }
 
