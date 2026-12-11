@@ -172,6 +172,18 @@ pub struct PredicateSlice {
     pub offset: u8,
 }
 
+impl PredicateSlice {
+    /// Bit selected in the predicate at the current vector length in bytes.
+    pub fn bit(self, vl_bytes: u32, index: u32) -> Option<u32> {
+        let stride = u32::from(self.element.element_bytes());
+        if vl_bytes == 0 || !vl_bytes.is_multiple_of(stride) {
+            return None;
+        }
+        let lane = (u64::from(index) + u64::from(self.offset)) % u64::from(vl_bytes / stride);
+        Some(lane as u32 * stride)
+    }
+}
+
 impl From<PredicateSlice> for super::Operand {
     fn from(slice: PredicateSlice) -> Self {
         Self::PredicateSlice(slice)
