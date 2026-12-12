@@ -1,11 +1,12 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
+from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import x86_leaves
-from .x86_encoding import Encodings, select
+from .x86_encoding import Encodings, Rule, Switch, select
 
 if TYPE_CHECKING:
     from .x86 import Definition, Operand
@@ -844,7 +845,7 @@ def registers(
         replacements.append(
             f"match e.permitted(&[{tests}]) {{Some(false)=>{off},Some(true)=>{on},None=>{unknown}}}"
         )
-    resolved = {
+    resolved: dict[str, dict[tuple, Rule]] = {
         name: {k: replacements[v] for k, v in rows.items()}
         for name, rows in choices.items()
     }
@@ -887,6 +888,45 @@ def registers(
             return plans.setdefault((*use, *flag_terms(image)), len(plans))
 
         return x86_leaves.dispatch(name, mode, encode)
+
+    def aliases(d: Definition, uses: tuple[Use, ...]) -> Rule:
+        roles = defaultdict(set)
+        for kind, slot, access in uses:
+            if kind in {"Operand", "Enclosing"}:
+                assert isinstance(slot, int)
+                roles[slot].add((kind, access))
+        tests = []
+        for a, b in combinations(roles, 2):
+            if d.operands[a].registers.isdisjoint(d.operands[b].registers):
+                continue
+            covered = roles[a].copy()
+            if any(
+                action in {"ReadWrite", "ReadConditionalWrite"} for _, action in covered
+            ):
+                covered.add(("Operand", "Read"))
+            common = covered & roles[b]
+            if common:
+                tests.append(
+                    (
+                        f"u8::from(i.registers[{a}]==i.registers[{b}])",
+                        {(kind, b, action) for kind, action in common},
+                    )
+                )
+
+        def select_plan(start: int, terms: tuple[Use, ...]) -> Rule:
+            for j in range(start, len(tests)):
+                test, redundant = tests[j]
+                kept = tuple(u for u in terms if u not in redundant)
+                if kept == terms:
+                    continue
+                return Switch(
+                    test,
+                    (((1,), select_plan(j + 1, kept)),),
+                    select_plan(j + 1, terms),
+                )
+            return plans.setdefault(terms, len(plans))
+
+        return select_plan(0, uses)
 
     existing = list(plans)
     by_value = []
@@ -933,6 +973,8 @@ def registers(
                     len(plans),
                 )
                 table[k] = x86_leaves.cpuid(n, ignored, read)
+            elif isinstance(n, int):
+                table[k] = aliases(codes[name], existing[n])
     lookups = x86_leaves.lookups(by_value, len(plans))
     count = len(plans) + len(lookups)
     ids, rules = effect_ids(names, count, resolved, axes, checks)
