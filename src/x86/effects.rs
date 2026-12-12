@@ -208,6 +208,7 @@ pub(crate) enum Source {
     Mask,
     Mxcsr,
     Flags,
+    X87Top,
 }
 
 impl Effects<'_> {
@@ -378,6 +379,13 @@ impl Effects<'_> {
                 r => r,
             },
             Source::When(index) => return self.guarded_register(index, a),
+            Source::X87Top => {
+                return Some(RegisterAccess {
+                    register: Register::X87STATUS,
+                    access: a,
+                    bits: Some(RegisterBits::range(11..14)),
+                });
+            }
             Source::Status(mask) => {
                 return Some(RegisterAccess {
                     register: self.status_register(),

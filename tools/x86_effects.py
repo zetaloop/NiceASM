@@ -483,6 +483,8 @@ def registers(
                 if r.iclass in {"EMMS", "FEMMS"} or any(
                     (o.lookupfn_name or "").startswith("MMX_") for o in args
                 ):
+                    # AMD APM vol. 1, 5.12: entering and leaving MMX state both clear TOP.
+                    add("X87Top", "w")
                     add("Reg", "w", "X87TAG")
                 if any(o.oc2 == "tv" for o in args) or r.iclass == "STTILECFG":
                     add("Reg", "r", "TILECONFIG")
