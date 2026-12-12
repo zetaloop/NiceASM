@@ -422,8 +422,8 @@ impl RegisterValues for () {
 /// Register inputs attached to an [`Effects`] view by [`Effects::with_registers`].
 #[derive(Debug, Clone, Copy)]
 pub struct Snapshot<F> {
-    read: F,
-    selector: Option<u64>,
+    pub(super) read: F,
+    pub(super) selector: Option<u64>,
 }
 
 impl<F: Fn(super::AddressInput) -> Option<u64>> RegisterValues for Snapshot<F> {

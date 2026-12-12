@@ -1,5 +1,6 @@
 use super::{
-    Access, Address, Bitness, ComponentMask, Condition, Effects, Register,
+    Access, Address, AddressInput, Bitness, ComponentMask, Condition, Effects, Instruction,
+    Register,
     address::{Expression, register_size},
     generated,
 };
@@ -141,6 +142,27 @@ pub(crate) enum Extent {
 
 pub(crate) struct Use(pub Location, pub Access, pub Extent, pub MemorySpace);
 
+pub(crate) struct Selection {
+    pub selected: u64,
+    pub unknown: u64,
+    register: Option<Register>,
+}
+
+impl Selection {
+    pub fn active(&self) -> Option<bool> {
+        (self.selected != 0 || self.unknown == 0).then_some(self.selected != 0)
+    }
+
+    fn mask(&self) -> Option<ControlValue> {
+        let register = self.register?;
+        Some(if self.unknown == 0 {
+            ControlValue::Constant(self.selected)
+        } else {
+            ControlValue::Register(register)
+        })
+    }
+}
+
 impl<V: super::RegisterValues> Effects<'_, V> {
     /// Architectural data accesses. Masked or repeated operations describe their range without
     /// enumerating the contents of runtime registers.
@@ -152,24 +174,81 @@ impl<V: super::RegisterValues> Effects<'_, V> {
     }
 }
 
-impl Effects<'_> {
-    fn memory_use(
+impl Extent {
+    pub(crate) fn selection(
         self,
-        u: &Use,
-        uses: &[Use],
-        values: &impl super::RegisterValues,
-    ) -> Option<MemoryAccess> {
+        i: &Instruction,
+        status: Register,
+        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+    ) -> Selection {
+        let (source, bytes, lanes) = match self {
+            Extent::Conditional => {
+                let taken = read.and_then(|read| {
+                    let flags = read(AddressInput::Register(status))?;
+                    Some(i.condition()?.test(flags as u32))
+                });
+                return Selection {
+                    selected: u64::from(taken == Some(true)),
+                    unknown: u64::from(taken.is_none()),
+                    register: None,
+                };
+            }
+            Extent::Predicated(n) => (Predicate::Opmask, 0, n),
+            Extent::Elements(source, bytes, n, _) => (source, bytes, n),
+            _ => unreachable!(),
+        };
+        let reg = match source {
+            Predicate::Opmask => i.modifiers().mask,
+            Predicate::Operand(n) => Some(i.registers[usize::from(n)]),
+            Predicate::Register(r) => Some(r),
+        };
+        let valid = u64::MAX >> (64 - lanes);
+        let (selected, unknown) = match (reg, read) {
+            (None, _) => (valid, 0),
+            (_, None) => (0, valid),
+            (Some(register), Some(read)) if matches!(source, Predicate::Operand(_)) => {
+                let mut selected = 0;
+                let mut unknown = 0;
+                for j in 0..lanes {
+                    match read(AddressInput::VectorElement {
+                        register,
+                        index: j.into(),
+                        bytes,
+                    }) {
+                        Some(v) => selected |= ((v >> (8 * bytes - 1)) & 1) << j,
+                        None => unknown |= 1 << j,
+                    }
+                }
+                (selected, unknown)
+            }
+            (Some(register), Some(read)) => {
+                read(AddressInput::Register(register)).map_or((0, valid), |v| (v & valid, 0))
+            }
+        };
+        Selection {
+            selected,
+            unknown,
+            register: reg,
+        }
+    }
+}
+
+fn bank(base: Register, bits: Bitness) -> Register {
+    use Register as R;
+    match bits {
+        Bitness::Bits16 => base,
+        Bitness::Bits32 => Register(R::EAX.0 + (base.0 - R::AX.0)),
+        Bitness::Bits64 => Register(R::RAX.0 + (base.0 - R::AX.0)),
+    }
+}
+
+impl Effects<'_> {
+    fn derived_address(&self, origin: Location, uses: &[Use]) -> Option<MemoryAddress> {
         use Register as R;
         let i = self.instruction;
         let mode = self.mode;
         let size = self.address_size();
-        let bank = |base: R, bits: Bitness| match bits {
-            Bitness::Bits16 => base,
-            Bitness::Bits32 => Register(R::EAX.0 + (base.0 - R::AX.0)),
-            Bitness::Bits64 => Register(R::RAX.0 + (base.0 - R::AX.0)),
-        };
         let implicit = |base, seg, disp, b| Address::implicit(mode, b, base, seg, disp);
-        let stack = |r, off| implicit(bank(r, mode.stack), R::SS, off, mode.stack);
         let flat_size = if mode.code == Bitness::Bits64
             || mode.execution == Some(super::ExecutionMode::Compatibility)
             || mode.fred_enabled() == Some(true)
@@ -179,14 +258,7 @@ impl Effects<'_> {
             Bitness::Bits32
         };
         let flat = |base, off| implicit(base, R::INVALID, off, flat_size);
-        let nesting = || (i.values[1] & 31) as u16;
-        let (origin, mut access) = if let Location::When(key) = u.0 {
-            let (origin, when) = generated::memory::GUARDED[usize::from(key)];
-            (origin, self.qualify(when, u.1)?)
-        } else {
-            (u.0, u.1)
-        };
-        let mut address = match origin {
+        Some(match origin {
             Location::Enclave => MemoryAddress::FromState(super::StateResource::Enclave),
             Location::FromComponent(bit) => MemoryAddress::FromState(
                 super::StateResource::ExtendedState(ComponentMask::Fixed(1 << bit)),
@@ -206,19 +278,19 @@ impl Effects<'_> {
             }
             origin => MemoryAddress::Direct(match origin {
                 Location::Pointer(r, s) => implicit(r, s, 0, register_size(r)?),
-                Location::Operand(n) => i.address(n.into(), mode)?,
                 Location::Bounds(n) => i
                     .address(n.into(), mode)?
                     .with_kind(Expression::BoundsDirectory),
                 Location::BitString(n, r, b) => i
                     .address(n.into(), mode)?
                     .with_kind(Expression::BitString(i.registers[usize::from(r)], b)),
-                Location::Stack(off) => stack(R::SP, off.into()),
                 Location::AlignedStack(align, off) => {
                     implicit(R::RSP, R::INVALID, off.into(), Bitness::Bits64)
                         .with_kind(Expression::Aligned(align))
                 }
-                Location::Frame(off) => stack(R::BP, off.into()),
+                Location::Frame(off) => {
+                    implicit(bank(R::BP, mode.stack), R::SS, off.into(), mode.stack)
+                }
                 Location::String(r, seg) => implicit(
                     bank(r, size),
                     if seg == R::DS && i.segment() != R::INVALID {
@@ -282,13 +354,45 @@ impl Effects<'_> {
                 Location::InterruptTarget(n) => flat(R::INVALID, 0)
                     .with_kind(Expression::Msr(0x98a, 16))
                     .indexed(i.registers[usize::from(n)], 16),
-                Location::FromRead(_)
+                Location::Operand(_)
+                | Location::Stack(_)
+                | Location::FromRead(_)
                 | Location::FromComponent(_)
                 | Location::Enclave
                 | Location::When(_) => {
                     unreachable!()
                 }
             }),
+        })
+    }
+
+    fn memory_use<V: super::RegisterValues>(
+        self,
+        u: &Use,
+        uses: &[Use],
+        values: &V,
+    ) -> Option<MemoryAccess> {
+        use Register as R;
+        let i = self.instruction;
+        let mode = self.mode;
+        let size = self.address_size();
+        let nesting = || (i.values[1] & 31) as u16;
+        let (origin, mut access) = if let Location::When(key) = u.0 {
+            let (origin, when) = generated::memory::GUARDED[usize::from(key)];
+            (origin, self.qualify(when, u.1)?)
+        } else {
+            (u.0, u.1)
+        };
+        let mut address = match origin {
+            Location::Operand(n) => MemoryAddress::Direct(i.address(n.into(), mode)?),
+            Location::Stack(off) => MemoryAddress::Direct(Address::implicit(
+                mode,
+                mode.stack,
+                bank(R::SP, mode.stack),
+                R::SS,
+                off.into(),
+            )),
+            _ => self.derived_address(origin, uses)?,
         };
         let conditional = |a| match a {
             Access::Read => Access::ConditionalRead,
@@ -302,36 +406,30 @@ impl Effects<'_> {
         };
         let control = |r| {
             values
-                .read(super::AddressInput::Register(r))
+                .read(AddressInput::Register(r))
                 .map_or(ControlValue::Register(r), ControlValue::Constant)
+        };
+        let mask = match u.2 {
+            Extent::Predicated(_) | Extent::Conditional | Extent::Elements(..) => {
+                let read = |input| values.read(input);
+                let selection =
+                    u.2.selection(i, self.status_register(), V::PROVIDED.then_some(&read));
+                match selection.active() {
+                    Some(false) => return None,
+                    None => access = conditional(access),
+                    Some(true) if matches!(u.2, Extent::Conditional) => access = certain(access),
+                    _ => (),
+                }
+                selection.mask()
+            }
+            _ => None,
         };
         let range = match u.2 {
             Extent::Bytes(n) => MemoryRange::Bytes(n),
             Extent::Within(n) => MemoryRange::Within(n),
             Extent::Operand | Extent::Predicated(_) | Extent::Conditional => {
                 let m = i.memory();
-                if matches!(u.2, Extent::Conditional)
-                    && let Some(flags) =
-                        values.read(super::AddressInput::Register(self.status_register()))
-                {
-                    if !i.condition()?.test(flags as u32) {
-                        return None;
-                    }
-                    access = certain(access)
-                }
-                if let Extent::Predicated(lanes) = u.2
-                    && let Some(mask) = i.modifiers().mask
-                {
-                    let mask = match control(mask) {
-                        ControlValue::Constant(v) => {
-                            ControlValue::Constant(v & (u64::MAX >> (64 - lanes)))
-                        }
-                        v => v,
-                    };
-                    if mask == ControlValue::Constant(0) {
-                        return None;
-                    }
-                    access = conditional(access);
+                if let Some(mask) = mask {
                     if m.broadcast.is_some() {
                         MemoryRange::Bytes(m.size)
                     } else {
@@ -346,33 +444,8 @@ impl Effects<'_> {
                     MemoryRange::Bytes(m.size)
                 }
             }
-            Extent::Elements(source, bytes, lanes, layout) => {
-                let mask = match source {
-                    Predicate::Opmask => i.modifiers().mask,
-                    Predicate::Operand(n) => Some(i.registers[usize::from(n)]),
-                    Predicate::Register(r) => Some(r),
-                };
+            Extent::Elements(_, bytes, lanes, layout) => {
                 if let Some(mask) = mask {
-                    let bits = if matches!(source, Predicate::Operand(_)) {
-                        (0..lanes).try_fold(0u64, |m, j| {
-                            let v = values.read(super::AddressInput::VectorElement {
-                                register: mask,
-                                index: j.into(),
-                                bytes,
-                            })?;
-                            Some(m | ((v >> (8 * bytes - 1)) & 1) << j)
-                        })
-                    } else {
-                        values.read(super::AddressInput::Register(mask))
-                    };
-                    let mask = match bits.map(|v| v & (u64::MAX >> (64 - lanes))) {
-                        Some(0) => return None,
-                        Some(v) => ControlValue::Constant(v),
-                        None => {
-                            access = conditional(access);
-                            ControlValue::Register(mask)
-                        }
-                    };
                     MemoryRange::Masked {
                         mask,
                         element_bytes: bytes,

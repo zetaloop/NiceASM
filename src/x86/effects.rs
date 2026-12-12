@@ -1,6 +1,11 @@
 use core::ops::Range;
 
-use super::{Access, Bitness, Effects, FlagEffects, Register, Runs, generated};
+use super::{
+    Access, AddressInput, Bitness, Effects, FlagEffects, Register, Runs, Snapshot, generated,
+    memory::Selection,
+};
+
+pub(crate) type Inputs<'a> = Snapshot<&'a dyn Fn(AddressInput) -> Option<u64>>;
 
 /// Selected bit ranges of a named register, from least to most significant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -169,6 +174,21 @@ pub(crate) struct SavedRegister {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum AddressPart {
+    Base,
+    Index,
+    Segment(u8),
+    Vector(u8),
+}
+
+#[derive(Default)]
+struct Resolved {
+    flags: Option<FlagEffects>,
+    components: Option<u64>,
+    address: Option<Selection>,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) enum Source {
     Operand(u8),
     Enclosing(u8),
@@ -176,6 +196,7 @@ pub(crate) enum Source {
     Base,
     Index,
     Segment(u8),
+    Address(u8, AddressPart),
     Reg(Register),
     Upper(Register),
     Status(u8),
@@ -264,7 +285,7 @@ impl Effects<'_> {
     pub(crate) fn register_span(
         &self,
         (start, count, bounds): (u16, u8, bool),
-        config: Option<&dyn Fn() -> Option<u64>>,
+        input: Option<&Inputs<'_>>,
     ) -> Range<usize> {
         let start = usize::from(start);
         let count = usize::from(count);
@@ -273,7 +294,7 @@ impl Effects<'_> {
             return start..end;
         }
         // SDM vol. 1, table E-4: bit 1 of the active BNDCFGx preserves all four registers.
-        match config.and_then(|read| read()) {
+        match input.and_then(|v| (v.read)(AddressInput::BoundsConfig)) {
             Some(v) if v & 2 != 0 => start..end,
             Some(_) if self.mode.mpx == Some(true) => {
                 let start = end + 4;
@@ -283,13 +304,54 @@ impl Effects<'_> {
         }
     }
 
+    #[inline(never)]
+    fn masked_address(
+        &self,
+        test: u8,
+        part: AddressPart,
+        access: Access,
+        resolved: &mut Resolved,
+        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+    ) -> Option<RegisterAccess> {
+        let i = self.instruction;
+        let selection = resolved.address.get_or_insert_with(|| {
+            generated::effects::EXTENTS[usize::from(test)].selection(
+                i,
+                self.status_register(),
+                read,
+            )
+        });
+        let register = match part {
+            AddressPart::Base => i.base,
+            AddressPart::Index => i.index,
+            AddressPart::Segment(n) => i.address(n.into(), self.mode)?.segment(),
+            AddressPart::Vector(unit) => {
+                let mask = if access == Access::Read {
+                    selection.selected
+                } else {
+                    selection.unknown
+                };
+                return Some(RegisterAccess {
+                    register: i.index,
+                    access,
+                    bits: Some(RegisterBits::masked(unit.into(), mask)?),
+                });
+            }
+        };
+        let access = match selection.active() {
+            Some(false) => return None,
+            None => Access::ConditionalRead,
+            Some(true) => Access::Read,
+        };
+        (register != Register::INVALID).then(|| RegisterAccess::whole(register, access))
+    }
+
     #[inline]
     fn resolve<V: super::RegisterValues>(
         &self,
         s: Source,
         mut a: Access,
-        flags: &mut Option<FlagEffects>,
-        components: &mut Option<u64>,
+        resolved: &mut Resolved,
         values: Option<&V>,
     ) -> Option<RegisterAccess> {
         let i = self.instruction;
@@ -307,6 +369,10 @@ impl Effects<'_> {
                 }
             }
             Source::Segment(n) => i.address(usize::from(n), self.mode)?.segment(),
+            Source::Address(test, part) => {
+                let read = |q| values.and_then(|v| v.read(q));
+                return self.masked_address(test, part, a, resolved, V::PROVIDED.then_some(&read));
+            }
             Source::DataSegment => match i.segment() {
                 Register::INVALID => Register::DS,
                 r => r,
@@ -347,14 +413,18 @@ impl Effects<'_> {
                     n,
                     a,
                     if let Some(input) = values {
-                        *components.get_or_insert_with(|| self.selected_components(input))
+                        *resolved
+                            .components
+                            .get_or_insert_with(|| self.selected_components(input))
                     } else {
                         u64::MAX
                     },
                 );
             }
             Source::Flags => {
-                let f = flags.get_or_insert_with(|| self.flag_effects(values));
+                let f = resolved
+                    .flags
+                    .get_or_insert_with(|| self.flag_effects(values));
                 let mask = match a {
                     Access::Read => f.read,
                     Access::Write => f.modified() & !f.conditional,
@@ -408,25 +478,20 @@ impl Effects<'_> {
 }
 
 impl<V: super::RegisterValues> Effects<'_, V> {
-    #[inline]
-    fn register_terms(
-        &self,
-        config: Option<&dyn Fn() -> Option<u64>>,
-    ) -> &'static [(Source, Access)] {
-        generated::effects::registers(self.context(), self.values.selector(), config)
-    }
-
     /// Iterates the roles of the explicit and implicit named registers, including address inputs.
     #[inline]
     pub fn registers(&self) -> impl Iterator<Item = RegisterAccess> {
         let e = self.context();
         let values = V::PROVIDED.then_some(&self.values);
-        let mut flags = None;
-        let mut components = None;
-        let config = || self.values.read(super::AddressInput::BoundsConfig);
-        self.register_terms(V::PROVIDED.then_some(&config))
+        let mut resolved = Resolved::default();
+        let read = |input| self.values.read(input);
+        let input = values.map(|v| Inputs {
+            read: &read,
+            selector: v.selector(),
+        });
+        generated::effects::registers(e, input.as_ref())
             .iter()
-            .filter_map(move |&(s, a)| e.resolve(s, a, &mut flags, &mut components, values))
+            .filter_map(move |&(s, a)| e.resolve(s, a, &mut resolved, values))
     }
 
     /// Named registers in selected save/restore components. Component numbers follow CPUID leaf 0DH.
@@ -437,7 +502,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         } else {
             components
         };
-        self.register_terms(None)
+        generated::effects::registers(e, None)
             .iter()
             .filter_map(move |&(s, a)| match s {
                 Source::Saved(n) => Effects::component(n, a, components),

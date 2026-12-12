@@ -253,6 +253,7 @@ def registers(
     names: list[str],
     widths: dict[str, list[int]],
     flags: dict[tuple[str, int], tuple[int, int, int] | None],
+    addresses: dict[tuple[int, int, int], str],
     checks: dict[str, str],
     output: Path,
 ) -> None:
@@ -263,6 +264,7 @@ def registers(
     saved = {}
     fields: dict[Field, int] = {}
     guards = {}
+    extents = {}
     bounds_init: Use = ("Bounds", None, "Write")
 
     def bind(kind: str, param: Parameter, tests: tuple[str, ...]) -> int:
@@ -397,10 +399,24 @@ def registers(
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
                     if o.name in {"MEM0", "AGEN"}:
                         if (op.memory or op).access != "None":
-                            add("Base", "r")
-                            add("Index", "r")
-                            if o.name != "AGEN":
-                                add("Segment", "r", n)
+                            predicate = addresses.get((r.inum, mode, eosz))
+                            if predicate:
+                                test = extents.setdefault(predicate, len(extents))
+                                add("Address", "r", (test, "Base"))
+                                if attrs & {"DWORD_INDICES", "QWORD_INDICES"}:
+                                    unit = 32 if "DWORD_INDICES" in attrs else 64
+                                    for action in ("r", "cr"):
+                                        add(
+                                            "Address", action, (test, f"Vector({unit})")
+                                        )
+                                else:
+                                    add("Address", "r", (test, "Index"))
+                                add("Address", "r", (test, f"Segment({n})"))
+                            else:
+                                add("Base", "r")
+                                add("Index", "r")
+                                if o.name != "AGEN":
+                                    add("Segment", "r", n)
                     elif o.name.startswith("REG") and op.access != "None":
                         terms.update(dict.fromkeys(explicit(code, n, mode)))
                 for o in r.operands:
@@ -703,7 +719,7 @@ def registers(
 
     templates = list(guards)
     expanded_plans: dict[tuple[Use, ...], int] = {(): 0}
-    replacements = []
+    replacements: list[int | str] = []
     for plan in plans:
         predicates = {
             templates[n][2]
@@ -715,11 +731,7 @@ def registers(
             continue
         (predicate,) = predicates
         arms = []
-        for result, pattern in [
-            (False, "Some(false)"),
-            (True, "Some(true)"),
-            (None, "None"),
-        ]:
+        for result in (False, True, None):
             uses = []
             for kind, arg, action in plan:
                 if kind == "When":
@@ -730,11 +742,12 @@ def registers(
                     if result is None and action in {"Read", "Write"}:
                         action = "Conditional" + action
                 uses.append((kind, arg, action))
-            arms.append(
-                f"{pattern}=>{expanded_plans.setdefault(tuple(uses), len(expanded_plans))},"
-            )
+            arms.append(expanded_plans.setdefault(tuple(uses), len(expanded_plans)))
         tests = ",".join("W::" + w for w in predicate)
-        replacements.append(f"match e.permitted(&[{tests}]) {{{''.join(arms)}}}")
+        off, on, unknown = arms
+        replacements.append(
+            f"match e.permitted(&[{tests}]) {{Some(false)=>{off},Some(true)=>{on},None=>{unknown}}}"
+        )
     resolved = {
         name: {k: replacements[v] for k, v in rows.items()}
         for name, rows in choices.items()
@@ -814,7 +827,6 @@ def registers(
     system = [(expr, n) for expr, n in rules.items() if n in environmental]
     order = {n: j for j, (_, n) in enumerate((*ordinary, *system), count)}
     ids = [order.get(n, n) for n in ids]
-    start_system = count + len(ordinary)
     used_guards = {}
     flat: list[Use] = []
     spans = []
@@ -838,7 +850,8 @@ def registers(
     def render(kind: str, arg: Parameter) -> str:
         match arg:
             case (row, piece):
-                src = f"{kind}({row},Piece::{piece})"
+                source = "AddressPart" if kind == "Address" else "Piece"
+                src = f"{kind}({row},{source}::{piece})"
             case str():
                 src = f"{kind}(R::{arg})"
             case int():
@@ -877,7 +890,7 @@ def registers(
                 "Code::" + name
             )
     output.write_text(
-        "use crate::x86::{Access as A,Code,ComponentMask,Effects,Mnemonic,Register as R,environment::When as W,effects::{Extension,FieldLayout,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
+        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{AddressPart,Extension,FieldLayout,Inputs,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
         "pub(crate) fn selector(code:Code)->Option<R>{match code{"
         + "".join(
             f"{'|'.join(sorted(group))}=>Some(R::{r}),"
@@ -897,16 +910,16 @@ def registers(
         f"static USES:[(Source,A);{len(flat)}]=[{','.join(f'({render(k, p)},A::{a})' for k, p, a in flat)}];\n"
         f"static SPANS:[(u16,u8,bool);{len(plans)}]=[{','.join(spans)}];\n"
         f"static RULES:[u16;{len(ids)}]={ids};\n"
-        "fn ordinary(i:&crate::x86::Instruction,bits:crate::x86::Bitness,id:u16)->usize{match id{"
-        + "".join(f"{order[n]}=>{expr}," for expr, n in ordinary)
-        + "_=>unreachable!()}}\n"
         "fn system(e:Effects<'_>,id:u16)->usize{let i=e.instruction;let bits=e.mode.code;match id{"
         + "".join(f"{order[n]}=>{expr}," for expr, n in system)
         + "_=>unreachable!()}}\n"
         + x86_leaves.emit(lookups)
-        + "pub(crate) fn registers(e:Effects<'_>,input:Option<u64>,config:Option<&dyn Fn()->Option<u64>>)-> &'static [(Source,A)] {"
-        "let id=RULES[e.instruction.code().0 as usize];"
-        f"let id=match id{{..{count}=>usize::from(id),{count}..{start_system}=>ordinary(e.instruction,e.mode.code,id),_=>system(e,id)}};"
-        f"let id=if id<{len(plans)}{{id}}else{{selected(id,input,e.mode)}};"
-        "&USES[e.register_span(SPANS[id],config)]}"
+        + f"pub(crate) static EXTENTS:[E;{len(extents)}]=[{','.join('E::' + e for e in extents)}];\n"
+        "pub(crate) fn registers(e:Effects<'_>,input:Option<&Inputs<'_>>)-> &'static [(Source,A)] {"
+        "let i=e.instruction;let bits=e.mode.code;let id=RULES[i.code().0 as usize];"
+        f"let id=match id{{..{count}=>usize::from(id),"
+        + "".join(f"{order[n]}=>{expr}," for expr, n in ordinary)
+        + "_=>system(e,id)};"
+        f"let id=if id<{len(plans)}{{id}}else{{selected(id,input.and_then(|v|v.selector),e.mode)}};"
+        "&USES[e.register_span(SPANS[id],input)]}"
     )

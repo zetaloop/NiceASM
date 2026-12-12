@@ -19,11 +19,12 @@ def generate(
     names: list[str],
     checks: dict[str, str],
     output: Path,
-) -> None:
+) -> dict[tuple[int, int, int], str]:
     widths = {
         w.name.lower(): tuple(int(v) // 8 for v in w.widths) for w in agi.widths_list
     }
     plans: dict[tuple, int] = {(): 0}
+    predicates = {}
     cases = defaultdict(dict)
 
     def describe(p: Any, mode: int, eosz: int, name: str) -> tuple[tuple, tuple]:
@@ -61,7 +62,7 @@ def generate(
             if (
                 o.name == "AGEN"
                 or "NOP" in attrs
-                or "PREFETCH" in attrs
+                or ("PREFETCH" in attrs and not attrs & {"GATHER", "SCATTER"})
                 or o.oc2 == "mprefetch"
                 or op in {"UD0", "UD1", "CLDEMOTE", "INVLPG"}
             ):
@@ -69,6 +70,7 @@ def generate(
             f = d.operands[slot].memory or d.operands[slot]
             size, elem = f.bits // 8, f.element_bits // 8
             loc, act, extent = f"Operand({slot})", o.rw, "Operand"
+            predicate = None
             if "INDEX_REG_IS_POINTER" in attrs:
                 word = 8 if mode == 2 else 4
                 first = add(f"Bounds({slot})", "r", word)
@@ -80,7 +82,7 @@ def generate(
                 act = "cr"
             elif op.startswith("CFCMOV"):
                 act = "cr" if act == "r" else "cw"
-                extent = "Conditional"
+                predicate = "Conditional"
             elif op in {"BT", "BTS", "BTR", "BTC"} and args[1].name.startswith("REG"):
                 loc = f"BitString({slot},1,{size})"
             elif o.oc2 == "ptr" and any(x.oc2 == "tv" for x in args):
@@ -99,17 +101,21 @@ def generate(
                     if "MASKOP_EVEX" in attrs
                     else f"Operand({next(j for j, x in enumerate(args) if (x.lookupfn_name or '').endswith('_N'))})"
                 )
-                extent = elements(mask, size, (16 << vl) // max(index, size), "Indexed")
+                predicate = elements(
+                    mask, size, (16 << vl) // max(index, size), "Indexed"
+                )
             elif "MASKOP" in attrs and "MASKOP_EVEX" not in attrs:
                 slot_mask = next(
                     j
                     for j, x in enumerate(args)
                     if (x.lookupfn_name or "").endswith("_N")
                 )
-                extent = elements(f"Operand({slot_mask})", elem, size // elem, "Lanes")
+                predicate = elements(
+                    f"Operand({slot_mask})", elem, size // elem, "Lanes"
+                )
             elif "MASKOP_EVEX" in attrs:
                 if "MASK_VARIABLE_MEMOP" in attrs:
-                    extent = elements("Opmask", elem, size // elem, "Packed")
+                    predicate = elements("Opmask", elem, size // elem, "Packed")
                 elif (
                     elem
                     and (
@@ -130,25 +136,21 @@ def generate(
                     )
                     and size >= elem
                 ):
-                    extent = elements("Opmask", elem, size // elem, "Lanes")
+                    predicate = elements("Opmask", elem, size // elem, "Lanes")
                 elif "MEMORY_FAULT_SUPPRESSION" in attrs:
-                    # Mask bits beyond the operation's lanes do not enable a memory access.
-                    widths = {
-                        v.element_bits
-                        for v in d.operands
-                        if v.kind in {"Register", "Memory"}
-                    }
-                    vl = p.constraints.get("VL", ())
-                    limit = 1 if "SIMD_SCALAR" in attrs else 64
-                    if (
-                        limit != 1
-                        and len(vl) == 1
-                        and widths
-                        and widths <= {8, 16, 32, 64}
-                    ):
-                        limit = min(64, (128 << next(iter(vl))) // min(widths))
-                    extent = f"Predicated({limit})"
-            add(loc, act, extent)
+                    # For widening and narrowing, VL describes the wider side of the conversion.
+                    if "SIMD_SCALAR" in attrs:
+                        limit = 1
+                    else:
+                        (vl,) = p.constraints["VL"]
+                        limit = (128 << vl) // max(
+                            d.operands[0].element_bits, f.element_bits
+                        )
+                    predicate = f"Predicated({limit})"
+            if predicate:
+                predicates[r.inum, mode, eosz] = predicate
+            if "PREFETCH" not in attrs:
+                add(loc, act, predicate or extent)
 
         def hidden(o: Any) -> None:
             b = next(x for x in r.operands if x.name == "BASE" + o.name[-1])
@@ -554,3 +556,4 @@ def generate(
         + f"fn plan(e:Effects<'_>)->usize{{match RULES[e.instruction.code().0 as usize]{{{arms}v=>usize::from(v)}}}}\n"
         f"pub(crate) fn uses(e:Effects<'_>,input:Option<u64>)->&'static [Use]{{let id=plan(e);let id=if id<{len(plans)}{{id}}else{{selected(id,input,e.mode)}};let (s,n)=SPANS[id];&USES[usize::from(s)..usize::from(s)+usize::from(n)]}}"
     )
+    return predicates

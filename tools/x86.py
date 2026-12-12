@@ -1104,7 +1104,7 @@ def emit(
     output.mkdir(parents=True, exist_ok=True)
     checks = x86_effects.entry_checks(encodings, variants)
     flags = flag_rules(encodings, variants, codes, names, checks, output / "flags.rs")
-    x86_memory.generate(
+    predicates = x86_memory.generate(
         agi, encodings, variants, specs, codes, names, checks, output / "memory.rs"
     )
     x86_effects.registers(
@@ -1116,6 +1116,7 @@ def emit(
         names,
         widths_by_name,
         flags,
+        predicates,
         checks,
         output / "effects.rs",
     )
