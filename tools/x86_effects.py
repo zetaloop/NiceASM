@@ -899,36 +899,67 @@ def registers(
             if kind in {"Operand", "Enclosing"}:
                 assert isinstance(slot, int)
                 roles[slot].add((kind, access))
-        tests = []
+        conditions = defaultdict(list)
+        paired = None
         for a, b in combinations(roles, 2):
-            if d.operands[a].registers.isdisjoint(d.operands[b].registers):
-                continue
+            left, right = d.operands[a], d.operands[b]
             covered = roles[a].copy()
             if any(
                 action in {"ReadWrite", "ReadConditionalWrite"} for _, action in covered
             ):
                 covered.add(("Operand", "Read"))
             common = covered & roles[b]
-            if common:
-                tests.append(
-                    (
-                        f"u8::from(i.registers[{a}]==i.registers[{b}])",
-                        {(kind, b, action) for kind, action in common},
-                    )
-                )
+            if not common:
+                continue
+            first, second = f"i.registers[{a}]", f"i.registers[{b}]"
+            same_root = f"{first}.enclosing(bits)=={second}.enclosing(bits)"
+            if left.registers.isdisjoint(right.registers):
+                if common != {("Operand", "Read")} or left.bits <= right.bits:
+                    continue
+                roots = {regs[r].max_enclosing_reg for r in right.registers}
+                matches = [
+                    r for r in left.registers if regs[r].max_enclosing_reg in roots
+                ]
+                if not matches:
+                    continue
+                if len(roots) == len(matches) == 1:
+                    test = f"{first}==R::{matches[0]}"
+                else:
+                    test = same_root
+            else:
+                test = f"{first}=={second}"
+                if any(regs[r].hreg for r in left.registers | right.registers):
+                    # Distinct byte operands on one root cover its low word.
+                    ((kind, action),) = common
+                    assert kind == "Operand" and action in {"Read", "ReadWrite"}
+                    pair: list[Use] = [("BytePair", a, action)]
+                    for term in uses:
+                        if term[0] != "Operand" or term[1] not in (a, b):
+                            pair.append(term)
+                        elif action == "Read" and term[2] == "ReadWrite":
+                            pair.append(("Operand", term[1], "Write"))
+                    paired = same_root, plans.setdefault(tuple(pair), len(plans))
+            redundant = frozenset((kind, b, action) for kind, action in common)
+            conditions[redundant].append(test)
+
+        tests = list(conditions.items())
 
         def select_plan(start: int, terms: tuple[Use, ...]) -> Rule:
             for j in range(start, len(tests)):
-                test, redundant = tests[j]
+                redundant, alternatives = tests[j]
                 kept = tuple(u for u in terms if u not in redundant)
                 if kept == terms:
                     continue
                 return Switch(
-                    test,
+                    f"u8::from({'||'.join(alternatives)})",
                     (((1,), select_plan(j + 1, kept)),),
                     select_plan(j + 1, terms),
                 )
-            return plans.setdefault(terms, len(plans))
+            number = plans.setdefault(terms, len(plans))
+            if paired and terms == uses:
+                test, combined = paired
+                return Switch(f"u8::from({test})", (((1,), combined),), number)
+            return number
 
         return select_plan(0, uses)
 

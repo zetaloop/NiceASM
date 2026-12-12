@@ -268,6 +268,7 @@ struct Resolved {
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
     Operand(u8),
+    BytePair(u8),
     Enclosing(u8),
     Field(u16, Piece),
     Base,
@@ -559,6 +560,13 @@ impl Effects<'_> {
         let i = self.instruction;
         let r = match s {
             Source::Operand(n) => i.registers[usize::from(n)],
+            Source::BytePair(n) => {
+                return Some(RegisterAccess {
+                    register: i.registers[usize::from(n)].enclosing(self.mode.code),
+                    access: a,
+                    bits: Some(RegisterBits::range(0..16)),
+                });
+            }
             Source::Enclosing(n) => i.registers[usize::from(n)].enclosing(self.mode.code),
             Source::Reg(r) => r,
             Source::Stack => self.stack_register(),
