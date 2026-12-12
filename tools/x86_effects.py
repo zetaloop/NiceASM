@@ -799,6 +799,26 @@ def registers(
                             )
                     else:
                         expanded.append((kind, arg, act))
+                if ("Base", None, "Read") in terms:
+                    data = {}
+                    for term in expanded:
+                        kind, arg, act = term
+                        if act not in {"Read", "ReadWrite", "ReadConditionalWrite"}:
+                            continue
+                        if kind == "Operand":
+                            assert isinstance(arg, int)
+                            bank = d.operands[arg].registers
+                        elif kind == "Reg":
+                            bank = (arg,)
+                        else:
+                            continue
+                        if all(regs[r].type == "GPR" for r in bank):
+                            data[term] = ("Data" + kind, arg, act)
+                    if data:
+                        expanded = [
+                            *data.values(),
+                            *(u for u in expanded if u not in data),
+                        ]
                 if r.isa_set == "MPX":
                     expanded = [
                         ("When", bind(k, v, ("Mpx",)), a) for k, v, a in expanded
@@ -896,7 +916,7 @@ def registers(
     def aliases(d: Definition, uses: tuple[Use, ...]) -> Rule:
         roles = defaultdict(set)
         for kind, slot, access in uses:
-            if kind in {"Operand", "Enclosing"}:
+            if kind in {"Operand", "DataOperand", "Enclosing"}:
                 assert isinstance(slot, int)
                 roles[slot].add((kind, access))
         conditions = defaultdict(list)
@@ -904,17 +924,20 @@ def registers(
         for a, b in combinations(roles, 2):
             left, right = d.operands[a], d.operands[b]
             covered = roles[a].copy()
-            if any(
-                action in {"ReadWrite", "ReadConditionalWrite"} for _, action in covered
-            ):
-                covered.add(("Operand", "Read"))
+            covered.update(
+                {
+                    (kind, "Read")
+                    for kind, action in covered
+                    if action in {"ReadWrite", "ReadConditionalWrite"}
+                }
+            )
             common = covered & roles[b]
             if not common:
                 continue
             first, second = f"i.registers[{a}]", f"i.registers[{b}]"
             same_root = f"{first}.enclosing(bits)=={second}.enclosing(bits)"
             if left.registers.isdisjoint(right.registers):
-                if common != {("Operand", "Read")} or left.bits <= right.bits:
+                if not all(a == "Read" for _, a in common) or left.bits <= right.bits:
                     continue
                 roots = {regs[r].max_enclosing_reg for r in right.registers}
                 matches = [

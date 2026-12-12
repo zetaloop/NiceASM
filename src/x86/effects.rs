@@ -263,11 +263,15 @@ struct Resolved {
     flags: Option<FlagEffects>,
     components: Option<u64>,
     selection: Option<Selection>,
+    base_read: bool,
+    index_read: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
     Operand(u8),
+    DataOperand(u8),
+    DataReg(Register),
     BytePair(u8),
     Enclosing(u8),
     Field(u16, Piece),
@@ -297,6 +301,36 @@ pub(crate) enum Source {
 impl Effects<'_> {
     pub(crate) fn address_size(self) -> Bitness {
         self.instruction.address_size().unwrap_or(self.mode.code)
+    }
+
+    fn data(
+        self,
+        data: Register,
+        access: Access,
+        resolved: &mut Resolved,
+    ) -> Option<RegisterAccess> {
+        let i = self.instruction;
+        let root = data.enclosing(self.mode.code);
+        let (reg, read) = if i.base.enclosing(self.mode.code) == root {
+            (i.base, &mut resolved.base_read)
+        } else if i.index.enclosing(self.mode.code) == root {
+            (i.index, &mut resolved.index_read)
+        } else {
+            return Some(RegisterAccess::whole(data, access));
+        };
+        // A scaled index loses at most three bits, so a narrower GPR still fits.
+        let access = if reg.bit_size(self.mode.code) > data.bit_size(self.mode.code) {
+            match access {
+                Access::Read => return None,
+                Access::ReadWrite => Access::Write,
+                Access::ReadConditionalWrite => Access::ConditionalWrite,
+                _ => unreachable!(),
+            }
+        } else {
+            *read = true;
+            access
+        };
+        Some(RegisterAccess::whole(data, access))
     }
 
     fn index(&self, access: Access, limit: u8, lanes: u64) -> Option<RegisterAccess> {
@@ -560,6 +594,8 @@ impl Effects<'_> {
         let i = self.instruction;
         let r = match s {
             Source::Operand(n) => i.registers[usize::from(n)],
+            Source::DataOperand(n) => return self.data(i.registers[usize::from(n)], a, resolved),
+            Source::DataReg(r) => return self.data(r, a, resolved),
             Source::BytePair(n) => {
                 return Some(RegisterAccess {
                     register: i.registers[usize::from(n)].enclosing(self.mode.code),
@@ -576,6 +612,8 @@ impl Effects<'_> {
             | Source::StackSegment(_) => {
                 return self.stack_input(s, a);
             }
+            Source::Base if resolved.base_read => return None,
+            Source::Index(_) if resolved.index_read => return None,
             Source::Base => i.base,
             Source::LeaBase(limit) => {
                 let width = i.base.bit_size(self.mode.code)?;
