@@ -182,6 +182,54 @@ pub(crate) enum MaskedPart {
     Destination,
     DataSegment,
     Data(u8),
+    Merge(u8),
+    Input(u8),
+    Pass(u8),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Mapping {
+    Copy,
+    Even,
+    Odd,
+    Compress,
+    Expand,
+}
+
+impl Mapping {
+    fn transfer(self, mask: u64) -> (u64, u64) {
+        let packed = || !u64::MAX.checked_shl(mask.count_ones()).unwrap_or(0);
+        match self {
+            Self::Copy => (mask, mask),
+            Self::Even => ((mask | (mask >> 1)) & 0x5555_5555_5555_5555, mask),
+            Self::Odd => ((mask | (mask << 1)) & 0xaaaa_aaaa_aaaa_aaaa, mask),
+            Self::Compress => (mask, packed()),
+            Self::Expand => (packed(), mask),
+        }
+    }
+
+    fn reads(self, selection: &Selection, all: u64, merge: bool, tied: bool) -> (u64, u64) {
+        if selection.unknown == 0 {
+            let (input, output) = self.transfer(selection.selected);
+            let old = all & !output;
+            let used = match (merge, tied) {
+                (_, true) => input | old,
+                (true, _) => old,
+                _ => input,
+            };
+            return (used, used);
+        }
+        if !tied {
+            return (0, if merge { all } else { self.transfer(all).0 });
+        }
+        // With tied operands, a lane supplied by one side for every mask is a definite input.
+        let required = match self {
+            Self::Compress => all.isolate_highest_one(),
+            Self::Expand => 1,
+            _ => self.transfer(all).0,
+        };
+        (required, all)
+    }
 }
 
 #[derive(Default)]
@@ -348,6 +396,39 @@ impl Effects<'_> {
                     register: i.index,
                     access,
                     bits: Some(RegisterBits::masked(unit.into(), lanes)?),
+                });
+            }
+            MaskedPart::Pass(row) => {
+                let (_, unit, _, _) = generated::effects::MOVES[usize::from(row)];
+                return Some(RegisterAccess {
+                    register: i.registers[1],
+                    access,
+                    bits: Some(RegisterBits::range(unit.into()..128)),
+                });
+            }
+            MaskedPart::Input(row) | MaskedPart::Merge(row) => {
+                let (mapping, unit, count, slot) = generated::effects::MOVES[usize::from(row)];
+                let source = i.registers[usize::from(slot)];
+                let dest = i.registers[0];
+                let merge = matches!(part, MaskedPart::Merge(_));
+                let zeroing = i.modifiers().zeroing;
+                if merge && (source == dest || zeroing) {
+                    return None;
+                }
+                let all = u64::MAX >> (64 - count);
+                let (required, possible) =
+                    mapping.reads(selection, all, merge, source == dest && !zeroing);
+                let mask = if access == Access::Read {
+                    required
+                } else {
+                    possible & !required
+                };
+                let register = if merge { dest } else { source };
+                let bits = RegisterBits::masked(unit.into(), mask)?;
+                return Some(RegisterAccess {
+                    register,
+                    access,
+                    bits: (mask != all || count == 1).then_some(bits),
                 });
             }
             MaskedPart::Data(row) => {

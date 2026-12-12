@@ -266,6 +266,7 @@ def registers(
     guards = {}
     extents = {}
     sources = {}
+    moves = {}
     bounds_init: Use = ("Bounds", None, "Write")
 
     def bind(kind: str, param: Parameter, tests: tuple[str, ...]) -> int:
@@ -385,6 +386,35 @@ def registers(
             predicate = selections.get((r.inum, mode, eosz))
             test = extents.setdefault(predicate, len(extents)) if predicate else None
             implicit = test is not None and "FIXED_BASE0" in attrs and "MASKOP" in attrs
+            move = None
+            if (
+                "MASKOP_EVEX" in attrs
+                and args[0].name.startswith("REG")
+                and (
+                    r.category in {"COMPRESS", "EXPAND"}
+                    or (r.category == "DATAXFER" and r.iclass.startswith("VMOV"))
+                )
+            ):
+                target = d.operands[0]
+                unit = target.element_bits
+                count = 1 if "SIMD_SCALAR" in attrs else target.bits // unit
+                assert target.masking != "None" and 0 < count <= 64, code
+                mapping = {
+                    "VMOVDDUP": "Even",
+                    "VMOVSLDUP": "Even",
+                    "VMOVSHDUP": "Odd",
+                }.get(r.iclass, "Copy")
+                if r.category in {"COMPRESS", "EXPAND"}:
+                    mapping = r.category.title()
+                control = (
+                    test
+                    if test is not None
+                    else extents.setdefault(f"Predicated({count})", len(extents))
+                )
+                move = (
+                    control,
+                    moves.setdefault((mapping, unit, count, len(args) - 1), len(moves)),
+                )
             layout = None
             if implicit:
                 layout = (0, 8, 8, 0)
@@ -424,7 +454,19 @@ def registers(
                     terms[kind, param, ACCESS.get(action, action)] = None
 
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
-                    if layout and n == layout[0]:
+                    if move and o.name.startswith("REG"):
+                        control, row = move
+                        if n == 0:
+                            for action in ("r", "cr"):
+                                add("Masked", action, (control, f"Merge({row})"))
+                            add("Enclosing", "w", 0)
+                        elif n == len(args) - 1:
+                            for action in ("r", "cr"):
+                                add("Masked", action, (control, f"Input({row})"))
+                        else:
+                            assert "SIMD_SCALAR" in attrs and n == 1
+                            add("Masked", "r", (control, f"Pass({row})"))
+                    elif layout and n == layout[0]:
                         assert test is not None
                         row = sources.setdefault(layout, len(sources))
                         for action in ("r", "cr"):
@@ -927,7 +969,7 @@ def registers(
                 "Code::" + name
             )
     output.write_text(
-        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Extension,FieldLayout,Inputs,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
+        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Mapping,Extension,FieldLayout,Inputs,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
         "pub(crate) fn selector(code:Code)->Option<R>{match code{"
         + "".join(
             f"{'|'.join(sorted(group))}=>Some(R::{r}),"
@@ -953,6 +995,12 @@ def registers(
         + x86_leaves.emit(lookups)
         + f"pub(crate) static EXTENTS:[E;{len(extents)}]=[{','.join('E::' + e for e in extents)}];\n"
         + f"pub(crate) static SOURCES:[(u8,u8,u8,u16);{len(sources)}]={list(sources)};\n"
+        + f"pub(crate) static MOVES:[(Mapping,u8,u8,u8);{len(moves)}]=["
+        + ",".join(
+            f"(Mapping::{kind},{unit},{count},{slot})"
+            for kind, unit, count, slot in moves
+        )
+        + "];\n"
         "pub(crate) fn registers(e:Effects<'_>,input:Option<&Inputs<'_>>)-> &'static [(Source,A)] {"
         "let i=e.instruction;let bits=e.mode.code;let id=RULES[i.code().0 as usize];"
         f"let id=match id{{..{count}=>usize::from(id),"
