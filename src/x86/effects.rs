@@ -425,11 +425,14 @@ impl Effects<'_> {
                 Register::INVALID => Register::DS,
                 r => r,
             },
-            MaskedPart::Vector(unit) => {
+            MaskedPart::Vector(n) => {
+                let (unit, stride) = i.address(n.into(), self.mode)?.vector_index();
+                let mut bits = RegisterBits::masked(unit, lanes)?;
+                bits.stride = stride;
                 return Some(RegisterAccess {
                     register: i.index,
                     access,
-                    bits: Some(RegisterBits::masked(unit.into(), lanes)?),
+                    bits: Some(bits),
                 });
             }
             MaskedPart::Pass(row) => {

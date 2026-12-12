@@ -230,6 +230,15 @@ impl Address {
         self.segment
     }
 
+    pub(super) fn vector_index(self) -> (u16, u16) {
+        let Kind::Vector(bytes) = self.kind else {
+            unreachable!()
+        };
+        let stride = u16::from(bytes) * 8;
+        let width = u16::from(self.size.bits()) - self.scale.ilog2() as u16;
+        (stride.min(width), stride)
+    }
+
     /// Selects an element of an indexed, strided or repeated access. The initial index is zero.
     pub const fn element(mut self, index: usize) -> Self {
         self.element = index;

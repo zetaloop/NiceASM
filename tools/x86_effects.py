@@ -488,9 +488,8 @@ def registers(
                             if test is not None:
                                 add("Masked", "r", (test, "Base"))
                                 if attrs & {"DWORD_INDICES", "QWORD_INDICES"}:
-                                    unit = 32 if "DWORD_INDICES" in attrs else 64
                                     for action in ("r", "cr"):
-                                        add("Masked", action, (test, f"Vector({unit})"))
+                                        add("Masked", action, (test, f"Vector({n})"))
                                 else:
                                     add("Masked", "r", (test, "Index"))
                                 add("Masked", "r", (test, f"Segment({n})"))
