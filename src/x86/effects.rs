@@ -174,18 +174,21 @@ pub(crate) struct SavedRegister {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum AddressPart {
+pub(crate) enum MaskedPart {
     Base,
     Index,
     Segment(u8),
     Vector(u8),
+    Destination,
+    DataSegment,
+    Data(u8),
 }
 
 #[derive(Default)]
 struct Resolved {
     flags: Option<FlagEffects>,
     components: Option<u64>,
-    address: Option<Selection>,
+    selection: Option<Selection>,
 }
 
 #[derive(Clone, Copy)]
@@ -196,7 +199,7 @@ pub(crate) enum Source {
     Base,
     Index,
     Segment(u8),
-    Address(u8, AddressPart),
+    Masked(u8, MaskedPart),
     Reg(Register),
     Upper(Register),
     Status(u8),
@@ -306,40 +309,75 @@ impl Effects<'_> {
     }
 
     #[inline(never)]
-    fn masked_address(
+    fn masked(
         &self,
         test: u8,
-        part: AddressPart,
+        part: MaskedPart,
         access: Access,
         resolved: &mut Resolved,
         read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
     ) -> Option<RegisterAccess> {
         let i = self.instruction;
-        let selection = resolved.address.get_or_insert_with(|| {
+        let selection = resolved.selection.get_or_insert_with(|| {
             generated::effects::EXTENTS[usize::from(test)].selection(
                 i,
                 self.status_register(),
                 read,
             )
         });
+        let lanes = if access == Access::Read {
+            selection.selected
+        } else {
+            selection.unknown
+        };
         let register = match part {
-            AddressPart::Base => i.base,
-            AddressPart::Index => i.index,
-            AddressPart::Segment(n) => i.address(n.into(), self.mode)?.segment(),
-            AddressPart::Vector(unit) => {
-                let mask = if access == Access::Read {
-                    selection.selected
-                } else {
-                    selection.unknown
-                };
+            MaskedPart::Base => i.base,
+            MaskedPart::Index => i.index,
+            MaskedPart::Segment(n) => i.address(n.into(), self.mode)?.segment(),
+            MaskedPart::Destination => {
+                [Register::DI, Register::EDI, Register::RDI][self.address_size() as usize]
+            }
+            MaskedPart::DataSegment => match i.segment() {
+                r @ (Register::FS | Register::GS) => r,
+                _ if self.mode.code == Bitness::Bits64 => return None,
+                Register::INVALID => Register::DS,
+                r => r,
+            },
+            MaskedPart::Vector(unit) => {
                 return Some(RegisterAccess {
                     register: i.index,
                     access,
-                    bits: Some(RegisterBits::masked(unit.into(), mask)?),
+                    bits: Some(RegisterBits::masked(unit.into(), lanes)?),
+                });
+            }
+            MaskedPart::Data(row) => {
+                let (slot, stride, unit, block) = generated::effects::SOURCES[usize::from(row)];
+                let register = i.registers[usize::from(slot)];
+                let mut mask = lanes;
+                if stride != unit {
+                    let mut low = 0;
+                    while mask != 0 {
+                        low |= 1 << (mask.trailing_zeros() * u32::from(stride / unit));
+                        mask &= mask - 1;
+                    }
+                    mask = low;
+                }
+                let mut bits = RegisterBits::masked(unit.into(), mask)?;
+                let width = register.bit_size(self.mode.code)?;
+                bits.first = (i.values[0] as u16).wrapping_mul(block) & (width - 1);
+                let whole = mask.trailing_ones() * u32::from(unit) == u32::from(width);
+                return Some(RegisterAccess {
+                    register,
+                    access,
+                    bits: (!whole).then_some(bits),
                 });
             }
         };
         let access = match selection.active() {
+            // MASKMOV may still perform address checks with no active bytes.
+            Some(false) if matches!(part, MaskedPart::Destination | MaskedPart::DataSegment) => {
+                Access::ConditionalRead
+            }
             Some(false) => return None,
             None => Access::ConditionalRead,
             Some(true) => Access::Read,
@@ -370,9 +408,9 @@ impl Effects<'_> {
                 }
             }
             Source::Segment(n) => i.address(usize::from(n), self.mode)?.segment(),
-            Source::Address(test, part) => {
+            Source::Masked(test, part) => {
                 let read = |q| values.and_then(|v| v.read(q));
-                return self.masked_address(test, part, a, resolved, V::PROVIDED.then_some(&read));
+                return self.masked(test, part, a, resolved, V::PROVIDED.then_some(&read));
             }
             Source::DataSegment => match i.segment() {
                 Register::INVALID => Register::DS,

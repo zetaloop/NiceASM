@@ -253,7 +253,7 @@ def registers(
     names: list[str],
     widths: dict[str, list[int]],
     flags: dict[tuple[str, int], tuple[int, int, int] | None],
-    addresses: dict[tuple[int, int, int], str],
+    selections: dict[tuple[int, int, int], str],
     checks: dict[str, str],
     output: Path,
 ) -> None:
@@ -265,6 +265,7 @@ def registers(
     fields: dict[Field, int] = {}
     guards = {}
     extents = {}
+    sources = {}
     bounds_init: Use = ("Bounds", None, "Write")
 
     def bind(kind: str, param: Parameter, tests: tuple[str, ...]) -> int:
@@ -380,6 +381,33 @@ def registers(
         attrs = set(r.attributes or ())
         repeat = int(r.inum in enc.repeated)
         for (mode, eosz), code in variants[r.inum].items():
+            d = codes[code]
+            predicate = selections.get((r.inum, mode, eosz))
+            test = extents.setdefault(predicate, len(extents)) if predicate else None
+            implicit = test is not None and "FIXED_BASE0" in attrs and "MASKOP" in attrs
+            layout = None
+            if implicit:
+                layout = (0, 8, 8, 0)
+            elif (
+                test is not None
+                and attrs & {"MASKOP", "MASKOP_EVEX"}
+                and args[0].name == "MEM0"
+                and args[0].rw == "w"
+            ):
+                (data,) = (
+                    j
+                    for j, x in enumerate(args)
+                    if x.name.startswith("REG")
+                    and not (x.lookupfn_name or "").endswith("_N")
+                )
+                target = d.operands[0].memory or d.operands[0]
+                source = d.operands[data]
+                stride = source.element_bits
+                # Truncating moves use only the low bits. Saturating conversions use the entire input.
+                unit = target.element_bits if r.iclass[:-2] == "VPMOV" else stride
+                block = target.bits if r.iclass.startswith("VEXTRACT") else 0
+                assert 0 < unit <= stride and stride % unit == 0, code
+                layout = (data, stride, unit, block)
             for easz in sorted(
                 set(p.constraints.get("EASZ", (1, 2, 3)))
                 & ({2, 3} if mode == 2 else {1, 2})
@@ -395,23 +423,23 @@ def registers(
                 ) -> None:
                     terms[kind, param, ACCESS.get(action, action)] = None
 
-                d = codes[code]
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
-                    if o.name in {"MEM0", "AGEN"}:
+                    if layout and n == layout[0]:
+                        assert test is not None
+                        row = sources.setdefault(layout, len(sources))
+                        for action in ("r", "cr"):
+                            add("Masked", action, (test, f"Data({row})"))
+                    elif o.name in {"MEM0", "AGEN"}:
                         if (op.memory or op).access != "None":
-                            predicate = addresses.get((r.inum, mode, eosz))
-                            if predicate:
-                                test = extents.setdefault(predicate, len(extents))
-                                add("Address", "r", (test, "Base"))
+                            if test is not None:
+                                add("Masked", "r", (test, "Base"))
                                 if attrs & {"DWORD_INDICES", "QWORD_INDICES"}:
                                     unit = 32 if "DWORD_INDICES" in attrs else 64
                                     for action in ("r", "cr"):
-                                        add(
-                                            "Address", action, (test, f"Vector({unit})")
-                                        )
+                                        add("Masked", action, (test, f"Vector({unit})"))
                                 else:
-                                    add("Address", "r", (test, "Index"))
-                                add("Address", "r", (test, f"Segment({n})"))
+                                    add("Masked", "r", (test, "Index"))
+                                add("Masked", "r", (test, f"Segment({n})"))
                             else:
                                 add("Base", "r")
                                 add("Index", "r")
@@ -424,7 +452,14 @@ def registers(
                         continue
                     nt = o.lookupfn_name
                     reg = o.bits.removeprefix("XED_REG_") if o.type == "reg" else ""
-                    if nt in {"MASK1", "MASKNOT0"}:
+                    if implicit and nt in {"ArDI", "FINAL_DSEG", "FINAL_DSEG1"}:
+                        assert test is not None
+                        add(
+                            "Masked",
+                            "r",
+                            (test, "Destination" if nt == "ArDI" else "DataSegment"),
+                        )
+                    elif nt in {"MASK1", "MASKNOT0"}:
                         add("Mask", o.rw)
                     elif o.name.startswith("SEG") and o.name[-1].isdigit():
                         if nt in {"FINAL_DSEG", "FINAL_DSEG1"}:
@@ -852,7 +887,7 @@ def registers(
     def render(kind: str, arg: Parameter) -> str:
         match arg:
             case (row, piece):
-                source = "AddressPart" if kind == "Address" else "Piece"
+                source = "MaskedPart" if kind == "Masked" else "Piece"
                 src = f"{kind}({row},{source}::{piece})"
             case str():
                 src = f"{kind}(R::{arg})"
@@ -892,7 +927,7 @@ def registers(
                 "Code::" + name
             )
     output.write_text(
-        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{AddressPart,Extension,FieldLayout,Inputs,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
+        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Extension,FieldLayout,Inputs,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
         "pub(crate) fn selector(code:Code)->Option<R>{match code{"
         + "".join(
             f"{'|'.join(sorted(group))}=>Some(R::{r}),"
@@ -917,6 +952,7 @@ def registers(
         + "_=>unreachable!()}}\n"
         + x86_leaves.emit(lookups)
         + f"pub(crate) static EXTENTS:[E;{len(extents)}]=[{','.join('E::' + e for e in extents)}];\n"
+        + f"pub(crate) static SOURCES:[(u8,u8,u8,u16);{len(sources)}]={list(sources)};\n"
         "pub(crate) fn registers(e:Effects<'_>,input:Option<&Inputs<'_>>)-> &'static [(Source,A)] {"
         "let i=e.instruction;let bits=e.mode.code;let id=RULES[i.code().0 as usize];"
         f"let id=match id{{..{count}=>usize::from(id),"

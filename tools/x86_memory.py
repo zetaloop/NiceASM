@@ -245,7 +245,9 @@ def generate(
                     else:
                         add(loc, "cw", "Counted(1)" if repeat else "Within(8)")
                 elif "MASKOP" in attrs:
-                    add(loc, o.rw, elements("Operand(1)", 1, width, "Lanes"))
+                    predicate = elements("Operand(1)", 1, width, "Lanes")
+                    predicates[r.inum, mode, eosz] = predicate
+                    add(loc, o.rw, predicate)
                 elif repeat:
                     condition = (
                         "Some(Condition::Equal)"
