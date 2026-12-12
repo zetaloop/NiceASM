@@ -207,6 +207,8 @@ pub(crate) enum MaskedPart {
     Vector,
     Scatter(u8),
     ScatterHigh(u8),
+    Selected(u8),
+    Alternative,
     Destination,
     DataSegment,
     Data(u8),
@@ -338,17 +340,23 @@ impl Effects<'_> {
         Some(RegisterAccess::whole(data, access))
     }
 
+    fn index_width(&self, limit: u8) -> (Kind, u16) {
+        let i = self.instruction;
+        let (kind, size) = i.address_form(self.mode.code);
+        let width = u16::from(size.bits().min(limit)) - i.memory_fields().scale.ilog2() as u16;
+        (kind, width)
+    }
+
     fn index(&self, access: Access, limit: u8, lanes: u64) -> Option<RegisterAccess> {
         let i = self.instruction;
         let register = i.index;
         if register == Register::INVALID || register == i.base || lanes == 0 {
             return None;
         }
-        let (kind, size) = i.address_form(self.mode.code);
+        let (kind, width) = self.index_width(limit);
         if kind == Kind::Base {
             return Some(RegisterAccess::whole(register, access));
         }
-        let width = u16::from(size.bits().min(limit)) - i.memory_fields().scale.ilog2() as u16;
         if let Kind::Vector(bytes) = kind {
             let stride = u16::from(bytes) * 8;
             let mut bits = RegisterBits::masked(width.min(stride), lanes)?;
@@ -471,6 +479,50 @@ impl Effects<'_> {
             selection.unknown
         };
         let register = match part {
+            MaskedPart::Selected(n) => {
+                let active = selection.active();
+                let r = i.registers[usize::from(n)];
+                if active == Some(false) || (active.is_none() && n == 2 && i.registers[1] == r) {
+                    return None;
+                }
+                let mut input = self.data(r, Access::Read, resolved)?;
+                if active.is_none() {
+                    input.access = Access::ConditionalRead;
+                }
+                return Some(input);
+            }
+            MaskedPart::Alternative => {
+                let r = i.registers[1];
+                if let Some(active) = selection.active() {
+                    return (!active && access == Access::Read)
+                        .then_some(RegisterAccess::whole(r, access));
+                }
+                // The false input can also supply all or part of the true input's address.
+                let mode = self.mode.code;
+                let root = r.enclosing(mode);
+                let width = r.bit_size(mode)?;
+                let other = if i.registers[2] == r {
+                    width
+                } else if i.base.enclosing(mode) == root {
+                    resolved.base_read = true;
+                    i.base.bit_size(mode)?
+                } else if i.index.enclosing(mode) == root {
+                    resolved.index_read = true;
+                    self.index_width(64).1
+                } else {
+                    0
+                };
+                let common = width.min(other);
+                let (lo, hi) = if access == Access::Read {
+                    (0, common)
+                } else {
+                    (common, width.max(other))
+                };
+                if lo == hi {
+                    return None;
+                }
+                return Part::Bits(lo, hi).access(root, root.bit_size(mode)?, access);
+            }
             MaskedPart::Sign => {
                 let Extent::Elements(Predicate::Operand(n), bytes, count, _) = extent else {
                     unreachable!()
@@ -505,6 +557,8 @@ impl Effects<'_> {
                     bits: (!whole).then_some(bits),
                 });
             }
+            MaskedPart::Base if resolved.base_read => return None,
+            MaskedPart::Index if resolved.index_read => return None,
             MaskedPart::Base => i.base,
             MaskedPart::Index => i.index,
             MaskedPart::Segment(n) => i.address(n.into(), self.mode)?.segment(),

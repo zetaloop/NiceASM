@@ -384,6 +384,9 @@ def registers(
         for (mode, eosz), code in variants[r.inum].items():
             d = codes[code]
             predicate, slot_mask = selections.get((r.inum, mode, eosz), (None, None))
+            cfcmov = r.iclass.startswith("CFCMOV")
+            if cfcmov:
+                predicate = "Conditional"
             test = extents.setdefault(predicate, len(extents)) if predicate else None
             implicit = test is not None and "FIXED_BASE0" in attrs and "MASKOP" in attrs
             move = None
@@ -452,7 +455,17 @@ def registers(
                 ) -> None:
                     terms[kind, param, ACCESS.get(action, action)] = None
 
+                if cfcmov:
+                    assert test is not None
+                    if len(args) == 3:
+                        add("Masked", "r", (test, "Alternative"))
+                        add("Masked", "cr", (test, "Alternative"))
+                    if args[-1].name.startswith("REG"):
+                        add("Masked", "r", (test, f"Selected({len(args) - 1})"))
+
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
+                    if cfcmov and n and o.name.startswith("REG"):
+                        continue
                     if test is not None and n == slot_mask:
                         add("Masked", "r", (test, "Sign"))
                         if op.access == "ReadWrite":
