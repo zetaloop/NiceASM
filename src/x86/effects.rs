@@ -205,6 +205,8 @@ pub(crate) enum MaskedPart {
     Index,
     Segment(u8),
     Vector,
+    Scatter(u8),
+    ScatterHigh(u8),
     Destination,
     DataSegment,
     Data(u8),
@@ -516,6 +518,41 @@ impl Effects<'_> {
                 r => r,
             },
             MaskedPart::Vector => return self.index(access, 64, lanes),
+            MaskedPart::Scatter(slot) | MaskedPart::ScatterHigh(slot) => {
+                let mut index = self.index(access, 64, lanes)?;
+                let high = matches!(part, MaskedPart::ScatterHigh(_));
+                let data = i.registers[usize::from(slot)];
+                if data.enclosing(self.mode.code) != i.index.enclosing(self.mode.code) {
+                    return (!high).then_some(index);
+                }
+                let Extent::Elements(_, bytes, _, _) = extent else {
+                    unreachable!()
+                };
+                let width = u16::from(bytes) * 8;
+                let mut bits = index.bits?;
+                if width == bits.stride {
+                    return None;
+                }
+                // Each slice of a wide index belongs to a different data element.
+                bits.first = if high { width } else { 0 };
+                bits.unit = bits.unit.saturating_sub(bits.first).min(width);
+                if bits.unit == 0 {
+                    return None;
+                }
+                let mut remaining = lanes;
+                let mut mask = 0;
+                while remaining != 0 {
+                    let lane = remaining.trailing_zeros() as u16;
+                    let element = (lane * bits.stride + bits.first) / width;
+                    if lanes & (1 << element) == 0 {
+                        mask |= 1 << lane;
+                    }
+                    remaining &= remaining - 1;
+                }
+                bits.mask = core::num::NonZeroU64::new(mask)?;
+                index.bits = Some(bits);
+                return Some(index);
+            }
             MaskedPart::Pass(row) => {
                 let (_, unit, _, _) = generated::effects::MOVES[usize::from(row)];
                 return Some(RegisterAccess {

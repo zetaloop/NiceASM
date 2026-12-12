@@ -488,8 +488,16 @@ def registers(
                             if test is not None:
                                 add("Masked", "r", (test, "Base"))
                                 if attrs & {"DWORD_INDICES", "QWORD_INDICES"}:
-                                    for action in ("r", "cr"):
-                                        add("Masked", action, (test, "Vector"))
+                                    parts = ["Vector"]
+                                    if layout:
+                                        slot, stride, _, _ = layout
+                                        index = 32 if "DWORD_INDICES" in attrs else 64
+                                        parts = [f"Scatter({slot})"]
+                                        if index > stride:
+                                            parts.append(f"ScatterHigh({slot})")
+                                    for part in parts:
+                                        for action in ("r", "cr"):
+                                            add("Masked", action, (test, part))
                                 else:
                                     add("Masked", "r", (test, "Index"))
                                 add("Masked", "r", (test, f"Segment({n})"))
