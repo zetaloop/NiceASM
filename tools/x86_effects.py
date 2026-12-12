@@ -893,13 +893,22 @@ def registers(
             if m
         ]
 
+    def covers(outer: str, inner: str, mode: int) -> bool:
+        if outer == inner:
+            return True
+        a, b = regs[outer], regs[inner]
+        return (
+            a.max_enclosing_reg == b.max_enclosing_reg
+            and not a.hreg
+            and widths[outer][mode] >= widths[inner][mode] + (8 if b.hreg else 0)
+        )
+
     @cache
     def leaf_registers(name: str, mode: int) -> str:
         selector = x86_leaves.selector(name)
-        base: Use = ("Reg", selector, "Read")
 
         def encode(leaves, possible):
-            use: dict[Use, None] = {base: None}
+            use: dict[tuple[str, str, str], None] = {("Reg", selector, "Read"): None}
             for leaf in leaves:
                 for word in leaf.registers:
                     reg = word.rstrip("rcw")
@@ -910,6 +919,16 @@ def registers(
                             "Write": "ConditionalWrite",
                         }.get(a, a)
                     use["Reg", x86_leaves.register(reg, mode), a] = None
+            if possible:
+                for term in tuple(use):
+                    _, reg, access = term
+                    if any(
+                        access == other_access
+                        and reg != other
+                        and covers(other, reg, mode)
+                        for _, other, other_access in use
+                    ):
+                        del use[term]
             image = (
                 x86_leaves.possible_flags(leaves)
                 if possible
@@ -923,6 +942,14 @@ def registers(
 
     def aliases(d: Definition, uses: tuple[Use, ...], mode: int) -> Rule:
         roles = []
+        fixed = [
+            reg
+            for kind, reg, act in uses
+            if kind in {"Reg", "DataReg"}
+            and isinstance(reg, str)
+            and act.startswith("Read")
+        ]
+        conditions = defaultdict(list)
         for term in uses:
             kind, arg, access = term
             span: Span = "Whole"
@@ -939,6 +966,18 @@ def registers(
             else:
                 continue
             operand = d.operands[slot]
+            if fixed and kind in {"Operand", "DataOperand"} and access == "Read":
+                covered = sorted(
+                    r
+                    for r in operand.registers
+                    if any(covers(x, r, mode) for x in fixed)
+                )
+                if covered:
+                    if len(covered) == len(operand.registers):
+                        uses = tuple(u for u in uses if u != term)
+                        continue
+                    choices = "|".join("R::" + r for r in covered)
+                    conditions[term].append(f"matches!(i.registers[{slot}],{choices})")
             width = max(widths[r][mode] for r in operand.registers)
             match span:
                 case "Whole":
@@ -951,7 +990,6 @@ def registers(
                     continue
             roles.append((slot, interval, access, term))
         roles.sort(key=lambda r: (d.operands[r[0]].count, len(r[1])), reverse=True)
-        conditions = defaultdict(list)
         paired = None
         for outer, inner in combinations(roles, 2):
             a, whole, action, source = outer
@@ -1112,6 +1150,8 @@ def registers(
                     kind = "StackSegment"
                 elif kind == "Operand":
                     kind = "StackOperand"
+                elif kind == "Reg" and regs[arg].max_enclosing_reg == "RSP":
+                    kind = "StackReg"
             if kind == "When":
                 assert isinstance(arg, int)
                 arg = used_guards.setdefault(templates[arg], len(used_guards))

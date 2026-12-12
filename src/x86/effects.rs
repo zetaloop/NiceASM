@@ -291,6 +291,7 @@ pub(crate) enum Source {
     StackBase,
     CallBase,
     StackOperand(u8),
+    StackReg(Register),
     StackSegment(u8),
     Frame,
     DataSegment,
@@ -611,6 +612,7 @@ impl Effects<'_> {
             Source::StackBase
             | Source::CallBase
             | Source::StackOperand(_)
+            | Source::StackReg(_)
             | Source::StackSegment(_) => {
                 return self.stack_input(s, a);
             }
@@ -740,6 +742,7 @@ impl Effects<'_> {
             Source::CallBase if matches!(i.base, Register::RIP | Register::EIP) => return None,
             Source::StackBase | Source::CallBase => i.base,
             Source::StackOperand(n) => i.registers[usize::from(n)],
+            Source::StackReg(r) => r,
             _ => unreachable!(),
         };
         if r.enclosing(Bitness::Bits64) == Register::RSP {
