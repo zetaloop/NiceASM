@@ -1,7 +1,8 @@
 use core::ops::Range;
 
 use super::{
-    Access, AddressInput, Bitness, Effects, FlagEffects, Register, Runs, Snapshot, generated,
+    Access, AddressInput, Bitness, Effects, FlagEffects, Register, RegisterClass, Runs, Snapshot,
+    generated,
     memory::{Extent, Predicate, Selection},
 };
 
@@ -59,7 +60,7 @@ impl RegisterBits {
     }
 }
 
-/// A named register operand. `bits` is `None` for the entire register.
+/// An access relative to the enclosing register. `bits` is `None` for the entire register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RegisterAccess {
     pub register: Register,
@@ -74,6 +75,27 @@ impl RegisterAccess {
             access,
             bits: None,
         }
+    }
+
+    #[inline]
+    fn enclosing(mut self, mode: Bitness) -> Self {
+        let register = self.register;
+        self.register = register.enclosing(mode);
+        if self.register != register {
+            let first = if register.class() == RegisterClass::GPR8H {
+                8
+            } else {
+                0
+            };
+            if let Some(bits) = &mut self.bits {
+                bits.first += first;
+            } else {
+                self.bits = register
+                    .bit_size(mode)
+                    .map(|width| RegisterBits::range(first..first + width));
+            }
+        }
+        self
     }
 }
 
@@ -641,7 +663,7 @@ impl Effects<'_> {
 }
 
 impl<V: super::RegisterValues> Effects<'_, V> {
-    /// Iterates the roles of the explicit and implicit named registers, including address inputs.
+    /// Explicit and implicit accesses, including address inputs, relative to [`Register::enclosing`].
     #[inline]
     pub fn registers(&self) -> impl Iterator<Item = RegisterAccess> {
         let e = self.context();
@@ -655,6 +677,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         generated::effects::registers(e, input.as_ref())
             .iter()
             .filter_map(move |&(s, a)| e.resolve(s, a, &mut resolved, values))
+            .map(move |a| a.enclosing(e.mode.code))
     }
 
     /// Named registers in selected save/restore components. Component numbers follow CPUID leaf 0DH.
@@ -671,5 +694,6 @@ impl<V: super::RegisterValues> Effects<'_, V> {
                 Source::Saved(n) => Effects::component(n, a, components),
                 _ => None,
             })
+            .map(move |a| a.enclosing(e.mode.code))
     }
 }
