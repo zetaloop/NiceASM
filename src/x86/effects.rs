@@ -2,6 +2,7 @@ use core::ops::Range;
 
 use super::{
     Access, AddressInput, Bitness, Effects, FlagEffects, Register, RegisterClass, Runs, Snapshot,
+    address::Kind,
     generated,
     memory::{Extent, Predicate, Selection},
 };
@@ -201,7 +202,7 @@ pub(crate) enum MaskedPart {
     Base,
     Index,
     Segment(u8),
-    Vector(u8),
+    Vector,
     Destination,
     DataSegment,
     Data(u8),
@@ -270,7 +271,8 @@ pub(crate) enum Source {
     Enclosing(u8),
     Field(u16, Piece),
     Base,
-    Index,
+    LeaBase(u8),
+    Index(u8),
     Segment(u8),
     Masked(u8, MaskedPart),
     Reg(Register),
@@ -290,6 +292,30 @@ pub(crate) enum Source {
 impl Effects<'_> {
     pub(crate) fn address_size(self) -> Bitness {
         self.instruction.address_size().unwrap_or(self.mode.code)
+    }
+
+    fn index(&self, access: Access, limit: u8, lanes: u64) -> Option<RegisterAccess> {
+        let i = self.instruction;
+        let register = i.index;
+        if register == Register::INVALID || register == i.base || lanes == 0 {
+            return None;
+        }
+        let (kind, size) = i.address_form(self.mode.code);
+        if kind == Kind::Base {
+            return Some(RegisterAccess::whole(register, access));
+        }
+        let width = u16::from(size.bits().min(limit)) - i.memory_fields().scale.ilog2() as u16;
+        if let Kind::Vector(bytes) = kind {
+            let stride = u16::from(bytes) * 8;
+            let mut bits = RegisterBits::masked(width.min(stride), lanes)?;
+            bits.stride = stride;
+            return Some(RegisterAccess {
+                register,
+                access,
+                bits: Some(bits),
+            });
+        }
+        Part::Bits(0, width).access(register, register.bit_size(self.mode.code)?, access)
     }
 
     fn field(self, index: u16, piece: Piece, base: Access) -> Option<RegisterAccess> {
@@ -447,16 +473,7 @@ impl Effects<'_> {
                 Register::INVALID => Register::DS,
                 r => r,
             },
-            MaskedPart::Vector(n) => {
-                let (unit, stride) = i.address(n.into(), self.mode)?.vector_index();
-                let mut bits = RegisterBits::masked(unit, lanes)?;
-                bits.stride = stride;
-                return Some(RegisterAccess {
-                    register: i.index,
-                    access,
-                    bits: Some(bits),
-                });
-            }
+            MaskedPart::Vector => return self.index(access, 64, lanes),
             MaskedPart::Pass(row) => {
                 let (_, unit, _, _) = generated::effects::MOVES[usize::from(row)];
                 return Some(RegisterAccess {
@@ -521,6 +538,9 @@ impl Effects<'_> {
             None => Access::ConditionalRead,
             Some(true) => Access::Read,
         };
+        if matches!(part, MaskedPart::Index) {
+            return self.index(access, 64, 1);
+        }
         (register != Register::INVALID).then(|| RegisterAccess::whole(register, access))
     }
 
@@ -539,7 +559,11 @@ impl Effects<'_> {
             Source::Reg(r) => r,
             Source::Stack => self.stack_register(),
             Source::Base => i.base,
-            Source::Index => i.index,
+            Source::LeaBase(limit) => {
+                let width = i.base.bit_size(self.mode.code)?;
+                return Part::Bits(0, width.min(limit.into())).access(i.base, width, a);
+            }
+            Source::Index(limit) => return self.index(a, limit, 1),
             Source::Segment(_) | Source::DataSegment if self.mode.code == Bitness::Bits64 => {
                 match i.segment() {
                     r @ (Register::FS | Register::GS) => r,
@@ -674,10 +698,15 @@ impl<V: super::RegisterValues> Effects<'_, V> {
             read: &read,
             selector: v.selector(),
         });
-        generated::effects::registers(e, input.as_ref())
-            .iter()
-            .filter_map(move |&(s, a)| e.resolve(s, a, &mut resolved, values))
-            .map(move |a| a.enclosing(e.mode.code))
+        let mut entries = generated::effects::registers(e, input.as_ref()).iter();
+        core::iter::from_fn(move || {
+            for &(s, a) in entries.by_ref() {
+                if let Some(r) = e.resolve(s, a, &mut resolved, values) {
+                    return Some(r.enclosing(e.mode.code));
+                }
+            }
+            None
+        })
     }
 
     /// Named registers in selected save/restore components. Component numbers follow CPUID leaf 0DH.

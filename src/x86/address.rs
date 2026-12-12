@@ -138,6 +138,21 @@ impl Memory {
 }
 
 impl Instruction {
+    pub(super) fn address_form(&self, code: Bitness) -> (Kind, Bitness) {
+        let m = self.memory_fields();
+        let (kind, size_operand, requires_addr32) = generated::address_rule(self.code());
+        let size = m
+            .address_size
+            .or_else(|| size_operand.and_then(|i| register_size(self.registers[i])))
+            .or_else(|| m.register_size())
+            .unwrap_or(if requires_addr32 && code == Bitness::Bits16 {
+                Bitness::Bits32
+            } else {
+                code
+            });
+        (kind, size)
+    }
+
     /// Returns the address of an explicit memory or address-generation operand.
     pub fn address(&self, operand: usize, mode: impl Into<Mode>) -> Option<Address> {
         if operand >= self.header.layout.count.into() || !self.memory_operand(operand) {
@@ -145,16 +160,7 @@ impl Instruction {
         }
         let mode = mode.into();
         let m = self.memory_fields();
-        let (kind, size_operand, requires_addr32) = generated::address_rule(self.code());
-        let size = m
-            .address_size
-            .or_else(|| size_operand.and_then(|i| register_size(self.registers[i])))
-            .or_else(|| m.register_size())
-            .unwrap_or(if requires_addr32 && mode.code == Bitness::Bits16 {
-                Bitness::Bits32
-            } else {
-                mode.code
-            });
+        let (kind, size) = self.address_form(mode.code);
         let segment = match m.segment {
             _ if kind == Kind::Unsegmented => Register::INVALID,
             r @ (Register::FS | Register::GS) => r,
@@ -228,15 +234,6 @@ impl Address {
 
     pub(super) const fn segment(self) -> Register {
         self.segment
-    }
-
-    pub(super) fn vector_index(self) -> (u16, u16) {
-        let Kind::Vector(bytes) = self.kind else {
-            unreachable!()
-        };
-        let stride = u16::from(bytes) * 8;
-        let width = u16::from(self.size.bits()) - self.scale.ilog2() as u16;
-        (stride.min(width), stride)
     }
 
     /// Selects an element of an indexed, strided or repeated access. The initial index is zero.

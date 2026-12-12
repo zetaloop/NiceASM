@@ -490,13 +490,17 @@ def registers(
                                 add("Masked", "r", (test, "Base"))
                                 if attrs & {"DWORD_INDICES", "QWORD_INDICES"}:
                                     for action in ("r", "cr"):
-                                        add("Masked", action, (test, f"Vector({n})"))
+                                        add("Masked", action, (test, "Vector"))
                                 else:
                                     add("Masked", "r", (test, "Index"))
                                 add("Masked", "r", (test, f"Segment({n})"))
                             else:
-                                add("Base", "r")
-                                add("Index", "r")
+                                limit = d.operands[0].bits if r.iclass == "LEA" else 64
+                                if limit < 64:
+                                    add("LeaBase", "r", limit)
+                                else:
+                                    add("Base", "r")
+                                add("Index", "r", limit)
                                 if o.name != "AGEN":
                                     add("Segment", "r", n)
                     elif o.name.startswith("REG") and op.access != "None":
