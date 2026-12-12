@@ -897,6 +897,29 @@ def registers(
         for k, n in table.items():
             if x86_leaves.rows(op, k[0]):
                 table[k] = leaf_registers(op, k[0])
+            elif op == "CMPXCHG" and not k[2]:
+                assert isinstance(n, int)
+                uses = existing[n]
+                (acc,) = (r for kind, r, a in uses if kind == "Reg" and "Read" in a)
+                dest = explicit(name, 0, k[0])
+                source = ("Operand", 1, "Read")
+                # With the accumulator as destination, both write paths name the same bits.
+                tied = tuple(
+                    (kind, arg, a.replace("Conditional", "") if kind == "Reg" else a)
+                    for kind, arg, a in uses
+                    if (kind, arg, a) not in dest
+                )
+                same = plans.setdefault(tied, len(plans))
+                only = plans.setdefault(
+                    tuple(u for u in tied if u != source), len(plans)
+                )
+                both = plans.setdefault(
+                    tuple(u for u in uses if u != source), len(plans)
+                )
+                table[k] = (
+                    f"if i.registers[0]==R::{acc} {{if i.registers[1]==R::{acc} {{{only}}}else{{{same}}}}}"
+                    f"else if i.registers[1]==R::{acc} || i.registers[1]==i.registers[0] {{{both}}}else{{{n}}}"
+                )
             elif op == "CPUID":
                 assert isinstance(n, int)
                 uses = existing[n]
