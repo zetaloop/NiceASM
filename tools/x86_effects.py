@@ -547,8 +547,15 @@ def registers(
                             add("Reg", "w", "X87TAG")
                         elif nt == "SrSP":
                             add("Stack", o.rw)
-                        elif r.iclass == "LEAVE" and nt in {"ArBP", "OrSP"}:
-                            add("Frame" if nt == "ArBP" else "Stack", o.rw)
+                        elif r.iclass == "LEAVE":
+                            # Copy BP to SP at stack width, then pop BP at operand width.
+                            if nt == "ArBP":
+                                add("Frame", "r")
+                            elif nt == "OrSP":
+                                add("Stack", "w")
+                            else:
+                                assert nt == "OrBP"
+                                add("Reg", "w", lookup(nt, mode, easz, eosz))
                         elif nt == "A_GPR_R":
                             # The explicit register also supplies this implicit address.
                             continue
