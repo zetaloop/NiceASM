@@ -2,7 +2,7 @@ use core::ops::Range;
 
 use super::{
     Access, AddressInput, Bitness, Effects, FlagEffects, Register, Runs, Snapshot, generated,
-    memory::Selection,
+    memory::{Extent, Predicate, Selection},
 };
 
 pub(crate) type Inputs<'a> = Snapshot<&'a dyn Fn(AddressInput) -> Option<u64>>;
@@ -13,6 +13,7 @@ pub struct RegisterBits {
     mask: core::num::NonZeroU64,
     first: u16,
     unit: u16,
+    stride: u16,
 }
 
 impl RegisterBits {
@@ -21,6 +22,7 @@ impl RegisterBits {
             mask: core::num::NonZeroU64::MIN,
             first: r.start,
             unit: r.end - r.start,
+            stride: r.end - r.start,
         }
     }
 
@@ -29,18 +31,13 @@ impl RegisterBits {
             mask: core::num::NonZeroU64::new(mask)?,
             first: 0,
             unit,
+            stride: unit,
         })
     }
 
     /// Groups the selected bit intervals by width and stride.
     pub fn runs(self) -> impl Iterator<Item = Runs> {
-        let unit = u32::from(self.unit);
-        Runs::from_mask(self.mask.get().into()).map(move |r| Runs {
-            first: u32::from(self.first) + r.first * unit,
-            size: r.size * unit,
-            stride: r.stride * unit,
-            count: r.count,
-        })
+        Runs::group(self.ranges())
     }
 
     pub fn ranges(self) -> impl Iterator<Item = Range<u32>> {
@@ -50,9 +47,13 @@ impl RegisterBits {
                 return None;
             }
             let start = mask.trailing_zeros();
-            let len = (mask >> start).trailing_ones();
+            let len = if self.stride == self.unit {
+                (mask >> start).trailing_ones()
+            } else {
+                1
+            };
             mask &= !(u64::MAX >> (64 - len) << start);
-            let first = u32::from(self.first) + start * u32::from(self.unit);
+            let first = u32::from(self.first) + start * u32::from(self.stride);
             Some(first..first + len * u32::from(self.unit))
         })
     }
@@ -185,6 +186,8 @@ pub(crate) enum MaskedPart {
     Merge(u8),
     Input(u8),
     Pass(u8),
+    Sign,
+    Gather,
 }
 
 #[derive(Clone, Copy)]
@@ -366,19 +369,50 @@ impl Effects<'_> {
         read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
     ) -> Option<RegisterAccess> {
         let i = self.instruction;
-        let selection = resolved.selection.get_or_insert_with(|| {
-            generated::effects::EXTENTS[usize::from(test)].selection(
-                i,
-                self.status_register(),
-                read,
-            )
-        });
+        let extent = generated::effects::EXTENTS[usize::from(test)];
+        let selection = resolved
+            .selection
+            .get_or_insert_with(|| extent.selection(i, self.status_register(), read));
         let lanes = if access == Access::Read {
             selection.selected
         } else {
             selection.unknown
         };
         let register = match part {
+            MaskedPart::Sign => {
+                let Extent::Elements(Predicate::Operand(n), bytes, count, _) = extent else {
+                    unreachable!()
+                };
+                let stride = u16::from(bytes) * 8;
+                let mut bits = RegisterBits::masked(1, u64::MAX >> (64 - count))?;
+                bits.first = stride - 1;
+                bits.stride = stride;
+                return Some(RegisterAccess {
+                    register: i.registers[usize::from(n)],
+                    access,
+                    bits: Some(bits),
+                });
+            }
+            MaskedPart::Gather => {
+                let Extent::Elements(_, bytes, count, _) = extent else {
+                    unreachable!()
+                };
+                let mask = if access == Access::Read {
+                    (u64::MAX >> (64 - count)) & !(selection.selected | selection.unknown)
+                } else {
+                    selection.unknown
+                };
+                let register = i.registers[0];
+                let unit = u16::from(bytes) * 8;
+                let bits = RegisterBits::masked(unit, mask)?;
+                let whole = mask.trailing_ones() * u32::from(unit)
+                    == u32::from(register.bit_size(self.mode.code)?);
+                return Some(RegisterAccess {
+                    register,
+                    access,
+                    bits: (!whole).then_some(bits),
+                });
+            }
             MaskedPart::Base => i.base,
             MaskedPart::Index => i.index,
             MaskedPart::Segment(n) => i.address(n.into(), self.mode)?.segment(),
@@ -434,19 +468,18 @@ impl Effects<'_> {
             MaskedPart::Data(row) => {
                 let (slot, stride, unit, block) = generated::effects::SOURCES[usize::from(row)];
                 let register = i.registers[usize::from(slot)];
-                let mut mask = lanes;
-                if stride != unit {
-                    let mut low = 0;
-                    while mask != 0 {
-                        low |= 1 << (mask.trailing_zeros() * u32::from(stride / unit));
-                        mask &= mask - 1;
-                    }
-                    mask = low;
+                let mut bits = RegisterBits::masked(unit.into(), lanes)?;
+                bits.stride = stride.into();
+                // A tied vector mask already reads each sign bit, even for inactive elements.
+                if let Extent::Elements(Predicate::Operand(n), _, _, _) = extent
+                    && i.registers[usize::from(n)] == register
+                {
+                    bits.unit -= 1;
                 }
-                let mut bits = RegisterBits::masked(unit.into(), mask)?;
                 let width = register.bit_size(self.mode.code)?;
                 bits.first = (i.values[0] as u16).wrapping_mul(block) & (width - 1);
-                let whole = mask.trailing_ones() * u32::from(unit) == u32::from(width);
+                let whole = bits.stride == bits.unit
+                    && lanes.trailing_ones() * u32::from(bits.unit) == u32::from(width);
                 return Some(RegisterAccess {
                     register,
                     access,

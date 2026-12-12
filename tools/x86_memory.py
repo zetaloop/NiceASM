@@ -19,7 +19,7 @@ def generate(
     names: list[str],
     checks: dict[str, str],
     output: Path,
-) -> dict[tuple[int, int, int], str]:
+) -> dict[tuple[int, int, int], tuple[str, int | None]]:
     widths = {
         w.name.lower(): tuple(int(v) // 8 for v in w.widths) for w in agi.widths_list
     }
@@ -71,6 +71,7 @@ def generate(
             size, elem = f.bits // 8, f.element_bits // 8
             loc, act, extent = f"Operand({slot})", o.rw, "Operand"
             predicate = None
+            slot_mask = None
             if "INDEX_REG_IS_POINTER" in attrs:
                 word = 8 if mode == 2 else 4
                 first = add(f"Bounds({slot})", "r", word)
@@ -93,26 +94,25 @@ def generate(
                 extent = f"ExtendedState(C::{mask})"
             elif o.oc2 == "mfpxenv":
                 extent = "Within(512)"
-            elif attrs & {"GATHER", "SCATTER"}:
-                (vl,) = p.constraints["VL"]
-                index = 4 if "DWORD_INDICES" in attrs else 8
-                mask = (
-                    "Opmask"
-                    if "MASKOP_EVEX" in attrs
-                    else f"Operand({next(j for j, x in enumerate(args) if (x.lookupfn_name or '').endswith('_N'))})"
-                )
-                predicate = elements(
-                    mask, size, (16 << vl) // max(index, size), "Indexed"
-                )
-            elif "MASKOP" in attrs and "MASKOP_EVEX" not in attrs:
-                slot_mask = next(
-                    j
-                    for j, x in enumerate(args)
-                    if (x.lookupfn_name or "").endswith("_N")
-                )
-                predicate = elements(
-                    f"Operand({slot_mask})", elem, size // elem, "Lanes"
-                )
+            elif attrs & {"GATHER", "SCATTER"} or (
+                "MASKOP" in attrs and "MASKOP_EVEX" not in attrs
+            ):
+                mask = "Opmask"
+                if "MASKOP_EVEX" not in attrs:
+                    (slot_mask,) = (
+                        j
+                        for j, x in enumerate(args)
+                        if (x.lookupfn_name or "").endswith("_N")
+                    )
+                    mask = f"Operand({slot_mask})"
+                if attrs & {"GATHER", "SCATTER"}:
+                    (vl,) = p.constraints["VL"]
+                    index = 4 if "DWORD_INDICES" in attrs else 8
+                    predicate = elements(
+                        mask, size, (16 << vl) // max(index, size), "Indexed"
+                    )
+                else:
+                    predicate = elements(mask, elem, size // elem, "Lanes")
             elif "MASKOP_EVEX" in attrs:
                 if "MASK_VARIABLE_MEMOP" in attrs:
                     predicate = elements("Opmask", elem, size // elem, "Packed")
@@ -148,7 +148,7 @@ def generate(
                         )
                     predicate = f"Predicated({limit})"
             if predicate:
-                predicates[r.inum, mode, eosz] = predicate
+                predicates[r.inum, mode, eosz] = predicate, slot_mask
             if "PREFETCH" not in attrs:
                 add(loc, act, predicate or extent)
 
@@ -246,7 +246,7 @@ def generate(
                         add(loc, "cw", "Counted(1)" if repeat else "Within(8)")
                 elif "MASKOP" in attrs:
                     predicate = elements("Operand(1)", 1, width, "Lanes")
-                    predicates[r.inum, mode, eosz] = predicate
+                    predicates[r.inum, mode, eosz] = predicate, 1
                     add(loc, o.rw, predicate)
                 elif repeat:
                     condition = (

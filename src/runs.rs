@@ -20,35 +20,34 @@ impl Runs {
 
     /// Groups selected bits into equally spaced intervals of equal width.
     pub fn from_mask(mut bits: u128) -> impl Iterator<Item = Self> {
-        fn interval(bits: &mut u128) -> Option<(u32, u32)> {
-            if *bits == 0 {
+        Self::group(core::iter::from_fn(move || {
+            if bits == 0 {
                 return None;
             }
             let first = bits.trailing_zeros();
-            let size = (*bits >> first).trailing_ones();
-            *bits ^= (u128::MAX >> (128 - size)) << first;
-            Some((first, size))
-        }
+            let size = (bits >> first).trailing_ones();
+            bits ^= (u128::MAX >> (128 - size)) << first;
+            Some(first..first + size)
+        }))
+    }
+
+    pub(crate) fn group(intervals: impl Iterator<Item = Range<u32>>) -> impl Iterator<Item = Self> {
+        let mut intervals = intervals.peekable();
         core::iter::from_fn(move || {
-            let (first, size) = interval(&mut bits)?;
+            let r = intervals.next()?;
             let mut run = Self {
-                first,
-                size,
+                first: r.start,
+                size: r.end - r.start,
                 stride: 0,
                 count: 1,
             };
-            let mut tail = bits;
-            while let Some((pos, width)) = interval(&mut tail) {
-                if width != size {
-                    break;
-                }
-                if run.count == 1 {
-                    run.stride = pos - first;
-                } else if pos != first + run.count * run.stride {
-                    break;
-                }
+            let mut last = r.start;
+            while let Some(next) = intervals.next_if(|s| {
+                s.end - s.start == run.size && (run.count == 1 || s.start - last == run.stride)
+            }) {
+                run.stride = next.start - last;
+                last = next.start;
                 run.count += 1;
-                bits = tail;
             }
             Some(run)
         })

@@ -253,7 +253,7 @@ def registers(
     names: list[str],
     widths: dict[str, list[int]],
     flags: dict[tuple[str, int], tuple[int, int, int] | None],
-    selections: dict[tuple[int, int, int], str],
+    selections: dict[tuple[int, int, int], tuple[str, int | None]],
     checks: dict[str, str],
     output: Path,
 ) -> None:
@@ -383,7 +383,7 @@ def registers(
         repeat = int(r.inum in enc.repeated)
         for (mode, eosz), code in variants[r.inum].items():
             d = codes[code]
-            predicate = selections.get((r.inum, mode, eosz))
+            predicate, slot_mask = selections.get((r.inum, mode, eosz), (None, None))
             test = extents.setdefault(predicate, len(extents)) if predicate else None
             implicit = test is not None and "FIXED_BASE0" in attrs and "MASKOP" in attrs
             move = None
@@ -427,8 +427,7 @@ def registers(
                 (data,) = (
                     j
                     for j, x in enumerate(args)
-                    if x.name.startswith("REG")
-                    and not (x.lookupfn_name or "").endswith("_N")
+                    if x.name.startswith("REG") and j != slot_mask
                 )
                 target = d.operands[0].memory or d.operands[0]
                 source = d.operands[data]
@@ -454,7 +453,20 @@ def registers(
                     terms[kind, param, ACCESS.get(action, action)] = None
 
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
-                    if move and o.name.startswith("REG"):
+                    if test is not None and n == slot_mask:
+                        add("Masked", "r", (test, "Sign"))
+                        if op.access == "ReadWrite":
+                            add("Enclosing", "w", n)
+                    elif (
+                        test is not None
+                        and n == 0
+                        and "GATHER" in attrs
+                        and "PREFETCH" not in attrs
+                    ):
+                        for action in ("r", "cr"):
+                            add("Masked", action, (test, "Gather"))
+                        add("Enclosing", "w", 0)
+                    elif move and o.name.startswith("REG"):
                         control, row = move
                         if n == 0:
                             for action in ("r", "cr"):
