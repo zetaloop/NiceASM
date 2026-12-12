@@ -281,6 +281,10 @@ pub(crate) enum Source {
     Saved(u8),
     When(u8),
     Stack,
+    StackBase,
+    CallBase,
+    StackOperand(u8),
+    StackSegment(u8),
     Frame,
     DataSegment,
     Mask,
@@ -558,6 +562,12 @@ impl Effects<'_> {
             Source::Enclosing(n) => i.registers[usize::from(n)].enclosing(self.mode.code),
             Source::Reg(r) => r,
             Source::Stack => self.stack_register(),
+            Source::StackBase
+            | Source::CallBase
+            | Source::StackOperand(_)
+            | Source::StackSegment(_) => {
+                return self.stack_input(s, a);
+            }
             Source::Base => i.base,
             Source::LeaBase(limit) => {
                 let width = i.base.bit_size(self.mode.code)?;
@@ -667,6 +677,33 @@ impl Effects<'_> {
 
     fn stack_register(self) -> Register {
         [Register::SP, Register::ESP, Register::RSP][self.mode.stack as usize]
+    }
+
+    fn stack_input(self, source: Source, access: Access) -> Option<RegisterAccess> {
+        let i = self.instruction;
+        let r = match source {
+            Source::StackSegment(n) => {
+                let seg = i.address(n.into(), self.mode)?.segment();
+                if seg == Register::SS {
+                    return None;
+                }
+                seg
+            }
+            Source::CallBase if matches!(i.base, Register::RIP | Register::EIP) => return None,
+            Source::StackBase | Source::CallBase => i.base,
+            Source::StackOperand(n) => i.registers[usize::from(n)],
+            _ => unreachable!(),
+        };
+        if r.enclosing(Bitness::Bits64) == Register::RSP {
+            let start = self.mode.stack.bits().into();
+            let end = r.bit_size(self.mode.code)?;
+            return (start < end).then(|| RegisterAccess {
+                register: r,
+                access,
+                bits: Some(RegisterBits::range(start..end)),
+            });
+        }
+        (r != Register::INVALID).then(|| RegisterAccess::whole(r, access))
     }
 
     fn component(index: u8, access: Access, mask: u64) -> Option<RegisterAccess> {

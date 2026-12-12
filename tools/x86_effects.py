@@ -1000,7 +1000,19 @@ def registers(
         body = plan[:-1] if has_bounds else plan
         start = len(flat)
         spans.append(f"({start},{len(body)},{str(has_bounds).lower()})")
+        stack = ("Stack", None, "ReadWrite") in body
         for kind, arg, access in body:
+            if stack:
+                if kind == "Base":
+                    kind = (
+                        "CallBase"
+                        if ("Reg", "RIP", "ReadWrite") in body
+                        else "StackBase"
+                    )
+                elif kind == "Segment" and ("Reg", "SS", "Read") in body:
+                    kind = "StackSegment"
+                elif kind == "Operand":
+                    kind = "StackOperand"
             if kind == "When":
                 assert isinstance(arg, int)
                 arg = used_guards.setdefault(templates[arg], len(used_guards))
