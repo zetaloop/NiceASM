@@ -732,6 +732,12 @@ def registers(
                 expanded: list[Use] = []
                 for kind, arg, act in terms:
                     if (
+                        kind == "Reg"
+                        and act != "ReadWrite"
+                        and (kind, arg, "ReadWrite") in terms
+                    ):
+                        continue
+                    if (
                         r.iclass == "CPUID"
                         and kind == "Reg"
                         and arg == "ECX"
