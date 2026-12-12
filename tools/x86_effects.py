@@ -30,12 +30,12 @@ class Field:
 
 
 def operand_spans(
-    d: Definition, n: int, op: Operand, packed: bool
+    d: Definition, n: int, op: Operand, packed_width: int
 ) -> tuple[Span, Span]:
     declared: Span = ("Low", op.bits) if op.bits else "Whole"
     m = d.mnemonic
     low, high = ("Low", 64), ("High", 64)
-    if packed:
+    if packed_width:
         if m in {"MOVHPS", "MOVHPD", "MOVLHPS", "MOVLPS", "MOVLPD", "MOVHLPS"}:
             if n == 0:
                 return (
@@ -56,7 +56,7 @@ def operand_spans(
             "UNPCKHPD",
             "UNPCKHPS",
         }:
-            return "HighHalf", "Whole"
+            return ("High", packed_width // 2), "Whole"
         if m in {
             "PUNPCKLBW",
             "PUNPCKLWD",
@@ -65,7 +65,7 @@ def operand_spans(
             "UNPCKLPD",
             "UNPCKLPS",
         }:
-            return "LowHalf", "Whole"
+            return ("Low", packed_width // 2), "Whole"
     m = m.removeprefix("V")
     if m in {
         "PINSRB",
@@ -80,7 +80,7 @@ def operand_spans(
     }:
         lane = 32 if m == "EXTRACTPS" else {"B": 8, "W": 16, "D": 32, "Q": 64}[m[-1]]
         insert = m.startswith("PINSR")
-        if not packed:
+        if not packed_width:
             return (("Low", lane) if insert else declared), declared
         assert d.operands[-1].kind == "Immediate"
         if not insert:
@@ -309,9 +309,8 @@ def registers(
                 else span
             )
 
-        read, write = map(
-            sized, operand_spans(d, n, op, banks <= {"MMX", "XMM", "YMM", "ZMM"})
-        )
+        packed = width if banks <= {"MMX", "XMM", "YMM", "ZMM"} else 0
+        read, write = map(sized, operand_spans(d, n, op, packed))
         if banks == {"MASK"}:
             write = "Whole"
         reads = op.access not in {"Write", "ConditionalWrite"}
@@ -913,31 +912,63 @@ def registers(
 
         return x86_leaves.dispatch(name, mode, encode)
 
-    def aliases(d: Definition, uses: tuple[Use, ...]) -> Rule:
-        roles = defaultdict(set)
-        for kind, slot, access in uses:
-            if kind in {"Operand", "DataOperand", "Enclosing"}:
-                assert isinstance(slot, int)
-                roles[slot].add((kind, access))
+    field_rows = list(fields)
+
+    def aliases(d: Definition, uses: tuple[Use, ...], mode: int) -> Rule:
+        roles = []
+        for term in uses:
+            kind, arg, access = term
+            span: Span = "Whole"
+            if kind == "Field":
+                assert isinstance(arg, tuple)
+                f = field_rows[arg[0]]
+                if arg[1] != "Read" or not access.startswith("Read") or f.member:
+                    continue
+                slot, span = f.slot, f.read
+                access = "Read"
+            elif kind in {"Operand", "DataOperand", "Enclosing"}:
+                assert isinstance(arg, int)
+                slot = arg
+            else:
+                continue
+            operand = d.operands[slot]
+            width = max(widths[r][mode] for r in operand.registers)
+            match span:
+                case "Whole":
+                    interval = range(width)
+                case ("Low", end):
+                    interval = range(end)
+                case ("High", start):
+                    interval = range(start, width)
+                case _:
+                    continue
+            roles.append((slot, interval, access, term))
+        roles.sort(key=lambda r: (d.operands[r[0]].count, len(r[1])), reverse=True)
         conditions = defaultdict(list)
         paired = None
-        for a, b in combinations(roles, 2):
-            left, right = d.operands[a], d.operands[b]
-            covered = roles[a].copy()
-            covered.update(
-                {
-                    (kind, "Read")
-                    for kind, action in covered
-                    if action in {"ReadWrite", "ReadConditionalWrite"}
-                }
-            )
-            common = covered & roles[b]
-            if not common:
+        for outer, inner in combinations(roles, 2):
+            a, whole, action, source = outer
+            b, part, needed, redundant = inner
+            if a == b or whole.start > part.start or whole.stop < part.stop:
                 continue
+            if action != needed and not (
+                needed == "Read" and action.startswith("Read")
+            ):
+                continue
+            if needed != "Read" and source[0] != redundant[0]:
+                continue
+            left, right = d.operands[a], d.operands[b]
             first, second = f"i.registers[{a}]", f"i.registers[{b}]"
             same_root = f"{first}.enclosing(bits)=={second}.enclosing(bits)"
-            if left.registers.isdisjoint(right.registers):
-                if not all(a == "Read" for _, a in common) or left.bits <= right.bits:
+            if left.count > 1:
+                if right.count > 1 or left.registers.isdisjoint(right.registers):
+                    continue
+                row = source[1]
+                assert isinstance(row, tuple)
+                group = f"FIELDS[{row[0]}]"
+                test = f"{group}.first({first})=={group}.first({second})"
+            elif left.registers.isdisjoint(right.registers):
+                if needed != "Read" or whole.stop <= part.stop:
                     continue
                 roots = {regs[r].max_enclosing_reg for r in right.registers}
                 matches = [
@@ -953,7 +984,7 @@ def registers(
                 test = f"{first}=={second}"
                 if any(regs[r].hreg for r in left.registers | right.registers):
                     # Distinct byte operands on one root cover its low word.
-                    ((kind, action),) = common
+                    kind, _, action = redundant
                     assert kind == "Operand" and action in {"Read", "ReadWrite"}
                     pair: list[Use] = [("BytePair", a, action)]
                     for term in uses:
@@ -962,7 +993,6 @@ def registers(
                         elif action == "Read" and term[2] == "ReadWrite":
                             pair.append(("Operand", term[1], "Write"))
                     paired = same_root, plans.setdefault(tuple(pair), len(plans))
-            redundant = frozenset((kind, b, action) for kind, action in common)
             conditions[redundant].append(test)
 
         tests = list(conditions.items())
@@ -970,9 +1000,17 @@ def registers(
         def select_plan(start: int, terms: tuple[Use, ...]) -> Rule:
             for j in range(start, len(tests)):
                 redundant, alternatives = tests[j]
-                kept = tuple(u for u in terms if u not in redundant)
-                if kept == terms:
+                if redundant not in terms:
                     continue
+                kept = tuple(u for u in terms if u != redundant)
+                if redundant[0] == "Field" and redundant[2] == "ReadWrite":
+                    # A combined read/write was emitted by the read piece.
+                    row = redundant[1]
+                    assert isinstance(row, tuple)
+                    write = ("Field", (row[0], "Write"), "ReadWrite")
+                    kept = tuple(
+                        (u[0], u[1], "Write") if u == write else u for u in kept
+                    )
                 return Switch(
                     f"u8::from({'||'.join(alternatives)})",
                     (((1,), select_plan(j + 1, kept)),),
@@ -1032,7 +1070,7 @@ def registers(
                 )
                 table[k] = x86_leaves.cpuid(n, ignored, read)
             elif isinstance(n, int):
-                table[k] = aliases(codes[name], existing[n])
+                table[k] = aliases(codes[name], existing[n], k[0])
     lookups = x86_leaves.lookups(by_value, len(plans))
     count = len(plans) + len(lookups)
     ids, rules = effect_ids(names, count, resolved, axes, checks)

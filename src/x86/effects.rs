@@ -152,8 +152,6 @@ pub(crate) enum Span {
     Whole,
     Low(u16),
     High(u16),
-    LowHalf,
-    HighHalf,
     Lane(u16),
     Outside(u16),
 }
@@ -165,8 +163,6 @@ impl Span {
             Self::Low(bits) if bits >= width => Part::Whole,
             Self::Low(bits) => Part::Bits(0, bits),
             Self::High(start) => Part::Bits(start, width),
-            Self::LowHalf => Part::Bits(0, width / 2),
-            Self::HighHalf => Part::Bits(width / 2, width),
             Self::Lane(bits) | Self::Outside(bits) => {
                 let start = (selector as u16 & (width / bits - 1)) * bits;
                 if matches!(self, Self::Lane(_)) {
@@ -189,6 +185,12 @@ pub(crate) struct FieldLayout {
     pub extension: Extension,
     pub masking: Masking,
     pub element: u16,
+}
+
+impl FieldLayout {
+    pub(crate) fn first(&self, r: Register) -> Register {
+        Register(r.0 - ((r.0 - self.bank.0) % u16::from(self.count)))
+    }
 }
 
 pub(crate) struct SavedRegister {
@@ -364,7 +366,7 @@ impl Effects<'_> {
         let register = if f.count == 1 {
             r
         } else {
-            Register(r.0 - ((r.0 - f.bank.0) % u16::from(f.count)) + u16::from(f.member))
+            Register(f.first(r).0 + u16::from(f.member))
         };
         let access = i.access(base, f.masking != Masking::None, false);
         let dest = if f.extension == Extension::None {
