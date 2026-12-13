@@ -251,12 +251,7 @@ def generate(
 
         def descriptor(slot: int, size: str | int = 8) -> int:
             loc = "FromRead(0)" if slot == mem else f"Descriptor({slot})"
-            test = (
-                "RealSegments(false)"
-                if op in {"CALL_FAR", "JMP_FAR"}
-                else "Descriptors"
-            )
-            return add(loc, "cr", size, when=(test,))
+            return add(loc, "cr", size, when=("Descriptors",))
 
         def fred_frame(vector: int | None) -> None:
             # Intel SDM vol. 3A, FRED event delivery: ring 3 enters stack level zero.
@@ -285,30 +280,7 @@ def generate(
                     when=shadow_path(r, mode, eosz),
                 )
             elif op in {"CALL_FAR", "JMP_FAR"}:
-                sel = descriptor(0, "Within(16)" if long else 8)
-                if op == "CALL_FAR":
-                    # A call gate may select another descriptor and a different stack.
-                    gate = dependent(sel, "cr", 8)
-                    tss = dependent(gate, "cr", "Dynamic")
-                    dependent(tss, "cw", "Dynamic")
-                    add(
-                        f"Stack({-2 * word})",
-                        "w",
-                        2 * word,
-                        when=("RealSegments(true)",),
-                    )
-                    add(
-                        f"Stack({-2 * word})",
-                        "cw",
-                        2 * word,
-                        when=("RealSegments(false)",),
-                    )
-                    add(
-                        "Register(R::SSP,-24)",
-                        "cw",
-                        "Within(24)",
-                        when=("RealSegments(false)", "Shadow"),
-                    )
+                add("Far", "r", "Dynamic")
             elif op in {"RET_FAR", "IRET", "IRETD", "IRETQ"}:
                 base = 2 if op == "RET_FAR" else 5 if long else 3
                 frame = add("Stack(0)", "r", base * word)

@@ -931,6 +931,10 @@ def registers(
                 # Intel SDM vol. 1, E.5.4: BOUND clears BNDSTATUS on #BR with MPX active.
                 if r.iclass == "BOUND":
                     add("When", "cw", guarded("BNDSTATUS", "Mpx"))
+                if r.iclass in {"CALL_FAR", "JMP_FAR"}:
+                    add("Far", "r")
+                if r.iclass in {"CALL_FAR", "JMP_FAR", "RET_FAR"}:
+                    add("Reg", "w", "CS")
                 # Intel SDM vol. 2, INT: the frame contains the interrupted CS and IP.
                 interrupt = r.iclass in {"INT", "INT1", "INT3", "INTO"}
                 if interrupt:
@@ -996,9 +1000,9 @@ def registers(
                             "SupervisorShadow" if r.iclass == "ERETS" else "UserShadow",
                         ),
                     )
-                elif interrupt or r.category in {"CALL", "RET"}:
+                elif interrupt or r.category == "RET":
                     tests = ("TransferShadow",)
-                    if r.iclass in {"CALL_FAR", "RET_FAR"}:
+                    if r.iclass == "RET_FAR":
                         tests += ("RealSegments(false)",)
                     for action in ("cr", "cw"):
                         add("When", action, guarded("SSP", *tests))

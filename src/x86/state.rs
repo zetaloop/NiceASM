@@ -284,9 +284,11 @@ impl<V: super::RegisterValues> Effects<'_, V> {
     }
 
     fn transitions(&self) -> impl Iterator<Item = StateAccess> {
+        use super::far::{PL0_SSP, Shadow};
         use Access::{ConditionalWrite as May, Write};
         use ContextSwitch::*;
         use Mnemonic as M;
+        let mut far = None;
         let targets: &[(ContextSwitch, Access)] = match self.instruction.code().mnemonic() {
             M::TDCALL | M::VMMCALL => &[(VmExit, Write)],
             M::VMCALL => &[(VmExit, May), (SmmEntry, May)],
@@ -295,15 +297,16 @@ impl<V: super::RegisterValues> Effects<'_, V> {
             M::SEAMRET => &[(SeamReturn, May)],
             M::RSM => &[(SmmReturn, Write)],
             M::SKINIT => &[(SecureLaunch, Write)],
-            M::CALL_FAR | M::JMP_FAR if self.mode.real_segments() == Some(true) => &[],
-            M::CALL_FAR
-            | M::JMP_FAR
-            | M::INT
-            | M::INT3
-            | M::INT1
-            | M::INTO
-            | M::IRET
-            | M::IRETD
+            M::CALL_FAR | M::JMP_FAR => {
+                let path = self.context().far();
+                far = Some(path.shadow);
+                match path.task {
+                    super::far::Extent { max: 0, .. } => &[],
+                    super::far::Extent { min: 0, .. } => &[(TaskSwitch, May)],
+                    _ => &[(TaskSwitch, Write)],
+                }
+            }
+            M::INT | M::INT3 | M::INT1 | M::INTO | M::IRET | M::IRETD
                 if self
                     .context()
                     .permitted(&[super::environment::When::Legacy])
@@ -317,9 +320,27 @@ impl<V: super::RegisterValues> Effects<'_, V> {
                 self.mode,
             ),
         };
-        targets.iter().map(|&(target, access)| StateAccess {
-            resource: StateResource::Context(target),
-            access,
-        })
+        targets
+            .iter()
+            .map(|&(target, access)| StateAccess {
+                resource: StateResource::Context(target),
+                access,
+            })
+            .chain(far.into_iter().flat_map(|shadow| {
+                (0..=3).rev().filter_map(move |level| {
+                    let save = level == 3;
+                    let e = shadow.effect(if save {
+                        Shadow::SAVE_USER
+                    } else {
+                        Shadow::TOKEN << level
+                    });
+                    (e.max != 0).then_some(StateAccess {
+                        resource: StateResource::Msr(StateIndex::Immediate(
+                            (PL0_SSP + level).into(),
+                        )),
+                        access: if save { e.write() } else { e.read() },
+                    })
+                })
+            }))
     }
 }

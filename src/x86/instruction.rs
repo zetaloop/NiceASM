@@ -1,6 +1,7 @@
 use core::fmt;
 
 use super::assembler::{self, AssembleError, AssemblyTarget};
+use super::far::Transfer;
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
 use super::{Access, Bitness, Code, Condition, Mnemonic, Mode, OperandKind, Register};
@@ -399,7 +400,7 @@ pub struct Instruction {
 pub struct Effects<'a, V = ()> {
     pub(crate) instruction: &'a Instruction,
     pub(crate) mode: Mode,
-    pub(crate) shared_ip_bits: Option<u8>,
+    pub(super) transfer: Transfer,
     pub(crate) values: V,
 }
 
@@ -444,7 +445,7 @@ impl<'a, V> Effects<'a, V> {
         Effects {
             instruction: self.instruction,
             mode: self.mode,
-            shared_ip_bits: self.shared_ip_bits,
+            transfer: self.transfer,
             values: (),
         }
     }
@@ -466,17 +467,16 @@ impl<'a, V> Effects<'a, V> {
         Effects {
             instruction: self.instruction,
             mode: self.mode,
-            shared_ip_bits: self.shared_ip_bits,
+            transfer: self.transfer,
             values: Snapshot { read, selector },
         }
     }
 
     /// Supplies the original continuation address when a relative transfer depends on its encoded displacement.
     pub const fn with_next_ip(mut self, next_ip: u64) -> Self {
-        self.shared_ip_bits = match self.instruction.near_branch_target() {
-            Some(target) => Some((target ^ next_ip).trailing_zeros() as u8),
-            None => None,
-        };
+        if let Some(target) = self.instruction.near_branch_target() {
+            self.transfer = Transfer::Near((target ^ next_ip).trailing_zeros() as u8);
+        }
         self
     }
 }
@@ -572,7 +572,7 @@ impl Instruction {
         Effects {
             instruction: self,
             mode: mode.into(),
-            shared_ip_bits: None,
+            transfer: Transfer::Unknown,
             values: (),
         }
     }

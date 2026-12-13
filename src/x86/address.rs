@@ -33,6 +33,8 @@ impl From<bool> for ShadowStacks {
 pub struct Mode {
     pub code: Bitness,
     pub stack: Bitness,
+    /// Format of the current task state segment, independent of the stack and call gate widths.
+    pub tss: Option<Bitness>,
     pub execution: Option<ExecutionMode>,
     pub cpl: Option<u8>,
     pub fred: Option<bool>,
@@ -46,6 +48,7 @@ impl From<Bitness> for Mode {
         Self {
             code,
             stack: code,
+            tss: None,
             execution: None,
             cpl: None,
             fred: None,

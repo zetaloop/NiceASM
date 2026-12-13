@@ -5,11 +5,12 @@ use super::{
     generated,
 };
 
-/// A dependent address needs the contents of an earlier read in the same summary.
+/// A dependent address uses the contents of earlier reads in the same summary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryAddress {
     Direct(Address),
-    FromRead(usize),
+    /// Indices of the reads that can directly supply address components.
+    FromReads(core::range::Range<usize>),
     /// Selected by processor state retained across instructions, rather than by a read in this summary.
     FromState(super::StateResource),
 }
@@ -104,6 +105,7 @@ pub(crate) enum Location {
     InterruptGate(Option<u8>, u8),
     VirtualVector,
     Descriptor(u8),
+    Far,
     Msr(u32, i16),
     InterruptTarget(u8),
     FromRead(u8),
@@ -169,10 +171,25 @@ impl<V: super::RegisterValues> Effects<'_, V> {
     /// Architectural data accesses. Masked or repeated operations describe their range without
     /// enumerating the contents of runtime registers.
     pub fn memory(&self) -> impl Iterator<Item = MemoryAccess> {
-        let e = self.context();
-        let uses = generated::memory::uses(e, self.values.selector());
-        uses.iter()
-            .filter_map(move |u| e.memory_use(u, uses, &self.values))
+        let uses = generated::memory::uses(self.context(), self.values.selector());
+        let mut entries = uses.iter();
+        let mut far = None;
+        core::iter::from_fn(move || {
+            loop {
+                let current = entries.clone();
+                let u = entries.next()?;
+                if let Location::Far = u.0 {
+                    let mut cursor = far;
+                    let item = self.context().far_memory(&mut cursor)?;
+                    far = cursor;
+                    entries = current;
+                    return Some(item);
+                }
+                if let Some(item) = self.context().memory_use(u, uses, &self.values) {
+                    return Some(item);
+                }
+            }
+        })
     }
 }
 
@@ -244,21 +261,247 @@ fn bank(base: Register, bits: Bitness) -> Register {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum FarStep {
+    #[default]
+    Descriptor,
+    Indirect,
+    Task,
+    Save,
+    Stack(u8),
+    Tss,
+    Segment,
+    Switched,
+    Padding,
+    Current,
+    Token,
+    Busy,
+    Frame,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FarMemory {
+    path: super::far::Far,
+    step: FarStep,
+    count: u8,
+    stack: u8,
+    selector: Option<u8>,
+    levels: u8,
+}
+
 impl Effects<'_> {
+    #[inline(never)]
+    fn far_memory(mut self, cursor: &mut Option<FarMemory>) -> Option<MemoryAccess> {
+        use super::far::{PL0_SSP, Shadow};
+        use Access::{ConditionalRead, ConditionalWrite, Read, ReadWrite, Write};
+        use FarStep as S;
+        use MemoryAddress::{Direct, FromReads};
+        use MemoryRange::{Bytes, Dynamic, Within};
+        use Register as R;
+
+        self.mode = self.far_mode();
+        let mode = self.mode;
+        let indirect = self.instruction.memory_operand(0);
+        let descriptor = usize::from(indirect);
+        let cursor = cursor.get_or_insert_with(|| {
+            let path = self.far();
+            FarMemory {
+                path,
+                levels: path.shadow.levels(),
+                count: u8::from(indirect),
+                ..FarMemory::default()
+            }
+        });
+        let far = &mut cursor.path;
+        let n = usize::from(cursor.count);
+        let flat_size = mode.flat_size();
+        let flat = |base, offset| Address::implicit(mode, flat_size, base, R::INVALID, offset);
+        let task = |offset| Direct(flat(R::TR, offset).with_kind(Expression::Table));
+        let (address, range, access) = loop {
+            match cursor.step {
+                S::Descriptor => {
+                    cursor.step = S::Indirect;
+                    if far.descriptor.max == 0 {
+                        cursor.step = S::Stack(0);
+                        continue;
+                    }
+                    let address = if indirect {
+                        FromReads((0..1).into())
+                    } else {
+                        self.derived_address(Location::Descriptor(0), &[])?
+                    };
+                    let size = far.descriptor;
+                    let range = if size.max == 16 && size.min != 16 {
+                        Within(16)
+                    } else {
+                        Bytes(size.max.into())
+                    };
+                    break (address, range, size.read());
+                }
+                S::Indirect => {
+                    cursor.step = S::Task;
+                    if far.indirect.max == 0 {
+                        continue;
+                    }
+                    let address = FromReads((descriptor..descriptor + 1).into());
+                    break (address, Bytes(8), far.indirect.read());
+                }
+                S::Task => {
+                    if far.task.max == 0 {
+                        cursor.step = S::Stack(0);
+                        continue;
+                    }
+                    cursor.step = S::Save;
+                    let target = FromReads((descriptor + usize::from(far.indirect.min)..n).into());
+                    break (target, Dynamic, far.task.read());
+                }
+                S::Save => {
+                    cursor.step = S::Stack(0);
+                    break (task(0), Dynamic, far.task.write());
+                }
+                S::Stack(index) => {
+                    let (start, end, action) = match index {
+                        0 => (0, far.frame.min, Write),
+                        1 => (far.frame.min, far.frame.max, ConditionalWrite),
+                        2 => (0, far.parameters.min, Read),
+                        _ => (far.parameters.min, far.parameters.max, ConditionalRead),
+                    };
+                    cursor.step = match index {
+                        0 if far.frame.min != far.frame.max => S::Stack(1),
+                        0 | 1 if far.parameters.max != 0 => S::Stack(2),
+                        2 if far.parameters.min != far.parameters.max => S::Stack(3),
+                        _ if far.switched.max != 0 => {
+                            cursor.stack = cursor.count + u8::from(start != end);
+                            S::Tss
+                        }
+                        _ => S::Padding,
+                    };
+                    if start == end {
+                        continue;
+                    }
+                    let offset = if action.may_write() {
+                        -i64::from(end)
+                    } else {
+                        i64::from(start)
+                    };
+                    let address =
+                        Address::implicit(mode, mode.stack, bank(R::SP, mode.stack), R::SS, offset);
+                    break (Direct(address), Bytes((end - start).into()), action);
+                }
+                S::Tss => {
+                    let start = far.possible_tss.trailing_zeros();
+                    let certain = far.tss & (1 << start) != 0;
+                    let group = if certain {
+                        far.tss
+                    } else {
+                        far.possible_tss & !far.tss
+                    };
+                    let len = (group >> start).trailing_ones();
+                    let bytes = ((1u32 << len) - 1) << start;
+                    far.possible_tss &= !bytes;
+                    if bytes & far.selectors != 0 {
+                        cursor.selector.get_or_insert(cursor.count);
+                    }
+                    if far.possible_tss == 0 {
+                        cursor.step = S::Segment;
+                    }
+                    break (
+                        task(start.into()),
+                        Bytes(len as u16),
+                        if certain { Read } else { ConditionalRead },
+                    );
+                }
+                S::Segment => {
+                    cursor.step = S::Switched;
+                    let Some(first) = cursor.selector else {
+                        continue;
+                    };
+                    break (
+                        FromReads((usize::from(first)..n).into()),
+                        Bytes(8),
+                        far.stack_descriptor.read(),
+                    );
+                }
+                S::Switched => {
+                    cursor.step = S::Padding;
+                    let size = far.switched;
+                    let range = if size.min == size.max {
+                        Bytes(size.max.into())
+                    } else {
+                        Within(size.max.into())
+                    };
+                    break (
+                        FromReads((usize::from(cursor.stack)..n).into()),
+                        range,
+                        size.write(),
+                    );
+                }
+                S::Padding | S::Current => {
+                    let padding = matches!(cursor.step, S::Padding);
+                    cursor.step = S::Token;
+                    let current = far.shadow.effect(Shadow::CURRENT);
+                    if current.max == 0 {
+                        continue;
+                    }
+                    if padding {
+                        cursor.step = S::Current;
+                        break (Direct(flat(R::SSP, -4)), Bytes(4), current.write());
+                    }
+                    let frame = flat(R::SSP, -24).with_kind(Expression::Aligned(8));
+                    break (Direct(frame), Bytes(24), current.write());
+                }
+                S::Token | S::Busy | S::Frame => {
+                    if cursor.levels == 0 {
+                        return None;
+                    }
+                    let level = cursor.levels.trailing_zeros();
+                    let msr = PL0_SSP + level;
+                    let address =
+                        |off| Direct(flat(R::INVALID, off).with_kind(Expression::Msr(msr, 1)));
+                    let token = far.shadow.effect(Shadow::TOKEN << level);
+                    let frame = far.shadow.effect(Shadow::FRAME << level);
+                    let step = cursor.step;
+                    if matches!(step, S::Token) && token.min == 0 {
+                        cursor.step = S::Busy;
+                        break (address(0), Bytes(8), ConditionalRead);
+                    }
+                    if frame.max != 0 && !matches!(step, S::Frame) {
+                        cursor.step = S::Frame;
+                    } else {
+                        cursor.step = S::Token;
+                        cursor.levels &= cursor.levels - 1;
+                    }
+                    if matches!(step, S::Frame) {
+                        break (address(-24), Bytes(24), frame.write());
+                    }
+                    break (
+                        address(0),
+                        Bytes(8),
+                        if token.min != 0 {
+                            ReadWrite
+                        } else {
+                            ConditionalWrite
+                        },
+                    );
+                }
+            }
+        };
+        cursor.count += 1;
+        Some(MemoryAccess {
+            address,
+            range,
+            access,
+            space: MemorySpace::Linear,
+        })
+    }
+
     fn derived_address(&self, origin: Location, uses: &[Use]) -> Option<MemoryAddress> {
         use Register as R;
         let i = self.instruction;
         let mode = self.mode;
         let size = self.address_size();
         let implicit = |base, seg, disp, b| Address::implicit(mode, b, base, seg, disp);
-        let flat_size = if mode.code == Bitness::Bits64
-            || mode.execution == Some(super::ExecutionMode::Compatibility)
-            || mode.fred_enabled() == Some(true)
-        {
-            Bitness::Bits64
-        } else {
-            Bitness::Bits32
-        };
+        let flat_size = mode.flat_size();
         let flat = |base, off| implicit(base, R::INVALID, off, flat_size);
         Some(match origin {
             Location::Enclave => MemoryAddress::FromState(super::StateResource::Enclave),
@@ -276,7 +519,7 @@ impl Effects<'_> {
                         _ => true,
                     })
                     .count();
-                MemoryAddress::FromRead(index)
+                MemoryAddress::FromReads((index..index + 1).into())
             }
             origin => MemoryAddress::Direct(match origin {
                 Location::Pointer(r, s) => implicit(r, s, 0, register_size(r)?),
@@ -360,6 +603,7 @@ impl Effects<'_> {
                     .indexed(i.registers[usize::from(n)], 16),
                 Location::Operand(_)
                 | Location::Stack(_)
+                | Location::Far
                 | Location::FromRead(_)
                 | Location::FromComponent(_)
                 | Location::Enclave

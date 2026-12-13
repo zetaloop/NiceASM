@@ -7,6 +7,7 @@ mod effects;
 mod encoder;
 mod environment;
 mod evex;
+mod far;
 mod flags;
 mod formatter;
 mod generated;
@@ -31,6 +32,7 @@ pub use decoder::{
 };
 pub use effects::{RegisterAccess, RegisterBits};
 pub use encoder::{EncodeError, encode};
+pub use far::{FarTarget, GateCode};
 pub use flags::FlagEffects;
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind, Syntax};
 pub use generated::cpu::Feature;

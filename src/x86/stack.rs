@@ -48,11 +48,19 @@ impl Effects<'_> {
                 (self.mode.execution == Some(super::ExecutionMode::Real)).then_some(-6)
             }
             StackRule::Far(bytes) => {
+                if bytes < 0 {
+                    let frame = self.far().frame;
+                    return (frame.min != 0 && frame.min == frame.max)
+                        .then_some(-i64::from(frame.min));
+                }
                 let real = match i.code().mnemonic() {
-                    Mnemonic::CALL_FAR | Mnemonic::RETF => self.mode.real_segments() == Some(true),
+                    Mnemonic::RETF => self.mode.real_segments() == Some(true),
                     _ => self.mode.execution == Some(super::ExecutionMode::Real),
                 };
                 real.then(|| i64::from(bytes) + i64::from(imm(0).unwrap_or(0) as u16))
+            }
+            StackRule::Other if i.code().mnemonic() == Mnemonic::JMP_FAR => {
+                (self.far().task.max == 0).then_some(0)
             }
             StackRule::Other if !writes_sp() => Some(0),
             StackRule::Other => {

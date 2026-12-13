@@ -38,7 +38,7 @@ impl Mode {
             _ => self.cpl.map(|v| v == 0),
         }
     }
-    fn execution_is(self, test: impl Fn(ExecutionMode) -> bool) -> Option<bool> {
+    pub(super) fn execution_is(self, test: impl Fn(ExecutionMode) -> bool) -> Option<bool> {
         if let Some(v) = self.execution {
             return Some(test(v));
         }
@@ -64,6 +64,18 @@ impl Mode {
 
     pub(crate) fn real_segments(self) -> Option<bool> {
         self.execution_is(|v| matches!(v, ExecutionMode::Real | ExecutionMode::Virtual8086))
+    }
+
+    pub(super) fn flat_size(self) -> Bitness {
+        if self.code == Bitness::Bits64
+            || self.execution == Some(ExecutionMode::Compatibility)
+            || self.tss == Some(Bitness::Bits64)
+            || self.fred_enabled() == Some(true)
+        {
+            Bitness::Bits64
+        } else {
+            Bitness::Bits32
+        }
     }
 
     fn user(self) -> Option<bool> {
@@ -143,7 +155,10 @@ impl Effects<'_> {
             ),
             When::SupervisorShadow => m.shadow_stacks.supervisor,
             When::UserShadow => m.shadow_stacks.user,
-            When::NonzeroRelative(bits) => self.shared_ip_bits.map(|same| same < bits),
+            When::NonzeroRelative(bits) => match self.transfer {
+                super::far::Transfer::Near(same) => Some(same < bits),
+                _ => None,
+            },
             When::LoadSegments => and(m.fred_enabled(), m.user().map(|v| !v)).map(|v| !v),
         }
     }

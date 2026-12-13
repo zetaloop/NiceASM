@@ -282,6 +282,7 @@ enum Cached {
     Empty,
     Flags(FlagEffects),
     Components(u64),
+    Far(super::far::Far, u8),
     Selection(Selection),
     Tables(permute::Tables),
     Shuffle(permute::Reads),
@@ -338,6 +339,7 @@ pub(crate) enum Source {
     Mxcsr,
     Flags,
     X87Top,
+    Far,
 }
 
 impl Effects<'_> {
@@ -889,6 +891,11 @@ impl Effects<'_> {
                 r => r,
             },
             Source::When(index) => return self.guarded_register(index, a),
+            Source::Far => {
+                let access = self.far_register(&mut resolved.cached)?;
+                *entries = current;
+                return Some(access);
+            }
             Source::X87Top => {
                 return Some(RegisterAccess {
                     register: Register::X87STATUS,
@@ -971,6 +978,83 @@ impl Effects<'_> {
             access: a,
             bits,
         })
+    }
+
+    #[inline(never)]
+    fn far_register(self, cache: &mut Cached) -> Option<RegisterAccess> {
+        use super::far::Shadow;
+        use Access::{ConditionalRead, Read};
+        use Register as R;
+        if !matches!(cache, Cached::Far(..)) {
+            *cache = Cached::Far(self.far(), 0);
+        }
+        let Cached::Far(far, next) = cache else {
+            unreachable!()
+        };
+        let long = self.mode.code == Bitness::Bits64;
+        let ip = if long { R::RIP } else { R::EIP };
+        // The address of an indirect operand can already consume part of the return IP.
+        let base = match self.instruction.base {
+            R::RIP => 8,
+            R::EIP => 4,
+            _ => 0,
+        };
+        let width = if long { 8 } else { 4 };
+        loop {
+            let n = *next;
+            *next += 1;
+            let (register, access) = match n {
+                0 | 1 => {
+                    let low = if n == 0 { base } else { base.max(far.ip.min) };
+                    let high = if n == 0 { far.ip.min } else { far.ip.max }.min(width);
+                    if low >= high {
+                        continue;
+                    }
+                    let access = if n == 0 { Read } else { ConditionalRead };
+                    return Part::Bits(u16::from(low) * 8, u16::from(high) * 8).access(
+                        ip,
+                        u16::from(width) * 8,
+                        access,
+                    );
+                }
+                2 if far.ip.max != 0
+                    && (long
+                        || !self.instruction.memory_operand(0)
+                        || self.instruction.segment() != R::CS) =>
+                {
+                    (R::CS, far.ip.read())
+                }
+                3 if far.switched.max != 0 && long => (R::SS, far.switched.read()),
+                4 if far.switched.max != 0 => (R::SS, far.switched.write()),
+                5 if far.possible_tss != 0 || far.task.max != 0 => (
+                    R::TR,
+                    if far.switched.min != 0 || far.task.min != 0 {
+                        Read
+                    } else {
+                        ConditionalRead
+                    },
+                ),
+                6 | 7 => {
+                    let effect =
+                        far.shadow
+                            .effect(if n == 6 { Shadow::READ } else { Shadow::WRITE });
+                    if effect.max == 0 {
+                        continue;
+                    }
+                    (
+                        R::SSP,
+                        if n == 6 {
+                            effect.read()
+                        } else {
+                            effect.write()
+                        },
+                    )
+                }
+                0..=5 => continue,
+                _ => return None,
+            };
+            return Some(RegisterAccess::whole(register, access));
+        }
     }
 
     fn guarded_register(self, index: u8, access: Access) -> Option<RegisterAccess> {
