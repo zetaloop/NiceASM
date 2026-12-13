@@ -1,3 +1,4 @@
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
@@ -294,6 +295,7 @@ def registers(
     extents = {}
     sources = {}
     moves = {}
+    permutations = defaultdict(set)
     bounds_init: Use = ("Bounds", None, "Write")
 
     def bind(kind: str, param: Parameter, tests: tuple[str, ...]) -> int:
@@ -414,6 +416,11 @@ def registers(
         memory = any(o.name in {"MEM0", "AGEN"} for o in args)
         attrs = set(r.attributes or ())
         repeat = int(r.inum in enc.repeated)
+        indexed = (
+            len(args) == 3
+            and args[2].name != "IMM0"
+            and re.fullmatch(r"VPERM(I2|T2)?(B|W|D|Q|PS|PD)", r.iclass)
+        )
         for (mode, eosz), code in variants[r.inum].items():
             d = codes[code]
             lanes = mask_width(p, d) if "MASKOP_EVEX" in attrs else 0
@@ -496,8 +503,20 @@ def registers(
                     if args[-1].name.startswith("REG"):
                         add("Masked", "r", (test, f"Selected({len(args) - 1})"))
 
+                if indexed:
+                    unit = d.operands[0].element_bits
+                    count = d.operands[0].bits // unit
+                    index = 0 if indexed[1] == "I2" else 1
+                    permutations[unit, count, index, indexed[1] is not None].add(code)
+                    for part in ("Index", "Upper", "Other", "Last"):
+                        if part == "Last" and memory:
+                            continue
+                        for action in ("r", "cr"):
+                            add("Permute", action, part)
+                    add("Enclosing", "w", 0)
+
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
-                    if cfcmov and n and o.name.startswith("REG"):
+                    if (indexed or (cfcmov and n)) and o.name.startswith("REG"):
                         continue
                     if test is not None and n == slot_mask:
                         add("Masked", "r", (test, "Sign"))
@@ -1229,6 +1248,8 @@ def registers(
             case (row, piece):
                 source = "MaskedPart" if kind == "Masked" else "Piece"
                 src = f"{kind}({row},{source}::{piece})"
+            case str() if kind == "Permute":
+                src = f"Permute(Permutation::{arg})"
             case str():
                 src = f"{kind}(R::{arg})"
             case int():
@@ -1267,7 +1288,7 @@ def registers(
                 "Code::" + name
             )
     output.write_text(
-        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Mapping,Extension,FieldLayout,Inputs,Masking,Piece,SavedRegister,Span,Source::{self,*}}};\n"
+        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Mapping,Extension,FieldLayout,Inputs,Masking,Permutation,Piece,SavedRegister,Span,Source::{self,*}}};\n"
         "pub(crate) fn selector(code:Code)->Option<R>{match code{"
         + "".join(
             f"{'|'.join(sorted(group))}=>Some(R::{r}),"
@@ -1294,6 +1315,12 @@ def registers(
         + x86_leaves.emit(lookups)
         + f"pub(crate) static EXTENTS:[E;{len(extents)}]=[{','.join('E::' + e for e in extents)}];\n"
         + f"pub(crate) static SOURCES:[(u8,u8,u8,u16);{len(sources)}]={list(sources)};\n"
+        + "pub(crate) fn permutation(code:Code)->(u8,u8,usize,bool){match code{"
+        + ",".join(
+            f"{'|'.join('Code::' + name for name in sorted(group))}=>({unit},{count},{index},{str(dual).lower()})"
+            for (unit, count, index, dual), group in permutations.items()
+        )
+        + ",_=>unreachable!()}}\n"
         + f"pub(crate) static MOVES:[(Mapping,u8,u8,u8);{len(moves)}]=["
         + ",".join(
             f"(Mapping::{kind},{unit},{count},{slot})"

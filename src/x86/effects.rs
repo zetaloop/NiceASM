@@ -1,5 +1,7 @@
 use core::ops::Range;
 
+mod permute;
+
 use super::{
     Access, AddressInput, Bitness, Effects, FlagEffects, Register, RegisterClass, Runs, Snapshot,
     address::Kind,
@@ -220,6 +222,14 @@ pub(crate) enum MaskedPart {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum Permutation {
+    Index,
+    Upper,
+    Other,
+    Last,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) enum Mapping {
     Copy,
     Even,
@@ -265,10 +275,18 @@ impl Mapping {
 }
 
 #[derive(Default)]
+enum Cached {
+    #[default]
+    Empty,
+    Flags(FlagEffects),
+    Components(u64),
+    Selection(Selection),
+    Tables(permute::Tables),
+}
+
+#[derive(Default)]
 struct Resolved {
-    flags: Option<FlagEffects>,
-    components: Option<u64>,
-    selection: Option<Selection>,
+    cached: Cached,
     base_read: bool,
     index_read: bool,
 }
@@ -287,6 +305,7 @@ pub(crate) enum Source {
     Index(u8),
     Segment(u8),
     Masked(u8, MaskedPart),
+    Permute(Permutation),
     Reg(Register),
     Upper(Register),
     Status(u8),
@@ -471,9 +490,14 @@ impl Effects<'_> {
     ) -> Option<RegisterAccess> {
         let i = self.instruction;
         let extent = generated::effects::EXTENTS[usize::from(test)];
-        let selection = resolved
-            .selection
-            .get_or_insert_with(|| extent.selection(i, self.status_register(), read));
+        let selection = match resolved.cached {
+            Cached::Selection(s) => s,
+            _ => {
+                let s = extent.selection(i, self.status_register(), read);
+                resolved.cached = Cached::Selection(s);
+                s
+            }
+        };
         let lanes = if access == Access::Read {
             selection.selected
         } else {
@@ -627,7 +651,7 @@ impl Effects<'_> {
                 }
                 let all = u64::MAX >> (64 - count);
                 let (required, possible) =
-                    mapping.reads(selection, all, merge, source == dest && !zeroing);
+                    mapping.reads(&selection, all, merge, source == dest && !zeroing);
                 let mask = if access == Access::Read {
                     required
                 } else {
@@ -752,6 +776,10 @@ impl Effects<'_> {
                 let read = |q| values.and_then(|v| v.read(q));
                 return self.masked(test, part, a, resolved, V::PROVIDED.then_some(&read));
             }
+            Source::Permute(part) => {
+                let read = |q| values.and_then(|v| v.read(q));
+                return self.permute(part, a, &mut resolved.cached, V::PROVIDED.then_some(&read));
+            }
             Source::DataSegment => match i.segment() {
                 Register::INVALID => Register::DS,
                 r => r,
@@ -802,22 +830,25 @@ impl Effects<'_> {
             }
             Source::Field(row, piece) => return self.field(row, piece, a),
             Source::Saved(n) => {
-                return Self::component(
-                    n,
-                    a,
-                    if let Some(input) = values {
-                        *resolved
-                            .components
-                            .get_or_insert_with(|| self.selected_components(input))
-                    } else {
-                        u64::MAX
-                    },
-                );
+                let components = match resolved.cached {
+                    Cached::Components(mask) => mask,
+                    _ => {
+                        let mask = values.map_or(u64::MAX, |v| self.selected_components(v));
+                        resolved.cached = Cached::Components(mask);
+                        mask
+                    }
+                };
+                return Self::component(n, a, components);
             }
             Source::Flags => {
-                let f = resolved
-                    .flags
-                    .get_or_insert_with(|| self.flag_effects(values));
+                let f = match resolved.cached {
+                    Cached::Flags(f) => f,
+                    _ => {
+                        let f = self.flag_effects(values);
+                        resolved.cached = Cached::Flags(f);
+                        f
+                    }
+                };
                 let mask = match a {
                     Access::Read => f.read,
                     Access::Write => f.modified() & !f.conditional,

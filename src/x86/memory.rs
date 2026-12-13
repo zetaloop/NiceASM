@@ -142,6 +142,7 @@ pub(crate) enum Extent {
 
 pub(crate) struct Use(pub Location, pub Access, pub Extent, pub MemorySpace);
 
+#[derive(Clone, Copy)]
 pub(crate) struct Selection {
     pub selected: u64,
     pub unknown: u64,
