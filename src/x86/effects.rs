@@ -1,5 +1,6 @@
 use core::ops::Range;
 
+pub(crate) mod convert;
 mod permute;
 pub(crate) mod shift;
 
@@ -283,6 +284,7 @@ enum Cached {
     Selection(Selection),
     Tables(permute::Tables),
     Shift(shift::Reads),
+    Convert(convert::Reads),
 }
 
 #[derive(Default)]
@@ -308,6 +310,7 @@ pub(crate) enum Source {
     Masked(u8, MaskedPart),
     Permute(Permutation),
     Shift,
+    Convert(u8, u8, convert::Conversion),
     Reg(Register),
     Upper(Register),
     Status(u8),
@@ -856,6 +859,18 @@ impl Effects<'_> {
             Source::Shift => {
                 let read = |q| values.and_then(|v| v.read(q));
                 let access = self.shift(&mut resolved.cached, V::PROVIDED.then_some(&read))?;
+                *entries = current;
+                return Some(access);
+            }
+            Source::Convert(from, to, kind) => {
+                let read = |q| values.and_then(|v| v.read(q));
+                let access = self.convert(
+                    from,
+                    to,
+                    kind,
+                    &mut resolved.cached,
+                    V::PROVIDED.then_some(&read),
+                )?;
                 *entries = current;
                 return Some(access);
             }

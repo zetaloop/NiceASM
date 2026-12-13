@@ -189,6 +189,24 @@ def scalar_inputs(d: Definition) -> tuple[int, int, int, int, int]:
     )
 
 
+def conversion(d: Definition) -> str:
+    name = d.mnemonic
+    dest, source = d.operands[:2]
+    out = dest.element_bits
+    if name.endswith(("2IBS", "2IUBS")):
+        # In-place byte conversions preserve a whole word or dword when masked off.
+        out = source.element_bits
+    if name.startswith(("VCVT2", "VCVTNE2")):
+        kind = "Pair"
+    elif name.startswith("VCVTBIAS"):
+        kind = "BiasBF8" if "2BF8" in name else "BiasHF8"
+    elif name[:-2] == "VPMOV":
+        kind = "Truncate"
+    else:
+        kind = "Single"
+    return f"{source.element_bits},{out},Conversion::{kind}"
+
+
 def shadow_path(record: Any, mode: int, eosz: int) -> tuple[str, ...]:
     if any(o.name == "RELBR" for o in record.operands):
         return ("Shadow", f"NonzeroRelative({64 if mode == 2 else 8 << eosz})")
@@ -485,6 +503,12 @@ def registers(
             lanes = mask_width(p, d) if "MASKOP_EVEX" in attrs else 0
             factor = element_inputs(r, d) if lanes else None
             scalar = d.mnemonic in scalar_ops and len(args) >= 3
+            convert = (
+                lanes
+                and d.operands[0].masking == "Packed"
+                and args[0].name.startswith("REG")
+                and (r.category == "CONVERT" or r.iclass.startswith("VPMOV"))
+            )
             predicate, slot_mask = selections.get((r.inum, mode, eosz), (None, None))
             cfcmov = r.iclass.startswith("CFCMOV")
             if cfcmov:
@@ -632,7 +656,12 @@ def registers(
 
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
                     if (
-                        indexed or factor or scalar or shift or (cfcmov and n)
+                        indexed
+                        or factor
+                        or scalar
+                        or shift
+                        or convert
+                        or (cfcmov and n)
                     ) and o.name.startswith("REG"):
                         continue
                     if test is not None and n == slot_mask:
@@ -692,6 +721,9 @@ def registers(
                                     add("Segment", "r", n)
                     elif o.name.startswith("REG") and op.access != "None":
                         terms.update(dict.fromkeys(explicit(code, n, mode, memory)))
+                if convert:
+                    add("Convert", "r", conversion(d))
+                    add("Enclosing", "w", 0)
                 if shift:
                     op = shift[1]
                     direction = (
@@ -1382,6 +1414,8 @@ def registers(
                 src = f"{kind}({row},{source}::{piece})"
             case str() if kind == "Permute":
                 src = f"Permute(Permutation::{arg})"
+            case str() if kind == "Convert":
+                src = f"Convert({arg})"
             case str():
                 src = f"{kind}(R::{arg})"
             case int():
@@ -1456,6 +1490,7 @@ def registers(
             for (a, b, c, upper, low), group in scalars.items()
         )
         + ",_=>unreachable!()}}\n"
+        + "use crate::x86::effects::convert::Conversion;\n"
         + "use crate::x86::effects::shift::{Direction,Count,Form};\n"
         + "pub(crate) fn shift(code:Code)->Form{match code{"
         + ",".join(
