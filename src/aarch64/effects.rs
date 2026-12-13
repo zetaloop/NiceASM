@@ -1,6 +1,6 @@
 pub(super) mod input;
 
-use super::{Instruction, Register, SysReg, generated};
+use super::{Feature, Instruction, Register, SysReg, generated};
 pub use input::{RegisterInput, RegisterValues, Snapshot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,6 +28,8 @@ pub struct Mode {
     pub svl_bytes: Option<u32>,
     /// Current PSTATE.SM.
     pub streaming: Option<bool>,
+    /// Current PSTATE.ZA, independent of streaming mode.
+    pub za: Option<bool>,
     /// Effective IsFullA64Enabled() in streaming mode.
     pub full_a64: Option<bool>,
 }
@@ -45,11 +47,17 @@ pub enum Storage {
     Zt0,
 }
 
-pub(super) enum Execution {
-    Any,
-    Privileged,
-    Streaming,
-    Full,
+#[derive(Default)]
+pub(super) struct Execution {
+    pub privileged: bool,
+    pub streaming: bool,
+    pub full: bool,
+    pub za: bool,
+    pub zt0: bool,
+    pub sve: bool,
+    pub fpcr: bool,
+    pub normal_requires: Option<Feature>,
+    pub restricted_requires: Option<Feature>,
 }
 
 struct Paths {
@@ -80,6 +88,7 @@ impl Mode {
         vl_bytes: None,
         svl_bytes: None,
         streaming: None,
+        za: None,
         full_a64: None,
     };
 
@@ -177,10 +186,11 @@ impl SysReg {
 
 /// The execution effects of a concrete instruction.
 #[derive(Debug, Clone, Copy)]
-pub struct Effects<'a, V = ()> {
+pub struct Effects<'a, V = (), C = fn(Feature) -> Option<bool>> {
     instruction: &'a Instruction,
     mode: Mode,
     values: V,
+    cpu: Option<C>,
 }
 
 impl Instruction {
@@ -189,6 +199,7 @@ impl Instruction {
             instruction: self,
             mode: Mode::UNKNOWN,
             values: (),
+            cpu: None,
         }
     }
 }
@@ -204,31 +215,50 @@ pub struct FlagEffects {
     pub conditional_read: u32,
 }
 
-impl<'a, V: RegisterValues> Effects<'a, V> {
+impl<'a, V: RegisterValues, C: Fn(Feature) -> Option<bool>> Effects<'a, V, C> {
+    fn feature(&self, feature: Feature) -> Option<bool> {
+        self.cpu.as_ref().and_then(|read| read(feature))
+    }
+
     fn paths(&self) -> Paths {
         let mode = self.mode;
         let execution = generated::execution(self.instruction);
-        let allowed =
-            mode.el != Some(ExceptionLevel::EL0) || !matches!(execution, Execution::Privileged);
+        let available = |feature| self.feature(feature) != Some(false);
+        let needs_sme = execution.za || execution.streaming;
+        let allowed = !(execution.privileged && mode.el == Some(ExceptionLevel::EL0)
+            || execution.za && mode.za == Some(false)
+            || execution.streaming && mode.streaming == Some(false))
+            && (!execution.zt0 || available(Feature::SME2))
+            && (!needs_sme || available(Feature::SME));
+        let varies = execution.sve
+            || execution.fpcr
+            || execution.full
+            || execution.restricted_requires.is_some();
         let streaming = allowed
             && mode.streaming != Some(false)
-            && !matches!((mode.vl_bytes, mode.svl_bytes), (Some(vl), Some(svl)) if vl != svl);
+            && !matches!((mode.vl_bytes, mode.svl_bytes), (Some(vl), Some(svl)) if vl != svl)
+            && (needs_sme || !varies || available(Feature::SME));
+        let restricted = streaming
+            && mode.full_a64 != Some(true)
+            && !execution.full
+            && execution.restricted_requires.is_none_or(available);
         Paths {
             normal: allowed
                 && mode.streaming != Some(true)
-                && !matches!(execution, Execution::Streaming),
-            full: streaming && mode.full_a64 != Some(false),
-            restricted: streaming
-                && mode.full_a64 != Some(true)
-                && !matches!(execution, Execution::Full),
+                && !execution.streaming
+                && (!execution.sve || available(Feature::SVE))
+                && execution.normal_requires.is_none_or(available),
+            full: streaming
+                && mode
+                    .full_a64
+                    .unwrap_or_else(|| !varies || available(Feature::SME_FA64)),
+            restricted,
         }
     }
 
     /// Supplies the execution state shared by the instruction's effect queries.
     pub fn with_mode(mut self, mut mode: Mode) -> Self {
-        if mode.streaming.is_none()
-            && matches!(generated::execution(self.instruction), Execution::Streaming)
-        {
+        if mode.streaming.is_none() && generated::execution(self.instruction).streaming {
             mode.streaming = Some(true);
         }
         if mode.streaming == Some(true) && (mode.vl_bytes.is_some() != mode.svl_bytes.is_some()) {
@@ -239,15 +269,26 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
         self
     }
 
+    /// Supplies target capabilities separately from the current execution state.
+    pub fn with_cpu<F: Fn(Feature) -> Option<bool>>(self, read: F) -> Effects<'a, V, F> {
+        Effects {
+            instruction: self.instruction,
+            mode: self.mode,
+            values: self.values,
+            cpu: Some(read),
+        }
+    }
+
     /// Supplies register inputs on demand. Return `None` for an unknown value.
     pub fn with_registers<F: Fn(RegisterInput) -> Option<u64>>(
         self,
         read: F,
-    ) -> Effects<'a, Snapshot<F>> {
+    ) -> Effects<'a, Snapshot<F>, C> {
         Effects {
             instruction: self.instruction,
             mode: self.mode,
             values: Snapshot(read),
+            cpu: self.cpu,
         }
     }
 
