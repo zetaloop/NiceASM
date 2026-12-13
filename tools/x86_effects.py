@@ -139,6 +139,27 @@ def mask_width(p: Any, d: Definition) -> int:
     return dest.bits // dest.element_bits
 
 
+def element_inputs(record: Any, d: Definition) -> int | None:
+    """Bits supplied by each factor in one result element, in result order."""
+    dest = d.operands[0]
+    if dest.masking != "Packed" or not dest.registers:
+        return None
+    if record.category == "IFMA":
+        return 52
+    if record.iclass in {"VPMULDQ", "VPMULUDQ"}:
+        return 32
+    if record.category in {"VFMA", "FP16", "LOGICAL", "LOGICAL_FP", "AVX512_BITALG"}:
+        return dest.element_bits
+    if re.fullmatch(
+        r"V(ADD|DIV|EXP2|FIXUPIMM|GETEXP|GETMANT|MAX|MIN|MINMAX|MUL|RANGE|RCP(14|28)?|REDUCE|RNDSCALE|RSQRT(14|28)?|SCALEF|SQRT|SUB)(P[HSD]|BF16)"
+        r"|VP(ABS|ADD(US|S)?|AVG|LZCNT|M(AX|IN)[SU]|MUL(H|HU|HRS|L)|OPCNT|SUB(US|S)?)[BWDQ]"
+        r"|VDP(BF16|PH)PS|VPDP[BW][SU][SU]DS?|VPMADD(UBSW|WD)|VGF2P8MULB",
+        record.iclass,
+    ):
+        return dest.element_bits
+    return None
+
+
 def shadow_path(record: Any, mode: int, eosz: int) -> tuple[str, ...]:
     if any(o.name == "RELBR" for o in record.operands):
         return ("Shadow", f"NonzeroRelative({64 if mode == 2 else 8 << eosz})")
@@ -296,6 +317,7 @@ def registers(
     sources = {}
     moves = {}
     permutations = defaultdict(set)
+    elements = {}
     bounds_init: Use = ("Bounds", None, "Write")
 
     def bind(kind: str, param: Parameter, tests: tuple[str, ...]) -> int:
@@ -424,6 +446,7 @@ def registers(
         for (mode, eosz), code in variants[r.inum].items():
             d = codes[code]
             lanes = mask_width(p, d) if "MASKOP_EVEX" in attrs else 0
+            factor = element_inputs(r, d) if lanes else None
             predicate, slot_mask = selections.get((r.inum, mode, eosz), (None, None))
             cfcmov = r.iclass.startswith("CFCMOV")
             if cfcmov:
@@ -515,8 +538,39 @@ def registers(
                             add("Permute", action, part)
                     add("Enclosing", "w", 0)
 
+                if factor:
+                    control = (
+                        test
+                        if test is not None
+                        else extents.setdefault(f"Predicated({lanes})", len(extents))
+                    )
+                    dest = d.operands[0]
+                    stride = dest.element_bits
+                    assert dest.bits == stride * lanes and factor <= stride, code
+                    inputs = sum(
+                        1 << j
+                        for j, o in enumerate(args)
+                        if o.name.startswith("REG") and o.rw in {"r", "rw"}
+                    )
+                    product = "None" if factor == stride else f"Some(0..{factor})"
+                    if inputs & 1:
+                        parts = [(0, 1, "None")]
+                    else:
+                        parts = [(0, inputs, product)]
+                        if factor < stride:
+                            parts.append((0, 0, f"Some({factor}..{stride})"))
+                    for slot in range(1, len(args)):
+                        if inputs & (1 << slot):
+                            parts.append((slot, 1 << slot, product))
+                    for part in parts:
+                        row = elements.setdefault(part, len(elements))
+                        add("Masked", "r", (control, f"Element({row})"))
+                    add("Enclosing", "w", 0)
+
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
-                    if (indexed or (cfcmov and n)) and o.name.startswith("REG"):
+                    if (indexed or factor or (cfcmov and n)) and o.name.startswith(
+                        "REG"
+                    ):
                         continue
                     if test is not None and n == slot_mask:
                         add("Masked", "r", (test, "Sign"))
@@ -1315,6 +1369,9 @@ def registers(
         + x86_leaves.emit(lookups)
         + f"pub(crate) static EXTENTS:[E;{len(extents)}]=[{','.join('E::' + e for e in extents)}];\n"
         + f"pub(crate) static SOURCES:[(u8,u8,u8,u16);{len(sources)}]={list(sources)};\n"
+        + f"pub(crate) static ELEMENTS:[(u8,u8,Option<core::ops::Range<u16>>);{len(elements)}]=["
+        + ",".join(f"({slot},{active},{span})" for slot, active, span in elements)
+        + "];\n"
         + "pub(crate) fn permutation(code:Code)->(u8,u8,usize,bool){match code{"
         + ",".join(
             f"{'|'.join('Code::' + name for name in sorted(group))}=>({unit},{count},{index},{str(dual).lower()})"

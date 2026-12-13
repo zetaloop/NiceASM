@@ -214,6 +214,7 @@ pub(crate) enum MaskedPart {
     Destination,
     DataSegment,
     Data(u8),
+    Element(u8),
     Merge(u8),
     Input(u8),
     Pass(u8),
@@ -504,6 +505,45 @@ impl Effects<'_> {
             selection.unknown
         };
         let register = match part {
+            MaskedPart::Element(row) => {
+                let (slot, active, span) = &generated::effects::ELEMENTS[usize::from(row)];
+                let slot = usize::from(*slot);
+                let reg = i.registers[slot];
+                if i.registers[..slot].contains(&reg) {
+                    return None;
+                }
+                let input = slot != 0
+                    || i.registers
+                        .iter()
+                        .enumerate()
+                        .any(|(j, &r)| active & (1 << j) != 0 && reg == r);
+                let keep = slot == 0 && !i.modifiers().zeroing;
+                let count = match extent {
+                    Extent::Predicated(n) | Extent::Elements(_, _, n, _) => n,
+                    _ => unreachable!(),
+                };
+                let all = u64::MAX >> (64 - count);
+                let mask = match (input, keep) {
+                    (true, true) => all,
+                    (true, false) => selection.selected | selection.unknown,
+                    (false, true) => all & !selection.selected,
+                    (false, false) => return None,
+                };
+                let stride = reg.bit_size(self.mode.code)? / u16::from(count);
+                let range = span.clone().unwrap_or(0..stride);
+                let mut bits = RegisterBits::masked(range.end - range.start, mask)?;
+                bits.first = range.start;
+                bits.stride = stride;
+                return Some(RegisterAccess {
+                    register: reg,
+                    access: if input != keep && selection.unknown != 0 {
+                        Access::ConditionalRead
+                    } else {
+                        Access::Read
+                    },
+                    bits: (mask != all || span.is_some()).then_some(bits),
+                });
+            }
             MaskedPart::Selected(n) => {
                 let active = selection.active();
                 let r = i.registers[usize::from(n)];
