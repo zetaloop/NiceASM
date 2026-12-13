@@ -218,7 +218,7 @@ pub(crate) enum MaskedPart {
     Element(u8),
     Merge(u8),
     Input(u8),
-    Pass(u8),
+    Scalar(u8),
     Sign,
     Gather,
 }
@@ -675,12 +675,40 @@ impl Effects<'_> {
                 index.bits = Some(bits);
                 return Some(index);
             }
-            MaskedPart::Pass(row) => {
-                let (_, unit, _, _) = generated::effects::MOVES[usize::from(row)];
+            MaskedPart::Scalar(slot) => {
+                let slot = usize::from(slot);
+                let register = i.registers[slot];
+                if i.registers[..slot].contains(&register) {
+                    return None;
+                }
+                let (inputs, upper, low) = generated::effects::scalar(i.code());
+                let pass = if register == i.registers[upper] {
+                    !low
+                } else {
+                    0
+                };
+                let mut on = pass;
+                for (bits, &source) in inputs.into_iter().zip(&i.registers) {
+                    if source == register {
+                        on |= bits;
+                    }
+                }
+                let off = if slot == 0 && !i.modifiers().zeroing {
+                    pass | low
+                } else {
+                    pass
+                };
+                let mask = match (selection.active(), access) {
+                    (Some(true), Access::Read) => on,
+                    (Some(false), Access::Read) => off,
+                    (None, Access::Read) => on & off,
+                    (None, _) => on ^ off,
+                    _ => return None,
+                };
                 return Some(RegisterAccess {
-                    register: i.registers[1],
+                    register,
                     access,
-                    bits: Some(RegisterBits::range(unit.into()..128)),
+                    bits: Some(RegisterBits::masked(16, mask.into())?),
                 });
             }
             MaskedPart::Input(row) | MaskedPart::Merge(row) => {

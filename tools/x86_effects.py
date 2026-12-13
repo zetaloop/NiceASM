@@ -160,6 +160,27 @@ def element_inputs(record: Any, d: Definition) -> int | None:
     return None
 
 
+def scalar_inputs(d: Definition) -> tuple[int, int, int, int, int]:
+    """Low arithmetic inputs and the unconditional high source in 16-bit units."""
+    dest, _, source = d.operands[:3]
+    assert dest.element_bits in {16, 32, 64} and source.element_bits in {16, 32, 64}, (
+        d.mnemonic
+    )
+    low = (1 << (dest.element_bits // 16)) - 1
+    operand = (1 << (source.element_bits // 16)) - 1
+    unary = d.mnemonic.startswith(
+        ("VCVT", "VGET", "VMOV", "VRCP", "VREDUCE", "VRNDSCALE", "VRSQRT", "VSQRT")
+    )
+    upper = 0 if re.search(r"(132|213|231)S[HSD]$", d.mnemonic) else 1
+    return (
+        low if dest.access == "ReadWrite" else 0,
+        0 if unary else low,
+        operand,
+        upper,
+        low,
+    )
+
+
 def shadow_path(record: Any, mode: int, eosz: int) -> tuple[str, ...]:
     if any(o.name == "RELBR" for o in record.operands):
         return ("Shadow", f"NonzeroRelative({64 if mode == 2 else 8 << eosz})")
@@ -319,6 +340,14 @@ def registers(
     permutations = defaultdict(set)
     elements = {}
     shifts = defaultdict(set)
+    scalars = defaultdict(set)
+    scalar_ops = {
+        d.mnemonic
+        for d in codes.values()
+        if len(d.operands) >= 3
+        and d.operands[0].masking == "Element"
+        and d.operands[1].count == 1
+    }
     bounds_init: Use = ("Bounds", None, "Write")
 
     def bind(kind: str, param: Parameter, tests: tuple[str, ...]) -> int:
@@ -449,6 +478,7 @@ def registers(
             d = codes[code]
             lanes = mask_width(p, d) if "MASKOP_EVEX" in attrs else 0
             factor = element_inputs(r, d) if lanes else None
+            scalar = d.mnemonic in scalar_ops and len(args) >= 3
             predicate, slot_mask = selections.get((r.inum, mode, eosz), (None, None))
             cfcmov = r.iclass.startswith("CFCMOV")
             if cfcmov:
@@ -458,6 +488,7 @@ def registers(
             move = None
             if (
                 "MASKOP_EVEX" in attrs
+                and not scalar
                 and args[0].name.startswith("REG")
                 and (
                     r.category in {"COMPRESS", "EXPAND"}
@@ -540,6 +571,18 @@ def registers(
                             add("Permute", action, part)
                     add("Enclosing", "w", 0)
 
+                if scalar:
+                    scalars[scalar_inputs(d)].add(code)
+                    control = (
+                        test
+                        if test is not None
+                        else extents.setdefault("Predicated(1)", len(extents))
+                    )
+                    for slot in range(2 if memory else 3):
+                        for action in ("r", "cr"):
+                            add("Masked", action, (control, f"Scalar({slot})"))
+                    add("Enclosing", "w", 0)
+
                 if factor:
                     control = (
                         test
@@ -571,7 +614,7 @@ def registers(
 
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
                     if (
-                        indexed or factor or shift or (cfcmov and n)
+                        indexed or factor or scalar or shift or (cfcmov and n)
                     ) and o.name.startswith("REG"):
                         continue
                     if test is not None and n == slot_mask:
@@ -593,12 +636,10 @@ def registers(
                             for action in ("r", "cr"):
                                 add("Masked", action, (control, f"Merge({row})"))
                             add("Enclosing", "w", 0)
-                        elif n == len(args) - 1:
+                        else:
+                            assert n == len(args) - 1
                             for action in ("r", "cr"):
                                 add("Masked", action, (control, f"Input({row})"))
-                        else:
-                            assert "SIMD_SCALAR" in attrs and n == 1
-                            add("Masked", "r", (control, f"Pass({row})"))
                     elif layout and n == layout[0]:
                         assert test is not None
                         row = sources.setdefault(layout, len(sources))
@@ -1398,6 +1439,12 @@ def registers(
         + f"pub(crate) static ELEMENTS:[(u8,u8,Option<core::ops::Range<u16>>);{len(elements)}]=["
         + ",".join(f"({slot},{active},{span})" for slot, active, span in elements)
         + "];\n"
+        + "pub(crate) fn scalar(code:Code)->([u8;3],usize,u8){match code{"
+        + ",".join(
+            f"{'|'.join('Code::' + name for name in sorted(group))}=>([{a},{b},{c}],{upper},{low})"
+            for (a, b, c, upper, low), group in scalars.items()
+        )
+        + ",_=>unreachable!()}}\n"
         + "use crate::x86::effects::shift::{Direction,Count,Form};\n"
         + "pub(crate) fn shift(code:Code)->Form{match code{"
         + ",".join(
