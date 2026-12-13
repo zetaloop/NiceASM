@@ -284,6 +284,7 @@ enum Cached {
     Selection(Selection),
     Tables(permute::Tables),
     Shuffle(permute::Reads),
+    Bits(permute::Bits),
     Shift(shift::Reads),
     Convert(convert::Reads),
 }
@@ -300,6 +301,7 @@ pub(crate) enum VectorInput {
     Shift,
     Convert(u8, u8, convert::Conversion),
     Shuffle(u8, u8, permute::Shuffle),
+    BitSelect(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -876,6 +878,7 @@ impl Effects<'_> {
                     VectorInput::Shuffle(unit, first, kind) => {
                         self.shuffle(unit, first, kind, cache, input)
                     }
+                    VectorInput::BitSelect(width) => self.bit_select(width, cache, input),
                 }?;
                 *entries = current;
                 return Some(access);

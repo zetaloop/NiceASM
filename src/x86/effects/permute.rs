@@ -175,7 +175,98 @@ pub(super) struct Tables {
     index_bits: u16,
 }
 
+pub(super) struct Bits {
+    reads: Reads,
+    pending: u64,
+    unknown: bool,
+    offset: u16,
+}
+
 impl Effects<'_> {
+    #[inline(never)]
+    pub(super) fn bit_select(
+        &self,
+        width: u8,
+        cache: &mut Cached,
+        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+    ) -> Option<RegisterAccess> {
+        let i = self.instruction;
+        let [control, data] = if width == 1 { [2, 1] } else { [1, 2] };
+        let count = i.registers[1].bit_size(self.mode.code)? / 8;
+        if !matches!(cache, Cached::Bits(_)) {
+            let selection = match cache {
+                Cached::Selection(s) => *s,
+                _ => Extent::Predicated(count as u8).selection(i, self.status_register(), read),
+            };
+            let mut registers =
+                [0, control, data].map(|j| i.registers[j].enclosing(self.mode.code));
+            if width == 1 || i.modifiers().zeroing {
+                registers[0] = Register::INVALID;
+            }
+            *cache = Cached::Bits(Bits {
+                reads: Reads {
+                    registers,
+                    elements: [Lanes::default(); 3],
+                    unit: 1,
+                },
+                pending: selection.selected | selection.unknown,
+                unknown: selection.unknown != 0,
+                offset: 0,
+            });
+        }
+        let Cached::Bits(state) = cache else {
+            unreachable!()
+        };
+        loop {
+            if let Some(mut access) = state.reads.next() {
+                access.bits.as_mut()?.first = state.offset - 64;
+                return Some(access);
+            }
+            if state.offset >= count * 8 {
+                return None;
+            }
+            let registers = state.reads.registers;
+            let mut elements = [Lanes::default(); 3];
+            for j in 0..8 {
+                let active = state.pending & (1 << j) != 0;
+                let old = 0xff << (8 * j);
+                if !active || state.unknown {
+                    elements[0].possible |= old;
+                    if !active {
+                        elements[0].certain |= old;
+                        continue;
+                    }
+                }
+                let position = read.and_then(|f| {
+                    if registers[1] == Register::INVALID || registers[2] == Register::INVALID {
+                        return None;
+                    }
+                    f(AddressInput::VectorElement {
+                        register: i.registers[control],
+                        index: usize::from(state.offset / 8) + j,
+                        bytes: 1,
+                    })
+                });
+                let bits = position.map(|p| ((1u64 << width) - 1).rotate_left(p as u32));
+                let index = 0x3f << (8 * j);
+                elements[1].possible |= index;
+                elements[2].possible |= bits.unwrap_or(u64::MAX);
+                if !state.unknown || registers[0] == registers[1] {
+                    elements[1].certain |= index;
+                }
+                if !state.unknown {
+                    elements[2].certain |= bits.unwrap_or(0);
+                } else if registers[0] == registers[2] {
+                    elements[2].certain |= bits.unwrap_or(0) & old;
+                }
+            }
+            coalesce(&registers, &mut elements);
+            state.reads.elements = elements;
+            state.offset += 64;
+            state.pending >>= 8;
+        }
+    }
+
     #[inline(never)]
     pub(super) fn shuffle(
         &self,

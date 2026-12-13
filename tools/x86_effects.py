@@ -230,6 +230,8 @@ def shuffle(d: Definition) -> str | None:
         kind = "Affine"
     elif name.startswith("PCONFLICT"):
         kind = "Conflict"
+    elif name in {"PMULTISHIFTQB", "PSHUFBITQMB"}:
+        return f"BitSelect({8 if name == 'PMULTISHIFTQB' else 1})"
     elif d.operands[-1].kind != "Immediate":
         return None
     elif name in {"ALIGND", "ALIGNQ"}:
