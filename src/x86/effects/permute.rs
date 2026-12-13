@@ -167,12 +167,21 @@ impl Reads {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Single,
+    Dual,
+    Local,
+}
+
 pub(super) struct Tables {
     registers: [Register; 3],
     elements: [Lanes; 3],
     indices: Lanes,
+    top: Lanes,
     unit: u16,
     index_bits: u16,
+    top_start: u16,
 }
 
 pub(super) struct Bits {
@@ -340,73 +349,108 @@ impl Effects<'_> {
             return tables.access(part, access);
         }
         let i = self.instruction;
-        let (unit, count, index, dual) = generated::effects::permutation(i.code());
-        let active = Extent::Predicated(count).selection(i, self.status_register(), read);
+        let (unit, count, index, scope) = generated::effects::permutation(i.code());
         // Put the index first, so aliases can share its partial-element reads.
-        let registers = [i.registers[index], i.registers[1 - index], i.registers[2]];
-        let dest = index;
-        let all = u64::MAX >> (64 - count);
+        let (order, dest, length) = match scope {
+            Scope::Local => ([index, 0, index - 1], 1, (128 / unit).min(count)),
+            _ => ([index, 1 - index, 2], index, count),
+        };
+        let registers = order.map(|j| i.registers[j]);
+        let dual = scope == Scope::Dual;
+        let bytes = scope == Scope::Local && unit == 8;
+        let doubles = scope == Scope::Local && unit == 64;
+        let active = Extent::Predicated(count).selection(i, self.status_register(), read);
         let merge = !i.modifiers().zeroing;
+        let all = u64::MAX >> (64 - count);
         let mut elements = [Lanes::default(); 3];
-        let mut indices = Lanes {
+        let mut pending = active.selected | active.unknown;
+        let mut top = Lanes {
             certain: active.selected,
-            possible: active.selected | active.unknown,
+            possible: pending,
         };
         if merge {
-            elements[dest] = Lanes {
-                certain: all & !indices.possible,
-                possible: all & !indices.certain,
-            };
+            elements[dest].certain = all & !pending;
+            elements[dest].possible = all & !active.selected;
             if registers[0] == registers[dest] {
-                indices.certain |= active.unknown;
+                top.certain |= active.unknown;
             }
         }
-        let mut pending = active.selected | active.unknown;
-        let first = if dual { 1 } else { 2 };
-        if dual || registers[2] != Register::INVALID {
-            while pending != 0 {
-                let lane = pending.trailing_zeros();
-                pending &= pending - 1;
-                let value = read.and_then(|read| {
-                    read(AddressInput::VectorElement {
-                        register: registers[0],
-                        index: lane as usize,
-                        bytes: unit / 8,
-                    })
-                });
-                let Some(value) = value else {
-                    for table in &mut elements[first..] {
-                        table.possible = all;
-                    }
-                    if read.is_none() {
-                        break;
-                    }
-                    continue;
-                };
-                let slot = if dual && value & u64::from(count) == 0 {
+        let mut indices = top;
+        if !dual && registers[2] == Register::INVALID {
+            pending = 0;
+        }
+        let read = read.filter(|_| registers[0] != Register::INVALID);
+        let region = u64::MAX >> (64 - length);
+        while pending != 0 {
+            let j = pending.trailing_zeros();
+            let output = 1 << j;
+            pending &= pending - 1;
+            let value = read.and_then(|f| {
+                f(AddressInput::VectorElement {
+                    register: registers[0],
+                    index: j as usize,
+                    bytes: unit / 8,
+                })
+            });
+            // PSHUFB tests the high bit before reading the table index.
+            if bytes && value.is_some_and(|v| v & 0x80 != 0) {
+                indices.certain &= !output;
+                indices.possible &= !output;
+                continue;
+            }
+            let base = j & !u32::from(length - 1);
+            if let Some(v) = value {
+                let slot = if dual && v & u64::from(count) == 0 {
                     1
                 } else {
                     2
                 };
-                let bit = 1 << (value & u64::from(count - 1));
+                let selected = (v as u32 >> u32::from(doubles)) & u32::from(length - 1);
+                let bit = 1 << (base + selected);
                 elements[slot].possible |= bit;
-                // If this lane is masked off, it reads that same element as the old result.
-                if active.selected & (1 << lane) != 0
-                    || (merge && registers[slot] == registers[dest] && bit == 1 << lane)
+                // An inactive output can consume the same element as the selected input.
+                if active.selected & output != 0
+                    || (merge && registers[slot] == registers[dest] && output == bit)
                 {
                     elements[slot].certain |= bit;
+                }
+            } else {
+                if bytes {
+                    indices.certain &= !output;
+                }
+                elements[2].possible |= region << base;
+                if dual {
+                    elements[1].possible = all;
+                }
+                if read.is_none() && !bytes && length == count {
+                    break;
                 }
             }
         }
         coalesce(&registers, &mut elements);
         indices.certain |= elements[0].certain;
         indices.possible |= elements[0].possible;
+        top.certain |= elements[0].certain;
+        top.possible |= elements[0].possible;
+        let index_bits = length.ilog2() as u16 + u16::from(dual);
+        let top_start = if doubles {
+            // VPERMILPD uses bit 1, so bit 0 and the upper bits belong to the data only.
+            top = elements[0];
+            core::mem::swap(&mut elements[0], &mut indices);
+            2
+        } else if bytes {
+            7
+        } else {
+            unit.into()
+        };
         let tables = Tables {
             registers,
             elements,
             indices,
+            top,
             unit: unit.into(),
-            index_bits: count.ilog2() as u16 + u16::from(dual),
+            index_bits,
+            top_start,
         };
         let result = tables.access(part, access);
         *cache = Cached::Tables(tables);
@@ -436,14 +480,26 @@ impl Tables {
         let mut end = self.unit;
         if slot == 0 {
             let low = self.indices.mask(access);
-            if matches!(part, Permutation::Upper) {
+            let high = self.top.mask(access);
+            if matches!(part, Permutation::Top) {
+                if high == mask {
+                    return None;
+                }
+                first = self.top_start;
+                mask = high;
+            } else if matches!(part, Permutation::Upper) {
                 if mask == low {
                     return None;
                 }
                 first = self.index_bits;
+                if high != mask {
+                    end = self.top_start;
+                }
             } else if mask != low {
                 mask = low;
                 end = self.index_bits;
+            } else if high != mask {
+                end = self.top_start;
             }
         }
         let mut bits = RegisterBits::masked(end - first, mask)?;

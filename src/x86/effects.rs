@@ -226,6 +226,7 @@ pub(crate) enum MaskedPart {
 pub(crate) enum Permutation {
     Index,
     Upper,
+    Top,
     Other,
     Last,
 }

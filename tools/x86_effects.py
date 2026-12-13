@@ -550,6 +550,11 @@ def registers(
             and args[2].name != "IMM0"
             and re.fullmatch(r"VPERM(I2|T2)?(B|W|D|Q|PS|PD)", r.iclass)
         )
+        local = (
+            args
+            and args[-1].name != "IMM0"
+            and r.iclass in {"PSHUFB", "VPSHUFB", "VPERMILPS", "VPERMILPD"}
+        )
         shift = re.fullmatch(r"V?P(SLL|SRL|SRA|SHLD|SHRD|ROL|ROR)(V?)([WDQ])", r.iclass)
         grouped = "MULTISOURCE4" in attrs
         for (mode, eosz), code in variants[r.inum].items():
@@ -649,17 +654,30 @@ def registers(
                     if args[-1].name.startswith("REG"):
                         add("Masked", "r", (test, f"Selected({len(args) - 1})"))
 
-                if indexed:
-                    unit = d.operands[0].element_bits
+                if indexed or local:
+                    unit = (
+                        8
+                        if local and r.iclass.endswith("B")
+                        else d.operands[0].element_bits
+                    )
                     count = d.operands[0].bits // unit
-                    index = 0 if indexed[1] == "I2" else 1
-                    permutations[unit, count, index, indexed[1] is not None].add(code)
-                    for part in ("Index", "Upper", "Other", "Last"):
-                        if part == "Last" and memory:
-                            continue
+                    if indexed:
+                        index = 0 if indexed[1] == "I2" else 1
+                        scope = "Dual" if indexed[1] else "Single"
+                    else:
+                        index = len(args) - 1
+                        scope = "Local"
+                    permutations[unit, count, index, scope].add(code)
+                    parts = [] if local and memory else ["Index", "Upper"]
+                    if local and not memory and unit != 32:
+                        parts.append("Top")
+                    parts.append("Other")
+                    if local or not memory:
+                        parts.append("Last")
+                    for part in parts:
                         for action in ("r", "cr"):
                             add("Permute", action, part)
-                    add("Enclosing", "w", 0)
+                    add("Operand" if d.opcode.space == 0 else "Enclosing", "w", 0)
 
                 if scalar:
                     scalars[scalar_inputs(d)].add(code)
@@ -722,6 +740,7 @@ def registers(
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
                     if (
                         indexed
+                        or local
                         or factor
                         or scalar
                         or shift
@@ -1555,7 +1574,7 @@ def registers(
             for (a, b, c, upper, low), group in scalars.items()
         )
         + ",_=>unreachable!()}}\n"
-        + "use crate::x86::effects::{VectorInput,convert::Conversion,permute::Shuffle};\n"
+        + "use crate::x86::effects::{VectorInput,convert::Conversion,permute::{Shuffle,Scope}};\n"
         + f"pub(crate) static VECTORS:[VectorInput;{len(vectors)}]=["
         + ",".join("VectorInput::" + item for item in vectors)
         + "];\n"
@@ -1566,10 +1585,10 @@ def registers(
             for (op, kind, unit, count, slot, fill), group in shifts.items()
         )
         + ",_=>unreachable!()}}\n"
-        + "pub(crate) fn permutation(code:Code)->(u8,u8,usize,bool){match code{"
+        + "pub(crate) fn permutation(code:Code)->(u8,u8,usize,Scope){match code{"
         + ",".join(
-            f"{'|'.join('Code::' + name for name in sorted(group))}=>({unit},{count},{index},{str(dual).lower()})"
-            for (unit, count, index, dual), group in permutations.items()
+            f"{'|'.join('Code::' + name for name in sorted(group))}=>({unit},{count},{index},Scope::{scope})"
+            for (unit, count, index, scope), group in permutations.items()
         )
         + ",_=>unreachable!()}}\n"
         + f"pub(crate) static MOVES:[(Mapping,u8,u8,u8);{len(moves)}]=["
