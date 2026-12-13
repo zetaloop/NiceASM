@@ -686,6 +686,7 @@ impl Effects<'_> {
         values: Option<&V>,
     ) -> Option<RegisterAccess> {
         let i = self.instruction;
+        let mut bits = None;
         let r = match s {
             Source::Operand(n) => i.registers[usize::from(n)],
             Source::DataOperand(n) => return self.data(i.registers[usize::from(n)], a, resolved),
@@ -760,7 +761,14 @@ impl Effects<'_> {
                 });
             }
             Source::Frame => [Register::BP, Register::EBP, Register::RBP][self.mode.stack as usize],
-            Source::Mask => i.modifiers().mask?,
+            Source::Mask => {
+                let register = i.modifiers().mask?;
+                if a == Access::Read {
+                    let width = generated::effects::mask_width(i.code());
+                    bits = (width < 64).then(|| RegisterBits::range(0..width));
+                }
+                register
+            }
             Source::Mxcsr => {
                 if i.modifiers().suppress_exceptions {
                     a = Access::Read
@@ -798,7 +806,11 @@ impl Effects<'_> {
                 });
             }
         };
-        (r != Register::INVALID).then(|| RegisterAccess::whole(r, a))
+        (r != Register::INVALID).then_some(RegisterAccess {
+            register: r,
+            access: a,
+            bits,
+        })
     }
 
     fn guarded_register(self, index: u8, access: Access) -> Option<RegisterAccess> {

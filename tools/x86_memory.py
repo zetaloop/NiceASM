@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import x86_leaves
-from .x86_effects import ACCESS, SAVE, effect_ids, shadow_path
+from .x86_effects import ACCESS, SAVE, effect_ids, mask_width, shadow_path
 from .x86_encoding import Encodings
 
 if TYPE_CHECKING:
@@ -106,16 +106,13 @@ def generate(
                     )
                     mask = f"Operand({slot_mask})"
                 if attrs & {"GATHER", "SCATTER"}:
-                    (vl,) = p.constraints["VL"]
-                    index = 4 if "DWORD_INDICES" in attrs else 8
-                    predicate = elements(
-                        mask, size, (16 << vl) // max(index, size), "Indexed"
-                    )
+                    predicate = elements(mask, size, mask_width(p, d), "Indexed")
                 else:
                     predicate = elements(mask, elem, size // elem, "Lanes")
             elif "MASKOP_EVEX" in attrs:
+                lanes = mask_width(p, d)
                 if "MASK_VARIABLE_MEMOP" in attrs:
-                    predicate = elements("Opmask", elem, size // elem, "Packed")
+                    predicate = elements("Opmask", elem, lanes, "Packed")
                 elif (
                     elem
                     and (
@@ -136,17 +133,9 @@ def generate(
                     )
                     and size >= elem
                 ):
-                    predicate = elements("Opmask", elem, size // elem, "Lanes")
+                    predicate = elements("Opmask", elem, lanes, "Lanes")
                 elif "MEMORY_FAULT_SUPPRESSION" in attrs:
-                    # For widening and narrowing, VL describes the wider side of the conversion.
-                    if "SIMD_SCALAR" in attrs:
-                        limit = 1
-                    else:
-                        (vl,) = p.constraints["VL"]
-                        limit = (128 << vl) // max(
-                            d.operands[0].element_bits, f.element_bits
-                        )
-                    predicate = f"Predicated({limit})"
+                    predicate = f"Predicated({lanes})"
             if predicate:
                 predicates[r.inum, mode, eosz] = predicate, slot_mask
             if "PREFETCH" not in attrs:

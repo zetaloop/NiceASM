@@ -113,6 +113,31 @@ SAVE = {
 }
 
 
+def mask_width(p: Any, d: Definition) -> int:
+    r = p.ii
+    attrs = r.attributes
+    if "SIMD_SCALAR" in attrs:
+        return 1
+    dest = d.operands[0]
+    if "VL" in p.constraints:
+        (length,) = p.constraints["VL"]
+        vl = 128 << length
+    else:
+        vl = max(o.bits for o in d.operands)
+    if "GATHER" in attrs or "SCATTER" in attrs:
+        data = next(o for o in d.operands if o.kind == "Memory")
+        return vl // max(data.bits, 32 if "DWORD_INDICES" in attrs else 64)
+    source = next(o for o in reversed(d.operands) if o.kind != "Immediate")
+    if dest.element_bits == 1:
+        return vl // source.element_bits
+    # Single-result conversions follow the wider element; concatenation fills the destination.
+    if r.category in {"CONVERT", "DATAXFER"} and not r.iclass.startswith(
+        ("VCVT2", "VCVTNE2")
+    ):
+        return vl // max(dest.element_bits, source.element_bits)
+    return dest.bits // dest.element_bits
+
+
 def shadow_path(record: Any, mode: int, eosz: int) -> tuple[str, ...]:
     if any(o.name == "RELBR" for o in record.operands):
         return ("Shadow", f"NonzeroRelative({64 if mode == 2 else 8 << eosz})")
@@ -262,6 +287,7 @@ def registers(
     plans: dict[tuple[Use, ...], int] = {(): 0}
     choices: dict[str, dict[tuple, int]] = defaultdict(dict)
     masks = {}
+    opmasks = {}
     saved = {}
     fields: dict[Field, int] = {}
     guards = {}
@@ -383,6 +409,7 @@ def registers(
         repeat = int(r.inum in enc.repeated)
         for (mode, eosz), code in variants[r.inum].items():
             d = codes[code]
+            lanes = mask_width(p, d) if "MASKOP_EVEX" in attrs else 0
             predicate, slot_mask = selections.get((r.inum, mode, eosz), (None, None))
             cfcmov = r.iclass.startswith("CFCMOV")
             if cfcmov:
@@ -400,8 +427,7 @@ def registers(
             ):
                 target = d.operands[0]
                 unit = target.element_bits
-                count = 1 if "SIMD_SCALAR" in attrs else target.bits // unit
-                assert target.masking != "None" and 0 < count <= 64, code
+                assert target.masking != "None", code
                 mapping = {
                     "VMOVDDUP": "Even",
                     "VMOVSLDUP": "Even",
@@ -412,11 +438,11 @@ def registers(
                 control = (
                     test
                     if test is not None
-                    else extents.setdefault(f"Predicated({count})", len(extents))
+                    else extents.setdefault(f"Predicated({lanes})", len(extents))
                 )
                 move = (
                     control,
-                    moves.setdefault((mapping, unit, count, len(args) - 1), len(moves)),
+                    moves.setdefault((mapping, unit, lanes, len(args) - 1), len(moves)),
                 )
             layout = None
             if implicit:
@@ -538,7 +564,12 @@ def registers(
                             (test, "Destination" if nt == "ArDI" else "DataSegment"),
                         )
                     elif nt in {"MASK1", "MASKNOT0"}:
-                        add("Mask", o.rw)
+                        assert 0 < lanes <= 64 and o.rw in {"r", "rw"}, code
+                        if opmasks.setdefault(code, lanes) != lanes:
+                            raise ValueError(f"Conflicting mask widths: {code}")
+                        add("Mask", "r")
+                        if o.rw == "rw":
+                            add("Mask", "w")
                     elif o.name.startswith("SEG") and o.name[-1].isdigit():
                         if nt in {"FINAL_DSEG", "FINAL_DSEG1"}:
                             add("DataSegment", "r")
@@ -1150,6 +1181,8 @@ def registers(
     system = [(expr, n) for expr, n in rules.items() if n in environmental]
     order = {n: j for j, (_, n) in enumerate((*ordinary, *system), count)}
     ids = [order.get(n, n) for n in ids]
+    first_mask = next(i for i, name in enumerate(names) if name in opmasks)
+    mask_widths = [opmasks.get(name, 0) for name in names[first_mask:]]
     used_guards = {}
     flat: list[Use] = []
     spans = []
@@ -1246,6 +1279,7 @@ def registers(
         f"pub(crate) fn saved(m:Mnemonic)->Option<(ComponentMask,A)>{{match m {{{save_arms}_=>None}}}}\n"
         f"static USES:[(Source,A);{len(flat)}]=[{','.join(f'({render(k, p)},A::{a})' for k, p, a in flat)}];\n"
         f"static SPANS:[(u16,u8,bool);{len(plans)}]=[{','.join(spans)}];\n"
+        f"pub(crate) fn mask_width(code:Code)->u16{{static WIDTHS:[u8;{len(mask_widths)}]={mask_widths};WIDTHS[code.0 as usize - {first_mask}].into()}}\n"
         f"static RULES:[u16;{len(ids)}]={ids};\n"
         "fn system(e:Effects<'_>,id:u16)->usize{let i=e.instruction;let bits=e.mode.code;match id{"
         + "".join(f"{order[n]}=>{expr}," for expr, n in system)
