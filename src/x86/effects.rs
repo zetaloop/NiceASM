@@ -1,7 +1,7 @@
 use core::ops::Range;
 
 pub(crate) mod convert;
-mod permute;
+pub(crate) mod permute;
 pub(crate) mod shift;
 
 use super::{
@@ -283,6 +283,7 @@ enum Cached {
     Components(u64),
     Selection(Selection),
     Tables(permute::Tables),
+    Shuffle(permute::Reads),
     Shift(shift::Reads),
     Convert(convert::Reads),
 }
@@ -292,6 +293,13 @@ struct Resolved {
     cached: Cached,
     base_read: bool,
     index_read: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum VectorInput {
+    Shift,
+    Convert(u8, u8, convert::Conversion),
+    Shuffle(u8, u8, permute::Shuffle),
 }
 
 #[derive(Clone, Copy)]
@@ -309,8 +317,7 @@ pub(crate) enum Source {
     Segment(u8),
     Masked(u8, MaskedPart),
     Permute(Permutation),
-    Shift,
-    Convert(u8, u8, convert::Conversion),
+    Vector(u8),
     Reg(Register),
     Upper(Register),
     Status(u8),
@@ -857,21 +864,19 @@ impl Effects<'_> {
                 let read = |q| values.and_then(|v| v.read(q));
                 return self.permute(part, a, &mut resolved.cached, V::PROVIDED.then_some(&read));
             }
-            Source::Shift => {
+            Source::Vector(row) => {
                 let read = |q| values.and_then(|v| v.read(q));
-                let access = self.shift(&mut resolved.cached, V::PROVIDED.then_some(&read))?;
-                *entries = current;
-                return Some(access);
-            }
-            Source::Convert(from, to, kind) => {
-                let read = |q| values.and_then(|v| v.read(q));
-                let access = self.convert(
-                    from,
-                    to,
-                    kind,
-                    &mut resolved.cached,
-                    V::PROVIDED.then_some(&read),
-                )?;
+                let input = V::PROVIDED.then_some(&read as &dyn Fn(_) -> _);
+                let cache = &mut resolved.cached;
+                let access = match generated::effects::VECTORS[usize::from(row)] {
+                    VectorInput::Shift => self.shift(cache, input),
+                    VectorInput::Convert(from, to, kind) => {
+                        self.convert(from, to, kind, cache, input)
+                    }
+                    VectorInput::Shuffle(unit, first, kind) => {
+                        self.shuffle(unit, first, kind, cache, input)
+                    }
+                }?;
                 *entries = current;
                 return Some(access);
             }

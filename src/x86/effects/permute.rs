@@ -20,6 +20,153 @@ impl Lanes {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Shuffle {
+    Broadcast(u8),
+    Insert(u8),
+    InsertScalar,
+    Interleave(bool),
+    Pack,
+    Blocks,
+    Align,
+    AlignBytes,
+    Select(u8),
+    Words(bool),
+    Blend,
+    Pick,
+    Halves,
+    Affine,
+    Conflict,
+    Sad,
+    DoubleSad,
+}
+
+impl Shuffle {
+    // Source positions for one active output. SAD uses bytes on both sides of the map.
+    fn inputs(self, j: u32, count: u32, unit: u32, imm: u32) -> [u64; 2] {
+        let lane = (128 / unit).min(count);
+        let base = j & !(lane - 1);
+        let local = j - base;
+        let select = |i: u32, n: u32| (imm >> (i * n.ilog2() % 8)) & (n - 1);
+        let (second, bit) = match self {
+            Self::Broadcast(n) => (false, j % u32::from(n)),
+            Self::Insert(n) => {
+                let n = u32::from(n);
+                let inserted = j / n == imm % (count / n);
+                (inserted, if inserted { j % n } else { j })
+            }
+            Self::InsertScalar => {
+                if imm & (1 << j) != 0 {
+                    return [0; 2];
+                }
+                let inserted = j == (imm >> 4) & 3;
+                (inserted, if inserted { imm >> 6 } else { j })
+            }
+            Self::Interleave(high) => (j & 1 != 0, base + local / 2 + u32::from(high) * (lane / 2)),
+            Self::Pack => {
+                let pair = base + (2 * local) % lane;
+                return if local < lane / 2 {
+                    [3 << pair, 0]
+                } else {
+                    [0, 3 << pair]
+                };
+            }
+            Self::Blocks => (
+                j >= count / 2,
+                select(j / lane, count / lane) * lane + local,
+            ),
+            Self::Align => {
+                let k = j + imm % count;
+                (k < count, k % count)
+            }
+            Self::AlignBytes => {
+                let k = local + imm;
+                if k >= 2 * lane {
+                    return [0; 2];
+                }
+                (k < lane, base + k % lane)
+            }
+            Self::Select(n) => {
+                let n = u32::from(n);
+                (false, j / n * n + select(j, n))
+            }
+            Self::Words(high) => {
+                let shuffled = (local >= lane / 2) == high;
+                (
+                    false,
+                    if shuffled {
+                        j / 4 * 4 + select(j, 4)
+                    } else {
+                        j
+                    },
+                )
+            }
+            Self::Blend => (local >= lane / 2, base + select(j, lane)),
+            Self::Pick => (select(j, 2) != 0, j),
+            Self::Halves => {
+                let selector = imm >> (4 * j);
+                if selector & 8 != 0 {
+                    return [0; 2];
+                }
+                (selector & 2 != 0, selector & 1)
+            }
+            Self::Affine => return [1 << j, 0xff << (j & !7)],
+            // Element zero has no predecessors to compare against.
+            Self::Conflict => return [if j == 0 { 0 } else { (2 << j) - 1 }, 0],
+            Self::Sad => {
+                let control = imm >> (3 * (j / lane % 2));
+                let start = 2 * base;
+                return [
+                    15 << (start + (control & 4) + local),
+                    15 << (start + 4 * (control & 3)),
+                ];
+            }
+            Self::DoubleSad => {
+                let mut window = 0;
+                for b in 0..4 {
+                    let k = (local / 4) * 8 + local % 4 + b;
+                    window |= 1 << (2 * base + 4 * select(k / 4, 4) + k % 4);
+                }
+                return [15 << (4 * (j / 2)), window];
+            }
+        };
+        let mut inputs = [0; 2];
+        inputs[usize::from(second)] = 1 << bit;
+        inputs
+    }
+}
+
+pub(super) struct Reads {
+    registers: [Register; 3],
+    elements: [Lanes; 3],
+    unit: u16,
+}
+
+impl Reads {
+    fn next(&mut self) -> Option<RegisterAccess> {
+        for (register, lanes) in self.registers.iter().zip(&mut self.elements) {
+            if lanes.possible == 0 || *register == Register::INVALID {
+                continue;
+            }
+            let (access, mask) = if lanes.certain != 0 {
+                lanes.possible &= !lanes.certain;
+                (Access::Read, core::mem::take(&mut lanes.certain))
+            } else {
+                (
+                    Access::ConditionalRead,
+                    core::mem::take(&mut lanes.possible),
+                )
+            };
+            return Some(RegisterAccess {
+                register: *register,
+                access,
+                bits: RegisterBits::masked(self.unit, mask),
+            });
+        }
+        None
+    }
+}
+
 pub(super) struct Tables {
     registers: [Register; 3],
     elements: [Lanes; 3],
@@ -29,6 +176,67 @@ pub(super) struct Tables {
 }
 
 impl Effects<'_> {
+    #[inline(never)]
+    pub(super) fn shuffle(
+        &self,
+        unit: u8,
+        first: u8,
+        kind: Shuffle,
+        cache: &mut Cached,
+        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+    ) -> Option<RegisterAccess> {
+        if let Cached::Shuffle(state) = cache {
+            return state.next();
+        }
+        let i = self.instruction;
+        let count = (i.registers[0].bit_size(self.mode.code)? / u16::from(unit)) as u8;
+        let selection = match cache {
+            Cached::Selection(s) => *s,
+            _ => Extent::Predicated(count).selection(i, self.status_register(), read),
+        };
+        let first = usize::from(first);
+        let registers = [0, first, first + 1].map(|j| i.registers[j].enclosing(self.mode.code));
+        let mut elements = [Lanes::default(); 3];
+        let merge = !i.modifiers().zeroing;
+        let step = if matches!(kind, Shuffle::Sad | Shuffle::DoubleSad) {
+            2
+        } else {
+            1
+        };
+        for j in 0..u32::from(count) {
+            let bit = 1 << j;
+            let old = ((1 << step) - 1) << (j * step);
+            if merge && selection.selected & bit == 0 {
+                elements[0].possible |= old;
+                if selection.unknown & bit == 0 {
+                    elements[0].certain |= old;
+                }
+            }
+            if (selection.selected | selection.unknown) & bit == 0 {
+                continue;
+            }
+            let inputs = kind.inputs(j, count.into(), unit.into(), i.values[0] as u8 as u32);
+            for (slot, source) in [1, 2].into_iter().zip(inputs) {
+                let lanes = &mut elements[slot];
+                lanes.possible |= source;
+                if selection.selected & bit != 0 {
+                    lanes.certain |= source;
+                } else if merge && registers[slot] == registers[0] {
+                    lanes.certain |= source & old;
+                }
+            }
+        }
+        coalesce(&registers, &mut elements);
+        let mut state = Reads {
+            registers,
+            elements,
+            unit: u16::from(unit) / step as u16,
+        };
+        let result = state.next();
+        *cache = Cached::Shuffle(state);
+        result
+    }
+
     #[inline(never)]
     pub(super) fn permute(
         &self,
@@ -99,13 +307,7 @@ impl Effects<'_> {
                 }
             }
         }
-        for slot in 1..3 {
-            if let Some(other) = registers[..slot].iter().position(|&r| r == registers[slot]) {
-                elements[other].certain |= elements[slot].certain;
-                elements[other].possible |= elements[slot].possible;
-                elements[slot] = Lanes::default();
-            }
-        }
+        coalesce(&registers, &mut elements);
         indices.certain |= elements[0].certain;
         indices.possible |= elements[0].possible;
         let tables = Tables {
@@ -118,6 +320,16 @@ impl Effects<'_> {
         let result = tables.access(part, access);
         *cache = Cached::Tables(tables);
         result
+    }
+}
+
+fn coalesce(registers: &[Register; 3], elements: &mut [Lanes; 3]) {
+    for slot in 1..3 {
+        if let Some(other) = registers[..slot].iter().position(|&r| r == registers[slot]) {
+            elements[other].certain |= elements[slot].certain;
+            elements[other].possible |= elements[slot].possible;
+            elements[slot] = Lanes::default();
+        }
     }
 }
 

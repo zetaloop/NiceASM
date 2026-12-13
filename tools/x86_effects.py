@@ -35,6 +35,10 @@ def operand_spans(
     declared: Span = ("Low", op.bits) if op.bits else "Whole"
     m = d.mnemonic
     low, high = ("Low", 64), ("High", 64)
+    if n == 1 and m in {"VPBROADCASTMB2Q", "VPBROADCASTMW2D"}:
+        return ("Low", 8 if m.endswith("2Q") else 16), declared
+    if n == 1 and m in {"VEXTRACTF128", "VEXTRACTI128"}:
+        return ("Lane", 128), declared
     if packed_width:
         if m in {"MOVHPS", "MOVHPD", "MOVLHPS", "MOVLPS", "MOVLPD", "MOVHLPS"}:
             if n == 0:
@@ -48,24 +52,6 @@ def operand_spans(
             return (
                 high if (len(d.operands) == 2) == (m in {"VMOVHPS", "VMOVHPD"}) else low
             ), declared
-        if m in {
-            "PUNPCKHBW",
-            "PUNPCKHWD",
-            "PUNPCKHDQ",
-            "PUNPCKHQDQ",
-            "UNPCKHPD",
-            "UNPCKHPS",
-        }:
-            return ("High", packed_width // 2), "Whole"
-        if m in {
-            "PUNPCKLBW",
-            "PUNPCKLWD",
-            "PUNPCKLDQ",
-            "PUNPCKLQDQ",
-            "UNPCKLPD",
-            "UNPCKLPS",
-        }:
-            return ("Low", packed_width // 2), "Whole"
     m = m.removeprefix("V")
     if m in {
         "PINSRB",
@@ -213,6 +199,63 @@ def conversion(d: Definition) -> str:
     else:
         kind = "Single"
     return f"{source.element_bits},{out},Conversion::{kind}"
+
+
+def shuffle(d: Definition) -> str | None:
+    name = d.mnemonic.removeprefix("V")
+    if not d.operands:
+        return None
+    dest = d.operands[0]
+    unit = dest.element_bits
+    # Legacy packed operands can describe the storage container rather than a lane.
+    if name.startswith(("BROADCAST", "PBROADCAST")) and not name.startswith(
+        "PBROADCASTM"
+    ):
+        kind = f"Broadcast({name.partition('X')[2] or 1})"
+    elif name == "INSERTPS":
+        kind = "InsertScalar"
+    elif name.startswith(("INSERTF", "INSERTI")):
+        kind = f"Insert({d.operands[2].bits // unit})"
+    elif interleave := re.fullmatch(r"P?UNPCK([HL])(BW|WD|DQ|QDQ|PS|PD)", name):
+        unit = {"BW": 8, "WD": 16, "DQ": 32, "QDQ": 64, "PS": 32, "PD": 64}[
+            interleave[2]
+        ]
+        kind = f"Interleave({str(interleave[1] == 'H').lower()})"
+    elif name.startswith("PACK"):
+        unit = 8 if name.endswith("B") else 16
+        kind = "Pack"
+    elif name.startswith(("SHUFI", "SHUFF")):
+        kind = "Blocks"
+    elif name.startswith("GF2P8AFFINE"):
+        kind = "Affine"
+    elif name.startswith("PCONFLICT"):
+        kind = "Conflict"
+    elif d.operands[-1].kind != "Immediate":
+        return None
+    elif name in {"ALIGND", "ALIGNQ"}:
+        kind = "Align"
+    elif name in {"SHUFPD", "SHUFPS"}:
+        kind = "Blend"
+    elif name in {"PERMILPS", "PERMQ", "PERMPD", "PSHUFD", "PSHUFW"}:
+        kind = "Select(4)"
+    elif name == "PERMILPD":
+        kind = "Select(2)"
+    elif name in {"PSHUFHW", "PSHUFLW"}:
+        unit = 16
+        kind = f"Words({str(name == 'PSHUFHW').lower()})"
+    elif name == "PALIGNR":
+        unit, kind = 8, "AlignBytes"
+    elif name in {"MPSADBW", "DBPSADBW"}:
+        unit, kind = 16, "Sad" if name == "MPSADBW" else "DoubleSad"
+    elif name in {"PBLENDW", "PBLENDD", "BLENDPS", "BLENDPD"}:
+        unit = {"PBLENDW": 16, "PBLENDD": 32, "BLENDPS": 32, "BLENDPD": 64}[name]
+        kind = "Pick"
+    elif name in {"PERM2F128", "PERM2I128"}:
+        unit, kind = 128, "Halves"
+    else:
+        return None
+    assert unit and dest.bits % unit == 0, name
+    return f"Shuffle({unit},{int(dest.access == 'Write')},Shuffle::{kind})"
 
 
 def shadow_path(record: Any, mode: int, eosz: int) -> tuple[str, ...]:
@@ -373,6 +416,7 @@ def registers(
     moves = {}
     permutations = defaultdict(set)
     elements = {}
+    vectors = {}
     shifts = defaultdict(set)
     scalars = defaultdict(set)
     scalar_ops = {
@@ -510,6 +554,7 @@ def registers(
             d = codes[code]
             lanes = mask_width(p, d) if "MASKOP_EVEX" in attrs else 0
             factor = element_inputs(r, d) if lanes else None
+            rearrange = shuffle(d)
             scalar = d.mnemonic in scalar_ops and len(args) >= 3
             convert = (
                 lanes
@@ -679,6 +724,7 @@ def registers(
                         or scalar
                         or shift
                         or convert
+                        or rearrange
                         or (cfcmov and n)
                     ) and o.name.startswith("REG"):
                         continue
@@ -739,9 +785,10 @@ def registers(
                                     add("Segment", "r", n)
                     elif o.name.startswith("REG") and op.access != "None":
                         terms.update(dict.fromkeys(explicit(code, n, mode, memory)))
-                if convert:
-                    add("Convert", "r", conversion(d))
-                    add("Enclosing", "w", 0)
+                if convert or rearrange:
+                    source = rearrange or f"Convert({conversion(d)})"
+                    add("Vector", "r", vectors.setdefault(source, len(vectors)))
+                    add("Operand" if d.opcode.space == 0 else "Enclosing", "w", 0)
                 if shift:
                     op = shift[1]
                     direction = (
@@ -764,7 +811,7 @@ def registers(
                     elif op in {"SHLD", "SHRD"}:
                         fill = f"Some({slot + 1})"
                     shifts[direction, count_kind, unit, count, slot, fill].add(code)
-                    add("Shift", "r")
+                    add("Vector", "r", vectors.setdefault("Shift", len(vectors)))
                     add("Operand" if d.opcode.space == 0 else "Enclosing", "w", 0)
                 for o in r.operands:
                     if o in args:
@@ -1432,8 +1479,6 @@ def registers(
                 src = f"{kind}({row},{source}::{piece})"
             case str() if kind == "Permute":
                 src = f"Permute(Permutation::{arg})"
-            case str() if kind == "Convert":
-                src = f"Convert({arg})"
             case str():
                 src = f"{kind}(R::{arg})"
             case int():
@@ -1508,7 +1553,10 @@ def registers(
             for (a, b, c, upper, low), group in scalars.items()
         )
         + ",_=>unreachable!()}}\n"
-        + "use crate::x86::effects::convert::Conversion;\n"
+        + "use crate::x86::effects::{VectorInput,convert::Conversion,permute::Shuffle};\n"
+        + f"pub(crate) static VECTORS:[VectorInput;{len(vectors)}]=["
+        + ",".join("VectorInput::" + item for item in vectors)
+        + "];\n"
         + "use crate::x86::effects::shift::{Direction,Count,Form};\n"
         + "pub(crate) fn shift(code:Code)->Form{match code{"
         + ",".join(
