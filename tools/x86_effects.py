@@ -26,8 +26,7 @@ class Field:
     read: Span
     write: Span
     extension: str
-    masking: str
-    element: int
+    merging: bool
 
 
 def operand_spans(
@@ -148,7 +147,13 @@ def element_inputs(record: Any, d: Definition) -> int | None:
         return 52
     if record.iclass in {"VPMULDQ", "VPMULUDQ"}:
         return 32
-    if record.category in {"VFMA", "FP16", "LOGICAL", "LOGICAL_FP", "AVX512_BITALG"}:
+    if "MULTISOURCE4" in record.attributes or record.category in {
+        "VFMA",
+        "FP16",
+        "LOGICAL",
+        "LOGICAL_FP",
+        "AVX512_BITALG",
+    }:
         return dest.element_bits
     if re.fullmatch(
         r"V(ADD|DIV|EXP2|FIXUPIMM|GETEXP|GETMANT|MAX|MIN|MINMAX|MUL|RANGE|RCP(14|28)?|REDUCE|RNDSCALE|RSQRT(14|28)?|SCALEF|SQRT|SUB)(P[HSD]|BF16)"
@@ -171,7 +176,10 @@ def scalar_inputs(d: Definition) -> tuple[int, int, int, int, int]:
     unary = d.mnemonic.startswith(
         ("VCVT", "VGET", "VMOV", "VRCP", "VREDUCE", "VRNDSCALE", "VRSQRT", "VSQRT")
     )
-    upper = 0 if re.search(r"(132|213|231)S[HSD]$", d.mnemonic) else 1
+    accumulator = d.operands[1].count > 1 or re.search(
+        r"(132|213|231)S[HSD]$", d.mnemonic
+    )
+    upper = 0 if accumulator else 1
     return (
         low if dest.access == "ReadWrite" else 0,
         0 if unary else low,
@@ -344,9 +352,7 @@ def registers(
     scalar_ops = {
         d.mnemonic
         for d in codes.values()
-        if len(d.operands) >= 3
-        and d.operands[0].masking == "Element"
-        and d.operands[1].count == 1
+        if len(d.operands) >= 3 and d.operands[0].masking == "Element"
     }
     bounds_init: Use = ("Bounds", None, "Write")
 
@@ -455,8 +461,7 @@ def registers(
                 read,
                 write,
                 extension,
-                op.masking,
-                op.element_bits if op.masking == "Element" else 0,
+                merged,
             )
             row = fields.setdefault(layout, len(fields))
             uses.extend(("Field", (row, piece), op.access) for piece in pieces)
@@ -474,6 +479,7 @@ def registers(
             and re.fullmatch(r"VPERM(I2|T2)?(B|W|D|Q|PS|PD)", r.iclass)
         )
         shift = re.fullmatch(r"V?P(SLL|SRL|SRA|SHLD|SHRD|ROL|ROR)(V?)([WDQ])", r.iclass)
+        grouped = "MULTISOURCE4" in attrs
         for (mode, eosz), code in variants[r.inum].items():
             d = codes[code]
             lanes = mask_width(p, d) if "MASKOP_EVEX" in attrs else 0
@@ -578,7 +584,7 @@ def registers(
                         if test is not None
                         else extents.setdefault("Predicated(1)", len(extents))
                     )
-                    for slot in range(2 if memory else 3):
+                    for slot in range(1 if grouped else 2 if memory else 3):
                         for action in ("r", "cr"):
                             add("Masked", action, (control, f"Scalar({slot})"))
                     add("Enclosing", "w", 0)
@@ -595,7 +601,9 @@ def registers(
                     inputs = sum(
                         1 << j
                         for j, o in enumerate(args)
-                        if o.name.startswith("REG") and o.rw in {"r", "rw"}
+                        if o.name.startswith("REG")
+                        and o.rw in {"r", "rw"}
+                        and d.operands[j].count == 1
                     )
                     product = "None" if factor == stride else f"Some(0..{factor})"
                     if inputs & 1:
@@ -611,6 +619,16 @@ def registers(
                         row = elements.setdefault(part, len(elements))
                         add("Masked", "r", (control, f"Element({row})"))
                     add("Enclosing", "w", 0)
+
+                if grouped:
+                    assert test is not None and (scalar or factor)
+                    for kind, item, action in explicit(code, 1, mode):
+                        assert (
+                            kind == "Field"
+                            and isinstance(item, tuple)
+                            and action == "Read"
+                        )
+                        add("Masked", "r", (test, f"Group({item[0]})"))
 
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
                     if (
@@ -1204,14 +1222,7 @@ def registers(
             left, right = d.operands[a], d.operands[b]
             first, second = f"i.registers[{a}]", f"i.registers[{b}]"
             same_root = f"{first}.enclosing(bits)=={second}.enclosing(bits)"
-            if left.count > 1:
-                if right.count > 1 or left.registers.isdisjoint(right.registers):
-                    continue
-                row = source[1]
-                assert isinstance(row, tuple)
-                group = f"FIELDS[{row[0]}]"
-                test = f"{group}.first({first})=={group}.first({second})"
-            elif left.registers.isdisjoint(right.registers):
+            if left.registers.isdisjoint(right.registers):
                 if needed != "Read" or whole.stop <= part.stop:
                     continue
                 roots = {regs[r].max_enclosing_reg for r in right.registers}
@@ -1387,7 +1398,7 @@ def registers(
         )
 
     layouts = [
-        f"FieldLayout{{slot:{f.slot},member:{f.member},count:{f.count},bank:R::{f.bank},read:{span(f.read)},write:{span(f.write)},extension:Extension::{f.extension},masking:Masking::{f.masking},element:{f.element}}}"
+        f"FieldLayout{{slot:{f.slot},member:{f.member},count:{f.count},bank:R::{f.bank},read:{span(f.read)},write:{span(f.write)},extension:Extension::{f.extension},merging:{str(f.merging).lower()}}}"
         for f in fields
     ]
     components = [
@@ -1409,7 +1420,7 @@ def registers(
                 "Code::" + name
             )
     output.write_text(
-        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Mapping,Extension,FieldLayout,Inputs,Masking,Permutation,Piece,SavedRegister,Span,Source::{self,*}}};\n"
+        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Mapping,Extension,FieldLayout,Inputs,Permutation,Piece,SavedRegister,Span,Source::{self,*}}};\n"
         "pub(crate) fn selector(code:Code)->Option<R>{match code{"
         + "".join(
             f"{'|'.join(sorted(group))}=>Some(R::{r}),"

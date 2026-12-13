@@ -137,13 +137,6 @@ pub(crate) enum Piece {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Masking {
-    None,
-    Packed,
-    Element,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Extension {
     None,
     Write,
@@ -186,13 +179,17 @@ pub(crate) struct FieldLayout {
     pub read: Span,
     pub write: Span,
     pub extension: Extension,
-    pub masking: Masking,
-    pub element: u16,
+    pub merging: bool,
 }
 
 impl FieldLayout {
-    pub(crate) fn first(&self, r: Register) -> Register {
-        Register(r.0 - ((r.0 - self.bank.0) % u16::from(self.count)))
+    fn register(&self, i: &super::Instruction) -> Register {
+        let r = i.registers[usize::from(self.slot)];
+        if self.count == 1 {
+            return r;
+        }
+        let first = r.0 - (r.0 - self.bank.0) % u16::from(self.count);
+        Register(first + u16::from(self.member))
     }
 }
 
@@ -219,6 +216,7 @@ pub(crate) enum MaskedPart {
     Merge(u8),
     Input(u8),
     Scalar(u8),
+    Group(u8),
     Sign,
     Gather,
 }
@@ -397,21 +395,16 @@ impl Effects<'_> {
     fn field(self, index: u16, piece: Piece, base: Access) -> Option<RegisterAccess> {
         let f = &generated::effects::FIELDS[usize::from(index)];
         let i = self.instruction;
-        let r = i.registers[usize::from(f.slot)];
-        let register = if f.count == 1 {
-            r
-        } else {
-            Register(f.first(r).0 + u16::from(f.member))
-        };
-        let access = i.access(base, f.masking != Masking::None, false);
+        let register = f.register(i);
+        let access = i.access(base, f.merging, false);
         let dest = if f.extension == Extension::None {
             register
         } else {
             register.enclosing(self.mode.code)
         };
         let width = register.bit_size(self.mode.code).unwrap_or(0);
-        let mut rpart = f.read.at(width, i.values[0]);
-        let mut wpart = f.write.at(width, i.values[0]);
+        let rpart = f.read.at(width, i.values[0]);
+        let wpart = f.write.at(width, i.values[0]);
         let merge = access == Access::ReadConditionalWrite && !base.may_read();
         let read = match access {
             _ if merge => Access::ConditionalRead,
@@ -422,14 +415,6 @@ impl Effects<'_> {
             Access::ConditionalWrite | Access::ReadConditionalWrite => Access::ConditionalWrite,
             _ => Access::Write,
         };
-        let mut conditional_end = width;
-        if f.masking == Masking::Element && write == Access::ConditionalWrite {
-            conditional_end = f.element;
-            wpart = Part::Bits(0, conditional_end);
-            if merge {
-                rpart = wpart;
-            }
-        }
         let combined = access.may_read() && dest == register && rpart == wpart && !merge;
         let upper = dest != register
             && f.extension == Extension::Upper
@@ -447,7 +432,7 @@ impl Effects<'_> {
             }
             Piece::Upper if upper => {
                 let end = dest.bit_size(self.mode.code)?;
-                Part::Bits(conditional_end, end).access(dest, end, Access::Write)
+                Part::Bits(width, end).access(dest, end, Access::Write)
             }
             _ => None,
         }
@@ -674,6 +659,22 @@ impl Effects<'_> {
                 bits.mask = core::num::NonZeroU64::new(mask)?;
                 index.bits = Some(bits);
                 return Some(index);
+            }
+            MaskedPart::Group(row) => {
+                let register = generated::effects::FIELDS[usize::from(row)].register(i);
+                if register == i.registers[0] {
+                    return None;
+                }
+                let bits = RegisterBits::masked(32, selection.selected | selection.unknown)?;
+                return Some(RegisterAccess {
+                    register,
+                    access: if selection.unknown == 0 {
+                        Access::Read
+                    } else {
+                        Access::ConditionalRead
+                    },
+                    bits: Some(bits),
+                });
             }
             MaskedPart::Scalar(slot) => {
                 let slot = usize::from(slot);
