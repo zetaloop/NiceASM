@@ -295,6 +295,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
             M::SEAMRET => &[(SeamReturn, May)],
             M::RSM => &[(SmmReturn, Write)],
             M::SKINIT => &[(SecureLaunch, Write)],
+            M::CALL_FAR | M::JMP_FAR if self.mode.real_segments() == Some(true) => &[],
             M::CALL_FAR
             | M::JMP_FAR
             | M::INT

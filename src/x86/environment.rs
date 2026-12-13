@@ -7,6 +7,7 @@ pub(crate) enum When {
     User(bool),
     Kernel,
     Real,
+    RealSegments(bool),
     Virtual8086,
     ProtectedIdt(bool),
     Legacy,
@@ -61,6 +62,10 @@ impl Mode {
         )
     }
 
+    pub(crate) fn real_segments(self) -> Option<bool> {
+        self.execution_is(|v| matches!(v, ExecutionMode::Real | ExecutionMode::Virtual8086))
+    }
+
     fn user(self) -> Option<bool> {
         match self.execution {
             Some(ExecutionMode::Real) => Some(false),
@@ -105,6 +110,7 @@ impl Effects<'_> {
             When::User(want) => m.user().map(|v| v == want),
             When::Kernel => m.kernel(),
             When::Real => m.execution_is(|v| v == ExecutionMode::Real),
+            When::RealSegments(want) => m.real_segments().map(|v| v == want),
             When::Virtual8086 => m.execution_is(|v| v == ExecutionMode::Virtual8086),
             When::ProtectedIdt(redirectable) => {
                 if redirectable && m.execution == Some(ExecutionMode::Virtual8086) {

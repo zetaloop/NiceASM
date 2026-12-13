@@ -102,6 +102,7 @@ pub(crate) enum Location {
     Pointer(Register, Register),
     ShadowEnd(u8),
     InterruptGate(Option<u8>, u8),
+    VirtualVector,
     Descriptor(u8),
     Msr(u32, i16),
     InterruptTarget(u8),
@@ -348,6 +349,8 @@ impl Effects<'_> {
                         .with_kind(Expression::Msr(n, 1))
                 }
                 Location::TaskMap => flat(R::TR, 0x66).with_kind(Expression::Table),
+                // The virtual-8086 task's interrupt vector table starts at linear address zero.
+                Location::VirtualVector => flat(R::INVALID, i64::from(i.values[0] as u8) * 4),
                 Location::FredStack(vector, off, shadow) => {
                     implicit(R::INVALID, R::INVALID, off.into(), Bitness::Bits64)
                         .with_kind(Expression::FredStack(vector, shadow))

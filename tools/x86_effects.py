@@ -997,8 +997,11 @@ def registers(
                         ),
                     )
                 elif interrupt or r.category in {"CALL", "RET"}:
-                    add("When", "cr", guarded("SSP", "TransferShadow"))
-                    add("When", "cw", guarded("SSP", "TransferShadow"))
+                    tests = ("TransferShadow",)
+                    if r.iclass in {"CALL_FAR", "RET_FAR"}:
+                        tests += ("RealSegments(false)",)
+                    for action in ("cr", "cw"):
+                        add("When", action, guarded("SSP", *tests))
                 elif r.category == "SYSRET" and r.iclass != "RSM":
                     add("When", "w", guarded("SSP", "UserShadow", "Fred(false)"))
                 elif r.category == "SYSCALL":

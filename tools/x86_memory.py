@@ -250,9 +250,13 @@ def generate(
                     add(loc, o.rw, width)
 
         def descriptor(slot: int, size: str | int = 8) -> int:
-            if slot == mem:
-                return add("FromRead(0)", "cr", size, when=("Descriptors",))
-            return add(f"Descriptor({slot})", "cr", size, when=("Descriptors",))
+            loc = "FromRead(0)" if slot == mem else f"Descriptor({slot})"
+            test = (
+                "RealSegments(false)"
+                if op in {"CALL_FAR", "JMP_FAR"}
+                else "Descriptors"
+            )
+            return add(loc, "cr", size, when=(test,))
 
         def fred_frame(vector: int | None) -> None:
             # Intel SDM vol. 3A, FRED event delivery: ring 3 enters stack level zero.
@@ -287,16 +291,39 @@ def generate(
                     gate = dependent(sel, "cr", 8)
                     tss = dependent(gate, "cr", "Dynamic")
                     dependent(tss, "cw", "Dynamic")
-                    add(f"Stack({-2 * word})", "w", 2 * word, when=("Real",))
-                    add(f"Stack({-2 * word})", "cw", 2 * word, when=("Descriptors",))
-                    add("Register(R::SSP,-24)", "cw", "Within(24)", when=("Shadow",))
+                    add(
+                        f"Stack({-2 * word})",
+                        "w",
+                        2 * word,
+                        when=("RealSegments(true)",),
+                    )
+                    add(
+                        f"Stack({-2 * word})",
+                        "cw",
+                        2 * word,
+                        when=("RealSegments(false)",),
+                    )
+                    add(
+                        "Register(R::SSP,-24)",
+                        "cw",
+                        "Within(24)",
+                        when=("RealSegments(false)", "Shadow"),
+                    )
             elif op in {"RET_FAR", "IRET", "IRETD", "IRETQ"}:
                 base = 2 if op == "RET_FAR" else 5 if long else 3
                 frame = add("Stack(0)", "r", base * word)
-                add(f"FromRead({frame})", "cr", 8, when=("Descriptors",))
+                protected = (
+                    ("RealSegments(false)",) if op == "RET_FAR" else ("Descriptors",)
+                )
+                add(f"FromRead({frame})", "cr", 8, when=protected)
                 if op == "RET_FAR" or not long:
-                    add(f"Stack({base * word})", "cr", "Dynamic", when=("Descriptors",))
-                add("Register(R::SSP,0)", "cr", "Within(24)", when=("Shadow",))
+                    add(f"Stack({base * word})", "cr", "Dynamic", when=protected)
+                add(
+                    "Register(R::SSP,0)",
+                    "cr",
+                    "Within(24)",
+                    when=(*protected, "Shadow") if op == "RET_FAR" else ("Shadow",),
+                )
             elif op in {"INT", "INT1", "INT3", "INTO"}:
                 vector = {
                     "INT": "None",
@@ -313,7 +340,7 @@ def generate(
                     if op == "INT":
                         io = add("TaskMap", "cr", 2, when=("Virtual8086",))
                         dependent(io, "cr", 1)
-                        dependent(io, "cr", 4)
+                        add("VirtualVector", "cr", 4, when=("Virtual8086",))
                         add("Stack(-6)", "cw", 6, when=("Virtual8086",))
                 for ia32e, domain in (
                     (False, f"ProtectedIdt({str(op == 'INT').lower()})"),
