@@ -200,7 +200,11 @@ def conversion(d: Definition) -> str:
     if name.endswith(("2IBS", "2IUBS")):
         # In-place byte conversions preserve a whole word or dword when masked off.
         out = source.element_bits
-    if name.startswith(("VCVT2", "VCVTNE2")):
+    if name == "VUNPACKB":
+        kind = "Unpack"
+    elif name.startswith("VEXTRACT"):
+        kind = "Extract"
+    elif name.startswith(("VCVT2", "VCVTNE2")):
         kind = "Pair"
     elif name.startswith("VCVTBIAS"):
         kind = "BiasBF8" if "2BF8" in name else "BiasHF8"
@@ -511,7 +515,11 @@ def registers(
                 lanes
                 and d.operands[0].masking == "Packed"
                 and args[0].name.startswith("REG")
-                and (r.category == "CONVERT" or r.iclass.startswith("VPMOV"))
+                and (
+                    r.category == "CONVERT"
+                    or r.iclass.startswith(("VPMOV", "VEXTRACT"))
+                    or r.iclass == "VUNPACKB"
+                )
             )
             predicate, slot_mask = selections.get((r.inum, mode, eosz), (None, None))
             cfcmov = r.iclass.startswith("CFCMOV")

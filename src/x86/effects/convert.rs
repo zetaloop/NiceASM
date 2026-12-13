@@ -8,6 +8,8 @@ use crate::x86::generated;
 pub(crate) enum Conversion {
     Single,
     Truncate,
+    Extract,
+    Unpack,
     Pair,
     BiasBF8,
     BiasHF8,
@@ -15,7 +17,7 @@ pub(crate) enum Conversion {
 
 #[derive(Clone, Copy)]
 struct Input {
-    first: u8,
+    first: u16,
     width: u8,
     stride: u8,
     start: u8,
@@ -36,14 +38,14 @@ impl Input {
     fn bits(&self, mask: u64) -> Option<RegisterBits> {
         let lanes = (mask >> self.start) & (u64::MAX >> (64 - self.count));
         let mut bits = RegisterBits::masked(self.width.into(), lanes)?;
-        bits.first = self.first.into();
+        bits.first = self.first;
         bits.stride = self.stride.into();
         Some(bits)
     }
 
     // Between two field boundaries every bit is governed by the same mask bit.
     fn control(&self, pos: u16, end: &mut u16) -> u64 {
-        let first = u16::from(self.first);
+        let first = self.first;
         if pos < first {
             *end = (*end).min(first);
             return 0;
@@ -101,6 +103,19 @@ impl Effects<'_> {
         match kind {
             Conversion::Single => {}
             Conversion::Truncate => first.width = to,
+            Conversion::Extract => {
+                let block = u16::from(to) * u16::from(count);
+                let width = i.registers[1].bit_size(self.mode.code)?;
+                first.first = (i.values[0] as u16).wrapping_mul(block) & (width - 1);
+            }
+            Conversion::Unpack => {
+                // ACE 9.9 conditions the start so that the entire group fits.
+                let imm = i.values[0] as u8;
+                let size = ((imm >> 2) & 7).max(2);
+                let group = (imm & 3).min(8 / size - 1);
+                first = Input::packed(size, count);
+                first.first = u16::from(group * size) * u16::from(count);
+            }
             Conversion::Pair => {
                 data.count = count / 2;
                 first.count = data.count;
@@ -109,7 +124,7 @@ impl Effects<'_> {
             Conversion::BiasBF8 | Conversion::BiasHF8 => {
                 // ACE 16: the bias covers the discarded fraction bits.
                 let bf = matches!(kind, Conversion::BiasBF8);
-                first.first = u8::from(from == 16 && !bf);
+                first.first = u16::from(from == 16 && !bf);
                 first.width = if from == 16 { 10 } else { 23 } - if bf { 2 } else { 3 };
             }
         }
