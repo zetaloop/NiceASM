@@ -145,13 +145,55 @@ def nzcv(
     return f"F::masks({read},{write})" if read or write else ""
 
 
+def execution(op: str, decode: str, fields: Spans) -> str:
+    # Only unconditional constraints survive projection over unknown CPU features.
+    if re.search(
+        r"if (?:!Halted\(\) \|\| )?PSTATE\.EL == EL0(?: \|\| [^;]+)? then\s+Undefined\(\);",
+        op,
+    ):
+        return "Privileged"
+    if "AArch64_CheckFPAdvSIMDEnabled()" in op:
+        if "AArch64_CheckFPEnabled()" in op:
+            names = declarations(decode)
+            if "if index == 0 then" in op:
+                index = re.fullmatch(r"UInt\((\w+)\[\d+:size\+1\]\)", names["index"])
+                assert index and names["size"].startswith(f"LowestSetBitNZ({index[1]}[")
+                pos, n = fields[index[1]]
+                # The lowest one encodes size; all higher bits encode the index.
+                return f"if ((inst.fields>>{pos})&{(1 << n) - 1}).is_power_of_two(){{Any}}else{{Full}}"
+            assert "if elements == 1" in op
+            if names["elements"] == "1":
+                return ""
+        return "Full"
+    checks = re.findall(r"\bCheck(\w*SVE\w*)Enabled\(\)", op)
+    if checks in (["StreamingSVE"], ["StreamingSVEAndZA"]):
+        return "Streaming"
+    if checks == ["NonStreamingSVE"]:
+        return "Full"
+    if checks == ["SVE", "NonStreamingSVE"] and "if esize < 128 then" in op:
+        esize = declarations(decode)["esize"]
+        assert esize in {"32", "64", "32 << UInt(sz)", "128"}
+        if esize == "128":
+            return "Full"
+    return ""
+
+
 def emit(forms: list[Form]) -> list[str]:
     rules: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
+    paths: defaultdict[str, list[str]] = defaultdict(list)
     for f in forms:
+        if f.execution:
+            paths[f.execution].append(f.name)
         if f.nzcv:
             guard = f" if !({f.unpredictable})" if f.constraint_skips else ""
             rules[f.nzcv, guard].append(f.name)
     return [
+        "pub(super) const fn execution(inst:&Instruction)->super::effects::Execution {use super::effects::Execution::*;match inst.code {",
+        *(
+            "|".join(f"Code::{n}" for n in ns) + f"=>{path},"
+            for path, ns in paths.items()
+        ),
+        "_=>Any,}}",
         "pub(super) fn flag_effects(inst:&Instruction,values:&impl super::RegisterValues)->super::FlagEffects {use super::{Condition,FlagEffects as F,effects::input};let bits=inst.fields;match inst.code {",
         *(
             " | ".join(f"Code::{n}" for n in ns) + f"{guard}=>{rule},"

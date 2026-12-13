@@ -12,7 +12,7 @@ pub enum ExceptionLevel {
 }
 
 /// Known execution state for resolving architectural register accesses.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Mode {
     pub el: Option<ExceptionLevel>,
     pub spsel: Option<bool>,
@@ -22,6 +22,14 @@ pub struct Mode {
     pub nvx: Option<u8>,
     /// Effective `HCRX_EL2.NVTGE`.
     pub nvtge: Option<bool>,
+    /// Current effective vector length, in bytes.
+    pub vl_bytes: Option<u32>,
+    /// Streaming vector length, in bytes.
+    pub svl_bytes: Option<u32>,
+    /// Current PSTATE.SM.
+    pub streaming: Option<bool>,
+    /// Effective IsFullA64Enabled() in streaming mode.
+    pub full_a64: Option<bool>,
 }
 
 /// Architectural storage shared by different operand spellings.
@@ -37,7 +45,44 @@ pub enum Storage {
     Zt0,
 }
 
+pub(super) enum Execution {
+    Any,
+    Privileged,
+    Streaming,
+    Full,
+}
+
+struct Paths {
+    normal: bool,
+    full: bool,
+    restricted: bool,
+}
+
+impl Paths {
+    fn empty(&self) -> bool {
+        !(self.normal || self.full || self.restricted)
+    }
+}
+
+impl Default for Mode {
+    fn default() -> Self {
+        Self::UNKNOWN
+    }
+}
+
 impl Mode {
+    const UNKNOWN: Self = Self {
+        el: None,
+        spsel: None,
+        el2_host: None,
+        nvx: None,
+        nvtge: None,
+        vl_bytes: None,
+        svl_bytes: None,
+        streaming: None,
+        full_a64: None,
+    };
+
     const fn contexts(self) -> u128 {
         // One byte per (EL, host) pair, one bit for each effective NVx value.
         let mut bits = u64::MAX;
@@ -134,6 +179,7 @@ impl SysReg {
 #[derive(Debug, Clone, Copy)]
 pub struct Effects<'a, V = ()> {
     instruction: &'a Instruction,
+    mode: Mode,
     values: V,
 }
 
@@ -141,6 +187,7 @@ impl Instruction {
     pub const fn effects(&self) -> Effects<'_> {
         Effects {
             instruction: self,
+            mode: Mode::UNKNOWN,
             values: (),
         }
     }
@@ -158,6 +205,40 @@ pub struct FlagEffects {
 }
 
 impl<'a, V: RegisterValues> Effects<'a, V> {
+    fn paths(&self) -> Paths {
+        let mode = self.mode;
+        let execution = generated::execution(self.instruction);
+        let allowed =
+            mode.el != Some(ExceptionLevel::EL0) || !matches!(execution, Execution::Privileged);
+        let streaming = allowed
+            && mode.streaming != Some(false)
+            && !matches!((mode.vl_bytes, mode.svl_bytes), (Some(vl), Some(svl)) if vl != svl);
+        Paths {
+            normal: allowed
+                && mode.streaming != Some(true)
+                && !matches!(execution, Execution::Streaming),
+            full: streaming && mode.full_a64 != Some(false),
+            restricted: streaming
+                && mode.full_a64 != Some(true)
+                && !matches!(execution, Execution::Full),
+        }
+    }
+
+    /// Supplies the execution state shared by the instruction's effect queries.
+    pub fn with_mode(mut self, mut mode: Mode) -> Self {
+        if mode.streaming.is_none()
+            && matches!(generated::execution(self.instruction), Execution::Streaming)
+        {
+            mode.streaming = Some(true);
+        }
+        if mode.streaming == Some(true) && (mode.vl_bytes.is_some() != mode.svl_bytes.is_some()) {
+            mode.vl_bytes = mode.vl_bytes.or(mode.svl_bytes);
+            mode.svl_bytes = mode.vl_bytes;
+        }
+        self.mode = mode;
+        self
+    }
+
     /// Supplies register inputs on demand. Return `None` for an unknown value.
     pub fn with_registers<F: Fn(RegisterInput) -> Option<u64>>(
         self,
@@ -165,13 +246,18 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
     ) -> Effects<'a, Snapshot<F>> {
         Effects {
             instruction: self.instruction,
+            mode: self.mode,
             values: Snapshot(read),
         }
     }
 
     /// NZCV data accesses, including state saved or restored by an explicit exception transfer.
     pub fn flags(&self) -> FlagEffects {
-        generated::flag_effects(self.instruction, &self.values)
+        if self.paths().empty() {
+            FlagEffects::default()
+        } else {
+            generated::flag_effects(self.instruction, &self.values)
+        }
     }
 }
 

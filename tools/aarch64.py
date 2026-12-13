@@ -59,6 +59,7 @@ class Form:
     expansion: str = ""
     nzcv: str = ""
     constraint_skips: bool = False
+    execution: str = ""
 
 
 def text(element: ET.Element) -> str:
@@ -958,6 +959,7 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
                             slots,
                         ),
                         constraint_skips,
+                        aarch64_effects.execution(operation_asl, decode, fields),
                     )
                     for ident, spelling, fixed, bits in identities
                 )
