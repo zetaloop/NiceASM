@@ -322,7 +322,7 @@ def registers(
         return reg
 
     @cache
-    def explicit(code: str, n: int, mode: int) -> tuple[Use, ...]:
+    def explicit(code: str, n: int, mode: int, memory: bool = False) -> tuple[Use, ...]:
         d = codes[code]
         op = d.operands[n]
         banks = {regs[x].rtype.upper() for x in op.registers}
@@ -337,6 +337,13 @@ def registers(
 
         packed = width if banks <= {"MMX", "XMM", "YMM", "ZMM"} else 0
         read, write = map(sized, operand_spans(d, n, op, packed))
+        if not memory and d.mnemonic in {"BT", "BTC", "BTR", "BTS"}:
+            if n == 1:
+                read = ("Low", width.bit_length() - 1)
+            elif d.mnemonic == "BT":
+                if d.operands[1].kind == "Register":
+                    return (("TestBit", width, "Read"),)
+                read = ("Lane", 1)
         if banks == {"MASK"}:
             write = "Whole"
         reads = op.access not in {"Write", "ConditionalWrite"}
@@ -550,7 +557,7 @@ def registers(
                                 if o.name != "AGEN":
                                     add("Segment", "r", n)
                     elif o.name.startswith("REG") and op.access != "None":
-                        terms.update(dict.fromkeys(explicit(code, n, mode)))
+                        terms.update(dict.fromkeys(explicit(code, n, mode, memory)))
                 for o in r.operands:
                     if o in args:
                         continue

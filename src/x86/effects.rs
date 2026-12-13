@@ -278,6 +278,7 @@ pub(crate) enum Source {
     Operand(u8),
     DataOperand(u8),
     DataReg(Register),
+    TestBit(u8),
     BytePair(u8),
     Enclosing(u8),
     Field(u16, Piece),
@@ -691,6 +692,30 @@ impl Effects<'_> {
             Source::Operand(n) => i.registers[usize::from(n)],
             Source::DataOperand(n) => return self.data(i.registers[usize::from(n)], a, resolved),
             Source::DataReg(r) => return self.data(r, a, resolved),
+            Source::TestBit(width) => {
+                let (base, index) = (i.registers[0], i.registers[1]);
+                let width = u16::from(width);
+                // The index already supplies its low bits when both operands coincide.
+                let first = if base == index {
+                    width.ilog2() as u16
+                } else {
+                    0
+                };
+                let part = match values.and_then(|v| v.read(AddressInput::Register(index))) {
+                    Some(value) => {
+                        let bit = value as u16 & (width - 1);
+                        if bit < first {
+                            return None;
+                        }
+                        Part::Bits(bit, bit + 1)
+                    }
+                    None => {
+                        a = Access::ConditionalRead;
+                        Part::Bits(first, width)
+                    }
+                };
+                return part.access(base, width, a);
+            }
             Source::BytePair(n) => {
                 return Some(RegisterAccess {
                     register: i.registers[usize::from(n)].enclosing(self.mode.code),
