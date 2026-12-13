@@ -1,6 +1,7 @@
 use core::ops::Range;
 
 mod permute;
+pub(crate) mod shift;
 
 use super::{
     Access, AddressInput, Bitness, Effects, FlagEffects, Register, RegisterClass, Runs, Snapshot,
@@ -283,6 +284,7 @@ enum Cached {
     Components(u64),
     Selection(Selection),
     Tables(permute::Tables),
+    Shift(shift::Reads),
 }
 
 #[derive(Default)]
@@ -307,6 +309,7 @@ pub(crate) enum Source {
     Segment(u8),
     Masked(u8, MaskedPart),
     Permute(Permutation),
+    Shift,
     Reg(Register),
     Upper(Register),
     Status(u8),
@@ -745,11 +748,12 @@ impl Effects<'_> {
     #[inline]
     fn resolve<V: super::RegisterValues>(
         &self,
-        s: Source,
-        mut a: Access,
+        entries: &mut core::slice::Iter<'_, (Source, Access)>,
         resolved: &mut Resolved,
         values: Option<&V>,
     ) -> Option<RegisterAccess> {
+        let current = entries.clone();
+        let &(s, mut a) = entries.next()?;
         let i = self.instruction;
         let mut bits = None;
         let r = match s {
@@ -819,6 +823,12 @@ impl Effects<'_> {
             Source::Permute(part) => {
                 let read = |q| values.and_then(|v| v.read(q));
                 return self.permute(part, a, &mut resolved.cached, V::PROVIDED.then_some(&read));
+            }
+            Source::Shift => {
+                let read = |q| values.and_then(|v| v.read(q));
+                let access = self.shift(&mut resolved.cached, V::PROVIDED.then_some(&read))?;
+                *entries = current;
+                return Some(access);
             }
             Source::DataSegment => match i.segment() {
                 Register::INVALID => Register::DS,
@@ -987,8 +997,8 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         });
         let mut entries = generated::effects::registers(e, input.as_ref()).iter();
         core::iter::from_fn(move || {
-            for &(s, a) in entries.by_ref() {
-                if let Some(r) = e.resolve(s, a, &mut resolved, values) {
+            while entries.len() != 0 {
+                if let Some(r) = e.resolve(&mut entries, &mut resolved, values) {
                     return Some(r.enclosing(e.mode.code));
                 }
             }

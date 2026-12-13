@@ -318,6 +318,7 @@ def registers(
     moves = {}
     permutations = defaultdict(set)
     elements = {}
+    shifts = defaultdict(set)
     bounds_init: Use = ("Bounds", None, "Write")
 
     def bind(kind: str, param: Parameter, tests: tuple[str, ...]) -> int:
@@ -443,6 +444,7 @@ def registers(
             and args[2].name != "IMM0"
             and re.fullmatch(r"VPERM(I2|T2)?(B|W|D|Q|PS|PD)", r.iclass)
         )
+        shift = re.fullmatch(r"V?PS(LL|RL|RA)(V?)([WDQ])", r.iclass)
         for (mode, eosz), code in variants[r.inum].items():
             d = codes[code]
             lanes = mask_width(p, d) if "MASKOP_EVEX" in attrs else 0
@@ -568,9 +570,9 @@ def registers(
                     add("Enclosing", "w", 0)
 
                 for n, (o, op) in enumerate(zip(args, d.operands, strict=True)):
-                    if (indexed or factor or (cfcmov and n)) and o.name.startswith(
-                        "REG"
-                    ):
+                    if (
+                        indexed or factor or shift or (cfcmov and n)
+                    ) and o.name.startswith("REG"):
                         continue
                     if test is not None and n == slot_mask:
                         add("Masked", "r", (test, "Sign"))
@@ -631,6 +633,17 @@ def registers(
                                     add("Segment", "r", n)
                     elif o.name.startswith("REG") and op.access != "None":
                         terms.update(dict.fromkeys(explicit(code, n, mode, memory)))
+                if shift:
+                    direction = {"LL": "Left", "RL": "Right", "RA": "Signed"}[shift[1]]
+                    unit = {"W": 16, "D": 32, "Q": 64}[shift[3]]
+                    count_kind = "Variable" if shift[2] else "Shared"
+                    if args[-1].name == "IMM0":
+                        count_kind = "Immediate"
+                    count = d.operands[0].bits // unit
+                    assert count and (not lanes or lanes == count), code
+                    shifts[direction, count_kind, unit, count, len(args) - 2].add(code)
+                    add("Shift", "r")
+                    add("Operand" if d.opcode.space == 0 else "Enclosing", "w", 0)
                 for o in r.operands:
                     if o in args:
                         continue
@@ -1372,6 +1385,13 @@ def registers(
         + f"pub(crate) static ELEMENTS:[(u8,u8,Option<core::ops::Range<u16>>);{len(elements)}]=["
         + ",".join(f"({slot},{active},{span})" for slot, active, span in elements)
         + "];\n"
+        + "use crate::x86::effects::shift::{Direction,Count};\n"
+        + "pub(crate) fn shift(code:Code)->(Direction,Count,u8,u8,usize){match code{"
+        + ",".join(
+            f"{'|'.join('Code::' + name for name in sorted(group))}=>(Direction::{op},Count::{kind},{unit},{count},{slot})"
+            for (op, kind, unit, count, slot), group in shifts.items()
+        )
+        + ",_=>unreachable!()}}\n"
         + "pub(crate) fn permutation(code:Code)->(u8,u8,usize,bool){match code{"
         + ",".join(
             f"{'|'.join('Code::' + name for name in sorted(group))}=>({unit},{count},{index},{str(dual).lower()})"
