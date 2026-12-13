@@ -141,6 +141,10 @@ def mask_width(p: Any, d: Definition) -> int:
 def element_inputs(record: Any, d: Definition) -> int | None:
     """Bits supplied by each factor in one result element, in result order."""
     dest = d.operands[0]
+    if dest.element_bits == 1 and record.iclass.startswith(
+        ("VCMP", "VPCMP", "VPTEST", "VFPCLASS")
+    ):
+        return d.operands[1].element_bits
     if dest.masking != "Packed" or not dest.registers:
         return None
     if record.category == "IFMA":
@@ -522,12 +526,13 @@ def registers(
                 and args[0].name.startswith("REG")
                 and (
                     r.category in {"COMPRESS", "EXPAND"}
+                    or "MASK_AS_CONTROL" in attrs
                     or (r.category == "DATAXFER" and r.iclass.startswith("VMOV"))
                 )
             ):
                 target = d.operands[0]
                 unit = target.element_bits
-                assert target.masking != "None", code
+                assert target.masking != "None" or "MASK_AS_CONTROL" in attrs, code
                 mapping = {
                     "VMOVDDUP": "Even",
                     "VMOVSLDUP": "Even",
@@ -620,8 +625,6 @@ def registers(
                         else extents.setdefault(f"Predicated({lanes})", len(extents))
                     )
                     dest = d.operands[0]
-                    stride = dest.element_bits
-                    assert dest.bits == stride * lanes and factor <= stride, code
                     inputs = sum(
                         1 << j
                         for j, o in enumerate(args)
@@ -629,13 +632,20 @@ def registers(
                         and o.rw in {"r", "rw"}
                         and d.operands[j].count == 1
                     )
-                    product = "None" if factor == stride else f"Some(0..{factor})"
-                    if inputs & 1:
-                        parts = [(0, 1, "None")]
+                    if dest.element_bits == 1:
+                        # Mask results are zero outside the selected comparisons.
+                        parts = []
+                        product = f"Some(0..{factor})" if lanes == 1 else "None"
                     else:
-                        parts = [(0, inputs, product)]
-                        if factor < stride:
-                            parts.append((0, 0, f"Some({factor}..{stride})"))
+                        stride = dest.element_bits
+                        assert dest.bits == stride * lanes and factor <= stride, code
+                        product = "None" if factor == stride else f"Some(0..{factor})"
+                        if inputs & 1:
+                            parts = [(0, 1, "None")]
+                        else:
+                            parts = [(0, inputs, product)]
+                            if factor < stride:
+                                parts.append((0, 0, f"Some({factor}..{stride})"))
                     for slot in range(1, len(args)):
                         if inputs & (1 << slot):
                             parts.append((slot, 1 << slot, product))
@@ -679,12 +689,12 @@ def registers(
                         add("Enclosing", "w", 0)
                     elif move and o.name.startswith("REG"):
                         control, row = move
-                        if n == 0:
+                        if n == len(args) - 2:
                             for action in ("r", "cr"):
                                 add("Masked", action, (control, f"Merge({row})"))
+                        if n == 0:
                             add("Enclosing", "w", 0)
-                        else:
-                            assert n == len(args) - 1
+                        elif n == len(args) - 1:
                             for action in ("r", "cr"):
                                 add("Masked", action, (control, f"Input({row})"))
                     elif layout and n == layout[0]:

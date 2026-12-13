@@ -718,21 +718,22 @@ impl Effects<'_> {
             MaskedPart::Input(row) | MaskedPart::Merge(row) => {
                 let (mapping, unit, count, slot) = generated::effects::MOVES[usize::from(row)];
                 let source = i.registers[usize::from(slot)];
-                let dest = i.registers[0];
+                // BLEND takes inactive elements from its first source, moves from the old result.
+                let inactive = i.registers[usize::from(slot) - 1];
                 let merge = matches!(part, MaskedPart::Merge(_));
                 let zeroing = i.modifiers().zeroing;
-                if merge && (source == dest || zeroing) {
+                if merge && (source == inactive || zeroing) {
                     return None;
                 }
                 let all = u64::MAX >> (64 - count);
                 let (required, possible) =
-                    mapping.reads(&selection, all, merge, source == dest && !zeroing);
+                    mapping.reads(&selection, all, merge, source == inactive && !zeroing);
                 let mask = if access == Access::Read {
                     required
                 } else {
                     possible & !required
                 };
-                let register = if merge { dest } else { source };
+                let register = if merge { inactive } else { source };
                 let bits = RegisterBits::masked(unit.into(), mask)?;
                 return Some(RegisterAccess {
                     register,
