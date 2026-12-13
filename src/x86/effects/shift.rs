@@ -17,21 +17,29 @@ pub(crate) enum Count {
     Variable,
 }
 
+pub(crate) struct Form {
+    pub direction: Direction,
+    pub count: Count,
+    pub unit: u8,
+    pub lanes: u8,
+    pub data: u8,
+    pub fill: Option<u8>,
+}
+
 pub(super) struct Reads {
-    data: Register,
-    counter: Register,
-    dest: Register,
-    direction: Direction,
-    unit: u8,
+    form: Form,
+    inputs: [Register; 3],
+    merge: Register,
     unknown_mask: bool,
-    tied: bool,
-    conditional_count: bool,
     variable: bool,
     distance: Option<u8>,
-    control: u64,
     old: u64,
     pending: u64,
-    remainder: Option<RegisterAccess>,
+    group: u64,
+    amount: Option<u8>,
+    slot: usize,
+    required: u64,
+    conditional: u64,
 }
 
 impl Effects<'_> {
@@ -45,176 +53,233 @@ impl Effects<'_> {
             return state.next(read);
         }
         let i = self.instruction;
-        let (direction, kind, unit, lanes, slot) = generated::effects::shift(i.code());
+        let form = generated::effects::shift(i.code());
+        let unit = form.unit;
         let dest = i.registers[0];
-        let data = i.registers[slot];
-        let counter = i.registers[slot + 1];
+        let data = i.registers[usize::from(form.data)];
+        let fill = form
+            .fill
+            .map_or(Register::INVALID, |n| i.registers[usize::from(n)]);
+        let counter = i.registers[usize::from(form.fill.unwrap_or(form.data)) + 1];
         let active = match cache {
             Cached::Selection(s) => *s,
-            _ => Extent::Predicated(lanes).selection(i, self.status_register(), read),
+            _ => Extent::Predicated(form.lanes).selection(i, self.status_register(), read),
         };
-        let merge = !i.modifiers().zeroing;
+        let merge = if i.modifiers().zeroing {
+            Register::INVALID
+        } else {
+            dest
+        };
         let possible = active.selected | active.unknown;
         let mut pending = if data == Register::INVALID {
             0
         } else {
             possible
         };
-        let mut old = if merge {
-            (u64::MAX >> (64 - lanes)) & !active.selected
+        let mut old = if merge == dest {
+            (u64::MAX >> (64 - form.lanes)) & !active.selected
         } else {
             0
         };
-        // A shared count is read whenever any lane is active. If it aliases the
-        // merging destination, an empty mask reads those same bits as old data.
-        let control = if counter == Register::INVALID || possible == 0 {
-            0
-        } else if kind == Count::Shared {
-            (1 << (64 / unit)) - 1
-        } else {
-            possible
-        };
-        let root = counter.enclosing(self.mode.code);
-        if root == data.enclosing(self.mode.code) {
-            pending &= !control;
+        let unknown_mask = active.unknown != 0;
+        let mut inputs = [data, fill, counter];
+        let mut shared = None;
+        if form.count == Count::Shared && counter != Register::INVALID && possible != 0 {
+            // Every nonempty mask uses the same 64 bits. An empty mask can still
+            // read those bits through the merging destination.
+            let root = counter.enclosing(self.mode.code);
+            let tied = root == merge.enclosing(self.mode.code);
+            let mask = (1 << (64 / unit)) - 1;
+            if tied {
+                old &= !mask;
+            }
+            if root == data.enclosing(self.mode.code) {
+                pending &= !mask;
+            }
+            shared = Some(RegisterAccess {
+                register: counter,
+                access: if unknown_mask && !tied {
+                    Access::ConditionalRead
+                } else {
+                    Access::Read
+                },
+                bits: Some(RegisterBits::range(0..64)),
+            });
+            inputs[2] = Register::INVALID;
         }
-        let tied_count = root == dest.enclosing(self.mode.code);
-        if tied_count {
-            old &= !control;
-        }
-        if data == dest {
+        if inputs.contains(&dest) {
             old &= !pending;
         }
-        let counts = read.filter(|_| pending != 0 && control != 0);
-        let variable = kind == Count::Variable && counts.is_some();
-        let distance = match kind {
-            Count::Immediate => Some(i.values[0] as u8),
-            Count::Shared => counts.and_then(|f| distance(f, counter, 0, 8, unit)),
-            Count::Variable => {
-                counts.and_then(|f| distance(f, counter, pending.trailing_zeros(), unit / 8, unit))
+        let counts = read.filter(|_| pending != 0 && counter != Register::INVALID);
+        let variable = form.count == Count::Variable
+            && counts.is_some()
+            && if form.fill.is_some() {
+                data != fill
+            } else {
+                data != counter
+            };
+        let distance = match form.count {
+            Count::Immediate => Some(form.amount(i.values[0])),
+            Count::Shared => counts.and_then(|f| form.distance(f, counter, 0, 8)),
+            Count::Variable if variable => {
+                form.distance(counts?, counter, pending.trailing_zeros(), unit / 8)
             }
+            Count::Variable => None,
         };
         let mut state = Reads {
-            data,
-            counter,
-            dest,
-            direction,
-            unit,
-            unknown_mask: active.unknown != 0,
-            tied: merge && data == dest,
-            conditional_count: active.unknown != 0 && !(merge && tied_count),
+            form,
+            inputs,
+            merge,
+            unknown_mask,
             variable,
             distance,
-            control,
             old,
             pending,
-            remainder: None,
+            group: 0,
+            amount: None,
+            slot: inputs.len(),
+            required: 0,
+            conditional: 0,
         };
-        let result = state.next(read);
+        let result = shared.or_else(|| state.next(read));
         *cache = Cached::Shift(state);
         result
     }
 }
 
-fn distance(
-    read: &dyn Fn(AddressInput) -> Option<u64>,
-    register: Register,
-    index: u32,
-    bytes: u8,
-    unit: u8,
-) -> Option<u8> {
-    let value = read(AddressInput::VectorElement {
-        register,
-        index: index as usize,
-        bytes,
-    })?;
-    Some((value & (u64::MAX >> (64 - 8 * bytes))).min(unit.into()) as u8)
+impl Form {
+    fn amount(&self, value: u64) -> u8 {
+        if self.fill.is_some() {
+            value as u8 & (self.unit - 1)
+        } else {
+            let max = self.unit - u8::from(self.direction == Direction::Signed);
+            value.min(max.into()) as u8
+        }
+    }
+
+    fn distance(
+        &self,
+        read: &dyn Fn(AddressInput) -> Option<u64>,
+        register: Register,
+        index: u32,
+        bytes: u8,
+    ) -> Option<u8> {
+        let value = read(AddressInput::VectorElement {
+            register,
+            index: index as usize,
+            bytes,
+        })?;
+        let value = value & (u64::MAX >> (64 - 8 * bytes));
+        Some(self.amount(value))
+    }
 }
 
 impl Reads {
+    fn source(&self, register: Register, amount: u8) -> u64 {
+        let full = u64::MAX >> (64 - self.form.unit);
+        let retained = match self.form.direction {
+            Direction::Left => full.checked_shr(amount.into()).unwrap_or(0),
+            _ => full.checked_shl(amount.into()).unwrap_or(0) & full,
+        };
+        let mut bits = 0;
+        if register == self.inputs[0] {
+            bits |= retained;
+        }
+        if register == self.inputs[1] {
+            bits |= full ^ retained;
+        }
+        if register == self.inputs[2] {
+            bits |= if self.form.fill.is_some() {
+                u64::from(self.form.unit - 1)
+            } else {
+                full
+            };
+        }
+        bits
+    }
+
     fn next(
         &mut self,
         read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
     ) -> Option<RegisterAccess> {
-        if let Some(r) = self.remainder.take() {
-            return Some(r);
-        }
-        let unit = u16::from(self.unit);
-        let access = |register, mask, conditional| {
-            Some(RegisterAccess {
-                register,
-                access: if conditional {
+        let unit = u16::from(self.form.unit);
+        if self.old != 0 {
+            return Some(RegisterAccess {
+                register: self.merge,
+                access: if self.unknown_mask {
                     Access::ConditionalRead
                 } else {
                     Access::Read
                 },
-                bits: Some(RegisterBits::masked(unit, mask)?),
-            })
-        };
-        if self.control != 0 {
-            let mask = core::mem::take(&mut self.control);
-            return access(self.counter, mask, self.conditional_count);
+                bits: RegisterBits::masked(unit, core::mem::take(&mut self.old)),
+            });
         }
-        if self.old != 0 {
-            return access(self.dest, core::mem::take(&mut self.old), self.unknown_mask);
-        }
-        while self.pending != 0 {
-            let mut mask = self.pending;
-            let count = self.distance;
-            if self.variable {
-                let mut later = mask & (mask - 1);
-                while later != 0 {
-                    self.distance = distance(
-                        read?,
-                        self.counter,
-                        later.trailing_zeros(),
-                        self.unit / 8,
-                        self.unit,
-                    );
-                    if self.distance != count {
-                        mask &= !later;
-                        break;
-                    }
-                    later &= later - 1;
-                }
-            }
-            self.pending &= !mask;
-            let sign = u16::from(self.direction == Direction::Signed);
-            let retained = count.map(|n| unit - u16::from(n).min(unit - sign));
-            let certain = if self.unknown_mask && !self.tied {
-                0
+        loop {
+            let (remaining, access) = if self.required != 0 {
+                (&mut self.required, Access::Read)
             } else {
-                retained.unwrap_or(sign)
+                (&mut self.conditional, Access::ConditionalRead)
             };
-            let possible = if self.unknown_mask && self.tied {
-                unit
-            } else {
-                retained.unwrap_or(unit)
-            };
-            let range = |start, end, access| {
-                let mut bits = RegisterBits::masked(end - start, mask)?;
-                bits.first = if self.direction == Direction::Left {
-                    start
-                } else {
-                    unit - end
-                };
+            if *remaining != 0 {
+                let start = remaining.trailing_zeros();
+                let size = (*remaining >> start).trailing_ones();
+                *remaining &= !(u64::MAX >> (64 - size) << start);
+                let mut bits = RegisterBits::masked(size as u16, self.group)?;
+                bits.first = start as u16;
                 bits.stride = unit;
-                Some(RegisterAccess {
-                    register: self.data,
+                return Some(RegisterAccess {
+                    register: self.inputs[self.slot - 1],
                     access,
                     bits: Some(bits),
-                })
-            };
-            if certain < possible {
-                self.remainder = range(certain, possible, Access::ConditionalRead);
+                });
             }
-            if certain != 0 {
-                return range(0, certain, Access::Read);
+            if self.slot == self.inputs.len() {
+                if self.pending == 0 {
+                    return None;
+                }
+                self.slot = 0;
+                self.group = self.pending;
+                self.amount = self.distance;
+                if self.variable {
+                    let mut later = self.pending & (self.pending - 1);
+                    while later != 0 {
+                        self.distance = self.form.distance(
+                            read?,
+                            self.inputs[2],
+                            later.trailing_zeros(),
+                            self.form.unit / 8,
+                        );
+                        if self.distance != self.amount {
+                            self.group &= !later;
+                            break;
+                        }
+                        later &= later - 1;
+                    }
+                }
+                self.pending &= !self.group;
             }
-            if let Some(r) = self.remainder.take() {
-                return Some(r);
+            let slot = self.slot;
+            self.slot += 1;
+            let reg = self.inputs[slot];
+            if reg == Register::INVALID || self.inputs[..slot].contains(&reg) {
+                continue;
+            }
+            // Across all distances, each input loses or gains a contiguous slice.
+            // Combine aliases before intersecting the two extremes.
+            let low = self.source(reg, self.amount.unwrap_or(0));
+            let high = self
+                .amount
+                .map_or_else(|| self.source(reg, self.form.amount(u64::MAX)), |_| low);
+            self.required = low & high;
+            self.conditional = low ^ high;
+            if self.unknown_mask {
+                if self.merge == reg {
+                    self.conditional = (u64::MAX >> (64 - unit)) & !self.required;
+                } else {
+                    self.conditional |= self.required;
+                    self.required = 0;
+                }
             }
         }
-        None
     }
 }
