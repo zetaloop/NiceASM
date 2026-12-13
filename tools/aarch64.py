@@ -1008,6 +1008,7 @@ def generate(source: Path, output: Path) -> None:
             masks[mask].append((value, form))
     assert rows
     lines = [
+        "pub(super) mod features;",
         "pub(super) mod system;",
         "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback};",
     ]

@@ -1,0 +1,123 @@
+import json
+from pathlib import Path
+
+type Group = frozenset[str]
+type Rule = tuple[Group, str]
+
+
+def groups(expr: dict, *, premise: bool = True) -> list[Group]:
+    """Alternatives of positive feature or revision premises."""
+    if expr["_type"] == "AST.Identifier":
+        return [frozenset([expr["value"]])]
+    if expr.get("op") not in {"||", "&&"}:
+        return [] if premise else [frozenset()]
+    left = groups(expr["left"], premise=premise)
+    right = groups(expr["right"], premise=premise)
+    if expr["op"] == "||":
+        return left + right
+    return [a | b for a in left for b in right]
+
+
+def closure(seed: Group, rules: set[Rule]) -> Group:
+    known = set(seed)
+    while True:
+        size = len(known)
+        for required, result in rules:
+            if required <= known:
+                known.add(result)
+        if size == len(known):
+            return frozenset(known)
+
+
+def dependencies(parameters: list[dict]) -> tuple[list[str], set[Rule]]:
+    names = {p["name"] for p in parameters}
+    features = {name for name in names if name.startswith("FEAT_")}
+    versions = names - features
+    rules: set[Rule] = set()
+    revisions: set[Rule] = set()
+    guarded = set()
+
+    def add(given: Group, expr: dict):
+        if expr.get("op") == "&&":
+            add(given, expr["left"])
+            add(given, expr["right"])
+            return
+        if not given <= names:
+            return
+        choices = groups(expr, premise=False)
+        if len(choices) == 1:
+            for name in choices[0] & versions:
+                revisions.add((given, name))
+        if given & features and all(
+            choice and choice <= features for choice in choices
+        ):
+            guarded.add((given, tuple(choices)))
+
+    for p in parameters:
+        for condition in p["constraints"]:
+            if condition.get("op") not in {"==>", "<=>"}:
+                continue
+            a, b = condition["left"], condition["right"]
+            for given in groups(a):
+                add(given, b)
+            if condition["op"] == "<=>":
+                for given in groups(b):
+                    add(given, a)
+    # A version can discharge its own guard, but cannot enable unrelated extensions.
+    while True:
+        before = len(rules)
+        for required, choices in guarded:
+            seed = required & features
+            if required - seed and not required <= closure(seed, revisions | rules):
+                continue
+            common = (
+                choices[0]
+                if len(choices) == 1
+                else frozenset.intersection(
+                    *(closure(seed | c, rules) for c in choices)
+                )
+            )
+            rules.update((seed, name) for name in common - seed)
+        if len(rules) == before:
+            return sorted(features), rules
+
+
+def generate(source: Path, output: Path) -> None:
+    names, rules = dependencies(json.loads(source.read_bytes())["parameters"])
+    ids = {name: i for i, name in enumerate(names)}
+    offsets = [0]
+    implied = []
+    single = {name: closure(frozenset([name]), rules) for name in names}
+    for name in names:
+        implied.extend(sorted(ids[f] for f in single[name]))
+        offsets.append(len(implied))
+    assert offsets[-1] < 65536
+    combined = sorted(
+        (sorted(ids[f] for f in given), ids[target])
+        for given, target in rules
+        if len(given) > 1 and all(target not in single[v] for v in given)
+    )
+    lines = [
+        "#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)] pub struct Feature(pub(in crate::aarch64) u16);",
+        "impl Feature {",
+        *(
+            f"pub const {name.removeprefix('FEAT_').upper()}:Self=Self({i});"
+            for name, i in ids.items()
+        ),
+        f"pub fn all()->impl ExactSizeIterator<Item=Self>{{(0..{len(names)}).map(Self)}}",
+        "pub const fn name(self)->&'static str{match self.0{",
+        *(f'{i}=>"{name}",' for name, i in ids.items()),
+        "_=>unreachable!(),}}}",
+        f"pub(in crate::aarch64) const WORDS:usize={(len(names) + 63) // 64};",
+        f"pub(in crate::aarch64) static OFFSETS:[u16;{len(offsets)}]={offsets};",
+        "pub(in crate::aarch64) static IMPLIED:&[Feature]=&["
+        + ",".join(f"Feature({i})" for i in implied)
+        + " ];",
+        "pub(in crate::aarch64) static COMBINED:&[(&[Feature],Feature)]=&[",
+        *(
+            "(&[" + ",".join(f"Feature({i})" for i in given) + f"],Feature({target})),"
+            for given, target in combined
+        ),
+        "];",
+    ]
+    output.write_text("\n".join(lines) + "\n")

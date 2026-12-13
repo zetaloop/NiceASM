@@ -1,5 +1,6 @@
 mod alias;
 mod block;
+pub mod cpu;
 mod effects;
 mod formatter;
 mod generated;
@@ -27,6 +28,7 @@ pub use effects::{
     Effects, ExceptionLevel, FlagEffects, Mode, RegisterInput, RegisterValues, Snapshot, Storage,
 };
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
+pub use generated::features::Feature;
 pub use generated::system::PstateField;
 pub use immediate::FloatImm;
 pub use matrix::{ArraySlice, SliceDirection, Tile, TileMask, TileSlice, Zt0};

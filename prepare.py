@@ -10,11 +10,10 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
-from collections.abc import Callable
 from http.client import HTTPResponse
 from pathlib import Path
 
-from tools import aarch64, aarch64_system
+from tools import aarch64, aarch64_cpu, aarch64_system
 from tools.x86 import generate
 
 ROOT = Path(__file__).parent
@@ -46,10 +45,11 @@ def arm_source(
     bundle: str,
     directory: str,
     prefix: Path,
-    include: Callable[[Path], bool],
+    *files: str,
 ) -> Path:
     location = cache / bundle
-    if not location.exists():
+    missing = {Path(f) for f in files if not (location / f).is_file()}
+    if not location.exists() or missing:
         print(f"Downloading {bundle}")
         url = f"https://developer.arm.com/-/cdn-downloads/permalink/{directory}/{bundle}.tar.gz"
         with (
@@ -59,14 +59,20 @@ def arm_source(
         ):
             extracted = Path(tmp) / "source"
             for entry in archive:
-                path = Path(entry.name)
-                if (
-                    entry.isfile()
-                    and path.is_relative_to(prefix)
-                    and include(path.relative_to(prefix))
+                if not entry.isfile() or not Path(entry.name).is_relative_to(prefix):
+                    continue
+                path = Path(entry.name).relative_to(prefix)
+                if path in missing or (
+                    not files and path.parent == Path(".") and path.suffix == ".xml"
                 ):
                     archive.extract(entry, extracted, filter="data")
-            (extracted / prefix).rename(location)
+            if not location.exists():
+                (extracted / prefix).rename(location)
+            else:
+                for file in missing:
+                    target = location / file
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    (extracted / prefix / file).rename(target)
     return location
 
 
@@ -125,20 +131,22 @@ source = arm_source(
     isa,
     "Exploration-Tools-A64-ISA/ISA_A64",
     Path(isa),
-    lambda p: p.parent == Path(".") and p.suffix == ".xml",
 )
 descriptions = arm_source(
     cache,
     f"AARCHMRS_OPENSOURCE_A_profile_FAT-{release}",
     "Exploration-Tools-OS-Machine-Readable-Data/AARCHMRS_BSD",
     Path("."),
-    lambda p: p in (Path("Registers.json"), Path("docs/notice.html")),
+    "Registers.json",
+    "Features.json",
+    "docs/notice.html",
 )
 destination = ROOT / "src/aarch64/generated"
 aarch64.generate(source, destination)
 aarch64_system.generate(
     descriptions / "Registers.json", source, destination / "system.rs"
 )
+aarch64_cpu.generate(descriptions / "Features.json", destination / "features.rs")
 (destination / "NOTICE.html").write_bytes(
     (descriptions / "docs/notice.html").read_bytes()
 )
