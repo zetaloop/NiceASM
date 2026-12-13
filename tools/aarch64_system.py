@@ -159,6 +159,7 @@ def pstate_aliases(
         )
         for row in table.findall("tbody/row"):
             symbol = row.findtext("entry[@class='symbol']")
+            assert symbol is not None
             if symbol == "RESERVED":
                 continue
             description = row.find("entry[@class='description']")
@@ -190,6 +191,9 @@ def pstate_aliases(
                     (
                         f"if !matches!(ops[0],Operand::Pstate({allowed})) {{return Err(Error::Operand);}}",
                     )
+                    if count
+                    else (),
+                    tuple((field, symbol) for symbol, (field, _) in options.items())
                     if count
                     else (),
                 )

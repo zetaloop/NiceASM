@@ -78,7 +78,8 @@ impl Formatter {
         mut symbols: impl FnMut(u64, SymbolKind) -> Option<Symbol<'a>>,
     ) -> fmt::Result {
         let preferred = instruction.preferred();
-        out.write_str(preferred.mnemonic().spelling())?;
+        let mnemonic = preferred.mnemonic();
+        out.write_str(mnemonic.spelling())?;
         let flags = instruction.code().format_flags();
         let conditional = flags & 1 != 0;
         let mut operands = preferred.operands();
@@ -119,6 +120,8 @@ impl Formatter {
                 } else {
                     write!(out, "{address:#x}")?;
                 }
+            } else if let Operand::Pstate(field) = operand {
+                lower(out, field.spelling(mnemonic))?;
             } else if let Operand::Barrier(barrier) = operand
                 && flags & (1 << 11) != 0
             {

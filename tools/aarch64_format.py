@@ -39,7 +39,21 @@ def generate(rows: list[Form]) -> list[str]:
         "|".join(f"Self::{name}" for name in names) + f"=>{value},"
         for value, names in flags.items()
     )
-    return [*lines, "_=>0,}}}"]
+    lines.append("_=>0,}}}")
+    names = {
+        (alias.mnemonic, field): symbol
+        for form in rows
+        for alias in form.aliases
+        for field, symbol in alias.field_names
+    }
+    lines.append(
+        "impl super::PstateField {pub(super) fn spelling(self,mnemonic:Mnemonic)->&'static str {match (mnemonic,self){"
+    )
+    lines.extend(
+        f'(Mnemonic::{mnemonic},{field})=>"{symbol}",'
+        for (mnemonic, field), symbol in names.items()
+    )
+    return [*lines, "_=>self.name(),}}}"]
 
 
 def spellings(mnemonics: list[str], registers: dict[str, list[str]]) -> list[str]:

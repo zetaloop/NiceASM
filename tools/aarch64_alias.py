@@ -27,6 +27,7 @@ class Alias:
     read: tuple[str, ...]
     write: tuple[str, ...]
     setup: tuple[str, ...]
+    field_names: tuple[tuple[str, str], ...] = ()
 
 
 @cache
