@@ -13,7 +13,7 @@ import urllib.request
 from http.client import HTTPResponse
 from pathlib import Path
 
-from tools import aarch64, aarch64_cpu, aarch64_system
+from tools import aarch64, aarch64_cpu
 from tools.x86 import generate
 
 ROOT = Path(__file__).parent
@@ -142,10 +142,7 @@ descriptions = arm_source(
     "docs/notice.html",
 )
 destination = ROOT / "src/aarch64/generated"
-aarch64.generate(source, destination)
-aarch64_system.generate(
-    descriptions / "Registers.json", source, destination / "system.rs"
-)
+aarch64.generate(source, descriptions / "Registers.json", destination)
 aarch64_cpu.generate(descriptions / "Features.json", destination / "features.rs")
 (destination / "NOTICE.html").write_bytes(
     (descriptions / "docs/notice.html").read_bytes()

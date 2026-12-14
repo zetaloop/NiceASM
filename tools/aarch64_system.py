@@ -1,5 +1,6 @@
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -212,7 +213,16 @@ def text_table(function: str, names: list[str]) -> list[str]:
     ]
 
 
-def generate(source: Path, isa: Path, output: Path) -> None:
+@dataclass
+class System:
+    descriptions: list[dict]
+    names: list[str]
+    accessors: list[tuple[str, dict, int]]
+    ops: list[tuple[int, str, str, str]]
+    operations: dict[int, dict]
+
+
+def generate(source: Path, isa: Path, output: Path) -> System:
     with source.open(encoding="utf-8") as f:
         descriptions = json.load(f)
     accessors: list[tuple[str, dict, int]] = []
@@ -269,8 +279,10 @@ def generate(source: Path, isa: Path, output: Path) -> None:
         ]
     )
     out.extend(pstate(descriptions))
-    out.extend(aarch64_storage.emit(accessors, [n.upper() for n in names]))
-    ops = operations(descriptions, isa)
+    symbols = [n.upper() for n in names]
+    out.extend(aarch64_storage.emit(accessors, symbols))
+    op_accessors: dict[int, dict] = {}
+    ops = operations(descriptions, isa, op_accessors)
     out.append("impl SysOp {")
     out.extend(
         f"pub const {g + '_' + n if n else g}:Self=Self({i});"
@@ -285,3 +297,4 @@ def generate(source: Path, isa: Path, output: Path) -> None:
         ]
     )
     output.write_text("\n".join(out), encoding="utf-8")
+    return System(descriptions, symbols, accessors, ops, op_accessors)

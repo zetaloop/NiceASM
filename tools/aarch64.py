@@ -11,6 +11,7 @@ from . import (
     aarch64_decode,
     aarch64_effects,
     aarch64_format,
+    aarch64_requirements,
     aarch64_selectors,
     aarch64_sysop,
     aarch64_system,
@@ -60,6 +61,7 @@ class Form:
     nzcv: str = ""
     constraint_skips: bool = False
     execution: str = ""
+    requirements: aarch64_requirements.Encoding = (((),), ())
 
 
 def text(element: ET.Element) -> str:
@@ -960,13 +962,16 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
                         ),
                         constraint_skips,
                         aarch64_effects.execution(operation_asl, decode, fields),
+                        aarch64_requirements.encoding(
+                            cls, enc, decode, fields, fixed, bits
+                        ),
                     )
                     for ident, spelling, fixed, bits in identities
                 )
     return sorted(result, key=lambda f: f.name)
 
 
-def generate(source: Path, output: Path) -> None:
+def generate(source: Path, registers: Path, output: Path) -> None:
     index = ET.parse(source / "encodingindex.xml").getroot()
     vectors = aarch64_vector.Tables()
     rows = forms(source, index, vectors)
@@ -1009,6 +1014,7 @@ def generate(source: Path, output: Path) -> None:
     assert rows
     lines = [
         "pub(super) mod features;",
+        "pub(super) mod requirements;",
         "pub(super) mod system;",
         "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback};",
     ]
@@ -1206,5 +1212,7 @@ def generate(source: Path, output: Path) -> None:
     lines.extend(aarch64_effects.emit(rows))
     lines.extend(aarch64_format.generate(rows))
     output.mkdir(parents=True, exist_ok=True)
+    system = aarch64_system.generate(registers, source, output / "system.rs")
+    aarch64_requirements.generate(rows, system, source, output / "requirements.rs")
     (output / "mod.rs").write_text("\n".join(lines) + "\n")
     (output / "notice.xml").write_bytes((source / "notice.xml").read_bytes())

@@ -24,6 +24,7 @@ pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
 };
+pub use cpu::Requirements;
 pub use effects::{
     Effects, ExceptionLevel, FlagEffects, Mode, RegisterInput, RegisterValues, Snapshot, Storage,
 };

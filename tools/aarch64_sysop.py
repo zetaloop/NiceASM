@@ -113,7 +113,9 @@ def aliases(source: Path, code: str, readers: tuple[str, ...]) -> tuple[Alias, .
     return tuple(result)
 
 
-def operations(rows: list[dict], source: Path) -> list[tuple[int, str, str, str]]:
+def operations(
+    rows: list[dict], source: Path, accessors: dict[int, dict]
+) -> list[tuple[int, str, str, str]]:
     known = families(source)
     out = []
     for r in rows:
@@ -148,6 +150,7 @@ def operations(rows: list[dict], source: Path) -> list[tuple[int, str, str, str]
                 name = e["asmvalue"] or ""
                 assert bool(name) == (family.selector in family.slots)
                 out.append((key, group, name, usage))
+                accessors[key] = a
     assert set(known) == {g for _, g, _, _ in out}
     assert len({key for key, *_ in out}) == len(out) < 0x8000
     return sorted(out)

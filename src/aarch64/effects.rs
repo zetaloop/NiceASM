@@ -1,6 +1,6 @@
 pub(super) mod input;
 
-use super::{Feature, Instruction, Register, SysReg, generated};
+use super::{Feature, Instruction, Register, SysReg, cpu, generated};
 pub use input::{RegisterInput, RegisterValues, Snapshot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -215,15 +215,26 @@ pub struct FlagEffects {
     pub conditional_read: u32,
 }
 
-impl<'a, V: RegisterValues, C: Fn(Feature) -> Option<bool>> Effects<'a, V, C> {
+impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     fn feature(&self, feature: Feature) -> Option<bool> {
-        self.cpu.as_ref().and_then(|read| read(feature))
+        self.cpu.as_ref().and_then(|target| target.feature(feature))
     }
 
     fn paths(&self) -> Paths {
         let mode = self.mode;
+        let mut inputs = cpu::Inputs::default();
+        if let Some(cpu) = &self.cpu
+            && self.instruction.requirements().evaluate(cpu, &mut inputs) == Some(false)
+        {
+            return Paths {
+                normal: false,
+                full: false,
+                restricted: false,
+            };
+        }
         let execution = generated::execution(self.instruction);
-        let available = |feature| self.feature(feature) != Some(false);
+        let available =
+            |feature| inputs.get(feature).unwrap_or_else(|| self.feature(feature)) != Some(false);
         let needs_sme = execution.za || execution.streaming;
         let allowed = !(execution.privileged && mode.el == Some(ExceptionLevel::EL0)
             || execution.za && mode.za == Some(false)
@@ -270,7 +281,7 @@ impl<'a, V: RegisterValues, C: Fn(Feature) -> Option<bool>> Effects<'a, V, C> {
     }
 
     /// Supplies target capabilities separately from the current execution state.
-    pub fn with_cpu<F: Fn(Feature) -> Option<bool>>(self, read: F) -> Effects<'a, V, F> {
+    pub fn with_cpu<F: cpu::Target>(self, read: F) -> Effects<'a, V, F> {
         Effects {
             instruction: self.instruction,
             mode: self.mode,
