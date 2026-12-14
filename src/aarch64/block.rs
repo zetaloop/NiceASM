@@ -4,7 +4,7 @@ use core::{fmt, ops::Range};
 pub use crate::label::{DecodedMap, Label, Target};
 
 use super::{
-    Code, Decoded, Error, Instruction, Mnemonic, Operand, Relative, Slot, memory::OffsetForm,
+    AssemblyTarget, Code, Decoded, Error, Instruction, Operand, Relative, Slot, memory::OffsetForm,
 };
 
 pub trait BlockInput {
@@ -388,7 +388,7 @@ impl Block {
 
     fn assembled(
         &mut self,
-        mnemonic: Mnemonic,
+        mnemonic: impl AssemblyTarget,
         operands: &[Operand],
         target: Option<Target>,
     ) -> Option<Instruction> {
@@ -402,7 +402,7 @@ impl Block {
         }
     }
 
-    pub fn emit(&mut self, mnemonic: Mnemonic, operands: &[Operand]) -> &mut Self {
+    pub fn emit(&mut self, mnemonic: impl AssemblyTarget, operands: &[Operand]) -> &mut Self {
         if let Some(i) = self.assembled(mnemonic, operands, None) {
             self.push(i);
         }
@@ -412,7 +412,7 @@ impl Block {
     /// Assembles the complete operand list and replaces its PC-relative target.
     pub fn emit_target(
         &mut self,
-        mnemonic: Mnemonic,
+        mnemonic: impl AssemblyTarget,
         operands: &[Operand],
         target: impl Into<Target>,
     ) -> &mut Self {
@@ -426,7 +426,7 @@ impl Block {
     /// Assembles the complete operand list and binds its page-offset field.
     pub fn emit_lo12(
         &mut self,
-        mnemonic: Mnemonic,
+        mnemonic: impl AssemblyTarget,
         operands: &[Operand],
         target: impl Into<Target>,
     ) -> &mut Self {
@@ -438,7 +438,11 @@ impl Block {
     }
 
     /// Appends a direct branch with a single target operand.
-    pub fn branch(&mut self, mnemonic: Mnemonic, target: impl Into<Target>) -> &mut Self {
+    pub fn branch(
+        &mut self,
+        mnemonic: impl AssemblyTarget,
+        target: impl Into<Target>,
+    ) -> &mut Self {
         let target = target.into();
         if let Some(i) = self.assembled(mnemonic, &[Operand::Address(0)], Some(target)) {
             if i.branch_target().is_some() {

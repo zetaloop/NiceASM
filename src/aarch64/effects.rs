@@ -190,7 +190,7 @@ pub struct Effects<'a, V = (), C = fn(Feature) -> Option<bool>> {
     instruction: &'a Instruction,
     mode: Mode,
     values: V,
-    cpu: Option<C>,
+    cpu: Option<&'a C>,
 }
 
 impl Instruction {
@@ -217,13 +217,13 @@ pub struct FlagEffects {
 
 impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     fn feature(&self, feature: Feature) -> Option<bool> {
-        self.cpu.as_ref().and_then(|target| target.feature(feature))
+        self.cpu.and_then(|target| target.feature(feature))
     }
 
     fn paths(&self) -> Paths {
         let mode = self.mode;
         let mut inputs = cpu::Inputs::default();
-        if let Some(cpu) = &self.cpu
+        if let Some(cpu) = self.cpu
             && self.instruction.requirements().evaluate(cpu, &mut inputs) == Some(false)
         {
             return Paths {
@@ -281,7 +281,10 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     }
 
     /// Supplies target capabilities separately from the current execution state.
-    pub fn with_cpu<F: cpu::Target>(self, read: F) -> Effects<'a, V, F> {
+    pub fn with_cpu<'b, F: cpu::Target>(self, read: &'b F) -> Effects<'b, V, F>
+    where
+        'a: 'b,
+    {
         Effects {
             instruction: self.instruction,
             mode: self.mode,

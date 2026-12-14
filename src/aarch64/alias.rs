@@ -1,4 +1,30 @@
-use super::{Error, Instruction, Mnemonic, Operand, Register, RegisterClass, encode, generated};
+use super::{
+    Error, Instruction, Mnemonic, Operand, Register, RegisterClass, cpu, encode, generated,
+};
+
+/// An assembly mnemonic, optionally paired with a borrowed CPU target.
+pub trait AssemblyTarget {
+    fn mnemonic(&self) -> Mnemonic;
+    fn cpu(&self) -> Option<&dyn cpu::Target>;
+}
+
+impl AssemblyTarget for Mnemonic {
+    fn mnemonic(&self) -> Mnemonic {
+        *self
+    }
+    fn cpu(&self) -> Option<&dyn cpu::Target> {
+        None
+    }
+}
+
+impl<C: cpu::Target> AssemblyTarget for (Mnemonic, &C) {
+    fn mnemonic(&self) -> Mnemonic {
+        self.0
+    }
+    fn cpu(&self) -> Option<&dyn cpu::Target> {
+        Some(self.1)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Spelling(pub u16);
@@ -43,30 +69,44 @@ impl Instruction {
     }
 
     /// Selects a base encoding for the supplied assembly mnemonic and operands.
-    pub fn assemble(mnemonic: Mnemonic, operands: &[Operand]) -> Result<Self, Error> {
+    pub fn assemble(mnemonic: impl AssemblyTarget, operands: &[Operand]) -> Result<Self, Error> {
         select(mnemonic, operands, Ok)
     }
 }
 
-pub fn assemble(mnemonic: Mnemonic, operands: &[Operand], ip: u64) -> Result<u32, Error> {
+pub fn assemble(
+    mnemonic: impl AssemblyTarget,
+    operands: &[Operand],
+    ip: u64,
+) -> Result<u32, Error> {
     select(mnemonic, operands, |inst| encode(&inst, ip))
 }
 
 fn select<T>(
-    mnemonic: Mnemonic,
+    target: impl AssemblyTarget,
     operands: &[Operand],
     finish: impl Fn(Instruction) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let mut error = Error::OperandCount;
+    let mnemonic = target.mnemonic();
+    let cpu = target.cpu();
+    let mut inputs = cpu::Inputs::default();
     let (base, candidates) = generated::candidates(mnemonic);
     for &code in candidates {
         match generated::construct(base, code, operands).and_then(|i| {
             if i.spell(base) != mnemonic {
                 return Err(Error::Operand);
             }
-            finish(i)
+            let value = finish(i)?;
+            if let Some(cpu) = cpu
+                && i.requirements().evaluate(cpu, &mut inputs) != Some(true)
+            {
+                return Err(Error::UnsupportedTarget);
+            }
+            Ok(value)
         }) {
             Ok(value) => return Ok(value),
+            Err(_) if error == Error::UnsupportedTarget => {}
             Err(Error::OperandCount) => {}
             Err(Error::Operand) if error != Error::OperandCount => {}
             Err(e) => error = e,

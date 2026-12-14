@@ -151,11 +151,15 @@ impl Decoded {
 }
 
 impl Requirements {
-    pub fn supported_by(self, target: impl Target) -> Option<bool> {
-        self.evaluate(&target, &mut Inputs::default())
+    pub fn supported_by(self, target: &(impl Target + ?Sized)) -> Option<bool> {
+        self.evaluate(target, &mut Inputs::default())
     }
 
-    pub(super) fn evaluate(self, target: &impl Target, inputs: &mut Inputs) -> Option<bool> {
+    pub(super) fn evaluate(
+        self,
+        target: &(impl Target + ?Sized),
+        inputs: &mut Inputs,
+    ) -> Option<bool> {
         use requirements::{GROUPS, OFFSETS, TESTS};
         let i = usize::from(self.id);
         let mut result = Some(false);

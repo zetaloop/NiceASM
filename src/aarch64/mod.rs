@@ -19,7 +19,7 @@ use core::fmt;
 
 pub use crate::Runs;
 use alias::Spelling;
-pub use alias::{Preferred, assemble};
+pub use alias::{AssemblyTarget, Preferred, assemble};
 pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
@@ -79,6 +79,7 @@ pub enum Error {
     NoMoreBytes,
     OperandCount,
     Operand,
+    UnsupportedTarget,
     Alignment,
     Displacement,
 }
@@ -90,6 +91,7 @@ impl fmt::Display for Error {
             Self::NoMoreBytes => "incomplete instruction",
             Self::OperandCount => "incorrect operand count",
             Self::Operand => "invalid operand",
+            Self::UnsupportedTarget => "no encoding known to be supported by the target CPU",
             Self::Alignment => "misaligned target",
             Self::Displacement => "target out of range",
         })
