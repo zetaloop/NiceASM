@@ -264,12 +264,42 @@ def predicate(group: str, op: str, decode: str) -> str:
     }:
         assert "concat[" in op
         return f"Extract{{segmented:{str('segments : integer' in op).lower()}}}"
+    if group in {"sve_int_perm_splice", "sve_intx_perm_splice"}:
+        assert "LastActiveElement{PL}(mask, esize)" in op
+        return "Splice"
     if group in {"sve_int_perm_compact", "sve_int_perm_expand"}:
         assert "x = x + 1;" in op
         return "Reduction" if "result[x*:esize]" in op else "Expand"
     if group == "sve_int_pred_log":
         assert "ActivePredicateElement{PL}(mask, e, esize)" in op
         return "Logic"
+    if group == "sve_int_ptest":
+        assert "PredTest{PL}(mask, result, esize)" in op
+        return "Test"
+    if group == "sve_int_pfirst":
+        assert "result[first*:psize]" in op
+        return "First"
+    if group == "sve_int_pnext":
+        assert "LastActiveElement{PL}(operand, esize) + 1" in op
+        return "Next"
+    if group.startswith(("sve_int_perm_last_", "sve_int_perm_clast_")):
+        assert "LastActiveElement{PL}(mask, esize)" in op
+        before = declarations(decode)["isBefore"]
+        assert before in {"TRUE", "FALSE"}
+        return f"Last{{after:{str(before == 'FALSE').lower()}}}"
+    if group == "sve_int_brkn":
+        assert "LastActive{PL}(mask, operand1, 8)" in op and "result = operand2;" in op
+        return "Propagate"
+    if group in {"sve_int_break", "sve_int_brkp"}:
+        update = re.search(r"\b(?:break|last) = (?:break \|\||last &&)", op)
+        assert update
+        after = op.index("let pbit") < update.start()
+        return f"Break{{after:{str(after).lower()}}}"
+    if group == "sve_int_pcount_pred":
+        if "sum = sum + 1" in op:
+            return "Count"
+        assert "index == -1 && ActivePredicateElement" in op
+        return f"Search({str('downto' in op).lower()})"
     if group in {"sve_int_pcount_pn", "sve_int_ctr_to_mask"}:
         assert "CounterToPredicate{}(pred[15:0])" in op
         return "Counter"

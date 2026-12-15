@@ -22,6 +22,13 @@ pub(in crate::aarch64) enum Action {
     While,
     Update(Option<u32>),
     Counter,
+    Test,
+    First,
+    Next,
+    Last { after: bool },
+    Propagate,
+    Break { after: bool },
+    Search(bool),
     Logic,
     Count,
     Scalar { insert: bool },
@@ -32,6 +39,7 @@ pub(in crate::aarch64) enum Action {
     Compare(u32),
     Field(u32, u32),
     Expand,
+    Splice,
 }
 
 impl<V: RegisterValues> Effects<'_, V> {
@@ -313,6 +321,15 @@ impl<V: RegisterValues> Effects<'_, V> {
                     }
                 }
             }
+            Action::Splice => {
+                let guard = reg(ops.next().unwrap()).register;
+                let [a, b] = pair(&mut ops);
+                let step = u32::from(dest.first.arrangement().unwrap().element_bytes());
+                let mut search = Search::new(guard, a, vl);
+                for size in lengths.iter() {
+                    search.splice(&self.values, size, step, b, &mut emit);
+                }
+            }
             Action::Reduction
             | Action::Accumulate
             | Action::Compare(_)
@@ -526,6 +543,92 @@ impl<V: RegisterValues> Effects<'_, V> {
                     }
                 }
             }
+            Action::Break { after } => {
+                let p = reg(ops.next().unwrap());
+                let a = reg(ops.next().unwrap()).register;
+                let b = ops.next().map(|v| reg(v).register);
+                let control = p.register;
+                emit(role(control, Access::Read, None, lengths));
+                let source = b.unwrap_or(a);
+                let previous = if b.is_some() {
+                    Some(a)
+                } else {
+                    (p.predication() == Some(Predication::Merge)).then_some(dest.first.register)
+                };
+                if source != control || previous.is_some_and(|r| r != control) {
+                    let common = vl.unwrap_or(MIN_PL);
+                    let pred = Predicate::mask(&self.values, control, common, 1, 0);
+                    let mut observed = [None; MAX_PL as usize];
+                    let mut last = [None; MAX_PL as usize];
+                    let mut read = |r, bit: u32| {
+                        if bit >= common {
+                            return None;
+                        }
+                        if r == control {
+                            return pred.state(bit);
+                        }
+                        let slot = if r == source {
+                            &mut observed
+                        } else {
+                            &mut last
+                        };
+                        *slot[bit as usize].get_or_insert_with(|| {
+                            self.values
+                                .read(RegisterInput::Predicate { register: r, bit })
+                                .map(|v| v & 1 != 0)
+                        })
+                    };
+                    let partition = Partition {
+                        control,
+                        source,
+                        previous,
+                        propagate: b.is_some(),
+                        after,
+                    };
+                    for n in lengths.iter() {
+                        partition.reads(&pred, n, &mut read, &mut emit);
+                    }
+                }
+            }
+            Action::Last { after } => {
+                let guard = reg(ops.next().unwrap()).register;
+                let conditional = ops.len() == 2;
+                let src = reg(ops.last().unwrap());
+                let mut search = Search::new(guard, src.register, vl);
+                let select = Last {
+                    dest: dest.first.register,
+                    step: u32::from(src.arrangement().unwrap().element_bytes()),
+                    conditional,
+                    after,
+                };
+                for size in lengths.iter() {
+                    search.last(&self.values, size, select, &mut emit);
+                }
+            }
+            Action::Search(_) | Action::Test | Action::Propagate | Action::First | Action::Next => {
+                let test = matches!(action, Action::Test);
+                let guard = if test {
+                    dest.first.register
+                } else {
+                    reg(ops.next().unwrap()).register
+                };
+                let src = reg(ops.next().unwrap());
+                let step = u32::from(src.arrangement().unwrap().element_bytes());
+                let mut search = Search::new(guard, src.register, vl);
+                for size in lengths.iter() {
+                    match action {
+                        Action::First => search.first(&self.values, size, &mut emit),
+                        Action::Next => search.next(&self.values, size, step, &mut emit),
+                        Action::Propagate => {
+                            search.propagate(&self.values, size, dest.first.register, &mut emit)
+                        }
+                        _ => search.scan(&self.values, size, step, &action, &mut emit),
+                    }
+                }
+                if test {
+                    return;
+                }
+            }
             Action::Logic | Action::Count => {
                 let p = reg(ops.next().unwrap()).register;
                 let a = reg(ops.next().unwrap());
@@ -597,6 +700,607 @@ impl<V: RegisterValues> Effects<'_, V> {
     }
 }
 
+type PredicateBits = [Coverage; (MAX_PL as usize).div_ceil(128)];
+
+struct Partition {
+    control: Register,
+    source: Register,
+    previous: Option<Register>,
+    propagate: bool,
+    after: bool,
+}
+
+fn choose(test: Option<bool>, yes: Option<bool>, no: Option<bool>) -> Option<bool> {
+    match test {
+        Some(true) => yes,
+        Some(false) => no,
+        None if yes == no => yes,
+        None => None,
+    }
+}
+
+impl Partition {
+    fn reads(
+        &self,
+        pred: &Predicate,
+        vl: u32,
+        read: &mut impl FnMut(Register, u32) -> Option<bool>,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let Self {
+            control,
+            source,
+            previous,
+            propagate,
+            after,
+        } = *self;
+        let prev = previous.unwrap_or(source);
+        let mut reads = [PredicateBits::default(); 2];
+        let mut later = Some(false);
+        // Conditional on a nonempty suffix, the highest active bit alone determines propagation.
+        let mut enabled = Some(true);
+        let mut suffix = [(None, None); MAX_PL as usize];
+        let mut add = |r, bit: u32, active: Option<bool>| {
+            if r == control || active == Some(false) {
+                return;
+            }
+            let slot = &mut reads[usize::from(r != source)][(bit / 128) as usize];
+            *slot = slot.together(Coverage::range(bit % 128, 1).when(active));
+        };
+        for j in (0..vl).rev() {
+            let g = pred.state(j);
+            suffix[j as usize] = (later, enabled);
+            if g == Some(false) || later == Some(true) {
+                continue;
+            }
+            if propagate {
+                let state = if prev == control {
+                    Some(true)
+                } else {
+                    read(prev, j)
+                };
+                enabled = choose(later, enabled, state);
+                if prev != source {
+                    add(
+                        prev,
+                        j,
+                        (g == Some(true) && later == Some(false)).then_some(true),
+                    );
+                }
+            }
+            later = choose(g, Some(true), later);
+        }
+        let mut live = Some(true);
+        for bit in 0..vl {
+            let g = pred.state(bit);
+            let (future, link) = suffix[bit as usize];
+            let earlier = choose(live, link, Some(false));
+            // When the sources coincide, testing the propagation bit is itself a read.
+            let last = if propagate && prev == source {
+                Some(true)
+            } else if after || g == Some(false) || future == Some(true) {
+                Some(false)
+            } else if !propagate || prev == control {
+                live
+            } else {
+                choose(live, read(prev, bit), Some(false))
+            };
+            let active = choose(future, earlier, last);
+            let retain = !propagate && previous == Some(source);
+            add(source, bit, choose(g, active, Some(retain)));
+            if !propagate && previous.is_some() && prev != source {
+                add(prev, bit, g.map(|x| !x));
+            }
+            if live != Some(false)
+                && g != Some(false)
+                && future != Some(false)
+                && link != Some(false)
+            {
+                let v = if source == control {
+                    Some(true)
+                } else {
+                    read(source, bit)
+                };
+                live = choose(choose(g, v, Some(false)), Some(false), live);
+            }
+        }
+        emit_reads([source, prev], reads, vl, emit);
+    }
+}
+
+fn emit_reads<const N: usize>(
+    registers: [Register; N],
+    reads: [PredicateBits; N],
+    vl: u32,
+    emit: &mut impl FnMut(RegisterAccess),
+) {
+    for (r, parts) in registers.into_iter().zip(reads) {
+        for (access, bits) in Coverage::sequence(parts.into_iter().take(vl.div_ceil(128) as usize))
+        {
+            emit(RegisterAccess {
+                storage: Storage::Register(r),
+                access,
+                bits: Some(Selection::Fixed(bits)),
+                lengths: VectorLengths::current(Some(vl)),
+            });
+        }
+    }
+}
+
+struct Search {
+    guard: Register,
+    data: Register,
+    common: u32,
+    // A lookup that returned unknown must also be shared by both scans and all VLs.
+    cache: [[Option<Option<bool>>; MIN_PL as usize]; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Last {
+    dest: Register,
+    step: u32,
+    conditional: bool,
+    after: bool,
+}
+
+impl Search {
+    fn new(guard: Register, data: Register, vl: Option<u32>) -> Self {
+        Self {
+            guard,
+            data,
+            common: vl.unwrap_or(MIN_PL),
+            cache: [[None; MIN_PL as usize]; 2],
+        }
+    }
+
+    fn bit(&mut self, values: &impl RegisterValues, r: Register, bit: u32) -> Option<bool> {
+        if bit >= self.common {
+            return None;
+        }
+        let ask = || {
+            values
+                .read(RegisterInput::Predicate { register: r, bit })
+                .map(|v| v & 1 != 0)
+        };
+        if bit < MIN_PL {
+            *self.cache[usize::from(r != self.guard)][bit as usize].get_or_insert_with(ask)
+        } else {
+            ask()
+        }
+    }
+
+    fn splice(
+        &mut self,
+        values: &impl RegisterValues,
+        vl: u32,
+        step: u32,
+        right: Register,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let count = vl / step;
+        let lengths = VectorLengths::current(Some(vl));
+        let mut guard = PredicateBits::default();
+        let mut active = Plane::default();
+        let mut first = [count; 2];
+        let mut end = [0; 2];
+        for i in 0..count {
+            let state = self.bit(values, self.guard, i * step);
+            if state != Some(false) {
+                active[i as usize / 64] |= 1 << (i % 64);
+                first[0] = first[0].min(i);
+                end[0] = i + 1;
+            }
+            if state == Some(true) {
+                first[1] = i;
+                end[1] = i + 1;
+                break;
+            }
+        }
+        for i in (end[1]..count).rev() {
+            if end[1] == 0 {
+                break;
+            }
+            let state = self.bit(values, self.guard, i * step);
+            if state != Some(false) {
+                active[i as usize / 64] |= 1 << (i % 64);
+                end[0] = end[0].max(i + 1);
+            }
+            if state == Some(true) {
+                end[1] = i + 1;
+                break;
+            }
+        }
+        for i in 0..count {
+            let edge = |j: usize| i <= first[j] || i + 1 >= end[j];
+            if edge(1) {
+                let bit = i * step;
+                let slot = &mut guard[(bit / 128) as usize];
+                *slot = slot.together(Coverage::range(bit % 128, 1).when(edge(0).then_some(true)));
+            }
+        }
+        emit_reads([self.guard], [guard], vl, emit);
+        let mut range = |r, lo: u32, hi: u32, access| {
+            if hi > lo {
+                emit(RegisterAccess {
+                    storage: Storage::Register(r),
+                    access,
+                    lengths,
+                    bits: Some(Selection::Fixed(Runs {
+                        first: lo * step * 8,
+                        size: (hi - lo) * step * 8,
+                        stride: 0,
+                        count: 1,
+                    })),
+                });
+            }
+        };
+        let extent = |j: usize| count - end[j].saturating_sub(first[j]);
+        if self.data == right {
+            // [first,end) and [0,count-end+first) always meet. For a given end,
+            // the smallest possible first minimizes the length of their union.
+            let mut minimum = count;
+            for e in end[1].max(1)..=end[0] {
+                let i = e - 1;
+                if active[i as usize / 64] >> (i % 64) & 1 != 0 {
+                    minimum = minimum.min(e.max(count - e + first[0]));
+                }
+            }
+            range(right, 0, minimum, Access::Read);
+            range(
+                right,
+                minimum,
+                end[0].max(extent(1)),
+                Access::ConditionalRead,
+            );
+        } else {
+            range(
+                self.data,
+                first[0],
+                first[1].min(end[0]),
+                Access::ConditionalRead,
+            );
+            range(self.data, first[1], end[1], Access::Read);
+            range(
+                self.data,
+                end[1].max(first[1]),
+                end[0],
+                Access::ConditionalRead,
+            );
+            range(right, 0, extent(0), Access::Read);
+            range(right, extent(0), extent(1), Access::ConditionalRead);
+        }
+    }
+
+    fn last(
+        &mut self,
+        values: &impl RegisterValues,
+        vl: u32,
+        select: Last,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let Last {
+            dest,
+            step,
+            conditional,
+            after,
+        } = select;
+        let lengths = VectorLengths::current(Some(vl));
+        let width = step * 8;
+        let lanes = vl / step;
+        let mut mask = Plane::default();
+        let mut guard = PredicateBits::default();
+        let mut empty = true;
+        let mut count = 0;
+        for j in (0..lanes).rev() {
+            let bit = j * step;
+            let row = &mut guard[(bit / 128) as usize];
+            *row = row.together(Coverage::range(bit % 128, 1).when((count == 0).then_some(true)));
+            let active = self.bit(values, self.guard, bit);
+            if active == Some(false) {
+                continue;
+            }
+            let index = (j + u32::from(after)) % lanes;
+            mask[index as usize / 64] |= 1 << (index % 64);
+            count += 1;
+            if active == Some(true) {
+                empty = false;
+                break;
+            }
+        }
+        emit_reads([self.guard], [guard], vl, emit);
+        // An empty mask and a last-lane hit select the same element in LASTA/B.
+        if empty && !conditional {
+            let index = if after { 0 } else { lanes - 1 };
+            let bit = 1 << (index % 64);
+            let row = &mut mask[index as usize / 64];
+            count += u32::from(*row & bit == 0);
+            *row |= bit;
+        }
+        let retain = empty && conditional;
+        let tied = dest.root() == Some(self.data);
+        let old = if dest.class() == RegisterClass::Z {
+            vl * 8
+        } else {
+            width
+        };
+        if retain
+            && !tied
+            && let Some(r) = dest.root()
+        {
+            emit(RegisterAccess {
+                storage: Storage::Register(r),
+                lengths,
+                access: if count == 0 {
+                    Access::Read
+                } else {
+                    Access::ConditionalRead
+                },
+                bits: Some(Selection::Fixed(Runs {
+                    first: 0,
+                    size: old,
+                    count: 1,
+                    stride: 0,
+                })),
+            });
+        }
+        let chunks = (0..vl / 16).map(|j| {
+            let mut bits = Coverage::default();
+            if count != 0 {
+                for k in 0..128 / width {
+                    let lane = j * (128 / width) + k;
+                    if mask[lane as usize / 64] >> (lane % 64) & 1 != 0 {
+                        bits = bits.together(
+                            Coverage::range(k * width, width).when((count == 1).then_some(true)),
+                        );
+                    }
+                }
+            }
+            if retain {
+                let prior = Coverage::range(
+                    0,
+                    if tied {
+                        old.saturating_sub(j * 128).min(128)
+                    } else {
+                        0
+                    },
+                );
+                if count == 0 {
+                    prior
+                } else {
+                    bits.either(prior)
+                }
+            } else {
+                bits
+            }
+        });
+        for (access, bits) in Coverage::sequence(chunks) {
+            emit(RegisterAccess {
+                storage: Storage::Register(self.data),
+                access,
+                bits: Some(Selection::Fixed(bits)),
+                lengths,
+            });
+        }
+    }
+
+    fn first(
+        &mut self,
+        values: &impl RegisterValues,
+        vl: u32,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let mut reads = [PredicateBits::default(); 2];
+        let mut found = Some(false);
+        for bit in 0..vl {
+            let pos = (bit / 128) as usize;
+            let item = Coverage::range(bit % 128, 1);
+            reads[0][pos] = reads[0][pos].together(item);
+            if self.guard != self.data {
+                let retain = if found == Some(true) {
+                    found
+                } else {
+                    let active = self.bit(values, self.guard, bit);
+                    let old = choose(active, found, Some(true));
+                    found = choose(active, Some(true), found);
+                    old
+                };
+                reads[1][pos] = reads[1][pos].together(item.when(retain));
+            }
+        }
+        emit_reads([self.guard, self.data], reads, vl, emit);
+    }
+
+    fn next(
+        &mut self,
+        values: &impl RegisterValues,
+        vl: u32,
+        step: u32,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let mut reads = [PredicateBits::default(); 2];
+        let mut start = [0; 2];
+        if self.guard != self.data {
+            for bit in (0..vl).step_by(step as usize).rev() {
+                let item = Coverage::range(bit % 128, 1).when((start[1] == 0).then_some(true));
+                let old = &mut reads[1][(bit / 128) as usize];
+                *old = old.together(item);
+                if bit == 0 && step == vl {
+                    break;
+                }
+                let set = self.bit(values, self.data, bit);
+                if set != Some(false) && start[1] == 0 {
+                    start[1] = bit + step;
+                }
+                if set == Some(true) {
+                    start[0] = bit + step;
+                    break;
+                }
+            }
+        } else {
+            start = [vl; 2];
+        }
+        // PredTest visits the prefix through the selected position and the suffix
+        // from the last active position. Only the gap between them is skipped.
+        let mut first = [vl; 2];
+        let mut last = [0; 2];
+        if start[0] + 2 * step < vl {
+            for bit in (start[0]..vl).step_by(step as usize) {
+                let active = self.bit(values, self.guard, bit);
+                for j in 0..2 {
+                    if active.unwrap_or(j == 0) {
+                        if bit >= start[j] {
+                            first[j] = first[j].min(bit)
+                        }
+                        last[j] = bit;
+                    }
+                }
+            }
+        }
+        for bit in (0..vl).step_by(step as usize) {
+            let gap = |j: usize| first[j] < bit && bit < last[j];
+            let used = if gap(1) {
+                Some(false)
+            } else {
+                (!gap(0)).then_some(true)
+            };
+            let row = &mut reads[0][(bit / 128) as usize];
+            *row = row.together(Coverage::range(bit % 128, 1).when(used));
+        }
+        emit_reads([self.guard, self.data], reads, vl, emit);
+    }
+
+    fn propagate(
+        &mut self,
+        values: &impl RegisterValues,
+        vl: u32,
+        dest: Register,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let regs = [self.guard, self.data, dest];
+        let data = usize::from(self.data != self.guard);
+        let old = regs.iter().position(|&r| r == dest).unwrap();
+        let mut reads: Option<[PredicateBits; 3]> = None;
+        // Each possible last active position selects both the tested bit and the copy path.
+        for bit in (0..=vl).rev() {
+            let pos = bit.checked_sub(1);
+            let active = pos.and_then(|i| self.bit(values, self.guard, i));
+            if active == Some(false) {
+                continue;
+            }
+            let copy = match pos {
+                None => Some(false),
+                Some(_) if data == 0 => Some(true),
+                Some(i) => self.bit(values, self.data, i),
+            };
+            let mut path = [PredicateBits::default(); 3];
+            for j in 0..vl.div_ceil(128) as usize {
+                let start = j as u32 * 128;
+                let width = (vl - start).min(128);
+                let low = pos.unwrap_or(0).saturating_sub(start).min(width);
+                path[0][j] = Coverage::range(low, width - low);
+                if let Some(i) = pos
+                    && (start..start + width).contains(&i)
+                {
+                    path[data][j] = path[data][j].together(Coverage::range(i - start, 1));
+                }
+                path[old][j] = path[old][j].together(Coverage::range(0, width).when(copy));
+            }
+            if let Some(previous) = reads {
+                for (out, bits) in path
+                    .as_flattened_mut()
+                    .iter_mut()
+                    .zip(previous.as_flattened())
+                {
+                    *out = out.either(*bits);
+                }
+            }
+            reads = Some(path);
+            if active == Some(true) {
+                break;
+            }
+        }
+        emit_reads(regs, reads.unwrap(), vl, emit);
+    }
+
+    fn scan(
+        &mut self,
+        values: &impl RegisterValues,
+        vl: u32,
+        step: u32,
+        action: &Action,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let test = matches!(action, Action::Test);
+        let reverse = matches!(action, Action::Search(true));
+        let tied = self.guard == self.data;
+        let mut pg = [None; MAX_PL as usize];
+        let mut reads = [PredicateBits::default(); 2];
+        let mut visit = |bit: u32, always: bool, active: Option<bool>| {
+            let j = (bit / 128) as usize;
+            let range = Coverage::range(bit % 128, 1).when(always.then_some(true));
+            reads[0][j] = reads[0][j].together(range);
+            if !tied {
+                reads[1][j] = reads[1][j].together(range.when(active));
+            }
+        };
+        // FirstActive stops no later than NoneActive. LastActive also visits the final bit.
+        let end = vl / step - u32::from(test);
+        let mut visited = 0;
+        let mut mandatory = 0;
+        let mut always = true;
+        for j in 0..end {
+            let bit = if reverse {
+                vl - (j + 1) * step
+            } else {
+                j * step
+            };
+            let last = j + 1 == end;
+            let active = if tied && last && !test {
+                None
+            } else {
+                self.bit(values, self.guard, bit)
+            };
+            pg[j as usize] = active;
+            visit(bit, always, active);
+            visited = j + 1;
+            if always {
+                mandatory = visited
+            }
+            if last || active == Some(false) {
+                continue;
+            }
+            let value = if tied {
+                active
+            } else if !always && active.is_none() {
+                continue;
+            } else {
+                self.bit(values, self.data, bit)
+            };
+            if active == Some(true) && value == Some(true) {
+                break;
+            }
+            always &= value == Some(false);
+        }
+        if test {
+            let mut always = true;
+            for j in (mandatory..vl / step).rev() {
+                let active = if j < visited {
+                    pg[j as usize]
+                } else if tied && j == mandatory {
+                    None
+                } else {
+                    self.bit(values, self.guard, j * step)
+                };
+                visit(j * step, always, active);
+                if active == Some(true) {
+                    break;
+                }
+                always &= active == Some(false);
+            }
+        }
+        emit_reads([self.guard, self.data], reads, vl, emit);
+    }
+}
 
 
 impl PredicateSlice {
