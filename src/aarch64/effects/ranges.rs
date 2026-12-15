@@ -359,6 +359,60 @@ pub(in crate::aarch64) struct Control {
     pub taken: Option<bool>,
 }
 
+impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn region(&self) -> Option<impl Iterator<Item = RegisterAccess>> {
+        let inst = self.instruction;
+        let mut sources = inst.operands();
+        let Operand::Register(dest) = sources.next()? else {
+            return None;
+        };
+        let Operand::Register(src) = sources.next()? else {
+            return None;
+        };
+        let region = generated::registers::region(inst.code(), src)?;
+        let mut lengths = VectorLengths::current(self.mode.vl_bytes);
+        let mut reads = lengths;
+        match region {
+            Selection::VectorHalf { element, .. } | Selection::Alternating { element, .. } => {
+                lengths.0 &= VectorLengths::above(2 * u32::from(element.element_bytes()) - 1).0;
+                reads = lengths;
+            }
+            Selection::VectorLane { element, index } => {
+                reads.0 &= VectorLengths::above(
+                    (u32::from(index) + 1) * u32::from(element.element_bytes()) - 1,
+                )
+                .0;
+            }
+            _ => (),
+        }
+        let bits = match self.mode.vl_bytes {
+            Some(n) if reads.0 != 0 => {
+                Selection::Fixed(region.resolve(n, 0, |_| unreachable!())?)
+            }
+            _ => region,
+        };
+        let second = match sources.next() {
+            Some(Operand::Register(r)) if r.register != src.register => Some(r.register),
+            _ => None,
+        };
+        let read = [Some(src.register), second]
+            .into_iter()
+            .flatten()
+            .take_while(move |_| reads.0 != 0)
+            .map(move |r| RegisterAccess {
+                storage: Storage::Register(r),
+                access: Access::Read,
+                lengths: reads,
+                bits: Some(bits),
+            });
+        Some(read.chain((lengths.0 != 0).then_some(RegisterAccess {
+            storage: Storage::Register(dest.register),
+            access: Access::Write,
+            lengths,
+            bits: None,
+        })))
+    }
+}
 
 impl Control {
     pub(super) fn accesses(

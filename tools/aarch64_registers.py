@@ -154,6 +154,14 @@ def emit(
         if (t := e.find("pstext")) is not None
     }
     lines.extend(system_access(system, helpers))
+    estimates = {
+        match.groups()
+        for name in ("UnsignedRecipEstimate", "UnsignedRSqrtEstimate")
+        for match in re.finditer(r"UInt\(operand\[(\d+):(\d+)\]\)", helpers[name])
+    }
+    ((high, low),) = estimates
+    exponent = [int(n) + 1 for n in re.findall(r"::op\[(\d+):\d+\]", helpers["FPExpA"])]
+    assert len(exponent) == 3
 
     def variants(head: str, entries: Iterator[tuple[Form, str]]) -> None:
         cases: dict[str, list[str]] = {}
@@ -177,10 +185,171 @@ def emit(
             entries,
         )
 
+    def predicates():
+        for f in forms:
+            if f.predicate and not f.choice:
+                action = f.predicate
+                if action == "Estimate":
+                    action = f"Field({low},{int(high) - int(low) + 1})"
+                if action == "Exponent":
+                    action = f"Exponent({exponent})"
+                yield f, action
 
 
+
+    lines.append("use crate::aarch64::effects::predicate::Action;")
+    by_code("predicate", "Action", predicates())
+    lines.append("use crate::aarch64::{RegOperand,effects::ranges::Selection};")
+    variants(
+        "region(code:Code,source:RegOperand)->Option<Selection>{Some(match code{",
+        ((f, f.region) for f in forms if f.region),
+    )
 
     output.write_text("\n".join(lines) + "\n")
+
+
+def predicate(group: str, op: str, decode: str) -> str:
+    if group.startswith("sve_int_index_"):
+        assert "e * " in op and "Z{VL}(d) = result;" in op
+        return "Index"
+    if group in {"sve_int_mov_p2v", "sve_int_mov_v2p"}:
+        assert "(elements * imm) + e" in op
+        return "Move"
+    if "FPExpA{esize}" in op:
+        return "Exponent"
+    if "FPTrigSSel{esize}" in op:
+        return "Trig"
+    if group == "sve_intx_perm_bit":
+        call = re.search(r"Bit(Deposit|Extract|Group)\{esize\}", op)
+        assert call
+        return "Bit" + call[1]
+    if group == "sve_int_un_pred_arit_0" and "element[s_esize-1:0]" in op:
+        return f"Field(0,{declarations(decode)['s_esize']})"
+    if group == "sve_intx_pred_arith_unary" and "Estimate{esize}" in op:
+        return "Estimate"
+    if group == "sve_intx_arith_binary_pairs":
+        assert "operand1[(e + 1)*:esize]" in op and "operand2[(e - 1)*:esize]" in op
+        return "Pairs"
+    if group.startswith("sve_int_reduce"):
+        assert "ActivePredicateElement{" in op and "V{" in op
+        return "Reduction"
+    if group in {
+        "sve_int_mlas_vvv_pred",
+        "sve_int_mladdsub_vvv_pred",
+        "sve_intx_accumulate_long_pairs",
+    }:
+        assert "ActivePredicateElement{" in op and re.search(r"Z\{\}\(d[an]\)", op)
+        return "Accumulate"
+    if group.startswith("sve_int_cmp") or group in {
+        "sve_int_scmp_vi",
+        "sve_int_ucmp_vi",
+        "sve_intx_match",
+        "sve_intx_histcnt",
+    }:
+        assert "operand1[e*:esize]" in op
+        if "segmentbase + eltspersegment" in op:
+            return "Compare(16)"
+        if "DIVRM 64)*:64" in op:
+            return "Compare(8)"
+        return "Compare(0)"
+    if group in {"sve_int_dup_imm", "sve_int_dup_mask_imm", "sve_int_dup_fpimm"}:
+        assert "Z{VL}(d) = result;" in op and "imm" in op
+        return "Write"
+    if group in {"sve_int_perm_insrs", "sve_int_perm_insrv", "sve_int_perm_dup_r"}:
+        return f"Scalar{{insert:{str('dest[(VL-esize)-1:0]' in op).lower()}}}"
+    if group in {
+        "sve_int_perm_extract_i",
+        "sve_intx_perm_extract_i",
+        "sve_int_perm_extq",
+    }:
+        assert "concat[" in op
+        return f"Extract{{segmented:{str('segments : integer' in op).lower()}}}"
+    if group in {"sve_int_perm_compact", "sve_int_perm_expand"}:
+        assert "x = x + 1;" in op
+        return "Reduction" if "result[x*:esize]" in op else "Expand"
+    if group == "sve_int_pred_log":
+        assert "ActivePredicateElement{PL}(mask, e, esize)" in op
+        return "Logic"
+    if group in {"sve_int_pcount_pn", "sve_int_ctr_to_mask"}:
+        assert "CounterToPredicate{}(pred[15:0])" in op
+        return "Counter"
+    if group.startswith("sve_int_while"):
+        assert "X{}(n)" in op and "X{}(m)" in op and "P{PL}(" in op
+        return "While"
+    if group in {
+        "sve_int_ptrue",
+        "sve_int_pfalse",
+        "sve_int_pn_ptrue",
+        "sve_int_count",
+    }:
+        assert "P{PL}(d) =" in op or "X{64}(d) =" in op
+        return "Write"
+    if group.startswith(("sve_int_count", "sve_int_pred_pattern")):
+        assert "count" in op
+        if "Z{}(dn)" in op:
+            return "Update(None)"
+        width = re.search(r"bits\((\w+)\)\s*=\s*X\{\}\(dn\)", op)
+        assert width
+        size = declarations(decode).get(width[1], width[1])
+        assert size in ("32", "64")
+        return f"Update(Some({size}))"
+    return ""
+
+
+def vector_selection(
+    operation: str, decode: str, fields: Spans, mask: int, word: int
+) -> str | None:
+    """Geometry of a scalable vector source selected by an encoded part or element."""
+    names = declarations(decode)
+    if "VL DIV 8" in operation or "CurrentVL()" in operation:
+        predicate = "P{PL}(d) = result;" in operation
+        if (
+            "operand1[(2*p+part)*:" in operation
+            or "operand1[(soff + 2 * p + part)*:" in operation
+        ):
+            part = constant("part", names, fields, mask, word)
+            return f"Selection::Alternating{{odd:{str(bool(part)).lower()},predicate:{str(predicate).lower()},element:source.arrangement()?}}"
+        if (
+            "operand1[(base + p)*:esize]" in operation
+            and "s * elements + part * pairs" in operation
+        ):
+            part = constant("part", names, fields, mask, word)
+            return f"Selection::Elements{{first:{part * 64},size:64,stride:128}}"
+        if (
+            "if hi then e + elements else e" in operation
+            or "operand[(e + offset)*:hsize]" in operation
+        ):
+            assert names["hi"] in {"TRUE", "FALSE"}
+            return f"Selection::VectorHalf{{upper:{names['hi'].lower()},predicate:{str(predicate).lower()},element:source.arrangement()?}}"
+        if "Reverse{}(operand, esize" in operation:
+            return (
+                "Selection::PredicateBits{first:0,stride:1}"
+                if predicate
+                else "Selection::VectorTail{first:0}"
+            )
+    if (
+        "let base : integer = part * pairs;" in operation
+        and "operand1[(base+p)*:" in operation
+        and "operand2[(base+p)*:" in operation
+        and "VL DIV (esize * 2)" in operation
+    ):
+        part = constant("part", names, fields, mask, word)
+        predicate = "P{PL}(d) = result;" in operation
+        assert predicate or "Z{VL}(d) = result;" in operation
+        return f"Selection::VectorHalf{{upper:{str(bool(part)).lower()},predicate:{str(predicate).lower()},element:source.arrangement()?}}"
+    if (
+        "operand1[index*:esize]" in operation
+        and "if index < elements then Z{VL}(n)" in operation
+    ):
+        return (
+            "Selection::VectorLane{index:source.index()?,element:source.arrangement()?}"
+        )
+    if (
+        "operand[(s * elements + index)*:esize]" in operation
+        and "128 DIV esize" in operation
+    ):
+        return "Selection::SegmentLane{index:source.index()?,element:source.arrangement()?}"
+    return None
 
 
 def arg(value: int | str) -> int | str:
@@ -191,6 +360,36 @@ def arg(value: int | str) -> int | str:
             if not depth:
                 return value[1:-1] if i == len(value) - 1 else value
     return value
+
+
+def governing_predicates(
+    operation: str, decode: str, fields: Spans, mask: int, word: int
+):
+    """Full-length predicate scans whose uses all test the same element spacing."""
+    if not re.search(r"for e = (?:0 to elements-1|elements-1 downto 0) do", operation):
+        return
+    names, field, width = decode_values(decode, fields, mask, word)
+    for binding in re.finditer(
+        r"let (\w+)\s*:\s*bits\(PL\)\s*=\s*P\{(?:PL)?\}\((\w+)\);", operation
+    ):
+        var = binding[1]
+        tail = operation[binding.end() :]
+        steps = set(
+            re.findall(rf"ActivePredicateElement\{{PL\}}\({var}, e, (\w+)\)", tail)
+        )
+        if len(steps) != 1:
+            continue
+        step = steps.pop()
+        if not re.search(
+            rf"\blet elements\s*:\s*integer(?:\{{\}})?\s*=\s*VL DIV {step};", operation
+        ):
+            continue
+        uses = rf"(?:ActivePredicateElement\{{PL\}}\({var}, e, {step}\)|AnyActiveElement\{{PL\}}\((?:{var}|NOT\({var}\)), {step}\)|PredTest\{{PL\}}\({var}, \w+, {step}\))"
+        if re.search(rf"\b{var}\b", re.sub(uses, "", tail)):
+            continue
+        reg = re.fullmatch(r"UInt\((\w+)\)", names[binding[2]])
+        assert reg
+        yield field(reg[1]), width(step)
 
 
 def gpr_reads(

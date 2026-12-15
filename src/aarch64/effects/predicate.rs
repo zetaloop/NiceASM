@@ -10,9 +10,756 @@ pub(super) const MIN_PL: u32 = LENGTHS[0];
 const MAX_PL: u32 = LENGTHS[LENGTHS.len() - 1];
 type Plane = [u64; (MAX_PL as usize).div_ceil(64)];
 
+pub(in crate::aarch64) enum Action {
+    Index,
+    Move,
+    BitDeposit,
+    BitExtract,
+    BitGroup,
+    Exponent([u32; 3]),
+    Trig,
+    Write,
+    While,
+    Update(Option<u32>),
+    Counter,
+    Logic,
+    Count,
+    Scalar { insert: bool },
+    Extract { segmented: bool },
+    Reduction,
+    Accumulate,
+    Pairs,
+    Compare(u32),
+    Field(u32, u32),
+    Expand,
+}
+
+impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn predicate(
+        &self,
+        action: Action,
+        absent: u32,
+        mut emit: impl FnMut(RegisterAccess),
+    ) {
+        let vl = self.mode.vl_bytes;
+        let lengths = VectorLengths::current(vl);
+        let reg = |o| match o {
+            Operand::Register(r) => r,
+            _ => unreachable!(),
+        };
+        let field = |size| {
+            Selection::Fixed(Runs {
+                first: 0,
+                size,
+                stride: 0,
+                count: 1,
+            })
+        };
+        let role = |r, access, bits, lengths| RegisterAccess {
+            storage: Storage::Register(r),
+            access,
+            bits,
+            lengths,
+        };
+        let mut ops = self.instruction.operands();
+        let dest = ops.next().unwrap().group();
+        let pair = |ops: &mut dyn Iterator<Item = Operand>| match ops.next().unwrap() {
+            Operand::List(g) => [g.first.register, g.registers().nth(1).unwrap().register],
+            Operand::Register(a) => [a.register, reg(ops.next().unwrap()).register],
+            _ => unreachable!(),
+        };
+        match action {
+            Action::Write => (),
+            Action::Index => {
+                let size = u32::from(dest.first.arrangement().unwrap().element_bytes()) * 8;
+                let mut previous = None;
+                for op in ops {
+                    if let Operand::Register(r) = op
+                        && let Some(root) = r.register.root()
+                        && previous != Some(root)
+                    {
+                        emit(role(root, Access::Read, Some(field(size)), lengths));
+                        previous = Some(root);
+                    }
+                }
+            }
+            Action::Move => {
+                let src = reg(ops.next().unwrap());
+                let to_vector = src.register.class() == RegisterClass::P;
+                let (p, z) = if to_vector {
+                    (src, dest.first)
+                } else {
+                    (dest.first, src)
+                };
+                let step = u32::from(p.arrangement().unwrap().element_bytes());
+                let index = u32::from(z.index().unwrap_or(0));
+                if to_vector {
+                    emit(role(
+                        p.register,
+                        Access::Read,
+                        Predicate::governing(vl, step),
+                        lengths,
+                    ));
+                }
+                if !to_vector || index != 0 {
+                    for n in lengths.iter() {
+                        let size = n / step;
+                        let first = size * index;
+                        let ls = VectorLengths::current(Some(n));
+                        let mut span = |start, size| {
+                            emit(role(
+                                z.register,
+                                Access::Read,
+                                Some(Selection::Fixed(Runs {
+                                    first: start,
+                                    size,
+                                    count: 1,
+                                    stride: 0,
+                                })),
+                                ls,
+                            ))
+                        };
+                        if to_vector {
+                            span(0, first);
+                            span(first + size, n * 8 - first - size);
+                        } else {
+                            span(first, size)
+                        }
+                    }
+                }
+            }
+            Action::Exponent(widths) => {
+                let src = reg(ops.next().unwrap());
+                let step = u32::from(src.arrangement().unwrap().element_bytes());
+                let size = widths[step.ilog2() as usize - 1];
+                emit(role(
+                    src.register,
+                    Access::Read,
+                    Some(Selection::Elements {
+                        first: 0,
+                        size,
+                        stride: step * 8,
+                    }),
+                    lengths,
+                ));
+            }
+            Action::BitDeposit | Action::BitExtract | Action::BitGroup | Action::Trig => {
+                use super::generated::registers::fp::AH;
+                let [src, mask] = pair(&mut ops);
+                let width = u32::from(dest.first.arrangement().unwrap().element_bytes()) * 8;
+                let trig = matches!(action, Action::Trig);
+                let tied = src == mask;
+                let step = if trig {
+                    Some(Selection::Elements {
+                        first: 0,
+                        size: 2,
+                        stride: width,
+                    })
+                } else {
+                    None
+                };
+                emit(role(mask, Access::Read, step, lengths));
+                if matches!(action, Action::BitGroup) {
+                    if !tied {
+                        emit(role(src, Access::Read, None, lengths));
+                    }
+                } else if !tied || trig {
+                    let common = vl.unwrap_or(MIN_PL);
+                    let mut negate = Some(false);
+                    let start = if tied { 2 } else { 0 };
+                    for j in 0..common / 16 {
+                        let mut reads = Coverage::default();
+                        for k in (0..128).step_by(width as usize) {
+                            let value = |offset| {
+                                self.values
+                                    .read(RegisterInput::Vector {
+                                        register: mask,
+                                        bit: 128 * j + k + offset,
+                                    })
+                                    .map(|v| v & 1 != 0)
+                            };
+                            let bits = if trig {
+                                let data = value(0).map(|v| !v);
+                                if absent & AH == 0 && data != Some(false) && negate != Some(true) {
+                                    negate = choose(
+                                        choose(data, value(1), Some(false)),
+                                        Some(true),
+                                        negate,
+                                    );
+                                }
+                                Coverage::range(start, width - start).when(data)
+                            } else {
+                                let mut selection = Coverage::default();
+                                let mut used = 0;
+                                let mut possible = 0;
+                                for b in 0..width {
+                                    let active = value(b);
+                                    if matches!(action, Action::BitDeposit) {
+                                        used += u32::from(active == Some(true));
+                                        possible += u32::from(active != Some(false));
+                                    } else {
+                                        selection =
+                                            selection.together(Coverage::range(b, 1).when(active));
+                                    }
+                                }
+                                selection
+                                    .together(Coverage::range(0, used))
+                                    .together(Coverage::optional(possible))
+                            };
+                            reads = reads.together(bits.shifted(k));
+                        }
+                        for (optional, mut range) in reads.runs() {
+                            range.first += j * 128;
+                            emit(role(
+                                src,
+                                if optional {
+                                    Access::ConditionalRead
+                                } else {
+                                    Access::Read
+                                },
+                                Some(Selection::Fixed(range)),
+                                lengths,
+                            ));
+                        }
+                    }
+                    if vl.is_none() {
+                        emit(role(
+                            src,
+                            Access::ConditionalRead,
+                            Some(Selection::Elements {
+                                first: 128 + start,
+                                size: width - start,
+                                stride: width,
+                            }),
+                            VectorLengths::above(common),
+                        ));
+                    }
+                    if trig && absent & AH == 0 {
+                        for (ls, v) in lengths.groups(|n| {
+                            if n > common && negate != Some(true) {
+                                None
+                            } else {
+                                negate
+                            }
+                        }) {
+                            Coverage::all(AH.into())
+                                .when(v)
+                                .accesses(Storage::System(super::SysReg::FPCR), false, ls)
+                                .map(Into::into)
+                                .for_each(&mut emit);
+                        }
+                    }
+                }
+            }
+            Action::Scalar { insert } => {
+                let size = u32::from(dest.first.arrangement().unwrap().element_bytes()) * 8;
+                let src = reg(ops.next().unwrap()).register;
+                if insert {
+                    for n in lengths.iter() {
+                        emit(role(
+                            dest.first.register,
+                            Access::Read,
+                            Some(field(n * 8 - size)),
+                            VectorLengths::current(Some(n)),
+                        ));
+                    }
+                }
+                if let Some(storage) = src.storage(self.mode)
+                    && (!insert || storage != Storage::Register(dest.first.register))
+                {
+                    emit(RegisterAccess {
+                        storage,
+                        access: Access::Read,
+                        bits: Some(field(size)),
+                        lengths,
+                    });
+                }
+            }
+            Action::Extract { segmented } => {
+                let [a, b] = pair(&mut ops);
+                let Operand::Immediate(offset) = ops.next().unwrap() else {
+                    unreachable!()
+                };
+                for (ls, start) in lengths.groups(|n| {
+                    if a == b || offset >= u64::from(n) {
+                        0
+                    } else {
+                        offset as u32 * 8
+                    }
+                }) {
+                    if start == 0 {
+                        emit(role(a, Access::Read, None, ls));
+                    } else if segmented {
+                        for (reg, first, size) in [(a, start, 128 - start), (b, 0, start)] {
+                            emit(role(
+                                reg,
+                                Access::Read,
+                                Some(Selection::Elements {
+                                    first,
+                                    size,
+                                    stride: 128,
+                                }),
+                                ls,
+                            ));
+                        }
+                    } else {
+                        emit(role(
+                            a,
+                            Access::Read,
+                            Some(Selection::VectorTail { first: start }),
+                            ls,
+                        ));
+                        emit(role(b, Access::Read, Some(field(start)), ls));
+                    }
+                }
+            }
+            Action::Reduction
+            | Action::Accumulate
+            | Action::Compare(_)
+            | Action::Pairs
+            | Action::Field(..)
+            | Action::Expand => {
+                let p = reg(ops.next().unwrap());
+                let guard = p.register;
+                let a = reg(ops.next().unwrap());
+                let source = a.register;
+                let second = match ops.next() {
+                    Some(Operand::Register(r)) => Some(r.register),
+                    _ => None,
+                };
+                let d = dest.first.register;
+                let layout = if matches!(action, Action::Reduction) {
+                    a
+                } else {
+                    dest.first
+                };
+                let step = u32::from(layout.arrangement().unwrap().element_bytes());
+                emit(role(
+                    guard,
+                    Access::Read,
+                    Predicate::governing(vl, step),
+                    lengths,
+                ));
+                let common = vl.unwrap_or(MIN_PL);
+                let mask = || Predicate::mask(&self.values, guard, common, step, 0);
+                match action {
+                    Action::Accumulate => {
+                        emit(role(d, Access::Read, None, lengths));
+                        let mut pred = None;
+                        for r in [Some(source), second.filter(|&r| r != source)]
+                            .into_iter()
+                            .flatten()
+                            .filter(|&r| r != d)
+                        {
+                            pred.get_or_insert_with(mask).vector(r, vl, step, &mut emit);
+                        }
+                    }
+                    Action::Pairs => {
+                        if second == Some(source) {
+                            emit(role(source, Access::Read, None, lengths));
+                        } else {
+                            let pred = mask();
+                            pred.pair(source, vl, step, true, &mut emit);
+                            pred.pair(second.unwrap(), vl, step, false, &mut emit);
+                        }
+                    }
+                    Action::Field(first, size) => {
+                        let merge = p.predication() == Some(Predication::Merge);
+                        let pred = mask();
+                        let width = step * 8;
+                        let tied = merge && d == source;
+                        for r in [Some(source), (merge && !tied).then_some(d)]
+                            .into_iter()
+                            .flatten()
+                        {
+                            let chunks = (0..common / 16).map(|j| {
+                                let mut bits = Coverage::default();
+                                for lane in 0..128 / width {
+                                    let start = lane * width;
+                                    let on = if r == source {
+                                        Coverage::range(start + first, size)
+                                    } else {
+                                        Coverage::default()
+                                    };
+                                    let off = if merge && r == d {
+                                        Coverage::range(start, width)
+                                    } else {
+                                        Coverage::default()
+                                    };
+                                    bits =
+                                        bits.together(match pred.state(j * (128 / width) + lane) {
+                                            Some(true) => on,
+                                            Some(false) => off,
+                                            None => on.either(off),
+                                        });
+                                }
+                                bits
+                            });
+                            for (access, bits) in Coverage::sequence(chunks) {
+                                emit(role(r, access, Some(Selection::Fixed(bits)), lengths));
+                            }
+                            if vl.is_none() {
+                                let mut tail = |offset, size, access| {
+                                    if size != 0 {
+                                        emit(role(
+                                            r,
+                                            access,
+                                            Some(Selection::Elements {
+                                                first: common * 8 + offset,
+                                                size,
+                                                stride: width,
+                                            }),
+                                            VectorLengths::above(common),
+                                        ));
+                                    }
+                                };
+                                if r == source {
+                                    tail(
+                                        first,
+                                        size,
+                                        if tied {
+                                            Access::Read
+                                        } else {
+                                            Access::ConditionalRead
+                                        },
+                                    );
+                                    if tied {
+                                        tail(0, first, Access::ConditionalRead);
+                                        tail(
+                                            first + size,
+                                            width - first - size,
+                                            Access::ConditionalRead,
+                                        );
+                                    }
+                                } else {
+                                    tail(0, width, Access::ConditionalRead);
+                                }
+                            }
+                        }
+                    }
+                    Action::Compare(group) => {
+                        let pred = mask();
+                        if second != Some(source) || group <= step {
+                            pred.vector(source, vl, step, &mut emit);
+                        }
+                        if let Some(r) = second {
+                            if group > step {
+                                pred.grouped(common / step, group / step)
+                                    .vector(r, vl, group, &mut emit);
+                            } else if r != source {
+                                pred.vector(r, vl, step, &mut emit);
+                            }
+                        }
+                    }
+                    Action::Reduction => mask().vector(source, vl, step, &mut emit),
+                    Action::Expand => {
+                        let pred = mask();
+                        let Predicate::Mask { set, clear } = pred else {
+                            unreachable!()
+                        };
+                        let count = |plane: Plane| {
+                            plane.into_iter().map(u64::count_ones).sum::<u32>() * step * 8
+                        };
+                        let (certain, skipped) = (count(set), count(clear));
+                        if certain != 0 {
+                            emit(role(source, Access::Read, Some(field(certain)), lengths));
+                        }
+                        for n in lengths.iter() {
+                            let size = n * 8 - skipped - certain;
+                            if size != 0 {
+                                emit(role(
+                                    source,
+                                    Access::ConditionalRead,
+                                    Some(Selection::Fixed(Runs {
+                                        first: certain,
+                                        size,
+                                        stride: 0,
+                                        count: 1,
+                                    })),
+                                    VectorLengths::current(Some(n)),
+                                ));
+                            }
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Action::While => {
+                let mut seen = None;
+                for o in ops.take(2) {
+                    let r = reg(o).register;
+                    if let Some(root) = r.root()
+                        && seen != Some(root)
+                    {
+                        let size = if r.class() == RegisterClass::W {
+                            32
+                        } else {
+                            64
+                        };
+                        emit(role(root, Access::Read, Some(field(size)), lengths));
+                        seen = Some(root);
+                    }
+                }
+            }
+            Action::Update(width) => {
+                if let Some(root) = dest.first.register.root() {
+                    emit(role(root, Access::Read, width.map(field), lengths));
+                }
+                if let Some(Operand::Register(r)) = ops.next()
+                    && r.register.class() == RegisterClass::P
+                {
+                    let step = u32::from(r.arrangement().unwrap().element_bytes());
+                    emit(role(
+                        r.register,
+                        Access::Read,
+                        Predicate::governing(vl, step),
+                        lengths,
+                    ));
+                }
+            }
+            Action::Counter => {
+                let r = reg(ops.next().unwrap()).register.root().unwrap();
+                let mask = Predicate::counter(&self.values, r, vl, false);
+                for i in 0..3 {
+                    if let Some(term) = Predicate::counter_read(r, Some(&mask), vl, i) {
+                        emit(term);
+                    }
+                }
+            }
+            Action::Logic | Action::Count => {
+                let p = reg(ops.next().unwrap()).register;
+                let a = reg(ops.next().unwrap());
+                let step = u32::from(a.arrangement().unwrap().element_bytes());
+                emit(role(
+                    p,
+                    Access::Read,
+                    Predicate::governing(vl, step),
+                    lengths,
+                ));
+                let mut mask = None;
+                let b = ops
+                    .next()
+                    .map(|op| reg(op).register)
+                    .filter(|&r| r != a.register);
+                for r in [Some(a.register), b]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&r| r != p)
+                {
+                    let common = vl.unwrap_or(MIN_PL);
+                    let pred = mask
+                        .get_or_insert_with(|| Predicate::mask(&self.values, p, common, step, 0));
+                    let mut first = 0;
+                    while let Some((certain, bits)) = pred.selected(common, 0, step, 1, true, first)
+                    {
+                        let active = if step == 1 {
+                            first = bits.first + (bits.count - 1) * bits.stride + bits.size;
+                            Selection::Fixed(bits)
+                        } else {
+                            first = bits.first + bits.size;
+                            Selection::Fixed(Runs {
+                                first: bits.first * step,
+                                size: 1,
+                                stride: step,
+                                count: bits.size,
+                            })
+                        };
+                        emit(role(
+                            r,
+                            if certain {
+                                Access::Read
+                            } else {
+                                Access::ConditionalRead
+                            },
+                            Some(active),
+                            lengths,
+                        ));
+                    }
+                    if vl.is_none() {
+                        emit(role(
+                            r,
+                            Access::ConditionalRead,
+                            Some(Selection::PredicateBits {
+                                first: common,
+                                stride: step,
+                            }),
+                            VectorLengths::above(common),
+                        ));
+                    }
+                }
+            }
+        }
+        for r in dest.registers() {
+            if let Some(root) = r.register.root() {
+                emit(role(root, Access::Write, None, lengths));
+            }
+        }
+    }
+}
 
 
 
+impl PredicateSlice {
+    // An unknown index can test any element. If the predicates coincide, the only
+    // bit which could prevent a full copy is itself read on every path.
+    fn test(
+        self,
+        vl: u32,
+        index: Option<u32>,
+        tied: bool,
+        values: &impl RegisterValues,
+    ) -> (Option<u32>, Option<bool>) {
+        let read = |bit| {
+            values
+                .read(RegisterInput::Predicate {
+                    register: self.register,
+                    bit,
+                })
+                .map(|v| v & 1 != 0)
+        };
+        if let Some(i) = index {
+            let bit = self.bit(vl, i).unwrap();
+            return (Some(bit), read(bit));
+        }
+        let mut any = false;
+        let mut missing = 0;
+        let mut last = 0;
+        for bit in (0..vl).step_by(usize::from(self.element.element_bytes())) {
+            let v = read(bit);
+            any |= v != Some(false);
+            if v != Some(true) {
+                missing += 1;
+                last = bit;
+            }
+            if any && missing > u32::from(tied) {
+                return (None, None);
+            }
+        }
+        (
+            (tied && missing == 1).then_some(last),
+            (!any || missing == 0).then_some(any),
+        )
+    }
+}
+
+impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn predicate_slice(&self) -> Option<impl Iterator<Item = RegisterAccess>> {
+        use Access::{ConditionalRead, Read, Write};
+        let inst = self.instruction;
+        let Operand::PredicateSlice(s) = inst.operand(2)? else {
+            return None;
+        };
+        let (Some(Operand::Register(d)), Some(Operand::Register(n))) =
+            (inst.operand(0), inst.operand(1))
+        else {
+            unreachable!()
+        };
+        let tied = s.register == n.register;
+        let vl = self.mode.vl_bytes;
+        let lengths = VectorLengths::current(vl);
+        let input = s.index.root()?;
+        let index = self
+            .values
+            .read(RegisterInput::Register(input))
+            .map(|v| v as u32);
+        let test = s.test(vl.unwrap_or(MIN_PL), index, tied, &self.values);
+        let fixed = |first, size| {
+            Selection::Fixed(Runs {
+                first,
+                size,
+                stride: 0,
+                count: 1,
+            })
+        };
+        let index_bits = match vl {
+            Some(n) => fixed(0, (n / u32::from(s.element.element_bytes())).ilog2()),
+            None => Selection::VectorIndex(s.element),
+        };
+        let role = |register, access, bits, lengths| RegisterAccess {
+            storage: Storage::Register(register),
+            access,
+            bits,
+            lengths,
+        };
+        let selected = move |len| {
+            let (bit, condition) = if vl.is_some() || len == MIN_PL {
+                test
+            } else if let Some(i) = index {
+                let bit = s.bit(len, i);
+                (bit, if bit == test.0 { test.1 } else { None })
+            } else {
+                (None, None)
+            };
+            if tied && condition == Some(true) {
+                (None, condition)
+            } else {
+                (bit, condition)
+            }
+        };
+        let controls = lengths
+            .groups(move |n| {
+                let (bit, condition) = selected(n);
+                if tied && condition == Some(true) {
+                    (Read, None)
+                } else if let Some(bit) = bit {
+                    (Read, Some(fixed(bit, 1)))
+                } else if tied && condition.is_none() {
+                    (ConditionalRead, None)
+                } else {
+                    (
+                        ConditionalRead,
+                        Predicate::governing(vl, u32::from(s.element.element_bytes())),
+                    )
+                }
+            })
+            .map(move |(ls, (access, bits))| role(s.register, access, bits, ls));
+        let copies = lengths
+            .groups(move |len| {
+                let (bit, condition) = selected(len);
+                if !tied {
+                    return (condition != Some(false)).then_some((
+                        if condition.is_some() {
+                            Read
+                        } else {
+                            ConditionalRead
+                        },
+                        None,
+                    ));
+                }
+                bit.filter(|_| condition.is_none())
+                    .map(|b| (ConditionalRead, Some(b)))
+            })
+            .flat_map(move |(ls, action)| {
+                let mut prefix = None;
+                let mut tail = None;
+                if let Some((access, except)) = action {
+                    if let Some(bit) = except {
+                        if bit > 0 {
+                            prefix = Some(role(n.register, access, Some(fixed(0, bit)), ls));
+                        }
+                        let first = bit + 1;
+                        let rest = VectorLengths(ls.0 & VectorLengths::above(first).0);
+                        if rest.0 != 0 {
+                            let bits = vl
+                                .map_or(Selection::PredicateBits { first, stride: 1 }, |n| {
+                                    fixed(first, n - first)
+                                });
+                            tail = Some(role(n.register, access, Some(bits), rest));
+                        }
+                    } else {
+                        prefix = Some(role(n.register, access, None, ls));
+                    }
+                }
+                prefix.into_iter().chain(tail)
+            });
+        Some(
+            core::iter::once(role(input, Read, Some(index_bits), lengths))
+                .chain(controls)
+                .chain(copies)
+                .chain([role(d.register, Write, None, lengths)]),
+        )
+    }
+}
 
 
 pub(super) enum Predicate {

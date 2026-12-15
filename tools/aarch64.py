@@ -66,6 +66,8 @@ class Form:
     choice: str = ""
     pc: aarch64_registers.ProgramCounter | None = None
     general: aarch64_registers.General | None = None
+    region: str | None = None
+    predicate: str = ""
 
 
 def text(element: ET.Element) -> str:
@@ -999,6 +1001,10 @@ def forms(
                             )
                         )
                         else None,
+                        aarch64_registers.vector_selection(
+                            operation_asl, decode, fields, fixed, bits
+                        ),
+                        aarch64_registers.predicate(entry[0], operation_asl, decode),
                     )
                     for ident, spelling, fixed, bits in identities
                 )
