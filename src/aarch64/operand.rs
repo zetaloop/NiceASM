@@ -203,6 +203,14 @@ impl Operand {
         ImmShift::Lsl.operand(value, shift)
     }
 
+    pub(super) fn group(self) -> super::RegList {
+        match self {
+            Self::Register(r) => super::RegList::new(r, 1),
+            Self::List(g) => g,
+            _ => unreachable!(),
+        }
+    }
+
     pub(super) fn bare(self) -> Result<Register, Error> {
         match self {
             Self::Register(RegOperand {

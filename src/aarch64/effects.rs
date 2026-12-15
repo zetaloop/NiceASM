@@ -1,7 +1,9 @@
 pub(super) mod input;
+pub(super) mod ranges;
 
 use super::{Feature, Instruction, Register, SysReg, cpu, generated};
 pub use input::{RegisterInput, RegisterValues, Snapshot};
+pub use ranges::{Access, RegisterAccess, Selection, VectorLengths};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExceptionLevel {
@@ -221,10 +223,13 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     }
 
     fn paths(&self) -> Paths {
+        self.execution(&mut cpu::Inputs::default())
+    }
+
+    fn execution(&self, inputs: &mut cpu::Inputs) -> Paths {
         let mode = self.mode;
-        let mut inputs = cpu::Inputs::default();
         if let Some(cpu) = self.cpu
-            && self.instruction.requirements().evaluate(cpu, &mut inputs) == Some(false)
+            && self.instruction.requirements().evaluate(cpu, inputs) == Some(false)
         {
             return Paths {
                 normal: false,

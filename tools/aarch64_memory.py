@@ -63,6 +63,86 @@ def span(expr: str, fields: Spans) -> tuple[int, int]:
     return start + lo, hi - lo + 1
 
 
+def decode_values(decode: str, fields: Spans, mask: int, word: int):
+    names = declarations(decode)
+
+    def field(name: str, grouped: bool = True) -> int | str:
+        start, count = span(name, fields)
+        limit = (1 << count) - 1
+        if (mask >> start) & limit == limit:
+            return (word >> start) & limit
+        expr = f"(word >> {start}) & {limit}" if start else f"word & {limit}"
+        return f"({expr})" if grouped else expr
+
+    def width(expr: str) -> int | str:
+        if expr.isdecimal():
+            return int(expr)
+        if expr in names:
+            return width(names[expr])
+        if expr in fields:
+            return field(expr)
+        if cast := re.fullmatch(r"\((.+) as integer\{[\d.]+\}\)", expr):
+            return width(cast[1])
+        if cast := re.fullmatch(r"(.+) as integer\{[\d.]+\}", expr):
+            return width(cast[1])
+        if choice := re.fullmatch(
+            r"if (\w+(?:\[\d+\])?) == '1' then (.+?) else (.+)", expr
+        ):
+            cond = field(choice[1])
+            if isinstance(cond, int):
+                return width(choice[2] if cond else choice[3])
+            yes, no = width(choice[2]), width(choice[3])
+            if yes == no:
+                return yes
+            return f"(if {cond}!=0 {{{yes}}}else{{{no}}})"
+        if expr.endswith("-1"):
+            n = width(expr[:-2])
+            return n - 1 if isinstance(n, int) else f"({n} - 1)"
+        if m := re.fullmatch(
+            r"(UInt|LowestSetBitNZ|HighestSetBitNZ)\(([^()]+)\)", expr
+        ):
+            source = names.get(m[2], m[2])
+            if "::" in source:
+                value: int | str = 0
+                for part in source.split("::"):
+                    v = field(part)
+                    _, count = span(part, fields)
+                    if value == 0:
+                        value = v
+                    elif isinstance(value, int) and isinstance(v, int):
+                        value = value << count | v
+                    else:
+                        value = f"(({value} << {count}) | {v})"
+                v = value
+            else:
+                v = field(m[2])
+            if m[1] == "UInt":
+                return v
+            if m[1] == "HighestSetBitNZ":
+                return v.bit_length() - 1 if isinstance(v, int) else f"{v}.ilog2()"
+            if isinstance(v, int):
+                assert v != 0
+                return (v & -v).bit_length() - 1
+            return f"{v}.trailing_zeros()"
+        if m := re.fullmatch(r"(.+?)\s*(<<|\+|\*|\bDIV\b)\s*(.+)", expr):
+            a, b = width(m[1]), width(m[3])
+            if isinstance(a, int) and isinstance(b, int):
+                match m[2]:
+                    case "<<":
+                        return a << b
+                    case "+":
+                        return a + b
+                    case "*":
+                        return a * b
+                    case _:
+                        return a // b
+            operator = "/" if m[2] == "DIV" else m[2]
+            return f"({a} {operator} {b})"
+        raise ValueError(f"unresolved A64 width: {expr}")
+
+    return names, field, width
+
+
 def constant(
     expr: str, names: dict[str, str], fields: Spans, mask: int, value: int
 ) -> int:

@@ -11,6 +11,7 @@ from . import (
     aarch64_decode,
     aarch64_effects,
     aarch64_format,
+    aarch64_registers,
     aarch64_requirements,
     aarch64_selectors,
     aarch64_sysop,
@@ -1014,6 +1015,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     assert rows
     lines = [
         "pub(super) mod features;",
+        "pub(super) mod registers;",
         "pub(super) mod requirements;",
         "pub(super) mod system;",
         "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback};",

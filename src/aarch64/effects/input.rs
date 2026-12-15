@@ -1,4 +1,4 @@
-use super::super::{Condition, Flag, Operand, Register, RegisterClass};
+use super::super::{Condition, Flag, Operand, Register, RegisterClass, SysReg, generated};
 
 /// A pre-instruction value requested by an effects query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -7,6 +7,20 @@ pub enum RegisterInput {
     Register(Register),
     /// One NZCV bit, returned in bit zero.
     Flag(Flag),
+    /// One bit of a physical P register, including its predicate-as-counter view.
+    Predicate { register: Register, bit: u32 },
+    /// One selection bit of a Z register, numbered from its low end.
+    Vector { register: Register, bit: u32 },
+    /// One complete vector element, numbered from the low end of its Z register.
+    VectorElement {
+        register: Register,
+        index: usize,
+        bytes: u8,
+    },
+    /// One bit of the first-fault register before the instruction.
+    Ffr { bit: u32 },
+    /// One raw system register bit before execution-mode overrides.
+    System { register: SysReg, bit: u32 },
 }
 
 pub trait RegisterValues {
@@ -14,8 +28,16 @@ pub trait RegisterValues {
 }
 
 impl RegisterValues for () {
-    fn read(&self, _: RegisterInput) -> Option<u64> {
-        None
+    #[inline]
+    fn read(&self, input: RegisterInput) -> Option<u64> {
+        matches!(
+            input,
+            RegisterInput::System {
+                register: SysReg::FPCR,
+                bit: generated::NEP
+            }
+        )
+        .then_some(0)
     }
 }
 
