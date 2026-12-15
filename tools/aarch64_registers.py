@@ -13,6 +13,58 @@ if TYPE_CHECKING:
     from .aarch64 import Form
 
 
+def choice(group: str, mnemonic: str, op: str) -> str:
+    op = " ".join(op.split())
+    if group in {"condsel", "floatsel"}:
+        assert "ConditionHolds(condition)" in op
+        assert all(re.search(rf"\b[XV]\{{datasize\}}\({var}\)", op) for var in "dnm")
+        return "Flags"
+    if mnemonic == "SEL" and "ActivePredicateElement{" in op:
+        if "CounterToPredicate{" in op:
+            assert "pred[15:0]" in op and "r * elements + e" in op
+        return "Predicate"
+    if group.startswith(
+        ("sve_int_bin_pred_arit", "sve_intx_pred_arith_binary")
+    ) or group in {
+        "sve_int_bin_pred_log",
+        "sve_int_bin_pred_div",
+    }:
+        assert (
+            "operand1[e*:" in op
+            and "operand2[e*:" in op
+            and "Z{VL}(dn) = result;" in op
+        )
+        return "Accumulate"
+    if group in {
+        "sve_int_un_pred_arit_0",
+        "sve_int_un_pred_arit_1",
+        "sve_intx_pred_arith_unary",
+        "sve_int_perm_rev",
+        "sve_int_perm_revd",
+    }:
+        assert "if merging then Z{VL}(d)" in op and "operand[e*:esize]" in op
+        if not re.search(r"s_esize|Unsigned\w+Estimate|FPCR\(", op):
+            return "Copy"
+    if (
+        "ActivePredicateElement{PL}(mask, e, esize)" in op
+        and "Z{VL}(d) = result;" in op
+    ):
+        if re.search(
+            r"result\[e\*:esize\] = (?:imm(?:\[esize-1:0\])?|operand1(?:\[esize-1:0\])?);",
+            op,
+        ) and (
+            "var result : bits(VL) = Z{}(d);" in op
+            or "if merging then Z{VL}(d) else Zeros{VL}" in op
+        ):
+            return "Copy" if re.search(r"\b[XV]\{\w*\}\(n\)", op) else "Constant"
+        if (
+            "if merging then Z{VL}(d) else Zeros{VL}" in op
+            and "let element : bits(esize) = operand1[e*:esize];" in op
+        ):
+            return "Copy"
+    return ""
+
+
 def emit(
     forms: list[Form], max_pl: int, output: Path, system: System, shared: ET.Element
 ) -> None:
@@ -27,10 +79,49 @@ def emit(
     )
     assert lengths[-1] == max_pl
     groups: dict[str, list[str]] = {}
+    for form in forms:
+        if not form.choice:
+            continue
+        if form.choice in {"Copy", "Constant", "Accumulate"}:
+            if form.choice == "Accumulate":
+                dest, control, first, source = form.operands
+                assert first == dest
+            else:
+                dest, control, source = form.operands
+            source_expr = (
+                f"Some(const {{{source}}}.read(inst))"
+                if form.choice != "Constant"
+                else "None"
+            )
+            call = f"Choice::copy(const {{{dest}}}.read(inst),const {{{control}}}.read(inst),{source_expr},{str(form.choice == 'Accumulate').lower()})"
+            groups.setdefault(call, []).append(form.name)
+            continue
+        dest, left, right, control = (
+            form.operands
+            if form.choice == "Flags"
+            else (
+                form.operands[0],
+                form.operands[2],
+                form.operands[3],
+                form.operands[1],
+            )
+        )
+        args = ",".join(
+            f"const {{{slot}}}.read(inst)" for slot in (dest, left, right, control)
+        )
+        call = f"Choice::new({args})"
+        groups.setdefault(call, []).append(form.name)
     lines = [
         "use super::*;",
+        "use crate::aarch64::effects::select::Choice;",
         f"pub(in crate::aarch64) const LENGTHS:[u32;{len(lengths)}]={lengths};",
+        "pub(in crate::aarch64) fn choice(inst:&Instruction)->Option<Choice>{Some(match inst.code(){",
     ]
+    lines.extend(
+        " | ".join("Code::" + c for c in codes) + "=>" + expr + ","
+        for expr, codes in groups.items()
+    )
+    lines.append("_=>return None,})}")
     lines.append(
         "use crate::aarch64::{Condition,FlagEffects as F,RegisterValues,effects::{input,ranges::Control}};"
     )

@@ -63,6 +63,7 @@ class Form:
     constraint_skips: bool = False
     execution: str = ""
     requirements: aarch64_requirements.Encoding = (((),), ())
+    choice: str = ""
     pc: aarch64_registers.ProgramCounter | None = None
     general: aarch64_registers.General | None = None
 
@@ -974,6 +975,7 @@ def forms(
                         aarch64_requirements.encoding(
                             cls, enc, decode, fields, fixed, bits
                         ),
+                        aarch64_registers.choice(entry[0], spelling, operation_asl),
                         aarch64_registers.pc_access(
                             operation_asl, decode, fields, fixed, bits, slots
                         ),
