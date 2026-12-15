@@ -128,15 +128,16 @@ def destination(
     return None
 
 
-def routes(
-    entries: list[tuple[str, dict, int]], names: set[str]
-) -> dict[str, dict[str | int | None, int]]:
-    result: dict[str, dict[str | int | None, int]] = {}
+type Routes = dict[str, dict[str | int | None, list[int]]]
+
+
+def routes(entries: list[tuple[str, dict, int]], names: set[str]) -> Routes:
+    result: Routes = {}
     cache = {}
     for name, accessor, index in entries:
         key = id(accessor)
+        reading = accessor["name"] in ("A64.MRS", "A64.MRRS")
         if key not in cache:
-            reading = accessor["name"] in ("A64.MRS", "A64.MRRS")
             cache[key] = [
                 (c, a["val" if reading else "var"])
                 for c, a in assignments(accessor["access"])
@@ -144,28 +145,29 @@ def routes(
         targets = result.setdefault(name, {})
         for contexts, node in cache[key]:
             target = destination(node, accessor.get("index_variable", ""), index, names)
-            targets[target] = targets.get(target, 0) | contexts
+            targets.setdefault(target, [0, 0])[int(not reading)] |= contexts
     return {name: r for name, r in result.items() if r.keys() - {name, None}}
 
 
-def emit(entries: list[tuple[str, dict, int]], names: list[str]) -> list[str]:
-    bindings = routes(entries, set(names))
-    masks: dict[int, int] = {}
+def emit(bindings: Routes, names: list[str]) -> list[str]:
+    masks: dict[tuple[int, int], int] = {}
     offsets = [0]
     rows = []
     for name in names:
-        for target, contexts in bindings.get(name, {}).items():
+        for target, (read, write) in bindings.get(name, {}).items():
             if isinstance(target, int):
                 kind = "Memory"
             elif target is None:
                 kind = "Unresolved"
             else:
                 kind = f"Register(SysReg::{target})"
-            rows.append(f"({masks.setdefault(contexts, len(masks))},Binding::{kind})")
+            rows.append(
+                f"({masks.setdefault((read, write), len(masks))},Binding::{kind})"
+            )
         offsets.append(len(rows))
     return [
         "use super::super::effects::Binding;",
-        f"pub(in crate::aarch64) static CONTEXTS:[u128;{len(masks)}]={list(masks)};",
+        f"pub(in crate::aarch64) static CONTEXTS:[(u128,u128);{len(masks)}]={list(masks)};",
         f"pub(in crate::aarch64) static OFFSETS:[u16;{len(offsets)}]={offsets};",
         f"pub(in crate::aarch64) static ROUTES:[(u8,Binding);{len(rows)}]=[{','.join(rows)}];",
     ]

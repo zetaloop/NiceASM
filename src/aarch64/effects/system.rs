@@ -1,0 +1,530 @@
+use super::generated::registers::{self as rules, PLANS};
+use super::ranges::{Access, Coverage, RegisterAccess, Selection, VectorLengths};
+use super::{Effects, ExceptionLevel, Register, RegisterInput, RegisterValues, Storage, SysReg};
+use crate::aarch64::{Code, Feature, Operand, PstateField, RegisterClass, Runs, SysOp, cpu};
+
+#[derive(Clone, Copy)]
+pub(in crate::aarch64) enum Argument {
+    Single,
+    Pair,
+    Link,
+}
+
+pub(super) struct Transfer {
+    first: u8,
+    count: u8,
+    lengths: VectorLengths,
+    access: Access,
+    source: Option<Runs>,
+    system: Option<RegisterAccess<Runs>>,
+}
+
+fn interval((first, size): (u32, u32)) -> Runs {
+    Runs {
+        first,
+        size,
+        stride: 0,
+        count: 1,
+    }
+}
+
+impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+    fn exception_entry(&self, emit: &mut dyn FnMut(RegisterAccess)) {
+        use Access::*;
+        use ExceptionLevel::*;
+        let inst = self.instruction;
+        let lengths = VectorLengths::current(self.mode.vl_bytes);
+        let control = rules::control(inst, &self.values);
+        let taken = control.taken;
+        control
+            .accesses(lengths)
+            .map(Into::into)
+            .for_each(&mut *emit);
+        // A conditional fault still reads its comparison operands when it falls through.
+        if rules::fault(inst.code()) {
+            inst.effects()
+                .with_mode(self.mode)
+                .general()
+                .map(Into::into)
+                .for_each(&mut *emit);
+        }
+        if taken == Some(false) {
+            return;
+        }
+        let code = inst.code();
+        let current = self.mode.el;
+        let te = code == Code::TENTER_TE_EXCEPTION;
+        let targets = match (code, current) {
+            (Code::SMC_EX_EXCEPTION, _) | (_, Some(EL3)) => 0b100,
+            (Code::HVC_EX_EXCEPTION, None) => 0b110,
+            (Code::HVC_EX_EXCEPTION, _) | (_, Some(EL2)) => 0b010,
+            (_, Some(EL1)) if code != Code::BRK_EX_EXCEPTION => 0b001,
+            (_, None) => 0b111,
+            _ if self.feature(Feature::EL2) == Some(false) => 0b001,
+            _ => 0b011,
+        };
+        let mut record = |reg, access, field: Option<(u32, u32)>| {
+            emit(RegisterAccess {
+                storage: Storage::System(reg),
+                access,
+                lengths,
+                bits: field.map(|b| Selection::Fixed(interval(b))),
+            })
+        };
+        let read = if taken.is_some() {
+            Read
+        } else {
+            ConditionalRead
+        };
+        let write = if taken.is_some() {
+            Write
+        } else {
+            ConditionalWrite
+        };
+        for (reg, bits) in [
+            (SysReg::CURRENTEL, Some((2, 2))),
+            (SysReg::SPSEL, rules::source(SysReg::SPSEL)),
+            (SysReg::DAIF, rules::source(SysReg::DAIF)),
+        ] {
+            record(reg, read, bits);
+            record(reg, write, bits);
+        }
+        let indexed = if te {
+            Some(true)
+        } else {
+            self.feature(Feature::S1POE2)
+        };
+        for (j, [link, saved, syndrome, current, previous, base, fault]) in
+            rules::BANKS.into_iter().enumerate()
+        {
+            if targets & (1 << j) == 0 {
+                continue;
+            }
+            let (r, w) = if targets == 1 << j {
+                (read, write)
+            } else {
+                (ConditionalRead, ConditionalWrite)
+            };
+            record(base, r, Some((11, 53)));
+            record(saved, w, None);
+            record(link, w, None);
+            if !te {
+                record(syndrome, w, None);
+                record(fault, w, None);
+            }
+            if indexed != Some(false) {
+                record(
+                    current,
+                    if indexed.is_some() {
+                        r
+                    } else {
+                        ConditionalRead
+                    },
+                    None,
+                );
+                record(
+                    previous,
+                    if indexed.is_some() {
+                        w
+                    } else {
+                        ConditionalWrite
+                    },
+                    None,
+                );
+                record(current, if te { w } else { ConditionalWrite }, None);
+            }
+        }
+    }
+
+    pub(super) fn system_effects(&self, emit: &mut dyn FnMut(RegisterAccess)) -> bool {
+        use Access::*;
+        use ExceptionLevel::*;
+        let code = self.instruction.code();
+        let lengths = VectorLengths::current(self.mode.vl_bytes);
+        let mut record = |reg, access, bits: Option<(u32, u32)>| {
+            emit(RegisterAccess {
+                storage: Storage::System(reg),
+                access,
+                lengths,
+                bits: bits.map(|b| Selection::Fixed(interval(b))),
+            })
+        };
+        let el = self.mode.el;
+        match code {
+            Code::SMC_EX_EXCEPTION
+            | Code::HVC_EX_EXCEPTION
+            | Code::SVC_EX_EXCEPTION
+            | Code::BRK_EX_EXCEPTION
+            | Code::TENTER_TE_EXCEPTION => {
+                self.exception_entry(emit);
+                return true;
+            }
+            Code::MSR_SI_PSTATE => {
+                let field = PstateField::read(self.instruction.fields).unwrap();
+                let reg = field.register();
+                if reg == SysReg::SVCR {
+                    return self.svcr(emit);
+                }
+                if el == Some(EL0) && (self.instruction.fields >> 16) & 7 != 3 {
+                    return true;
+                }
+                let bits = rules::source(reg);
+                if reg == SysReg::DAIF {
+                    record(reg, Read, bits)
+                }
+                record(reg, Write, bits);
+                return true;
+            }
+            Code::MSR_SR_SYSTEMMOVE | Code::MRS_RS_SYSTEMMOVE => return self.svcr(emit),
+            Code::ESB_HI_HINTS => {
+                record(SysReg::DISR_EL1, ConditionalWrite, None);
+                record(SysReg::ISR_EL1, ConditionalWrite, Some((rules::SERROR, 1)));
+                if matches!(el, None | Some(EL0 | EL1)) && self.feature(Feature::EL2) != Some(false)
+                {
+                    record(SysReg::VSESR_EL2, ConditionalRead, Some((0, 25)));
+                    record(SysReg::VDISR_EL2, ConditionalWrite, None);
+                    record(SysReg::HCR_EL2, ConditionalWrite, Some((rules::VSE, 1)));
+                }
+                if el != Some(EL3) && self.feature(Feature::E3DSE) != Some(false) {
+                    record(SysReg::VSESR_EL3, ConditionalRead, Some((0, 25)));
+                    record(SysReg::VDISR_EL3, ConditionalWrite, None);
+                    record(SysReg::SCR_EL3, ConditionalWrite, Some((rules::DSE, 1)));
+                }
+                return true;
+            }
+            Code::HLT_EX_EXCEPTION
+            | Code::DRPS_64E_BRANCH_REG
+            | Code::DCPS1_DC_EXCEPTION
+            | Code::DCPS2_DC_EXCEPTION
+            | Code::DCPS3_DC_EXCEPTION => {
+                record(SysReg::DLR_EL0, Write, None);
+                record(SysReg::DSPSR_EL0, Write, None);
+                if code == Code::HLT_EX_EXCEPTION {
+                    return false;
+                }
+            }
+            Code::ERET_64E_BRANCH_REG
+            | Code::ERETAA_64E_BRANCH_REG
+            | Code::ERETAB_64E_BRANCH_REG
+            | Code::TEXIT_TE_BRANCH_REG => (),
+            _ if rules::fault(code) => {
+                self.exception_entry(emit);
+                return true;
+            }
+            _ => return false,
+        }
+        let debug = match code {
+            Code::DCPS1_DC_EXCEPTION => Some(EL1),
+            Code::DCPS2_DC_EXCEPTION => Some(EL2),
+            Code::DCPS3_DC_EXCEPTION => Some(EL3),
+            _ => None,
+        };
+        // DCPS enters the higher of the requested and current AArch64 levels.
+        let first = debug.unwrap_or(EL1) as usize;
+        let low = first.max(el.map_or(1, |e| e as usize));
+        let high = if el.is_some() { low } else { 3 };
+        record(SysReg::CURRENTEL, Write, Some((2, 2)));
+        record(SysReg::SPSEL, Write, rules::source(SysReg::SPSEL));
+        let index = if debug.is_some() {
+            self.feature(Feature::S1POE2)
+        } else {
+            Some(false)
+        };
+        for level in low..=high {
+            let [link, saved, syndrome, current, previous, ..] = rules::BANKS[level - 1];
+            let read = if low == high { Read } else { ConditionalRead };
+            let write = if low == high { Write } else { ConditionalWrite };
+            if debug.is_some() {
+                for reg in [link, saved, syndrome] {
+                    record(reg, write, None);
+                }
+                if index != Some(false) {
+                    let sure = index == Some(true) && low == high;
+                    record(current, if sure { Read } else { ConditionalRead }, None);
+                    record(previous, if sure { Write } else { ConditionalWrite }, None);
+                    record(current, ConditionalWrite, None);
+                }
+            } else {
+                record(saved, read, None);
+                if code != Code::DRPS_64E_BRANCH_REG {
+                    record(link, read, None);
+                }
+                if code == Code::TEXIT_TE_BRANCH_REG {
+                    record(previous, read, None);
+                    record(current, write, None);
+                }
+            }
+        }
+        if debug.is_some() {
+            for (feature, reg) in [
+                (Feature::UAO, SysReg::UAO),
+                (Feature::MTE, SysReg::TCO),
+                (Feature::PAN, SysReg::PAN),
+            ] {
+                if feature == Feature::PAN
+                    && (low == 3 || low == 2 && self.mode.el2_host == Some(false))
+                {
+                    continue;
+                }
+                match self.feature(feature) {
+                    Some(false) => (),
+                    Some(true) if feature != Feature::PAN => record(reg, Write, rules::source(reg)),
+                    _ => record(reg, ConditionalWrite, rules::source(reg)),
+                }
+            }
+            return true;
+        }
+        record(SysReg::DAIF, Write, rules::source(SysReg::DAIF));
+        false
+    }
+
+    fn svcr(&self, emit: &mut dyn FnMut(RegisterAccess)) -> bool {
+        let inst = self.instruction;
+        let lengths = VectorLengths::current(self.mode.vl_bytes);
+        let svcr = Storage::System(SysReg::SVCR);
+        let (fields, value) = match inst.code() {
+            Code::MSR_SI_PSTATE => {
+                let fields = match inst.operand(0) {
+                    Some(Operand::Pstate(PstateField::Svcrsm)) => 1,
+                    Some(Operand::Pstate(PstateField::Svcrza)) => 2,
+                    Some(Operand::Pstate(PstateField::Svcrsmza)) => 3,
+                    _ => return false,
+                };
+                (
+                    fields,
+                    Some(if inst.fields & (1 << 8) != 0 { 3 } else { 0 }),
+                )
+            }
+            Code::MSR_SR_SYSTEMMOVE | Code::MRS_RS_SYSTEMMOVE => {
+                let write = inst.code() == Code::MSR_SR_SYSTEMMOVE;
+                if SysReg::decode((inst.fields >> 5) as u16 | 0x8000, write) != SysReg::SVCR {
+                    return false;
+                }
+                let r = Register {
+                    class: RegisterClass::X,
+                    number: inst.fields as u8 & 31,
+                };
+                if let Some(reg) = r.root() {
+                    emit(RegisterAccess {
+                        storage: Storage::Register(reg),
+                        access: if write { Access::Read } else { Access::Write },
+                        bits: write.then(|| Selection::Fixed(interval((0, 2)))),
+                        lengths,
+                    });
+                }
+                let value = if !write {
+                    None
+                } else if r.root().is_none() {
+                    Some(0)
+                } else if self.mode.streaming.is_some()
+                    || self.mode.za.is_some()
+                    || self
+                        .mode
+                        .svl_bytes
+                        .is_some_and(|svl| lengths.iter().any(|vl| vl != svl))
+                {
+                    self.values.read(RegisterInput::Register(r))
+                } else {
+                    None
+                };
+                (if write { 3 } else { 0 }, value)
+            }
+            _ => return false,
+        };
+        let bits = if fields == 0 { 3 } else { fields };
+        Coverage::all(bits)
+            .accesses(svcr, false, lengths)
+            .map(Into::into)
+            .for_each(&mut *emit);
+        if fields == 0 {
+            return true;
+        }
+        let changed = |old: Option<bool>, bit: u32| {
+            old.zip(value)
+                .map(|(old, new)| old != (new & (1 << bit) != 0))
+        };
+        for bit in 0..2 {
+            if fields & (1 << bit) == 0 {
+                continue;
+            }
+            let mut present = None;
+            for (lengths, change) in lengths.groups(|vl| {
+                let old = if bit == 1 {
+                    self.mode.za
+                } else if self.mode.svl_bytes.is_some_and(|svl| vl != svl) {
+                    Some(false)
+                } else {
+                    self.mode.streaming
+                };
+                changed(old, bit)
+            }) {
+                if change == Some(false) {
+                    continue;
+                }
+                let write = |storage, change| RegisterAccess {
+                    storage,
+                    access: if change == Some(true) {
+                        Access::Write
+                    } else {
+                        Access::ConditionalWrite
+                    },
+                    bits: None,
+                    lengths,
+                };
+                emit(RegisterAccess {
+                    bits: Some(Selection::Fixed(interval((bit, 1)))),
+                    ..write(svcr, change)
+                });
+                let (feature, resource) = if bit == 0 {
+                    for class in [RegisterClass::Z, RegisterClass::P] {
+                        for number in 0..class.count() {
+                            emit(write(Storage::Register(Register { class, number }), change));
+                        }
+                    }
+                    emit(write(Storage::Ffr, change));
+                    emit(write(Storage::System(SysReg::FPSR), change));
+                    (Feature::FPMR, Storage::System(SysReg::FPMR))
+                } else {
+                    emit(write(Storage::Za, change));
+                    (Feature::SME2, Storage::Zt0)
+                };
+                match *present.get_or_insert_with(|| self.feature(feature)) {
+                    Some(false) => (),
+                    Some(true) => emit(write(resource, change)),
+                    None => emit(write(resource, None)),
+                }
+            }
+        }
+        true
+    }
+}
+
+impl Transfer {
+    fn new(word: u32, (argument, access): (Argument, Access), lengths: VectorLengths) -> Self {
+        let first = if matches!(argument, Argument::Link) {
+            30
+        } else {
+            word as u8 & 31
+        };
+        Self {
+            first,
+            lengths,
+            count: if matches!(argument, Argument::Pair) {
+                2
+            } else {
+                1
+            },
+            access,
+            source: None,
+            system: None,
+        }
+    }
+
+    pub(super) fn registers(self) -> impl Iterator<Item = RegisterAccess<Runs>> {
+        let start = self.first;
+        (start..(start + self.count).min(31))
+            .map(move |number| RegisterAccess {
+                lengths: self.lengths,
+                storage: Storage::Register(Register {
+                    class: RegisterClass::X,
+                    number,
+                }),
+                access: self.access,
+                bits: self.source,
+            })
+            .chain(self.system)
+    }
+}
+
+impl<V> Effects<'_, V> {
+    pub(super) fn transfer(&self) -> Option<Transfer> {
+        let mode = self.mode;
+        let lengths = VectorLengths::current(mode.vl_bytes);
+        let word = self.instruction.fields;
+        let lookup = |id: u8| PLANS[usize::from(id)][mode.el.map_or(0, |el| el as usize + 1)];
+        let code = self.instruction.code;
+        let (write, pair) = match code {
+            Code::SYS_CR_SYSTEMINSTRS
+            | Code::SYSL_RC_SYSTEMINSTRS
+            | Code::SYSP_CR_SYSPAIRINSTRS => {
+                let op = SysOp::read(word);
+                let role = if let Some(id) = rules::OPERATIONS.get(usize::from(op.0)) {
+                    lookup(*id)?
+                } else {
+                    let (mask, value) = rules::PRIVATE_OPERATION;
+                    if ((word >> 5) as u16) & mask != value {
+                        return None;
+                    }
+                    match code {
+                        Code::SYSL_RC_SYSTEMINSTRS => (Argument::Single, Access::Write),
+                        Code::SYSP_CR_SYSPAIRINSTRS => (Argument::Pair, Access::ConditionalRead),
+                        _ => (Argument::Single, Access::ConditionalRead),
+                    }
+                };
+                return Some(Transfer::new(word, role, lengths));
+            }
+            Code::MRS_RS_SYSTEMMOVE => (false, false),
+            Code::MSR_SR_SYSTEMMOVE => (true, false),
+            Code::MRRS_RS_SYSTEMMOVEPR => (false, true),
+            Code::MSRR_SR_SYSTEMMOVEPR => (true, true),
+            _ => return None,
+        };
+        let raw = (word >> 5) as u16 | 0x8000;
+        let selector = SysReg::decode(raw, write);
+        let role = if let Some(one) = rules::MOVES.get(usize::from(selector.0)) {
+            let plan = if pair { rules::pair(selector)? } else { *one };
+            lookup(plan[usize::from(write)])?
+        } else {
+            let (mask, value) = rules::PRIVATE_REGISTER;
+            if raw & mask != value {
+                return None;
+            }
+            (
+                if pair {
+                    Argument::Pair
+                } else {
+                    Argument::Single
+                },
+                if write { Access::Read } else { Access::Write },
+            )
+        };
+        let mut transfer = Transfer::new(word, role, lengths);
+        if write {
+            transfer.source = rules::source(selector).map(interval);
+        }
+        // The flag projection already supplies the NZCV role with its individual bits.
+        if selector == SysReg::NZCV {
+            return Some(transfer);
+        }
+        let access = match transfer.access {
+            Access::Read => Access::Write,
+            Access::Write => Access::Read,
+            Access::ConditionalRead => Access::ConditionalWrite,
+            Access::ConditionalWrite => Access::ConditionalRead,
+        };
+        let binding = selector.binding(mode, Some(write))?;
+        transfer.system = Some(if let Some(storage) = binding.storage(selector) {
+            let bits = if let Some(field) = rules::source(selector) {
+                Some(interval(field))
+            } else if !pair && rules::pair(selector).is_some() {
+                Some(interval((0, 64)))
+            } else {
+                None
+            };
+            RegisterAccess {
+                storage,
+                lengths,
+                access,
+                bits,
+            }
+        } else {
+            RegisterAccess {
+                lengths,
+                storage: Storage::System(SysReg::VNCR_EL2),
+                access: Access::Read,
+                bits: Some(interval(rules::BASE)),
+            }
+        });
+        Some(transfer)
+    }
+}

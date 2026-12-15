@@ -55,6 +55,14 @@ def emit(
         f"pub(in crate::aarch64) fn fault(code:Code)->bool{{matches!(code,{faults})}}"
     )
     lines.extend(emit_general(forms))
+    helpers = {
+        e.attrib["name"].rsplit("/", 1)[-1]: re.sub(
+            r"//[^\n]*", "", "".join(t.itertext())
+        )
+        for e in shared.iter("ps")
+        if (t := e.find("pstext")) is not None
+    }
+    lines.extend(system_access(system, helpers))
 
     def variants(head: str, entries: Iterator[tuple[Form, str]]) -> None:
         cases: dict[str, list[str]] = {}
@@ -223,6 +231,276 @@ def gpr_reads(
                                 yield reg, accessor, lo, hi - lo
                             continue
             yield reg, accessor, 0, n
+
+
+def private_system_spaces(rows: list[dict]) -> dict[str, tuple[int, int]]:
+    spaces = {}
+    for row in rows:
+        if row.get("state") != "AArch64":
+            continue
+        for a in row.get("accessors", ()):
+            family = a.get("name", "").removeprefix("A64.")
+            if family not in {
+                "SYS",
+                "SYSL",
+                "SYSP",
+                "MRS",
+                "MSRregister",
+                "MRRS",
+                "MSRRregister",
+            }:
+                continue
+            for entry in a["encoding"]:
+                enc = entry["encodings"]
+                if enc["op1"]["_type"] != "Values.EquationValue":
+                    continue
+                pattern = "".join(
+                    "x" * width
+                    if enc[key]["_type"] == "Values.EquationValue"
+                    else enc[key]["value"].strip("'")
+                    for key, width in zip(FIELDS, (2, 3, 4, 4, 3), strict=True)
+                )
+                assert len(pattern) == 16 and all(x in "01x" for x in pattern)
+                spaces[family] = (
+                    int("".join("0" if x == "x" else "1" for x in pattern), 2),
+                    int(pattern.replace("x", "0"), 2),
+                )
+    return spaces
+
+
+def system_gprs(
+    node: object, helpers: dict[str, str], write: bool = False
+) -> Iterator[tuple[str, bool]]:
+    if isinstance(node, list):
+        for child in node:
+            yield from system_gprs(child, helpers)
+    elif isinstance(node, dict):
+        match node.get("_type"):
+            case "AST.Assignment":
+                yield from system_gprs(node["val"], helpers)
+                yield from system_gprs(node["var"], helpers, True)
+                return
+            case "AST.Function":
+                if node["name"] == "X":
+                    for arg in node["arguments"]:
+                        yield arg["value"], write
+                elif body := helpers.get(node["name"]):
+                    for part in re.finditer(r"\bX\{[^}]*\}\((\d+)\)", body):
+                        yield part[1], bool(re.match(r"\s*=(?!=)", body[part.end() :]))
+        for child in node.values():
+            yield from system_gprs(child, helpers)
+
+
+def system_terms(
+    node: dict, helpers: dict[str, str], usage: str, el: int | None = None
+) -> tuple[tuple[str, str], ...]:
+    def truth(test: dict, level: int, host: bool | None) -> bool | None:
+        kind = test["_type"]
+        if kind == "AST.Bool":
+            return test["value"]
+        if kind == "AST.Function":
+            if test["name"] == "EffectivelyAtEL0InHost":
+                return host is True
+            if test["name"] == "EffectivelyAtEL0NotInHost":
+                return host is False
+        if kind == "AST.UnaryOp" and test["op"] == "!":
+            value = truth(test["expr"], level, host)
+            return None if value is None else not value
+        if kind == "AST.BinaryOp":
+            left, right = test["left"], test["right"]
+            if left.get("_type") == "AST.DotAtom" and [
+                part.get("value") for part in left["values"]
+            ] == ["PSTATE", "EL"]:
+                if target := re.fullmatch(r"EL([0-3])", str(right.get("value", ""))):
+                    return {
+                        "==": level == int(target[1]),
+                        "!=": level != int(target[1]),
+                    }.get(test["op"])
+            a, b = truth(left, level, host), truth(right, level, host)
+            if test["op"] == "&&":
+                return False if False in (a, b) else True if a is b is True else None
+            if test["op"] == "||":
+                return True if True in (a, b) else False if a is b is False else None
+        return None
+
+    def paths(
+        tree: dict | list, level: int, host: bool | None
+    ) -> Iterator[frozenset[tuple[str, bool]]]:
+        if isinstance(tree, list):
+            for arm in tree:
+                active = truth(arm["condition"], level, host)
+                if active is not False:
+                    yield from paths(arm["access"], level, host)
+                if active is True:
+                    return
+            yield frozenset()
+        elif tree["_type"] == "Accessors.Permission.SystemAccess":
+            yield from paths([tree], level, host)
+        elif tree.get("name") not in {
+            "Undefined",
+            "AArch64_SystemAccessTrap",
+            "AArch64_SystemAccessTraptoEL1orEL2",
+            "AArch64_FGDTSystemAccessTrap",
+            "EXLOCKException",
+            "UnimplementedIDRegister",
+            "Halt",
+            "AArch64_nLSTGTrap",
+        }:
+            yield frozenset(system_gprs(tree, helpers))
+
+    outcomes = {
+        roles
+        for level in (range(4) if el is None else (el,))
+        for host in ((False, True), (None, False), (None, True), (None,))[level]
+        for roles in paths(node, level, host)
+    }
+    terms = set()
+    for source, write in set().union(*outcomes):
+        conditional = any((source, write) not in path for path in outcomes)
+        if not write and source in {"t", "t2"}:
+            if usage == "Absent":
+                continue
+            conditional |= usage == "Optional"
+        action = ("Conditional" if conditional else "") + ("Write" if write else "Read")
+        terms.add((source, action))
+    return tuple(sorted(terms))
+
+
+def source_ranges(node: object) -> Iterator[tuple[int, int]]:
+    if isinstance(node, list):
+        for child in node:
+            yield from source_ranges(child)
+    elif isinstance(node, dict):
+        if node.get("_type") == "AST.SquareOp" and node["var"].get("name") == "X":
+            (arg,) = node["arguments"]
+            if arg["_type"] == "AST.Integer":
+                yield arg["value"], 1
+            else:
+                first = arg["right"]["value"]
+                yield first, arg["left"]["value"] - first + 1
+        for child in node.values():
+            yield from source_ranges(child)
+
+
+def system_access(system: System, helpers: dict[str, str]) -> list[str]:
+    private = private_system_spaces(system.descriptions)
+    operations = {group: key >> 14 for key, group, _, _ in system.ops}
+    uses = {key: use for key, _, _, use in system.ops}
+    plans: dict[tuple[str, ...], int] = {("None",) * 5: 0}
+    subjects: dict[int, int] = {}
+    cache = {}
+
+    def plan(access: dict, usage: str) -> int:
+        key = id(access), usage
+        if key in cache:
+            return cache[key]
+        entries = []
+        for el in [None, 0, 1, 2, 3]:
+            terms = system_terms(access, helpers, usage, el)
+            if not terms:
+                entries.append("None")
+                continue
+            (action,) = {a for _, a in terms}
+            source = {("t",): "Single", ("t", "t2"): "Pair", ("30",): "Link"}[
+                tuple(k for k, _ in terms)
+            ]
+            entries.append(f"Some(({source},Access::{action}))")
+        cache[key] = plans.setdefault(tuple(entries), len(plans))
+        return cache[key]
+
+    nvcr = None
+    for row in system.descriptions:
+        if row.get("state") != "AArch64":
+            continue
+        if row["name"] == "VNCR_EL2":
+            (nvcr,) = (
+                x["rangeset"][0]
+                for f in row["fieldsets"]
+                for x in f["values"]
+                if x.get("name") == "BADDR"
+            )
+        for a in row.get("accessors", ()):
+            family = a.get("name", "").removeprefix("A64.")
+            if family not in operations:
+                continue
+            for enc in a["encoding"]:
+                bits = "".join(
+                    enc["encodings"][k]["value"].strip("'") for k in FIELDS[1:]
+                )
+                code = operations[family] << 14 | int(bits, 2)
+                subjects[code] = plan(a["access"], uses[code])
+    assert nvcr and set(subjects) == set(uses)
+    banks = [
+        [
+            f"SysReg::{reg}_EL{el}"
+            for reg in ("ELR", "SPSR", "ESR", "TINDEX", "STINDEX", "VBAR", "FAR")
+        ]
+        for el in range(1, 4)
+    ]
+    pending = {}
+    for reg, field in [("ISR_EL1", "A"), ("HCR_EL2", "VSE"), ("SCR_EL3", "DSE")]:
+        bit = aarch64_float.fields(system.descriptions, reg)[field]
+        assert bit.bit_count() == 1
+        pending["SERROR" if field == "A" else field] = bit.bit_length() - 1
+    register_plans = {}
+    slices = {}
+    for name, a, _ in system.accessors:
+        family = a["name"].removeprefix("A64.")
+        role = plan(a["access"], "Required")
+        assert register_plans.setdefault((name, family), role) == role
+        if family == "MSRregister":
+            ranges = set(source_ranges(a["access"]))
+            if ranges:
+                (slices[name],) = ranges
+    lines = [
+        "use crate::aarch64::effects::{ranges::Access,system::{Argument,Argument::*}};",
+        "type Role=Option<(Argument,Access)>;",
+        "pub(in crate::aarch64) const BANKS:[[super::super::SysReg;7];3]={use super::super::SysReg;["
+        + ",".join("[" + ",".join(bank) + "]" for bank in banks)
+        + "]};",
+        *(
+            f"pub(in crate::aarch64) const {field}:u32={bit};"
+            for field, bit in pending.items()
+        ),
+        f"pub(in crate::aarch64) const BASE:(u32,u32)=({nvcr['start']},{nvcr['width']});",
+        f"pub(in crate::aarch64) static OPERATIONS:[u8;{len(subjects)}]={[subjects[k] for k in sorted(subjects)]};",
+        f"pub(in crate::aarch64) static PLANS:[[Role;5];{len(plans)}]=[",
+        *("[" + ",".join(p) + "]," for p in plans),
+        "];",
+    ]
+    for table, families in [
+        ("MOVES", ("MRS", "MSRregister")),
+        ("PAIRS", ("MRRS", "MSRRregister")),
+    ]:
+        pairs = {}
+        for n in system.names:
+            profile = tuple(register_plans.get((n, f), 0) for f in families)
+            if table == "MOVES" or any(profile):
+                pairs[n] = profile
+        if table == "MOVES":
+            lines.append(
+                f"pub(in crate::aarch64) static MOVES:[[u8;2];{len(pairs)}]={list(map(list, pairs.values()))};"
+            )
+        else:
+            lines.append(
+                "pub(in crate::aarch64) fn pair(s:super::super::SysReg)->Option<[u8;2]>{use super::super::SysReg;match s{"
+            )
+            lines.extend(f"SysReg::{n}=>Some({list(v)})," for n, v in pairs.items())
+            lines.append("_=>None,}}")
+    lines.extend(
+        [
+            "pub(in crate::aarch64) fn source(s:super::super::SysReg)->Option<(u32,u32)>{use super::super::SysReg;match s{",
+            *(f"SysReg::{n}=>Some({v})," for n, v in slices.items()),
+            "_=>None,}}",
+        ]
+    )
+    for group, fs in [
+        ("REGISTER", ["MRS", "MSRregister", "MRRS", "MSRRregister"]),
+        ("OPERATION", ["SYS", "SYSL", "SYSP"]),
+    ]:
+        (space,) = {private[k] for k in fs}
+        lines.append(f"pub(in crate::aarch64) const PRIVATE_{group}:(u16,u16)={space};")
+    return lines
 
 
 @dataclass(frozen=True)

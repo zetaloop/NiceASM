@@ -280,7 +280,8 @@ def generate(source: Path, isa: Path, output: Path) -> System:
     )
     out.extend(pstate(descriptions))
     symbols = [n.upper() for n in names]
-    out.extend(aarch64_storage.emit(accessors, symbols))
+    bindings = aarch64_storage.routes(accessors, set(symbols))
+    out.extend(aarch64_storage.emit(bindings, symbols))
     op_accessors: dict[int, dict] = {}
     ops = operations(descriptions, isa, op_accessors)
     out.append("impl SysOp {")

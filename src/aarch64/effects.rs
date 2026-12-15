@@ -1,6 +1,7 @@
 pub(super) mod general;
 pub(super) mod input;
 pub(super) mod ranges;
+pub(super) mod system;
 
 use super::{Feature, Instruction, Register, SysReg, cpu, generated};
 pub use input::{RegisterInput, RegisterValues, Snapshot};
@@ -144,8 +145,21 @@ pub(super) enum Binding {
     Unresolved,
 }
 
+impl Binding {
+    const fn storage(self, selector: SysReg) -> Option<Storage> {
+        Some(match self {
+            Self::Register(SysReg::SP_EL0) => Storage::Stack(ExceptionLevel::EL0),
+            Self::Register(SysReg::SP_EL1) => Storage::Stack(ExceptionLevel::EL1),
+            Self::Register(SysReg::SP_EL2) => Storage::Stack(ExceptionLevel::EL2),
+            Self::Register(r) => Storage::System(r),
+            Self::Unresolved => Storage::Selector(selector),
+            Self::Memory => return None,
+        })
+    }
+}
+
 impl SysReg {
-    pub(super) const fn binding(self, mode: Mode) -> Option<Binding> {
+    const fn binding(self, mode: Mode, write: Option<bool>) -> Option<Binding> {
         use generated::system::{CONTEXTS, OFFSETS, ROUTES};
         if self.0 & 0x8000 != 0 {
             return Some(Binding::Register(self));
@@ -159,7 +173,13 @@ impl SysReg {
         let mut result = None;
         while i < end {
             let (mask, binding) = ROUTES[i];
-            if CONTEXTS[mask as usize] & contexts != 0 {
+            let (read, store) = CONTEXTS[mask as usize];
+            let applicable = match write {
+                Some(false) => read,
+                Some(true) => store,
+                None => read | store,
+            };
+            if applicable & contexts != 0 {
                 if result.is_some() {
                     return Some(Binding::Unresolved);
                 }
@@ -177,14 +197,10 @@ impl SysReg {
         } else {
             self
         };
-        Some(match register.binding(mode) {
-            Some(Binding::Register(Self::SP_EL0)) => Storage::Stack(ExceptionLevel::EL0),
-            Some(Binding::Register(Self::SP_EL1)) => Storage::Stack(ExceptionLevel::EL1),
-            Some(Binding::Register(Self::SP_EL2)) => Storage::Stack(ExceptionLevel::EL2),
-            Some(Binding::Register(r)) => Storage::System(r),
-            Some(Binding::Unresolved) => Storage::Selector(register),
-            Some(Binding::Memory) | None => return None,
-        })
+        match register.binding(mode, None) {
+            Some(binding) => binding.storage(register),
+            None => None,
+        }
     }
 }
 
