@@ -63,6 +63,8 @@ class Form:
     constraint_skips: bool = False
     execution: str = ""
     requirements: aarch64_requirements.Encoding = (((),), ())
+    pc: aarch64_registers.ProgramCounter | None = None
+    general: aarch64_registers.General | None = None
 
 
 def text(element: ET.Element) -> str:
@@ -258,7 +260,13 @@ def direct(
     return tuple(slots), ()
 
 
-def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> list[Form]:
+def forms(
+    source: Path,
+    index: ET.Element,
+    tables: aarch64_vector.Tables,
+    shared: ET.Element,
+    constants: dict[str, str],
+) -> list[Form]:
     result = []
     selected = {}
     classes = {
@@ -269,6 +277,13 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
     scalable = {
         node.attrib["iclass"]
         for group in ("sve", "sme")
+        for node in index.iterfind(
+            f"hierarchy/node[@groupname='{group}']//node[@iclass]"
+        )
+    }
+    integer = {
+        node.attrib["iclass"]
+        for group in ("dpimm", "dpreg", "control", "ldst")
         for node in index.iterfind(
             f"hierarchy/node[@groupname='{group}']//node[@iclass]"
         )
@@ -290,8 +305,8 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
             selected.setdefault(row.attrib["encname"], (kind, [], columns, catch_all))[
                 1
             ].append(row)
-    shared = ET.parse(source / "shared_pseudocode.xml")
-    parameter_flags = aarch64_effects.parameter_reads(shared.getroot())
+    parameter_flags = aarch64_effects.parameter_reads(shared)
+    updates = aarch64_registers.updates(shared)
     checks = {
         m[1]: text(section)
         for section in shared.iter("pstext")
@@ -299,13 +314,6 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
             m := re.search(
                 r"^func (Check\w+ConstrainedUnpredictable)\(", text(section), re.M
             )
-        )
-    }
-    constants = {
-        name: val
-        for section in shared.iter("pstext")
-        for name, val in re.findall(
-            r"\bconstant\s+(\w+)\s*:[^=;]+=\s*(\d+);", text(section)
         )
     }
     for filename in sorted(
@@ -966,6 +974,29 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
                         aarch64_requirements.encoding(
                             cls, enc, decode, fields, fixed, bits
                         ),
+                        aarch64_registers.pc_access(
+                            operation_asl, decode, fields, fixed, bits, slots
+                        ),
+                        aarch64_registers.general(
+                            operation_asl,
+                            decode + "\n" + post,
+                            fields,
+                            fixed,
+                            bits,
+                            slots,
+                            updates,
+                        )
+                        if (entry[0] in integer and entry[0] != "condsel")
+                        or entry[0] == "sve_int_cterm"
+                        or entry[0].startswith(
+                            (
+                                "sve_int_arith_vl",
+                                "sve_int_arith_svl",
+                                "sve_int_read_vl",
+                                "sve_int_read_svl",
+                            )
+                        )
+                        else None,
                     )
                     for ident, spelling, fixed, bits in identities
                 )
@@ -975,7 +1006,15 @@ def forms(source: Path, index: ET.Element, tables: aarch64_vector.Tables) -> lis
 def generate(source: Path, registers: Path, output: Path) -> None:
     index = ET.parse(source / "encodingindex.xml").getroot()
     vectors = aarch64_vector.Tables()
-    rows = forms(source, index, vectors)
+    shared = ET.parse(source / "shared_pseudocode.xml").getroot()
+    constants = {
+        name: val
+        for section in shared.iter("pstext")
+        for name, val in re.findall(
+            r"\bconstant\s+(\w+)\s*:[^=;]+=\s*(\d+);", text(section)
+        )
+    }
+    rows = forms(source, index, vectors, shared, constants)
     targets = list(dict.fromkeys(f.relative for f in rows if f.relative is not None))
     # Bare registers use shifted-register forms; MOV constants try a halfword before a mask.
     ordered = sorted(

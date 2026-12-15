@@ -98,8 +98,8 @@ def nzcv(
         return "F::masks(15,0)"
     if "AArch64_ConditionalFault(" in op:
         if "ConditionHolds(" in op:
-            return "F::fault_condition(inst,values)"
-        return f"F::save({branch_test(op, decode, fields, mask, word, slots)})"
+            return "F::fault_condition(inst,taken)"
+        return "F::save(taken)"
     if "if setflags then" in op:
         enabled = names["setflags"]
         assert enabled in {"TRUE", "FALSE"}
@@ -222,7 +222,10 @@ def emit(forms: list[Form]) -> list[str]:
             paths[f.execution].append(f.name)
         if f.nzcv:
             guard = f" if !({f.unpredictable})" if f.constraint_skips else ""
-            rules[f.nzcv, guard].append(f.name)
+            action = f.nzcv
+            if f.pc and f.pc.fault:
+                action = f"{{let taken={f.pc.test};{action}}}"
+            rules[action, guard].append(f.name)
     return [
         "pub(super) fn execution(inst:&Instruction)->super::effects::Execution {use super::{Feature,effects::Execution};match inst.code {",
         *(

@@ -31,6 +31,30 @@ def emit(
         "use super::*;",
         f"pub(in crate::aarch64) const LENGTHS:[u32;{len(lengths)}]={lengths};",
     ]
+    lines.append(
+        "use crate::aarch64::{Condition,FlagEffects as F,RegisterValues,effects::{input,ranges::Control}};"
+    )
+    lines.append(
+        "pub(in crate::aarch64) fn control(inst:&Instruction,values:&impl RegisterValues)->Control{match inst.code(){"
+    )
+    groups.clear()
+    for f in forms:
+        if not f.pc:
+            continue
+        first = "None" if f.pc.first is None else f"Some({f.pc.first})"
+        flags = f.nzcv or "F::default()"
+        action = f"{{let taken={f.pc.test};Control{{flags:{flags},first:{first},write:{str(f.pc.write).lower()},taken}}}}"
+        groups.setdefault(action, []).append(f.name)
+    lines.extend(
+        " | ".join("Code::" + c for c in codes) + "=>" + expr + ","
+        for expr, codes in groups.items()
+    )
+    lines.append("_=>Control{flags:flag_effects(inst,values),..Control::default()},}}")
+    faults = "|".join(f"Code::{f.name}" for f in forms if f.pc and f.pc.fault)
+    lines.append(
+        f"pub(in crate::aarch64) fn fault(code:Code)->bool{{matches!(code,{faults})}}"
+    )
+    lines.extend(emit_general(forms))
 
     def variants(head: str, entries: Iterator[tuple[Form, str]]) -> None:
         cases: dict[str, list[str]] = {}
@@ -68,3 +92,414 @@ def arg(value: int | str) -> int | str:
             if not depth:
                 return value[1:-1] if i == len(value) - 1 else value
     return value
+
+
+def gpr_reads(
+    operation: str, decode: str, fields: Spans, mask: int, word: int
+) -> Iterator[tuple[str, str, int | str, int | str]]:
+    """Direct input sites: ASL operand and accessor, first bit and number of bits."""
+    names, field, width = decode_values(decode, fields, mask, word)
+    operation = re.sub(r"//[^\n]*", "", operation)
+    for match in re.finditer(r"[^\n]+", operation):
+        line = match[0]
+        for use in re.finditer(
+            r"\b(X|SP|ExtendReg|ShiftReg)\{([^}]*)\}\(([\w. +]*)", line
+        ):
+            accessor, size, reg = use.groups()
+            if re.match(r"\)\s*=(?!=)", line[use.end() :]):
+                continue
+            if not size:
+                result = re.search(r":\s*bits\(([^)]+)\)\s*=", line[: use.start()])
+                assert result, line
+                size = result[1]
+            n = width(size)
+            reg = reg.replace(" ", "")
+            if accessor == "ShiftReg":
+                args = line[use.end() :]
+                if shift := re.match(r",\s*(\w+),\s*(\w+)\)", args):
+                    op = re.fullmatch(r"DecodeShift\((\w+)\)", names[shift[1]])
+                    assert op
+                    kind = field(op[1], False)
+                    imm = re.fullmatch(r"UInt\((\w+)\)", names[shift[2]])
+                    assert imm
+                    amount = field(imm[1], False)
+                    # LSR and ASR consume the high end; ROR permutes every input bit.
+                    lo = f"if matches!({kind},1|2) {{{amount}}}else{{0}}"
+                    count = f"if {kind}==3 {{{n}}}else{{{n}-({amount})}}"
+                    yield reg, accessor, lo, count
+                    continue
+            if accessor == "ExtendReg":
+                ext = re.match(r",\s*(\w+),\s*(\w+)\)", line[use.end() :])
+                assert ext
+                opt = re.fullmatch(r"DecodeRegExtend\((\w+)\)", names[ext[1]])
+                assert opt
+                start, bits = fields[opt[1]]
+                assert bits == 3
+                e = (
+                    8 << ((word >> start) & 3)
+                    if mask >> start & 3 == 3
+                    else f"8u32 << ((word >> {start}) & 3)"
+                )
+                amount = width(ext[2])
+                room = (
+                    n - amount
+                    if isinstance(n, int) and isinstance(amount, int)
+                    else f"{n} - {amount}"
+                )
+                n = (
+                    min(e, room)
+                    if isinstance(e, int) and isinstance(room, int)
+                    else f"core::cmp::min({e},{room})"
+                )
+            binding = re.fullmatch(
+                r"\s*let (\w+)\s*:\s*bits\([^)]+\)\s*=\s*", line[: use.start()]
+            )
+            if binding and re.fullmatch(r"\);\s*", line[use.end() :]):
+                operand = binding[1]
+                if re.search(rf"UInt\({operand}\) MOD {size}\b", operation):
+                    yield (
+                        reg,
+                        accessor,
+                        0,
+                        n.bit_length() - 1 if isinstance(n, int) else f"({n}).ilog2()",
+                    )
+                    continue
+                if extract := re.search(
+                    r"let concat : bits\(2\*datasize\) = (\w+)::(\w+);", operation
+                ):
+                    assert "concat[(lsb+datasize)-1:lsb]" in operation
+                    lsb = width("lsb")
+                    if operand == extract[1]:
+                        yield reg, accessor, 0, lsb
+                    else:
+                        assert operand == extract[2]
+                        yield reg, accessor, lsb, f"{n} - {lsb}"
+                    continue
+                if masks := re.search(
+                    r"\(wmask, tmask\) = DecodeBitMasks\{datasize\}\(N, (\w+), (\w+), FALSE\);",
+                    decode,
+                ):
+                    s, r = (field(m) for m in masks.groups())
+                    start = f"if {r}<={s} {{{field(masks[2], False)}}}else{{0}}"
+                    end = f"({s}+1)"
+                    if re.search(rf"ROR\({operand}, r\) AND wmask", operation):
+                        yield reg, accessor, start, f"{end} - ({start})"
+                    else:
+                        assert f"{operand} AND NOT tmask" in operation
+                        dst = f"if {r}>{s} {{{n}-{r}}}else{{0}}"
+                        top = f"(({dst})+{end}-({start}))"
+                        yield reg, accessor, 0, dst
+                        yield reg, accessor, top, f"{n}-{top}"
+                    continue
+                slices = re.findall(
+                    rf"\b{binding[1]}\b(?:\[([^]]+)\])?", operation[match.end() :]
+                )
+                if slices and all(slices):
+                    if len(set(slices)) == 1 and slices[0] in names:
+                        yield reg, accessor, width(slices[0]), 1
+                        continue
+                    if all(
+                        re.fullmatch(r"(?:\d+|\w+-1|\w+)(?::\d+)?", s)
+                        and all(
+                            a.isdecimal() or a.removesuffix("-1") in names
+                            for a in s.split(":")
+                        )
+                        for s in slices
+                    ):
+                        ranges = set()
+                        for s in slices:
+                            top, _, bottom = s.partition(":")
+                            hi, lo = width(top), width(bottom or top)
+                            if not isinstance(hi, int) or not isinstance(lo, int):
+                                break
+                            ranges.update(range(lo, hi + 1))
+                        else:
+                            while ranges:
+                                lo = min(ranges)
+                                hi = lo
+                                while hi in ranges:
+                                    ranges.remove(hi)
+                                    hi += 1
+                                yield reg, accessor, lo, hi - lo
+                            continue
+            yield reg, accessor, 0, n
+
+
+@dataclass(frozen=True)
+class ProgramCounter:
+    first: int | None
+    write: bool
+    test: str
+    fault: bool
+
+
+def selected_case(decode: str, fields: Spans, mask: int, value: int) -> str:
+    case = re.search(r"case ([\w:]+) of", decode)
+    assert case
+    key = "".join(
+        format(constant(n, {}, fields, mask, value), f"0{fields[n][1]}b")
+        for n in case[1].split("::")
+    )
+    return next(
+        body
+        for k, body in re.findall(r"when '([01 ]+)' =>(.*?)(?=when '|\Z)", decode, re.S)
+        if k.replace(" ", "") == key
+    )
+
+
+def pc_access(
+    op: str, decode: str, fields: Spans, mask: int, value: int, slots: tuple[str, ...]
+) -> ProgramCounter | None:
+    op = re.sub(r"//[^\n]*", "", op)
+    decode = re.sub(r"//[^\n]*", "", decode)
+    reads = re.findall(
+        r"\bPC64\(\)(?:\[63:(\d+)\])?|\bThisInstrAddr(?:\{[^}]*\})?\(", op
+    )
+    low = min((int(b or 0) for b in reads), default=None)
+    write = "BranchTo{" in op
+    test = "Some(true)"
+    if "AArch64_ExceptionReturn(" in op:
+        write = True
+    if re.search(
+        r"\bAArch64_(?:CallSupervisor|CallHypervisor|CallSecureMonitor|SoftwareBreakpoint|TakeException)\(",
+        op,
+    ):
+        low, write = 0, True
+    if "Halt(" in op:
+        low = 0
+    fault = "AArch64_ConditionalFault(" in op
+    if fault:
+        low, write = 0, True
+        test = branch_test(op, decode, fields, mask, value, slots)
+    elif "BranchNotTaken(" in op:
+        test = branch_test(op, decode, fields, mask, value, slots)
+    elif re.search(
+        r"if source_is_sp then\s+if [^\n]+ then\s+X\{64\}\(d\) = [^;]+PC64\(\)", op
+    ):
+        if m := re.search(
+            r"if (\w+) == '([01])' then\s*if n == 31 then source_is_sp = TRUE;", decode
+        ):
+            names = declarations(decode)
+            if constant(m[1], names, fields, mask, value) != int(m[2]):
+                return None
+            start, width = fields[names["n"].removeprefix("UInt(").removesuffix(")")]
+            assert width == 5
+            test = f"(((inst.fields >> {start}) & 31)!=31).then_some(false)"
+        else:
+            arm = selected_case(decode, fields, mask, value)
+            if "source_is_sp = TRUE;" not in arm:
+                return None
+            test = "None"
+    return ProgramCounter(low, write, test, fault) if low is not None or write else None
+
+
+@dataclass(frozen=True)
+class General:
+    reads: tuple[tuple[str, str], ...]
+    writes: tuple[tuple[str, bool], ...]
+    path: str
+
+
+def updates(shared: ET.Element) -> dict[str, dict[str, bool]]:
+    """Register assignments on normal completion of the memory operation."""
+    result = {}
+    for section in shared.iter("pstext"):
+        source = "".join(section.itertext())
+        header = re.search(
+            r"^func (Update\w+Registers)\((\w+) : \w+, fault : boolean,", source, re.M
+        )
+        if not header:
+            continue
+        name, var = header.groups()
+        normal = source.rsplit("\n    else\n", 1)[1]
+        guard = re.search(
+            rf"if {var}\.stage == MOPSStage_Prologue \|\| !{var}\.implements_option_a then",
+            normal,
+        )
+        assert guard
+        result[name] = {
+            m[1]: m.start() > guard.start()
+            for m in re.finditer(rf"X\{{64\}}\(({var}\.\w+)\)\s*=", normal)
+        }
+    return result
+
+
+def general(
+    operation: str,
+    decode: str,
+    fields: Spans,
+    mask: int,
+    word: int,
+    slots: tuple[str, ...],
+    updates: dict[str, dict[str, bool]],
+) -> General | None:
+    op = re.sub(r"//[^\n]*", "", operation)
+    decode = re.sub(r"//[^\n]*", "", decode)
+    names, _, width = decode_values(decode, fields, mask, word)
+    names.update(re.findall(r"(\w+\.\w+)\s*=\s*(UInt\(\w+\));", decode))
+    writeback = names.get("wback", names.get("writeback", "FALSE"))
+    if check := re.fullmatch(r"(\S+) == '([01])'", writeback):
+        wb = constant(check[1], names, fields, mask, word) == int(check[2])
+    else:
+        assert writeback in {"TRUE", "FALSE"}
+        wb = writeback == "TRUE"
+    sp = set(
+        re.findall(
+            r"if (\w+) == 31 then\s*(?:CheckSPAlignment\(\);\s*)?(?:\w+ = )?SP\{", op
+        )
+    )
+
+    if "when SystemHintOp_CHKFEAT" in op:
+        # Allocated hints have their own Code in the instruction tree.
+        return None
+    if "case CRm::op2 of" in decode and "source_is_sp" in decode:
+        names.update(
+            re.findall(
+                r"\b(\w+) = (\d+|TRUE|FALSE);",
+                selected_case(decode, fields, mask, word),
+            )
+        )
+
+    def location(var: str) -> str:
+        var, _, delta = var.partition("+")
+        expr = names.get(var, var)
+        if expr.isdigit():
+            return (
+                f"Fixed(Register::X{expr})" if expr != "31" else "Fixed(Register::XZR)"
+            )
+        if var == "n" and names.get("source_is_sp") == "TRUE":
+            return "Fixed(Register::SP)"
+        name = re.fullmatch(r"UInt\((\w+)\)", expr)
+        assert name, (var, expr, decode)
+        pos, bits = fields[name[1]]
+        assert bits == 5
+        if delta and delta != "0":
+            return f"Plus({pos},{delta})"
+        stack = var in sp or any(
+            re.fullmatch(rf"Slot::StackRegister\(RegisterClass::[WX], {pos}\)", s)
+            for s in slots
+        )
+        if mask >> pos & 31 == 31:
+            n = word >> pos & 31
+            return "Fixed(Register::SP)" if stack and n == 31 else location(str(n))
+        return f"Stack({pos})" if stack else f"X({pos})"
+
+    def expand(var: str) -> Iterator[str]:
+        if var.endswith("+i"):
+            loop = re.search(r"for i = (\d+) to (\d+) do", op)
+            assert loop
+            for i in range(int(loop[1]), int(loop[2]) + 1):
+                yield var[:-1] + str(i)
+        else:
+            yield var
+
+    writes = {}
+    for target in re.findall(r"\bX\{[^}]*\}\(([\w+ ]+)\)\s*=(?!=)", op):
+        if target == "n" and "SP{64}() = address;" in op and not wb:
+            continue
+        for var in expand(target.replace(" ", "")):
+            writes[location(var)] = False
+    path = "Conditional" if "ConditionHolds(" in op else "Always"
+    if "Constraint_NOP" in decode:
+        path = "Constrained"
+    if call := re.search(r"\b(Update\w+Registers)\((\w+),", op):
+        stage = re.search(
+            rf"case (\S+) of\s*when '([01]+)' => {call[2]}\.stage = MOPSStage_Prologue;",
+            decode,
+        )
+        assert stage
+        prologue = constant(stage[1], names, fields, mask, word) == int(stage[2], 2)
+        for var, optional in updates[call[1]].items():
+            writes[location(var)] = optional and not prologue
+        path = "Checked"
+    inputs = {}
+    # A paired SP/X access is a single register field with the SP interpretation of 31.
+    uses_sp = "if source_is_sp then" in op or sp
+    for var, accessor, lo, n in gpr_reads(op, decode, fields, mask, word):
+        if accessor == "SP" and uses_sp:
+            continue
+        if var == "m" and not wb and names.get(var) == "ARBITRARY : integer":
+            continue
+        role = f"Coverage::range({arg(lo)},{arg(n)})"
+        if accessor == "ShiftReg" and "MOD datasize" in op:
+            kind = re.fullmatch(r"DecodeShift\((\w+)\)", names["shift_type"])
+            assert kind
+            shift = constant(kind[1], names, fields, mask, word)
+            if shift != 3:
+                role = f"Coverage::shift({n},{str(shift == 0).lower()},values,{location('m')}.register(word))"
+        elif re.search(rf"LSL\(X\{{64\}}\({var}\), shift\)", op):
+            role = f"Coverage::range(0,64-{width('shift')})"
+        elif "result[pos+15:pos] = imm;" in op:
+            role = f"Coverage::outside({n},{arg(width('pos'))},16)"
+        elif "(reg::reg)[imm+3:imm]" in op:
+            role = f"Coverage::all(u128::from(u64::from({arg(width('flagmask'))}).rotate_left({arg(width('imm'))})))"
+        elif f"operand{1 if var == 'n' else 2}[55:0]" in op:
+            role = "Coverage::range(0,56)"
+        elif "mask[UInt(tag)] = '1'" in op:
+            assert "AArch64_AllocationTagFromAddress(address)" in op
+            role = (
+                "Coverage::range(56,4)"
+                if var == "n"
+                else f"Coverage::tag_mask(values,{location('n')}.register(word))"
+            )
+        elif "AArch64_AddressWithAllocationTag(operand, rtag)" in op and var == "n":
+            role = "Coverage::outside(64,56,4)"
+        elif var == "t" and "AArch64_AllocationTagFromAddress(data)" in op:
+            role = "Coverage::range(56,4)"
+        elif var == "t" and "AArch64_AddressWithAllocationTag(X{64}(t), tag)" in op:
+            role = "Coverage::outside(64,56,4)"
+        elif var == "15" and "PSTATE.PACM" in op:
+            if not any(k.endswith("1716") and v == "TRUE" for k, v in names.items()):
+                continue
+            role = "Coverage::optional(64)"
+        elif var == "16" and "PSTATE.PACM" in op:
+            if "if source_is_sp then" in op:
+                base = location("n")
+                if base == "Fixed(Register::SP)":
+                    role = "Coverage::optional(64)"
+                elif base.startswith("Stack("):
+                    role = f"if {base}.register(word)==Register::SP {{Coverage::optional(64)}}else{{Coverage::default()}}"
+                else:
+                    continue
+            else:
+                role = "Coverage::optional(64)"
+        for part in expand(var):
+            reg = location(part) if part else "Fixed(Register::SP)"
+            if reg != "Fixed(Register::XZR)":
+                inputs[reg, role] = None
+    if not inputs and not writes:
+        return None
+    return General(tuple(inputs), tuple(writes.items()), path)
+
+
+def emit_general(forms: list[Form]) -> list[str]:
+    roles: dict[str, int] = {}
+    plans: dict[General, list[str]] = {}
+    for f in forms:
+        if f.general:
+            plans.setdefault(f.general, []).append(f.name)
+    lines = [
+        "use crate::aarch64::effects::{general::{Field::*,General,Path},ranges::Coverage};",
+        "pub(in crate::aarch64) fn general(code:Code)->General{match code{",
+    ]
+    for plan, codes in plans.items():
+        terms = ",".join(
+            f"({place},{roles.setdefault(role, len(roles))})"
+            for place, role in plan.reads
+        )
+        writes = ",".join(
+            f"({place},{str(optional).lower()})" for place, optional in plan.writes
+        )
+        arm = "|".join(f"Code::{name}" for name in codes)
+        lines.append(
+            f"{arm}=>General{{reads:&[{terms}],writes:&[{writes}],path:Path::{plan.path}}},"
+        )
+    lines.extend(
+        [
+            "_=>General::default(),}}",
+            "pub(in crate::aarch64) fn coverage(id:u8, word:u32,values:&impl RegisterValues)->Coverage{match id{",
+        ]
+    )
+    lines.extend(f"{k}=>{expr}," for expr, k in roles.items())
+    lines.append("_=>unreachable!(),}}")
+    return lines

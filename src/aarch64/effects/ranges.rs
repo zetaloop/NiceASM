@@ -351,8 +351,63 @@ impl From<RegisterAccess<Runs>> for RegisterAccess {
 }
 
 
+#[derive(Default)]
+pub(in crate::aarch64) struct Control {
+    pub flags: FlagEffects,
+    pub first: Option<u32>,
+    pub write: bool,
+    pub taken: Option<bool>,
+}
 
 
+impl Control {
+    pub(super) fn accesses(
+        self,
+        lengths: VectorLengths,
+    ) -> impl Iterator<Item = RegisterAccess<Runs>> {
+        let Control {
+            flags: f,
+            first,
+            write,
+            taken,
+        } = self;
+        let nzcv = Storage::System(SysReg::NZCV);
+        let flags = Coverage {
+            certain: u128::from(f.read & !f.conditional_read),
+            possible: f.read.into(),
+        };
+        let reads = flags.accesses(nzcv, false, lengths);
+        let writes = Coverage::all(f.written.into()).accesses(nzcv, true, lengths);
+        let source = first
+            .filter(|_| taken != Some(false))
+            .map(move |low| RegisterAccess {
+                lengths,
+                storage: Storage::Pc,
+                access: if taken.is_some() {
+                    Access::Read
+                } else {
+                    Access::ConditionalRead
+                },
+                bits: (low != 0).then_some(Runs {
+                    first: low,
+                    size: 64 - low,
+                    count: 1,
+                    stride: 0,
+                }),
+            });
+        let pc = (write && taken != Some(false)).then_some(RegisterAccess {
+            lengths,
+            storage: Storage::Pc,
+            access: if taken.is_some() {
+                Access::Write
+            } else {
+                Access::ConditionalWrite
+            },
+            bits: None,
+        });
+        reads.chain(source).chain(writes).chain(pc)
+    }
+}
 
 /// Bits accessed in a single direction in one fixed register or vector element.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

@@ -1,3 +1,4 @@
+pub(super) mod general;
 pub(super) mod input;
 pub(super) mod ranges;
 
@@ -44,6 +45,7 @@ pub enum Storage {
     System(SysReg),
     /// The access selector is known, but its backing storage depends on execution state.
     Selector(SysReg),
+    Pc,
     Ffr,
     Za,
     Zt0,
@@ -352,9 +354,9 @@ impl FlagEffects {
         }
     }
 
-    pub(super) fn fault_condition(inst: &Instruction, values: &impl RegisterValues) -> Self {
+    pub(super) fn fault_condition(inst: &Instruction, taken: Option<bool>) -> Self {
         let c = inst.condition().unwrap();
-        let mut flags = Self::save(input::condition(values, c));
+        let mut flags = Self::save(taken);
         flags.read |= c.flags_read();
         flags.conditional_read &= !c.flags_read();
         flags
