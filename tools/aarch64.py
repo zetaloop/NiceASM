@@ -71,6 +71,7 @@ class Form:
     ffr: str = ""
     region: str | None = None
     vector_memory: str = ""
+    floating: aarch64_float.Operation | None = None
     merge: tuple[int, bool] | None = None
     element_copy: bool = False
     shift: str = ""
@@ -1024,6 +1025,9 @@ def forms(
                         )
                         if entry[0] in integer
                         else "",
+                        aarch64_float.operation(
+                            operation_asl, decode + "\n" + post, fields, fixed, bits
+                        ),
                         aarch64_float.merge(
                             operation_asl, decode + "\n" + post, fields
                         ),

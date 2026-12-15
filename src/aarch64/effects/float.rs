@@ -662,3 +662,811 @@ impl Controls {
         self
     }
 }
+
+#[derive(Clone, Copy)]
+pub(in crate::aarch64) enum Multiplicands {
+    Whole,
+    Half(u32),
+    Interleaved(u32),
+}
+
+pub(in crate::aarch64) enum Placement {
+    Whole,
+    Half(bool),
+    Odd,
+    Expand(u32),
+}
+
+pub(in crate::aarch64) enum Inputs {
+    Fp8(u64, u64, Placement),
+    Multiply(Multiplicands, Product),
+    None,
+    General,
+    Simd,
+    SimdAccumulate,
+    Half(bool, bool),
+    TopSource,
+    TopDestination,
+    Complex(bool),
+    Serial,
+    Accumulate,
+    Matrix,
+    Sources,
+    TrigSign,
+    Part(u32),
+    Predicated,
+    Vectors,
+    Merge,
+    Pairs,
+    Reduction,
+}
+
+pub(in crate::aarch64) struct Floating {
+    pub sign: Sign,
+    pub inputs: Inputs,
+    pub control: Controls,
+    pub predicate: Option<u8>,
+    pub step: u32,
+    pub identity: u32,
+    pub segments: bool,
+}
+
+impl Floating {
+    fn fp8(
+        &mut self,
+        effects: &Effects<'_, impl RegisterValues>,
+        lengths: VectorLengths,
+        mut emit: impl FnMut(RegisterAccess),
+    ) {
+        let Inputs::Fp8(format, scale, ref placement) = self.inputs else {
+            unreachable!()
+        };
+        let values = &effects.values;
+        let valid = format_known(values, format);
+        let narrow = format == F8D;
+        let low = scale.trailing_zeros();
+        let extra = scale | if narrow { OSC } else { 0 };
+        Coverage::all(format.into())
+            .together(Coverage::all(extra.into()).when(None))
+            .accesses(Storage::System(SysReg::FPMR), false, lengths)
+            .map(Into::into)
+            .for_each(&mut emit);
+        if !narrow && scale.count_ones() == 4 {
+            // The smallest E4M3/E5M2 values are 2^-9 and 2^-16. Half's ulp
+            // below the normal range is 2^-24, even at maximum downscaling.
+            let e4 = valid && mode_bit(values, format.trailing_zeros()) == Some(true);
+            let possible = |i| mode_bit(values, low + i) != Some(false);
+            let high = possible(3);
+            if e4 || !high || !(0..3).any(possible) {
+                self.control.status &= !(UFC | IXC);
+                self.control.conditional &= !IXE;
+                if e4 && !high && !(possible(2) && possible(1)) {
+                    self.control.conditional &= !UFE;
+                }
+            }
+        }
+        let mut ops = effects.instruction.operands();
+        let dest = ops.next().unwrap().group();
+        let scalable = dest.first.register.class() == RegisterClass::Z;
+        let mut reads = [(None, Coverage::default()); 5];
+        let old = match placement {
+            Placement::Half(true) if narrow => Coverage::range(0, 64),
+            Placement::Odd => Coverage::lanes(0, 8, 16, 128),
+            _ => Coverage::default(),
+        };
+        reads[0] = (dest.first.register.storage(effects.mode), old);
+        for (slot, r) in reads[1..]
+            .iter_mut()
+            .zip(ops.map(Operand::group).flat_map(RegList::registers))
+        {
+            let data = match *placement {
+                Placement::Half(top) if !narrow => Coverage::range(u32::from(top) * 64, 64),
+                Placement::Expand(part) => Coverage::lanes(part * 8, part * 8 + 8, 16, 128),
+                _ if scalable => Coverage::all(u128::MAX),
+                _ => Coverage::range(0, super::simd::shape(r).1),
+            };
+            *slot = (
+                r.register.storage(effects.mode),
+                data.when(valid.then_some(true)),
+            );
+        }
+        for term in fixed(reads, false, lengths) {
+            if scalable {
+                super::simd::repeat(term, 0, &mut emit)
+            } else {
+                emit(term.into())
+            }
+        }
+        for r in dest.registers() {
+            emit(RegisterAccess {
+                storage: Storage::Register(r.register.root().unwrap()),
+                access: Access::Write,
+                lengths,
+                bits: None,
+            });
+        }
+    }
+
+    fn vectors(
+        &self,
+        effects: &Effects<'_, impl RegisterValues>,
+        vl: Option<u32>,
+        lengths: VectorLengths,
+        mask: Option<&Predicate>,
+        mut emit: impl FnMut(RegisterAccess),
+    ) {
+        use Access::*;
+        if matches!(self.inputs, Inputs::None | Inputs::General) {
+            return;
+        }
+        let mut ops = effects.instruction.operands();
+        let dest = ops.next().unwrap().group();
+        let role = |r: Register, access, bits, lengths| RegisterAccess {
+            storage: Storage::Register(r.root().unwrap()),
+            access,
+            bits,
+            lengths,
+        };
+        match self.inputs {
+            Inputs::None | Inputs::General | Inputs::Fp8(..) => unreachable!(),
+            Inputs::Multiply(layout, kind) => {
+                let (width, total) = super::simd::shape(dest.first);
+                let scalable = dest.first.register.class() == RegisterClass::Z;
+                let total = if scalable { 128 } else { total };
+                let mut terms = [(None, Coverage::default()); 3];
+                terms[0] = (
+                    dest.first.register.storage(effects.mode),
+                    Coverage::range(0, total),
+                );
+                for ((slot, o), format) in terms[1..].iter_mut().zip(ops).zip(kind.formats()) {
+                    let r = o.group().first;
+                    let unit = super::simd::shape(r).0;
+                    let bits = if let Some(index) = r.index() {
+                        let size = if matches!(layout, Multiplicands::Whole) {
+                            width
+                        } else {
+                            unit
+                        };
+                        Coverage::range(u32::from(index) * size, size)
+                    } else {
+                        match layout {
+                            Multiplicands::Whole => Coverage::range(0, total),
+                            Multiplicands::Half(part) => {
+                                Coverage::range(part * (total / 2), total / 2)
+                            }
+                            Multiplicands::Interleaved(part) => {
+                                Coverage::lanes(part * unit, (part + 1) * unit, width, total)
+                            }
+                        }
+                    };
+                    let root = r.register.storage(effects.mode);
+                    let covered = root == dest.first.register.storage(effects.mode)
+                        && bits.together(Coverage::range(0, total)) == Coverage::range(0, total);
+                    if !covered {
+                        *slot = (
+                            root,
+                            bits.when(format_known(&effects.values, format).then_some(true)),
+                        );
+                    }
+                }
+                for term in fixed(terms, false, lengths) {
+                    if scalable {
+                        super::simd::repeat(term, 0, &mut emit)
+                    } else {
+                        emit(term.into())
+                    }
+                }
+            }
+            Inputs::Simd | Inputs::SimdAccumulate => {
+                let mut reads = [(None, Coverage::default()); 3];
+                if matches!(self.inputs, Inputs::SimdAccumulate) {
+                    reads[2] = (
+                        dest.first.register.storage(effects.mode),
+                        Coverage::range(0, super::simd::shape(dest.first).1),
+                    );
+                }
+                for (term, o) in reads.iter_mut().zip(ops) {
+                    let Operand::Register(r) = o else { continue };
+                    let root = r.register.root().unwrap();
+                    let (width, total) = super::simd::shape(r);
+                    let bits = match self.sign {
+                        Sign::Full => Coverage::range(0, total),
+                        Sign::Magnitude => Coverage::lanes(0, width - 1, width, total),
+                        Sign::Absolute => {
+                            let ah = effects.control_bit(AH.trailing_zeros());
+                            (0..total / width).fold(Coverage::default(), |all, lane| {
+                                let element = self
+                                    .sign
+                                    .element(width, || effects.nan_sign(root, lane, width, ah));
+                                all.together(element.shifted(lane * width))
+                            })
+                        }
+                    };
+                    *term = (
+                        Some(Storage::Register(root)),
+                        bits.shifted(u32::from(r.index().unwrap_or(0)) * width),
+                    );
+                }
+                fixed(reads, false, lengths)
+                    .map(Into::into)
+                    .for_each(&mut emit);
+            }
+            Inputs::Serial | Inputs::Accumulate => {
+                let pred = mask.unwrap();
+                let p = ops.next().unwrap().group().first.register;
+                emit(role(p, Read, Predicate::governing(vl, self.step), lengths));
+                let d = dest.first.register.root().unwrap();
+                let serial = matches!(self.inputs, Inputs::Serial);
+                let width = self.step * 8;
+                let mut seen = 0;
+                if !serial {
+                    emit(role(d, Read, None, lengths));
+                    seen = 1u32 << d.number();
+                } else {
+                    ops.next();
+                    emit(role(
+                        d,
+                        Read,
+                        Some(Selection::Fixed(Runs {
+                            first: 0,
+                            size: width,
+                            stride: 0,
+                            count: 1,
+                        })),
+                        lengths,
+                    ));
+                }
+                for o in ops {
+                    let r = o.group().first.register;
+                    let bit = 1u32 << r.number();
+                    if seen & bit != 0 {
+                        continue;
+                    }
+                    seen |= bit;
+                    if serial && r == d {
+                        pred.after_first().vector(r, vl, self.step, &mut emit);
+                    } else {
+                        pred.vector(r, vl, self.step, &mut emit);
+                    }
+                }
+            }
+            Inputs::Complex(multiply) => {
+                let width = self.step * 8;
+                let scalable = dest.first.register.class() == RegisterClass::Z;
+                let d = dest.first.register.root().unwrap();
+                let len = if scalable {
+                    vl.unwrap_or(MIN_PL) * 8
+                } else {
+                    super::simd::shape(dest.first).1
+                };
+                if mask.is_some() {
+                    let p = ops.next().unwrap().group().first.register;
+                    emit(role(p, Read, Predicate::governing(vl, self.step), lengths));
+                }
+                let n = ops.next().unwrap().group().first.register.root().unwrap();
+                let rhs = ops.next().unwrap().group().first;
+                let m = rhs.register.root().unwrap();
+                let Some(Operand::Immediate(angle)) = ops.next() else {
+                    unreachable!()
+                };
+                let part = (angle as u32 / 90) & 1;
+                let full = (!scalable).then_some(Selection::Fixed(Runs {
+                    first: 0,
+                    size: len,
+                    stride: 0,
+                    count: 1,
+                }));
+                emit(role(d, Read, full, lengths));
+                for r in [n, m]
+                    .into_iter()
+                    .take(if n == m { 1 } else { 2 })
+                    .filter(|&r| r != d)
+                {
+                    let chunks = |block| {
+                        let mut bits = Coverage::default();
+                        for j in (0..(128 / width).min(len / width)).step_by(2) {
+                            for out in 0..2 {
+                                let active = mask.map_or(Some(true), |p| {
+                                    p.state(block * (128 / width) + j + out)
+                                });
+                                if r == n {
+                                    bits = bits.together(
+                                        Coverage::range((j + part) * width, width).when(active),
+                                    );
+                                }
+                                if r == m {
+                                    let base = rhs.index().map_or(j, |i| u32::from(i) * 2);
+                                    let select = if multiply { out ^ part } else { 1 - out };
+                                    bits = bits.together(
+                                        Coverage::range((base + select) * width, width)
+                                            .when(active),
+                                    );
+                                }
+                            }
+                        }
+                        bits
+                    };
+                    for (access, run) in Coverage::sequence((0..len.div_ceil(128)).map(chunks)) {
+                        emit(role(r, access, Some(Selection::Fixed(run)), lengths));
+                    }
+                    if scalable && vl.is_none() {
+                        for (conditional, run) in chunks(1).runs() {
+                            super::simd::repeat(
+                                RegisterAccess {
+                                    storage: Storage::Register(r),
+                                    access: if conditional { ConditionalRead } else { Read },
+                                    bits: Some(run),
+                                    lengths: VectorLengths::above(MIN_PL),
+                                },
+                                128,
+                                &mut emit,
+                            );
+                        }
+                    }
+                }
+            }
+            Inputs::Half(narrow, upper) => {
+                let r = ops.next().unwrap().group().first;
+                let first = if !narrow && upper { 64 } else { 0 };
+                let data = Coverage::range(first, if narrow { 128 } else { 64 });
+                let old = Coverage::range(0, if narrow && upper { 64 } else { 0 });
+                fixed(
+                    [
+                        (r.register.storage(effects.mode), data),
+                        (dest.first.register.storage(effects.mode), old),
+                    ],
+                    false,
+                    lengths,
+                )
+                .map(Into::into)
+                .for_each(&mut emit);
+            }
+            Inputs::TopSource | Inputs::TopDestination => {
+                let p = ops.next().unwrap().group().first;
+                let source = ops.next().unwrap().group().first.register;
+                let d = dest.first.register;
+                let pred = mask.unwrap();
+                let merge = p.predication() == Some(Predication::Merge);
+                let width = self.step * 8;
+                let narrow = matches!(self.inputs, Inputs::TopDestination);
+                emit(role(
+                    p.register,
+                    Read,
+                    Predicate::governing(vl, self.step),
+                    lengths,
+                ));
+                for r in [source, d]
+                    .into_iter()
+                    .take(if source == d { 1 } else { 2 })
+                {
+                    let low = Coverage::range(0, width / 2);
+                    let high = Coverage::range(width / 2, width / 2);
+                    let mut on = Coverage::default();
+                    let mut off = Coverage::default();
+                    if r == source {
+                        on = if narrow { low.together(high) } else { high };
+                    }
+                    if r == d {
+                        if narrow {
+                            on = on.together(low);
+                            off = low;
+                        }
+                        if merge {
+                            off = low.together(high);
+                        }
+                    }
+                    let chunks = |b| {
+                        (0..128 / width).fold(Coverage::default(), |all, j| {
+                            let data = match pred.state(b * (128 / width) + j) {
+                                Some(true) => on,
+                                Some(false) => off,
+                                None => on.either(off),
+                            };
+                            all.together(data.shifted(j * width))
+                        })
+                    };
+                    for (access, run) in
+                        Coverage::sequence((0..vl.unwrap_or(MIN_PL) / 16).map(chunks))
+                    {
+                        emit(role(r, access, Some(Selection::Fixed(run)), lengths));
+                    }
+                    if vl.is_none() {
+                        for (optional, run) in chunks(1).runs() {
+                            super::simd::repeat(
+                                RegisterAccess {
+                                    storage: Storage::Register(r),
+                                    access: if optional { ConditionalRead } else { Read },
+                                    lengths: VectorLengths::above(MIN_PL),
+                                    bits: Some(run),
+                                },
+                                128,
+                                &mut emit,
+                            );
+                        }
+                    }
+                }
+            }
+            Inputs::TrigSign => {
+                let a = ops.next().unwrap().group().first.register;
+                let b = ops.next().unwrap().group().first.register;
+                emit(role(a, Read, None, lengths));
+                if b != a {
+                    let width = self.step * 8;
+                    for j in 0..vl.unwrap_or(MIN_PL) / 16 {
+                        let mut bits = Coverage::default();
+                        for lane in 0..128 / width {
+                            let nan =
+                                effects.nan_sign(a, j * (128 / width) + lane, width, Some(true));
+                            bits = bits
+                                .together(Coverage::range(lane * width, 1).when(nan.map(|v| !v)));
+                        }
+                        for (conditional, mut run) in bits.runs() {
+                            run.first += j * 128;
+                            emit(role(
+                                b,
+                                if conditional { ConditionalRead } else { Read },
+                                Some(Selection::Fixed(run)),
+                                lengths,
+                            ));
+                        }
+                    }
+                    if vl.is_none() {
+                        emit(role(
+                            b,
+                            ConditionalRead,
+                            Some(Selection::Elements {
+                                first: 128,
+                                size: 1,
+                                stride: width,
+                            }),
+                            VectorLengths::above(MIN_PL),
+                        ));
+                    }
+                }
+            }
+            Inputs::Part(part) => {
+                let r = ops.next().unwrap().group().first.register;
+                let size = self.step * 4;
+                emit(role(
+                    r,
+                    Read,
+                    Some(Selection::Elements {
+                        first: part * size,
+                        size,
+                        stride: size * 2,
+                    }),
+                    lengths,
+                ));
+            }
+            Inputs::Predicated => {
+                let p = ops.next().unwrap().group().first;
+                let pred = mask.unwrap();
+                let width = self.step * 8;
+                let merge = p.predication() == Some(Predication::Merge);
+                let mut seen = None;
+                let mut ah = None;
+                emit(role(
+                    p.register,
+                    Read,
+                    Predicate::governing(vl, self.step),
+                    lengths,
+                ));
+                for operand in ops {
+                    let Operand::Register(source) = operand else {
+                        continue;
+                    };
+                    let r = source.register;
+                    let size = u32::from(source.arrangement().unwrap().element_bytes()) * 8;
+                    if seen == Some(r) {
+                        continue;
+                    }
+                    seen = Some(r);
+                    let tied = merge && dest.first.register == r;
+                    let common = vl.unwrap_or(MIN_PL);
+                    for block in 0..common / 16 {
+                        let mut bits = Coverage::default();
+                        for k in 0..128 / width {
+                            let lane = block * (128 / width) + k;
+                            let active = pred.state(lane);
+                            let on = self.sign.element(size, || {
+                                if active == Some(false) {
+                                    return Some(false);
+                                }
+                                let alt = *ah.get_or_insert_with(|| {
+                                    effects.control_bit(AH.trailing_zeros())
+                                });
+                                if tied && active.is_none() && alt.is_none() {
+                                    return None;
+                                }
+                                effects.nan_sign(r, lane, width, alt)
+                            });
+                            let off = if tied {
+                                Coverage::range(0, width)
+                            } else {
+                                Coverage::default()
+                            };
+                            let uses = match active {
+                                Some(true) => on,
+                                Some(false) => off,
+                                None => on.either(off),
+                            };
+                            bits = bits.together(uses.shifted(k * width));
+                        }
+                        for (access, mut run) in bits.runs() {
+                            run.first += 128 * block;
+                            emit(role(
+                                r,
+                                if access { ConditionalRead } else { Read },
+                                Some(Selection::Fixed(run)),
+                                lengths,
+                            ));
+                        }
+                    }
+                    if vl.is_none() {
+                        let longer = VectorLengths::above(MIN_PL);
+                        let tail = |first, size| {
+                            Some(Selection::Elements {
+                                first: MIN_PL * 8 + first,
+                                size,
+                                stride: width,
+                            })
+                        };
+                        if tied && (self.sign != Sign::Full || size < width) {
+                            let low = size - u32::from(self.sign != Sign::Full);
+                            emit(role(r, Read, tail(0, low), longer));
+                            emit(role(r, ConditionalRead, tail(low, width - low), longer));
+                        } else {
+                            let sign = match self.sign {
+                                Sign::Full => true,
+                                Sign::Magnitude => false,
+                                Sign::Absolute => {
+                                    *ah.get_or_insert_with(|| {
+                                        effects.control_bit(AH.trailing_zeros())
+                                    }) != Some(false)
+                                }
+                            };
+                            emit(role(
+                                r,
+                                if tied { Read } else { ConditionalRead },
+                                tail(0, size - u32::from(!sign)),
+                                longer,
+                            ));
+                        }
+                    }
+                }
+                if merge && seen != Some(dest.first.register) {
+                    pred.vector_bits(dest.first.register, vl, self.step, false, false, &mut emit);
+                }
+            }
+            Inputs::Vectors | Inputs::Sources | Inputs::Matrix => {
+                let mut seen = 0u32;
+                let bits = (self.sign == Sign::Magnitude).then_some(Selection::Elements {
+                    first: 0,
+                    size: self.step * 8 - 1,
+                    stride: self.step * 8,
+                });
+                for r in matches!(self.inputs, Inputs::Vectors | Inputs::Matrix)
+                    .then_some(dest)
+                    .into_iter()
+                    .chain(
+                        ops.filter(|o| matches!(o, Operand::List(_) | Operand::Register(_)))
+                            .map(Operand::group),
+                    )
+                    .flat_map(|g| g.registers())
+                {
+                    let bit = 1 << r.register.number();
+                    if seen & bit == 0 {
+                        seen |= bit;
+                        let source = r
+                            .index()
+                            .map(|index| Selection::SegmentLane {
+                                index,
+                                element: r.arrangement().unwrap(),
+                            })
+                            .or(bits);
+                        emit(role(r.register, Read, source, lengths));
+                    }
+                }
+            }
+            Inputs::Merge | Inputs::Pairs | Inputs::Reduction => {
+                let p = ops.next().unwrap().group().first.register;
+                emit(role(p, Read, Predicate::governing(vl, self.step), lengths));
+                let left = ops.next().unwrap().group().first.register;
+                let right = match ops.next() {
+                    Some(Operand::Register(r)) => Some(r.register),
+                    _ => None,
+                };
+                let tied = right == Some(left);
+                let pred = mask.unwrap();
+                for (is_left, r) in [(true, Some(left)), (false, right)] {
+                    let Some(r) = r else { continue };
+                    if tied && !is_left {
+                        continue;
+                    }
+                    if tied || is_left && matches!(self.inputs, Inputs::Merge) {
+                        emit(role(r, Read, None, lengths));
+                        continue;
+                    }
+                    if matches!(self.inputs, Inputs::Pairs) {
+                        pred.pair(r, vl, self.step, is_left, &mut emit);
+                    } else {
+                        pred.vector(r, vl, self.step, &mut emit);
+                    }
+                }
+            }
+        }
+        for r in dest.registers() {
+            emit(role(r.register, Write, None, lengths));
+        }
+    }
+
+    fn controls(&self, vl: u32, mask: Option<&Predicate>) -> Controls {
+        let Some(mask) = mask else {
+            return self.control;
+        };
+        // Reducing a single segment returns its value or the inactive identity verbatim.
+        if self.segments && vl == 16 {
+            let mut input = Controls::default();
+            match mask.inactive(vl, self.step) {
+                Some(true) => input.read = self.identity,
+                None => input.conditional = self.identity,
+                Some(false) => (),
+            }
+            return input;
+        }
+        match mask.any(vl, self.step) {
+            Some(true) => self.control,
+            Some(false) => Controls {
+                read: self.identity,
+                ..Controls::default()
+            },
+            None => Controls {
+                read: self.identity,
+                conditional: (self.control.read | self.control.conditional) & !self.identity,
+                status: self.control.status,
+                ..self.control
+            },
+        }
+    }
+}
+
+impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn floating<F: FnMut(RegisterAccess)>(
+        &self,
+        emit: &mut F,
+        absent: u32,
+    ) -> Option<impl Iterator<Item = RegisterAccess<Runs>> + use<V, F>> {
+        let mut op = registers::floating(self.instruction)?;
+        let mut paths = self.fp_paths()?;
+        if matches!(op.inputs, Inputs::Matrix) {
+            paths.lengths.0 &= VectorLengths::above(4 * op.step - 1).0;
+            if paths.lengths.0 == 0 {
+                return None;
+            }
+        }
+        let vl = self.mode.vl_bytes;
+        let lengths = paths.lengths;
+        let mask = op.predicate.map(|number| {
+            Predicate::mask(
+                &self.values,
+                Register {
+                    class: RegisterClass::P,
+                    number,
+                },
+                vl.unwrap_or(MIN_PL),
+                op.step,
+                0,
+            )
+        });
+        if matches!(op.inputs, Inputs::Fp8(..)) {
+            op.fp8(self, lengths, &mut *emit);
+        } else {
+            op.vectors(self, vl, lengths, mask.as_ref(), &mut *emit);
+        }
+        if let Inputs::Multiply(_, kind) = op.inputs
+            && kind != Product::Integer
+        {
+            let Some(Operand::Register(dest)) = self.instruction.operand(0) else {
+                unreachable!()
+            };
+            self.product_controls(
+                kind,
+                super::simd::shape(dest).0 == 16,
+                Some(true),
+                lengths,
+                absent,
+                emit,
+            );
+            return None;
+        }
+        let kind = op.control.kind;
+        let merge = registers::merge(self.instruction.code()).is_some();
+        let compare = !merge
+            && matches!(op.inputs, Inputs::None)
+            && matches!(
+                kind,
+                Rule::Compare | Rule::CompareTotal | Rule::CompareMagnitude
+            );
+        let taken = if compare && let Some(condition) = self.instruction.condition() {
+            super::input::condition(&self.values, condition)
+        } else {
+            Some(true)
+        };
+        if taken == Some(false) {
+            return None;
+        }
+        let executes = mask.as_ref().is_none_or(|m| {
+            vl.is_none()
+                || !(op.segments && vl == Some(16)) && m.any(vl.unwrap(), op.step) != Some(false)
+        });
+        let suppressed = if executes {
+            op.control.refine(self, paths)
+        } else {
+            0
+        };
+        if taken.is_none() {
+            op.control.conditional |= op.control.read;
+            op.control.read = 0;
+        }
+        let current = op.controls(vl.unwrap_or(MIN_PL), mask.as_ref());
+        // With unknown VL only the common prefix is sampled. Longer vectors
+        // all have an unknown suffix and more than one 128-bit segment.
+        let longer = if vl.is_none() && mask.is_some() {
+            op.controls(registers::LENGTHS[1], mask.as_ref())
+        } else {
+            current
+        };
+        let controls = [
+            (SysReg::FPCR, Access::Read),
+            (SysReg::FPCR, Access::ConditionalRead),
+            (SysReg::FPSR, Access::ConditionalWrite),
+        ]
+        .into_iter()
+        .flat_map(move |(r, access)| {
+            lengths
+                .groups(move |n| {
+                    let c = if n == MIN_PL { current } else { longer };
+                    let c = c.effective(paths.active(n), merge, suppressed);
+                    match access {
+                        Access::Read => c.read & !absent,
+                        Access::ConditionalRead => c.conditional & !absent,
+                        _ => c.status,
+                    }
+                })
+                .flat_map(move |(lengths, bits)| {
+                    Runs::from_mask(bits.into()).map(move |bits| RegisterAccess {
+                        storage: Storage::System(r),
+                        access,
+                        bits: Some(bits),
+                        lengths,
+                    })
+                })
+        });
+        let mut inputs = [(None, Coverage::default()); 2];
+        let mut write = None;
+        if compare || matches!(op.inputs, Inputs::General) {
+            let mut operands = self.instruction.operands();
+            if !compare && let Some(Operand::Register(dest)) = operands.next() {
+                write = dest
+                    .register
+                    .storage(self.mode)
+                    .map(|storage| RegisterAccess {
+                        storage,
+                        access: Access::Write,
+                        bits: None,
+                        lengths,
+                    });
+            }
+            for (slot, o) in inputs.iter_mut().zip(operands) {
+                if let Operand::Register(r) = o {
+                    *slot = (
+                        r.register.storage(self.mode),
+                        Coverage::range(0, op.step * 8 - u32::from(kind == Rule::CompareMagnitude))
+                            .when(taken),
+                    );
+                }
+            }
+        }
+        Some(fixed(inputs, false, lengths).chain(controls).chain(write))
+    }
+}
