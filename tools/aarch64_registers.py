@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
+from . import aarch64_float
 from .aarch64_effects import branch_test
 from .aarch64_memory import Spans, constant, declarations, decode_values
 from .aarch64_system import FIELDS, System
@@ -154,6 +155,7 @@ def emit(
         if (t := e.find("pstext")) is not None
     }
     lines.extend(system_access(system, helpers))
+    lines.extend(aarch64_float.generate(forms, system.descriptions, helpers))
     estimates = {
         match.groups()
         for name in ("UnsignedRecipEstimate", "UnsignedRSqrtEstimate")
@@ -213,6 +215,11 @@ def emit(
     qc = aarch64_float.fields(system.descriptions, "FPSR")["QC"]
     lines.append(f"pub(in crate::aarch64) const QC:u32={qc.bit_length() - 1};")
     by_word("shift", "(Coverage,Coverage,bool)", ((f, f.shift) for f in forms))
+    lines.append(
+        "pub(in crate::aarch64) fn element_copy(code:Code)->bool{matches!(code,"
+        + "|".join(f"Code::{f.name}" for f in forms if f.element_copy)
+        + ")}"
+    )
     lines.append("use crate::aarch64::effects::general::VectorTransfer;")
     by_word(
         "vector_memory",

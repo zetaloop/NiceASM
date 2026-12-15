@@ -10,6 +10,7 @@ from . import (
     aarch64_branch,
     aarch64_decode,
     aarch64_effects,
+    aarch64_float,
     aarch64_format,
     aarch64_registers,
     aarch64_requirements,
@@ -70,6 +71,8 @@ class Form:
     ffr: str = ""
     region: str | None = None
     vector_memory: str = ""
+    merge: tuple[int, bool] | None = None
+    element_copy: bool = False
     shift: str = ""
     lookup: str = ""
     simd: str = ""
@@ -1021,6 +1024,15 @@ def forms(
                         )
                         if entry[0] in integer
                         else "",
+                        aarch64_float.merge(
+                            operation_asl, decode + "\n" + post, fields
+                        ),
+                        entry[0] in {"asimdins", "asisdone", "floatimm"}
+                        or "FPConvOp_MOV_FtoI" in operation_asl
+                        or (
+                            entry[0] == "floatdp1"
+                            and "result[0+:esize] = operand;" in operation_asl
+                        ),
                         aarch64_registers.vector_shift(operation_asl, decode, fields),
                         aarch64_registers.lookup(
                             operation_asl, decode, fields, fixed, bits
@@ -1287,5 +1299,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     system = aarch64_system.generate(registers, source, output / "system.rs")
     aarch64_requirements.generate(rows, system, source, output / "requirements.rs")
+    nep = aarch64_float.fields(system.descriptions, "FPCR")["NEP"]
+    lines.append(f"pub(super) const NEP:u32={nep.bit_length() - 1};")
     (output / "mod.rs").write_text("\n".join(lines) + "\n")
     (output / "notice.xml").write_bytes((source / "notice.xml").read_bytes())

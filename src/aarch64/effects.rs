@@ -1,3 +1,4 @@
+pub(super) mod float;
 pub(super) mod general;
 pub(super) mod input;
 pub(super) mod lanes;
