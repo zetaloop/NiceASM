@@ -70,6 +70,8 @@ class Form:
     ffr: str = ""
     region: str | None = None
     vector_memory: str = ""
+    shift: str = ""
+    simd: str = ""
     predicate: str = ""
 
 
@@ -1018,6 +1020,10 @@ def forms(
                         )
                         if entry[0] in integer
                         else "",
+                        aarch64_registers.vector_shift(operation_asl, decode, fields),
+                        aarch64_registers.simd(
+                            entry[0], operation_asl, decode, fields, fixed, bits
+                        ),
                         aarch64_registers.predicate(entry[0], operation_asl, decode),
                     )
                     for ident, spelling, fixed, bits in identities

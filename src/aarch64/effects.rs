@@ -4,6 +4,7 @@ pub(super) mod lanes;
 pub(super) mod predicate;
 pub(super) mod ranges;
 pub(super) mod select;
+pub(super) mod simd;
 pub(super) mod system;
 
 use super::{Feature, Instruction, Register, SysReg, cpu, generated};

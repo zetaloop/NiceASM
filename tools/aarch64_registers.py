@@ -196,11 +196,19 @@ def emit(
                 yield f, action
 
 
+    for f in forms:
+        if f.simd:
+            assert not (f.choice or f.lookup or f.matrix or f.lanes), f.name
         if f.lanes:
             assert len(f.operands) in (2, 3)
 
     lines.append("use crate::aarch64::effects::predicate::Action;")
     by_code("predicate", "Action", predicates())
+    lines.append("use crate::aarch64::effects::simd::{Operation,Input,Segment,Shift};")
+    by_code("simd", "Operation", ((f, f.simd) for f in forms))
+    qc = aarch64_float.fields(system.descriptions, "FPSR")["QC"]
+    lines.append(f"pub(in crate::aarch64) const QC:u32={qc.bit_length() - 1};")
+    by_word("shift", "(Coverage,Coverage,bool)", ((f, f.shift) for f in forms))
     lines.append("use crate::aarch64::effects::general::VectorTransfer;")
     by_word(
         "vector_memory",
@@ -282,6 +290,189 @@ def lanes(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
         role = "Load"
     check = "Unpredictable_CHECKSPNONEACTIVE" in op
     return f"Lanes{{step:{step},limit:{limit},usage:Use::{role},check_sp:{str(check).lower()}}}"
+
+
+def segment(group: str, op: str, decode: str) -> str:
+    if not group.startswith(("sve_int", "sve_crypto", "sve_ptr", "sve_abal")):
+        return ""
+    body = "".join(op.split())
+    if group.startswith(
+        ("sve_int_bin_pred_shift", "sve_int_bin_cons_shift")
+    ) or group in {
+        "sve_intx_bin_pred_shift_sat_round",
+        "sve_intx_shift_insert",
+        "sve_intx_sra",
+        "sve_intx_shift_narrow",
+        "sve_intx_multi_shift_narrow",
+    }:
+        assert "shift" in body and "Z{VL}(" in body
+        saturated = "Sat{esize}" in body
+        signed = "ASR(" in body or "SInt(operand1" in body or "SInt(element" in body
+        rounded = "1<<(shift-1)" in body
+        left = "LSL(" in body or "<<shift" in body
+        reverse = "Min(UInt(element1)" in body or "operand2:bits(VL)=Z{}(dn)" in body
+        if "operand[e*:(2*esize)]" in body:
+            shift = f"Narrow{{retain:{str('Z{}(d)' in body).lower()},saturate:{str(saturated).lower()}}}"
+        elif "NOTmask" in body:
+            shift = f"Insert({str(left).lower()})"
+        elif "ShiftSat(" in body:
+            shift = f"Variable({str(saturated).lower()})"
+        elif "element1<0" in body:
+            shift = "Divide"
+        elif left:
+            shift = f"Left({str(saturated).lower()})"
+        else:
+            assert "ASR(" in body or "LSR(" in body or ">>shift" in body
+            shift = f"Right({str('Z{}(da)' in body).lower()})"
+        return f"Scalable{{shift:Shift::{shift},signed:{str(signed).lower()},rounded:{str(rounded).lower()},reverse:{str(reverse).lower()}}}"
+    if "Z{VL}(" not in op or "P{}(" in op or "Z{}(" not in op:
+        return ""
+    if group == "sve_int_tern_log" and "ANDoperand3)OR" in body:
+        return "Blend"
+    if group.startswith("sve_crypto_binary_multi"):
+        assert "keyindex:integer=(s-(sMOD4))+index;" in body
+        return "Key"
+    if group == "sve_intx_perm_bit" or "FP" in body:
+        return ""
+    if not (
+        group.startswith(("sve_crypto", "sve_int_arith_imm"))
+        or group.endswith("_by_indexed_elem")
+        or group
+        in {
+            "sve_abal",
+            "sve_ptr_muladd_unpred",
+            "sve_int_bin_cons_arit_0",
+            "sve_int_addqp",
+            "sve_int_addsubp",
+            "sve_int_log_imm",
+            "sve_int_bin_cons_log",
+            "sve_int_tern_log",
+            "sve_int_mul_b",
+            "sve_int_rotate_imm",
+            "sve_int_sqdmulh",
+            "sve_int_bin_cons_misc_0_d",
+            "sve_intx_adc_long",
+            "sve_intx_arith_narrow",
+            "sve_intx_extract_narrow",
+            "sve_intx_multi_extract_narrow",
+            "sve_intx_cadd",
+            "sve_intx_cdot",
+            "sve_intx_cmla",
+            "sve_intx_eorx",
+            "sve_intx_histseg",
+            "sve_intx_aba",
+            "sve_intx_aba_long",
+            "sve_intx_cons_arith_long",
+            "sve_intx_cons_mul_long",
+            "sve_intx_clong",
+            "sve_intx_cons_arith_wide",
+            "sve_intx_clamp",
+            "sve_intx_dot",
+            "sve_intx_dot2",
+            "sve_intx_mixed_dot",
+            "sve_intx_mlal_long",
+            "sve_intx_mmla",
+            "sve_intx_qdmlal_long",
+            "sve_intx_qdmlalbt",
+            "sve_intx_qrdmlah",
+            "sve_intx_shift_long",
+        }
+    ):
+        return ""
+    names = declarations(decode)
+    inputs = [
+        "All" if re.search(r"Z\{\}\(d(?:a(?:\+0)?)?\)", body) else "None",
+        "All",
+        "All",
+    ]
+    for match in re.finditer(r"operand([12]?)\[\(2\*[ep]\+(\w+)\)\*:", body):
+        arg = int(match[1] or "1")
+        part = names.get(match[2], match[2])
+        if part == "UInt(rot[0])":
+            if arg == 1:
+                inputs[arg] = "Rotated"
+        elif part in ("0", "1"):
+            value = ("Even", "Odd")[int(part)]
+            inputs[arg] = (
+                value if inputs[arg] == "All" or inputs[arg] == value else "All"
+            )
+    if "carries[(2*p+1)*:esize][0]" in body:
+        inputs[0] = "Even"
+        inputs[2] = "Carry"
+    elif "result[(2*e+sel1)*:esize]" in body:
+        inputs[0] = inputs[2]
+    elif "Z{}(d)" in body and "result[(2*e+1)*:halfesize]" in body:
+        inputs[0] = "Even"
+    if group.endswith("_by_indexed_elem"):
+        if m := re.search(r"operand2\[\((\d+)\*s\+", body):
+            count = 1 if "*s+index)" in body else int(m[1])
+        else:
+            assert "operand2[s*:esize]" in body
+            count = 1
+        inputs[2] = f"Indexed({count})"
+    return "Segment([" + ",".join(f"Segment::{value}" for value in inputs) + "])"
+
+
+def simd(group: str, op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
+    if re.fullmatch(
+        r"mortlach_multi[24]_(?:clamp_int|narrow_int_cvrt|wide_int|qrshr|z_z_(?:(?:long_)?zip|(?:add|minmax|sqdmulh|shift)_[ms]m))",
+        group,
+    ):
+        assert "CheckStreamingSVEEnabled()" in op and "Z{VL}(" in op
+        if "ShiftSat(" in op:
+            assert "SInt(operand2[e*:esize])" in op and "1 << (shift - 1)" in op
+            return f"GroupShift({str('SInt(operand1' in op).lower()})"
+        if ">> shift" in op:
+            assert "1 << (shift-1)" in op and "Sat{esize}" in op
+            return "GroupNarrow"
+        clamp = "= Z{VL}(d+r);" in op
+        return f"Group{{retain:{str(clamp).lower()},zip:{str('VL < esize *' in op).lower()}}}"
+    if group.startswith("sve_"):
+        return segment(group, op, decode)
+    if not group.startswith("crypto") and not re.fullmatch(
+        r"asi(?:m|s)d(?:same2?|misc|diff|elem|all|pair|perm|ext|imm)", group
+    ):
+        return ""
+    if re.search(r"\b(?:FP|BF)\w*", op.replace("FPSR().QC", "")):
+        return ""
+    names = declarations(decode)
+    if "operand1 XOR ((operand1 XOR operand3) AND operand2)" in op:
+        select = re.search(
+            r"operand2 : bits\(datasize\) = (NOT\()?V\{\w*\}\((\w+)\)", op
+        )
+        assert select
+        return f"Select{{mask_dest:{str(select[2] == 'd').lower()},invert:{str(bool(select[1])).lower()}}}"
+    if "ShiftSat(" in op:
+        assert "SInt(operand2[e*:esize][7:0])" in op
+        signed = "SInt(operand1" in op
+        rounded = names["rounding"] == "TRUE"
+        sat = "FPSR().QC" in op
+        return f"Shift{{signed:{str(signed).lower()},rounded:{str(rounded).lower()},saturate:{str(sat).lower()}}}"
+    if "concat[(position+datasize)-1:position]" in op:
+        return "Extract"
+    if group == "asimdperm":
+        high = constant("part", names, fields, mask, word)
+        if "part * pairs" in op:
+            return f"Half({str(bool(high)).lower()})"
+        assert "*e+part)" in op or "*p+part)" in op
+        return f"Alternate({str(bool(high)).lower()})"
+    reads = {}
+    for match in re.finditer(
+        r"\bV(part)?\{[^}]*\}\((rd|[dnma])(?:, part)?\)(?!\s*=)", op
+    ):
+        key = match[2].removeprefix("r")
+        reads[key] = "Half" if match[1] and names["part"] != "0" else "Whole"
+    if "Vpart{datasize}(d, part) =" in op and names["part"] != "0":
+        reads["d"] = "Retain"
+    if "element = operand[e*:(2*esize)];" in op and "element[esize-1:0]" in op:
+        reads["n"] = "Narrow"
+    if "UnsignedRecipEstimate" in op or "UnsignedRSqrtEstimate" in op:
+        reads["n"] = "Estimate"
+    if group.startswith("crypto"):
+        reads.update(slices(op))
+    assert re.search(r"\bV(?:part)?\{[^}]*\}\(r?d(?:, part)?\)\s*=", op), op
+    inputs = ",".join("Input::" + reads.get(name, "None") for name in "dnma")
+    return f"Read([{inputs}],{str('FPSR().QC' in op).lower()})"
 
 
 def predicate(group: str, op: str, decode: str) -> str:
@@ -481,6 +672,72 @@ def vector_memory(op: str, decode: str, fields: Spans, mask: int, word: int) -> 
     _, _, width = decode_values(decode, fields, mask, word)
     size = width("datasize")
     return f"{action}({arg(size)})"
+
+
+def vector_shift(op: str, decode: str, fields: Spans) -> str:
+    if "immh::immb" not in decode or "for e = 0 to elements-1 do" not in op:
+        return ""
+    names = declarations(decode)
+    if "immh::immb" not in names.get("shift", "") or (
+        "V{}(" not in op and "Vpart{}(" not in op
+    ):
+        return ""
+    narrow = "Vpart{datasize}(d, part) = result;" in op
+    wide = "Vpart{}(n, part)" in op
+    right = names["shift"].startswith("(")
+    assert right or names["shift"].startswith("UInt(immh::immb) - esize")
+    saturate = "SatQ{" in op
+    rounded = names.get("round") == "TRUE"
+    scalar = names["elements"] == "1"
+    start, bits = fields["immb"]
+    assert fields["immh"] == (start + bits, 4) and bits == 3
+    q = "0" if scalar else f"((word>>{fields['Q'][0]})&1)"
+    total = {"esize": "width", "64": "64", "64 << UInt(Q)": f"64<<{q}"}[
+        names["datasize"]
+    ]
+    stride = "2*width" if narrow else "width"
+    if right:
+        first = "amount-1" if rounded else "amount"
+        end = "amount+width" if narrow and not saturate else stride
+        if names.get("unsigned") == "FALSE" and not narrow:
+            if rounded:
+                end = "if amount==width {amount-1}else{width}"
+            else:
+                first = "amount.min(width-1)"
+        span = ("2*width" if scalar else "128") if narrow else total
+        source = f"Coverage::lanes({first},{end},{stride},{span})"
+    elif wide:
+        source = f"Coverage::range(64*{q},64)"
+    elif saturate:
+        source = f"Coverage::range(0,{total})"
+    else:
+        source = f"Coverage::lanes(0,width-amount,width,{total})"
+    if "AND NOT(mask)" in op:
+        dst = f"Coverage::lanes({'width-amount,width' if right else '0,amount'},width,{total})"
+    elif "operand2[e*:esize] + element" in op:
+        dst = f"Coverage::range(0,{total})"
+    elif narrow and not scalar:
+        dst = f"Coverage::range(0,64*{q})"
+    else:
+        dst = "Coverage::default()"
+    qc = "false"
+    if saturate:
+        assert "FPSR().QC = '1'" in op
+        if narrow:
+            qc = "true" if rounded or "SignedSatQ{" not in op else "amount<width"
+        else:
+            qc = (
+                "true"
+                if names["src_unsigned"] != names["dst_unsigned"]
+                else "amount!=0"
+            )
+    body = f"({dst},{source},{qc})"
+    definitions = ""
+    if "width" in body or "amount" in body:
+        definitions = f"let imm=(word>>{start})&127;let width=1u32<<imm.ilog2();"
+    if "amount" in body:
+        definitions += f"let amount={'2*width-imm' if right else 'imm-width'};"
+    return "{" + definitions + body + "}"
 
 
 def governing_predicates(
