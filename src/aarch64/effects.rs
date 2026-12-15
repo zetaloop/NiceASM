@@ -16,7 +16,8 @@ pub(super) mod system;
 use super::{Feature, Instruction, Register, SysReg, cpu, generated};
 pub use input::{RegisterInput, RegisterValues, Snapshot};
 pub use memory::{
-    MemoryAccess, MemoryAddress, MemoryDirection, MemoryOperation, MemoryOrder, MemoryRange,
+    BlockSize, MemoryAccess, MemoryAddress, MemoryDirection, MemoryOperation, MemoryOrder,
+    MemoryRange,
 };
 pub use ranges::{Access, RegisterAccess, Selection, VectorLengths};
 
@@ -45,6 +46,8 @@ pub struct Mode {
     pub protection: Option<bool>,
     /// Endianness of explicit data accesses in the current context.
     pub big_endian: Option<bool>,
+    /// Effective permission for block allocation tag instructions at EL0.
+    pub gm0: Option<bool>,
     /// Current effective vector length, in bytes.
     pub vl_bytes: Option<u32>,
     /// Streaming vector length, in bytes.
@@ -74,6 +77,7 @@ pub enum Storage {
 #[derive(Default)]
 pub(super) struct Execution {
     pub rcw: Option<rcw::Rcw>,
+    pub gm: bool,
     pub privileged: bool,
     pub streaming: bool,
     pub full: bool,
@@ -113,6 +117,7 @@ impl Mode {
         d128: None,
         protection: None,
         big_endian: None,
+        gm0: None,
         vl_bytes: None,
         svl_bytes: None,
         streaming: None,
@@ -313,6 +318,9 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
             |feature| inputs.get(feature).unwrap_or_else(|| self.feature(feature)) != Some(false);
         let needs_sme = execution.za || execution.streaming;
         let allowed = execution.rcw.is_none_or(|rcw| rcw.allowed(mode, available))
+            && (!execution.gm
+                || mode.el != Some(ExceptionLevel::EL0)
+                || (mode.gm0 != Some(false) && available(Feature::MTE_GM0)))
             && !(execution.privileged && mode.el == Some(ExceptionLevel::EL0)
                 || execution.za && mode.za == Some(false)
                 || execution.streaming && mode.streaming == Some(false))

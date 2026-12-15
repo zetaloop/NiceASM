@@ -1528,6 +1528,8 @@ def general(
             role = "Coverage::outside(64,56,4)"
         elif var == "t" and "AArch64_AllocationTagFromAddress(data)" in op:
             role = "Coverage::range(56,4)"
+        elif var == "t" and "data[index*:4]" in op and "GMID_EL1()" in op:
+            role = f"Coverage::tags(values,cpu,{location('n')}.register(word),{location('t')}.register(word))"
         elif var == "t" and "AArch64_AddressWithAllocationTag(X{64}(t), tag)" in op:
             role = "Coverage::outside(64,56,4)"
         elif var == "15" and "PSTATE.PACM" in op:
@@ -1603,7 +1605,7 @@ def emit_general(forms: list[Form]) -> list[str]:
     lines.extend(
         [
             "_=>General::default(),}}",
-            "pub(in crate::aarch64) fn coverage(id:u8, word:u32,values:&impl RegisterValues)->Coverage{match id{",
+            "pub(in crate::aarch64) fn coverage(id:u8, word:u32,values:&impl RegisterValues,cpu:Option<&impl crate::aarch64::cpu::Target>)->Coverage{match id{",
         ]
     )
     lines.extend(f"{k}=>{expr}," for expr, k in roles.items())

@@ -1,5 +1,64 @@
-use super::{Effects, RegisterValues, cpu, generated};
-use crate::aarch64::{Memory, Offset, Operand, Register, Writeback};
+use super::{Effects, RegisterInput, RegisterValues, cpu, generated, ranges::Coverage};
+use crate::aarch64::{Memory, Offset, Operand, Register, SysReg, Writeback};
+
+const GRANULE: u32 = 16;
+
+/// Size and natural alignment of a block, or its defining field on an unknown target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BlockSize {
+    Bytes(u32),
+    GmidBs,
+    DczidBs,
+    DczidTbs,
+}
+
+impl BlockSize {
+    pub fn bytes(self, cpu: &impl cpu::Target) -> Option<u32> {
+        let (register, shift) = match self {
+            Self::Bytes(n) => return Some(n),
+            Self::GmidBs => (SysReg::GMID_EL1, 0),
+            Self::DczidBs => (SysReg::DCZID_EL0, 0),
+            Self::DczidTbs => (SysReg::DCZID_EL0, 5),
+        };
+        let bs = (cpu.register(register)? >> shift) & 15;
+        let valid = match self {
+            Self::GmidBs => (2..=6).contains(&bs),
+            Self::DczidTbs => (2..=9).contains(&bs),
+            _ => bs <= 9,
+        };
+        valid.then_some(4 << bs)
+    }
+}
+
+impl Coverage {
+    pub(in crate::aarch64) fn tags(
+        values: &impl RegisterValues,
+        cpu: Option<&impl cpu::Target>,
+        base: Register,
+        source: Register,
+    ) -> Self {
+        let all = Self::range(0, 64);
+        if base == source {
+            return all;
+        }
+        let size = cpu.and_then(|cpu| BlockSize::GmidBs.bytes(cpu));
+        if size == Some(256) {
+            return all;
+        }
+        let Some(address) = values.read(RegisterInput::Register(base)) else {
+            return Self::optional(64);
+        };
+        // Every possible naturally aligned block contains the addressed granule.
+        let bytes = size.unwrap_or(GRANULE);
+        let first = ((address as u32 & 255) & !(bytes - 1)) / GRANULE;
+        let selected = Self::range(first * 4, bytes / GRANULE * 4);
+        if size.is_some() {
+            selected
+        } else {
+            selected.either(all)
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryOrder {
@@ -42,6 +101,13 @@ pub enum MemoryRange {
         /// Byte distance between consecutive structures.
         stride: u32,
     },
+    /// One four-bit allocation tag per 16-byte granule.
+    Tags(u32),
+    /// Block sizes are identified by the aligned address.
+    TagBlock,
+    DataBlock {
+        element_bytes: u16,
+    },
 }
 
 impl MemoryRange {
@@ -81,6 +147,10 @@ impl MemoryRange {
 pub enum MemoryAddress {
     Literal(u64),
     Base(Memory),
+    Aligned {
+        base: Memory,
+        size: BlockSize,
+    },
     /// The base is authenticated before adding the displacement.
     Authenticated(Memory),
 }
@@ -89,13 +159,21 @@ impl MemoryAddress {
     /// Computes the first byte from the pre-instruction registers. Authentication
     /// requires a separately authenticated base.
     pub fn resolve(self, mut read: impl FnMut(Register) -> Option<u64>) -> Option<u64> {
-        let m = match self {
+        let (m, alignment) = match self {
             Self::Literal(v) => return Some(v),
-            Self::Base(m) => m,
-            Self::Authenticated(_) => return None,
+            Self::Base(m) => (m, 1),
+            Self::Aligned {
+                base,
+                size: BlockSize::Bytes(bytes),
+            } => (base, bytes),
+            _ => return None,
         };
         let base = m.base.register;
-        let value = read(base)?;
+        let value = if base == Register::XZR {
+            0
+        } else {
+            read(base)?
+        };
         if m.writeback == Writeback::Post {
             return Some(value);
         }
@@ -111,7 +189,7 @@ impl MemoryAddress {
             }
             Offset::VectorLength(_) => return None,
         };
-        Some(value.wrapping_add(delta))
+        Some(value.wrapping_add(delta) & !u64::from(alignment.wrapping_sub(1)))
     }
 }
 
@@ -129,6 +207,7 @@ pub(in crate::aarch64) struct Transfer {
     operation: MemoryOperation,
     read: Option<MemoryOrder>,
     write: Option<MemoryOrder>,
+    tags: bool,
 }
 
 impl Transfer {
@@ -140,6 +219,7 @@ impl Transfer {
     ) -> Self {
         Self {
             range,
+            tags: false,
             operation,
             read: load.then_some(order),
             write: (!load).then_some(order),
@@ -155,10 +235,16 @@ impl Transfer {
         use MemoryOrder::*;
         Self {
             range: MemoryRange::single(bytes),
+            tags: false,
             operation,
             read: Some(if acquire { Acquire } else { Relaxed }),
             write: Some(if release { Release } else { Relaxed }),
         }
+    }
+
+    pub(in crate::aarch64) fn tagged(mut self) -> Self {
+        self.tags = true;
+        self
     }
 }
 
@@ -180,7 +266,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 MemoryOperation::CompareExchange | MemoryOperation::Exclusive
             )
             || execution.rcw.is_some_and(|rcw| !effects.rcw_store(rcw));
-        emit(MemoryAccess {
+        let mut access = MemoryAccess {
             address,
             range: transfer.range,
             operation: transfer.operation,
@@ -191,6 +277,29 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 order,
                 conditional: store,
             }),
-        });
+        };
+        if let MemoryAddress::Aligned { size, .. } = &mut access.address
+            && let Some(bytes) = self.cpu.and_then(|target| size.bytes(target))
+        {
+            *size = BlockSize::Bytes(bytes);
+            access.range = match access.range {
+                MemoryRange::TagBlock => MemoryRange::Tags(bytes / GRANULE),
+                MemoryRange::DataBlock { element_bytes } => {
+                    MemoryRange::contiguous(element_bytes, 1, bytes / u32::from(element_bytes))
+                }
+                range => range,
+            };
+        }
+        emit(access);
+        if transfer.tags {
+            let range = match access.range {
+                MemoryRange::Data {
+                    stride, structures, ..
+                } => MemoryRange::Tags(stride * structures / GRANULE),
+                MemoryRange::DataBlock { .. } => MemoryRange::TagBlock,
+                _ => unreachable!(),
+            };
+            emit(MemoryAccess { range, ..access });
+        }
     }
 }

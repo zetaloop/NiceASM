@@ -8,6 +8,7 @@ from .aarch64_decode import pattern, remaining
 
 if TYPE_CHECKING:
     from .aarch64 import Form
+    from .aarch64_system import System
 
 CLASSES = {
     "asisdlse",
@@ -178,9 +179,9 @@ def transfer(
     mask: int,
     value: int,
     slots: tuple[str, ...],
-) -> str:
+) -> tuple[str, str] | None:
     if group not in CLASSES and group != "loadlit":
-        return ""
+        return None
     names, _, width_of = decode_values(decode, fields, mask, value)
 
     def size(expr: str) -> int:
@@ -188,11 +189,23 @@ def transfer(
         assert isinstance(bits, int), expr
         return bits
 
+    def address(alignment: str | None = None) -> str:
+        slot = slots[-1]
+        if slot == "Slot::Address":
+            return "MemoryAddress::Literal(inst.target)"
+        assert slot.startswith("Slot::Memory(&")
+        form = slot.removeprefix("Slot::Memory(&").removesuffix(")")
+        base = f"{form}.read(inst.fields)"
+        if alignment:
+            return f"MemoryAddress::Aligned{{base:{base},size:BlockSize::{alignment}}}"
+        kind = "Authenticated" if group == "ldst_pac" else "Base"
+        return f"MemoryAddress::{kind}({base})"
+
     memory = re.search(r"\bMemAtomic(?:RCW)?\{([^}]*)\}", op)
     if not memory:
         descriptor = re.search(r"CreateAccDesc(\w+)\(([^;]+)\);", op)
-        if not descriptor or "MemOp_PREFETCH" in op or "MemTag" in op:
-            return ""
+        if not descriptor or "MemOp_PREFETCH" in op:
+            return None
         kind, params = descriptor.groups()
         load = "MemOp_LOAD" in params or kind == "LDAcqPC"
         assert load or "MemOp_STORE" in params
@@ -211,9 +224,25 @@ def transfer(
                 else "Release"
             )
         else:
-            assert kind in ("GPR", "ASIMD", "GCS")
+            assert kind in ("GPR", "ASIMD", "GCS", "LDGSTG", "LDGMSTGM")
+        alignment = None
+        tags = op.count("AArch64_MemTag(")
         if kind == "LS64":
             span = "MemoryRange::single(64)"
+        elif kind == "LDGMSTGM":
+            (reg,) = re.findall(r"UInt\((\w+)\(\).BS\)", op)
+            alignment = {"GMID_EL1": "GmidBs", "DCZID_EL0": "DczidBs"}[reg]
+            span = (
+                "MemoryRange::DataBlock{element_bytes:16}"
+                if "Mem{" in op
+                else "MemoryRange::TagBlock"
+            )
+        elif tags and "Mem{" not in op:
+            if "AlignDownSize(address, TAG_GRANULE)" in op:
+                alignment = "Bytes(16)"
+            span = f"MemoryRange::Tags({tags})"
+        elif tags and "TAG_GRANULE}" in op:
+            span = f"MemoryRange::contiguous(16,{tags},1)"
         elif "selem" in names:
             item = slots[0]
             assert item.startswith("Slot::List("), item
@@ -230,7 +259,11 @@ def transfer(
             span = f"MemoryRange::single({width_bytes})"
             if "ispair" in params:
                 span = f"MemoryRange::contiguous({width_bytes // 2},2,1)"
-        return f"Transfer::direct({span},MemoryOperation::{operation},MemoryOrder::{order},{str(load).lower()})"
+        extra = ".tagged()" if tags and "Mem{" in op else ""
+        return (
+            address(alignment),
+            f"Transfer::direct({span},MemoryOperation::{operation},MemoryOrder::{order},{str(load).lower()}){extra}",
+        )
     width = memory[1]
     if not width:
         (width,) = re.findall(r"bits\(([^)]+)\)\s*=\s*MemAtomic\{", op)
@@ -258,26 +291,55 @@ def transfer(
         "CompareExchange" if compare else "Update"
     )
     return (
-        f"Transfer::atomic({bits // 8},MemoryOperation::{relation},{acquire},{release})"
+        address(),
+        f"Transfer::atomic({bits // 8},MemoryOperation::{relation},{acquire},{release})",
     )
 
 
-def transfers(forms: list[Form]) -> list[str]:
+def zero_blocks(system: System) -> list[str]:
+    def types(node: object):
+        if isinstance(node, list):
+            for arm in node:
+                yield from types(arm)
+        elif isinstance(node, dict):
+            if node.get("name") == "AArch64_MemZero":
+                yield node["arguments"][1]["value"]
+            elif "access" in node:
+                yield from types(node["access"])
+
+    cases = []
+    for key, group, name, _ in system.ops:
+        calls = set(types(system.operations[key]))
+        if not calls:
+            continue
+        (kind,) = calls
+        assert group == "DC"
+        size = (
+            "DczidTbs"
+            if kind in {"CacheType_TagWrite", "CacheType_TagZero"}
+            else "DczidBs"
+        )
+        data = kind in {"CacheType_Data", "CacheType_Data_Tag"}
+        payload = "DataBlock{element_bytes:1}" if data else "TagBlock"
+        extra = ".tagged()" if kind == "CacheType_Data_Tag" else ""
+        cases.append(
+            f"super::SysOp::{group}_{name}=>(BlockSize::{size},Transfer::direct(MemoryRange::{payload},MemoryOperation::Transfer,MemoryOrder::Relaxed,false){extra}),"
+        )
+    assert cases
+    return cases
+
+
+def transfers(forms: list[Form], system: System) -> list[str]:
     groups: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
     for f in forms:
         if f.transfer:
-            address = f.operands[-1]
-            if address == "Slot::Address":
-                address = "MemoryAddress::Literal(inst.target)"
-            else:
-                assert address.startswith("Slot::Memory(")
-                form = address.removeprefix("Slot::Memory(&").removesuffix(")")
-                kind = "Authenticated" if f.group == "ldst_pac" else "Base"
-                address = f"MemoryAddress::{kind}({form}.read(inst.fields))"
-            groups[address, f.transfer].append(f.name)
+            groups[f.transfer].append(f.name)
     return [
-        "use super::effects::memory::{Transfer,MemoryAddress,MemoryOperation,MemoryOrder,MemoryRange};",
+        "use super::effects::memory::{BlockSize,Transfer,MemoryAddress,MemoryOperation,MemoryOrder,MemoryRange};",
         "pub(super) fn transfer(inst:&Instruction)->Option<(MemoryAddress,Transfer)>{Some(match inst.code(){",
+        "Code::SYS_CR_SYSTEMINSTRS=>{let(size,transfer)=match super::SysOp::read(inst.fields){",
+        *zero_blocks(system),
+        "_=>return None,};let base=super::effects::general::Field::X(0).register(inst.fields).into();(MemoryAddress::Aligned{base,size},transfer)},",
         *(
             "|".join(f"Code::{n}" for n in codes) + f"=>({slot},{action}),"
             for (slot, action), codes in groups.items()

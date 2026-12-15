@@ -76,7 +76,7 @@ impl Coverage {
     }
 }
 
-impl<V: RegisterValues, C> Effects<'_, V, C> {
+impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
     pub(super) fn vector_memory(&self) -> Option<impl Iterator<Item = RegisterAccess<Runs>>> {
         use VectorTransfer::*;
         let inst = self.instruction;
@@ -150,7 +150,7 @@ impl<V: RegisterValues, C> Effects<'_, V, C> {
                 if taken == Some(false) || terms[..i].iter().any(|(f, _)| f.register(word) == reg) {
                     return None;
                 }
-                let coverage = |id| registers::coverage(id, word, &self.values);
+                let coverage = |id| registers::coverage(id, word, &self.values, self.cpu);
                 let bits = terms[i + 1..]
                     .iter()
                     .filter(|(f, _)| f.register(word) == reg)

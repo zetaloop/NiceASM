@@ -147,6 +147,8 @@ def nzcv(
 
 def execution(op: str, decode: str, fields: Spans) -> str:
     conditions = []
+    if "IsGMEnabledAtEL0()" in op:
+        conditions.append("gm:true")
     if match := re.search(r"MemAtomicRCW\{(\d+)\}", op):
         wide = match[1] == "128"
         assert wide == ("if !IsD128Enabled(PSTATE.EL)" in op)

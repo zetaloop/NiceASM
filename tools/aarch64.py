@@ -80,7 +80,7 @@ class Form:
     simd: str = ""
     predicate: str = ""
     matrix: str = ""
-    transfer: str = ""
+    transfer: tuple[str, str] | None = None
 
 
 def text(element: ET.Element) -> str:
@@ -1314,10 +1314,10 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     lines.extend(aarch64_alias.emit(rows, ordered, upper_names))
     lines.extend(aarch64_effects.emit(rows))
     lines.extend(aarch64_registers.stack(rows))
-    lines.extend(memory.transfers(rows))
     lines.extend(aarch64_format.generate(rows))
     output.mkdir(parents=True, exist_ok=True)
     system = aarch64_system.generate(registers, source, output / "system.rs")
+    lines.extend(memory.transfers(rows, system))
     aarch64_requirements.generate(rows, system, source, output / "requirements.rs")
     nep = aarch64_float.fields(system.descriptions, "FPCR")["NEP"]
     lines.append(f"pub(super) const NEP:u32={nep.bit_length() - 1};")
