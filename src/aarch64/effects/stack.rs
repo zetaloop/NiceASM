@@ -2,8 +2,7 @@ use super::{
     Effects, ExceptionLevel, RegisterInput, RegisterValues, cpu, generated::registers, input,
 };
 use crate::aarch64::{
-    Code, Mnemonic, ModifierKind, Offset, Operand, PstateField, RegOperand, Register,
-    RegisterClass, SysReg,
+    Code, Mnemonic, Offset, Operand, PstateField, Register, RegisterClass, SysReg,
 };
 
 pub(in crate::aarch64) enum Stack {
@@ -135,7 +134,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 } else {
                     input::scalar(&self.values, r.into())?
                 };
-                extend(r, value)
+                r.extend(value)
             }
             _ => unreachable!(),
         };
@@ -153,20 +152,4 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         };
         Some(result.wrapping_sub(sp) as i64)
     }
-}
-
-fn extend(r: RegOperand, v: u64) -> u64 {
-    use ModifierKind::*;
-    let Some(m) = r.modifier() else { return v };
-    let value = match m.kind {
-        Uxtb => v & 0xff,
-        Uxth => v & 0xffff,
-        Uxtw => v & 0xffff_ffff,
-        Sxtb => v as i8 as u64,
-        Sxth => v as i16 as u64,
-        Sxtw => v as i32 as u64,
-        Uxtx | Sxtx | Lsl => v,
-        _ => unreachable!(),
-    };
-    value << m.amount
 }

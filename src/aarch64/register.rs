@@ -200,6 +200,22 @@ impl From<Register> for RegOperand {
 }
 
 impl RegOperand {
+    pub(super) fn extend(self, v: u64) -> u64 {
+        use ModifierKind::*;
+        let Some(m) = self.modifier() else { return v };
+        let value = match m.kind {
+            Uxtb => v & 0xff,
+            Uxth => v & 0xffff,
+            Uxtw => v & 0xffff_ffff,
+            Sxtb => v as i8 as u64,
+            Sxth => v as i16 as u64,
+            Sxtw => v as i32 as u64,
+            Uxtx | Sxtx | Lsl => v,
+            _ => unreachable!(),
+        };
+        value << m.amount
+    }
+
     pub const fn predicate(register: Register, predication: Predication) -> Self {
         Self {
             register,

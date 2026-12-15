@@ -4,6 +4,7 @@ pub(super) mod input;
 pub(super) mod lanes;
 pub(super) mod lookup;
 pub(super) mod matrix;
+pub(super) mod memory;
 pub(super) mod predicate;
 pub(super) mod ranges;
 pub(super) mod rcw;
@@ -14,6 +15,9 @@ pub(super) mod system;
 
 use super::{Feature, Instruction, Register, SysReg, cpu, generated};
 pub use input::{RegisterInput, RegisterValues, Snapshot};
+pub use memory::{
+    MemoryAccess, MemoryAddress, MemoryDirection, MemoryOperation, MemoryOrder, MemoryRange,
+};
 pub use ranges::{Access, RegisterAccess, Selection, VectorLengths};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

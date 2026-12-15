@@ -80,6 +80,7 @@ class Form:
     simd: str = ""
     predicate: str = ""
     matrix: str = ""
+    transfer: str = ""
 
 
 def text(element: ET.Element) -> str:
@@ -1049,6 +1050,15 @@ def forms(
                         ),
                         aarch64_registers.predicate(entry[0], operation_asl, decode),
                         aarch64_registers.matrix(entry[0], operation_asl),
+                        memory.transfer(
+                            entry[0],
+                            operation_asl,
+                            decode + "\n" + post,
+                            fields,
+                            fixed,
+                            bits,
+                            slots,
+                        ),
                     )
                     for ident, spelling, fixed, bits in identities
                 )
@@ -1304,6 +1314,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     lines.extend(aarch64_alias.emit(rows, ordered, upper_names))
     lines.extend(aarch64_effects.emit(rows))
     lines.extend(aarch64_registers.stack(rows))
+    lines.extend(memory.transfers(rows))
     lines.extend(aarch64_format.generate(rows))
     output.mkdir(parents=True, exist_ok=True)
     system = aarch64_system.generate(registers, source, output / "system.rs")

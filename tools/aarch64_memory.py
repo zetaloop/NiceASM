@@ -1,8 +1,13 @@
 import re
+from collections import defaultdict
 from itertools import product
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
 from .aarch64_decode import pattern, remaining
+
+if TYPE_CHECKING:
+    from .aarch64 import Form
 
 CLASSES = {
     "asisdlse",
@@ -163,6 +168,122 @@ def constant(
     if mask & bits != bits:
         raise ValueError(f"variable address scale: {expr}")
     return (value & bits) >> start
+
+
+def transfer(
+    group: str,
+    op: str,
+    decode: str,
+    fields: Spans,
+    mask: int,
+    value: int,
+    slots: tuple[str, ...],
+) -> str:
+    if group not in CLASSES and group != "loadlit":
+        return ""
+    names, _, width_of = decode_values(decode, fields, mask, value)
+
+    def size(expr: str) -> int:
+        bits = width_of(expr)
+        assert isinstance(bits, int), expr
+        return bits
+
+    memory = re.search(r"\bMemAtomic(?:RCW)?\{([^}]*)\}", op)
+    if not memory:
+        descriptor = re.search(r"CreateAccDesc(\w+)\(([^;]+)\);", op)
+        if not descriptor or "MemOp_PREFETCH" in op or "MemTag" in op:
+            return ""
+        kind, params = descriptor.groups()
+        load = "MemOp_LOAD" in params or kind == "LDAcqPC"
+        assert load or "MemOp_STORE" in params
+        order = "Relaxed"
+        operation = "Transfer"
+        if kind in ("ExLDST", "LS64"):
+            operation = "Exclusive" if kind == "ExLDST" else "Block"
+            if names["acqrel"] == "TRUE":
+                order = "Acquire" if load else "Release"
+        elif kind == "LOR":
+            order = "LimitedAcquire" if load else "LimitedRelease"
+        elif kind in ("LDAcqPC", "ASIMDAcqRel", "AcqRel"):
+            order = (
+                ("Acquire" if kind == "AcqRel" else "AcquireRcpc")
+                if load
+                else "Release"
+            )
+        else:
+            assert kind in ("GPR", "ASIMD", "GCS")
+        if kind == "LS64":
+            span = "MemoryRange::single(64)"
+        elif "selem" in names:
+            item = slots[0]
+            assert item.startswith("Slot::List("), item
+            if "rpt" in op:
+                q, n = fields["Q"]
+                assert n == 1
+                layout = f"Some(({int(names['selem'])},8<<((inst.fields>>{q})&1)))"
+            else:
+                layout = "None"
+            span = f"MemoryRange::list(const{{{item}}}.read(inst),{layout})"
+        else:
+            (width,) = re.findall(r"\bMem\{([^}]+)\}", op)
+            width_bytes = size(width) // 8
+            span = f"MemoryRange::single({width_bytes})"
+            if "ispair" in params:
+                span = f"MemoryRange::contiguous({width_bytes // 2},2,1)"
+        return f"Transfer::direct({span},MemoryOperation::{operation},MemoryOrder::{order},{str(load).lower()})"
+    width = memory[1]
+    if not width:
+        (width,) = re.findall(r"bits\(([^)]+)\)\s*=\s*MemAtomic\{", op)
+    bits = size(width)
+    acquire = "false"
+    if names["acquire"] != "FALSE" and constant("A", names, fields, mask, value):
+        test, _, dest = names["acquire"].partition(" && ")
+        assert test == "A == '1'"
+        acquire = "true"
+        if dest:
+            reg = dest.split()[0]
+            if reg in names:
+                reg = names[reg].removeprefix("UInt(").removesuffix(")")
+            assert dest.endswith(("!= 31", "!= '11111'"))
+            start, n = fields[reg]
+            assert n == 5
+            acquire = (
+                f"(inst.fields>>{start})&31!=31" if start else "inst.fields&31!=31"
+            )
+    assert names["release"] == "R == '1'"
+    release = str(bool(constant("R", names, fields, mask, value))).lower()
+    compare = "MemAtomicOp_CAS" in op
+    checked = "MemAtomicRCW" in op
+    relation = ("Checked" if checked else "") + (
+        "CompareExchange" if compare else "Update"
+    )
+    return (
+        f"Transfer::atomic({bits // 8},MemoryOperation::{relation},{acquire},{release})"
+    )
+
+
+def transfers(forms: list[Form]) -> list[str]:
+    groups: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
+    for f in forms:
+        if f.transfer:
+            address = f.operands[-1]
+            if address == "Slot::Address":
+                address = "MemoryAddress::Literal(inst.target)"
+            else:
+                assert address.startswith("Slot::Memory(")
+                form = address.removeprefix("Slot::Memory(&").removesuffix(")")
+                kind = "Authenticated" if f.group == "ldst_pac" else "Base"
+                address = f"MemoryAddress::{kind}({form}.read(inst.fields))"
+            groups[address, f.transfer].append(f.name)
+    return [
+        "use super::effects::memory::{Transfer,MemoryAddress,MemoryOperation,MemoryOrder,MemoryRange};",
+        "pub(super) fn transfer(inst:&Instruction)->Option<(MemoryAddress,Transfer)>{Some(match inst.code(){",
+        *(
+            "|".join(f"Code::{n}" for n in codes) + f"=>({slot},{action}),"
+            for (slot, action), codes in groups.items()
+        ),
+        "_=>return None,})}",
+    ]
 
 
 def constraint_tests(source: str) -> list[str]:
