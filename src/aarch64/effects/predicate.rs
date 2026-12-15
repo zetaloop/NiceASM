@@ -1465,6 +1465,81 @@ impl<V: RegisterValues> Effects<'_, V> {
     }
 }
 
+pub(in crate::aarch64) enum Ffr {
+    Read(Register, Option<Register>),
+    Write(Option<Register>),
+}
+
+impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn ffr(&self) -> Option<impl Iterator<Item = RegisterAccess> + use<V>> {
+        let action = super::generated::registers::ffr(self.instruction)?;
+        let vl = self.mode.vl_bytes;
+        use Access::*;
+        use Storage::Register as Reg;
+        let (src, dest, guard) = match action {
+            Ffr::Read(d, p) => (Some(Storage::Ffr), Reg(d), p),
+            Ffr::Write(n) => (n.map(Reg), Storage::Ffr, None),
+        };
+        let mask = guard.map(|p| Predicate::mask(&self.values, p, vl.unwrap_or(MIN_PL), 1, 0));
+        let lengths = VectorLengths::current(vl);
+        let mut first = 0;
+        let mut source = src;
+        let reads = core::iter::from_fn(move || {
+            let storage = source?;
+            let (access, bits) = if let Some(ref p) = mask {
+                if let Some((certain, run)) = p.selected(vl.unwrap_or(MIN_PL), 0, 1, 1, true, first)
+                {
+                    first = run.first + (run.count - 1) * run.stride + run.size;
+                    (
+                        if certain { Read } else { ConditionalRead },
+                        Some(Selection::Fixed(run)),
+                    )
+                } else if vl.is_none() {
+                    source = None;
+                    (
+                        ConditionalRead,
+                        Some(Selection::PredicateBits {
+                            first: MIN_PL,
+                            stride: 1,
+                        }),
+                    )
+                } else {
+                    return None;
+                }
+            } else {
+                source = None;
+                (Read, None)
+            };
+            Some(RegisterAccess {
+                storage,
+                access,
+                lengths: if matches!(bits, Some(Selection::PredicateBits { .. })) {
+                    VectorLengths::above(MIN_PL)
+                } else {
+                    lengths
+                },
+                bits,
+            })
+        });
+        Some(
+            guard
+                .map(|r| RegisterAccess {
+                    lengths,
+                    storage: Reg(r),
+                    access: Read,
+                    bits: None,
+                })
+                .into_iter()
+                .chain(reads)
+                .chain([RegisterAccess {
+                    lengths,
+                    storage: dest,
+                    access: Write,
+                    bits: None,
+                }]),
+        )
+    }
+}
 
 pub(super) enum Predicate {
     Mask { set: Plane, clear: Plane },

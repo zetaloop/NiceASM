@@ -196,16 +196,92 @@ def emit(
                 yield f, action
 
 
+        if f.lanes:
+            assert len(f.operands) in (2, 3)
 
     lines.append("use crate::aarch64::effects::predicate::Action;")
     by_code("predicate", "Action", predicates())
+    lines.append("use crate::aarch64::effects::general::VectorTransfer;")
+    by_word(
+        "vector_memory",
+        "VectorTransfer",
+        ((f, f"VectorTransfer::{f.vector_memory}") for f in forms if f.vector_memory),
+    )
     lines.append("use crate::aarch64::{RegOperand,effects::ranges::Selection};")
     variants(
         "region(code:Code,source:RegOperand)->Option<Selection>{Some(match code{",
         ((f, f.region) for f in forms if f.region),
     )
+    lines.append("use crate::aarch64::effects::lanes::{Lanes,Use,AddressUse};")
+    by_code(
+        "address_use",
+        "AddressUse",
+        ((f, f.lanes) for f in forms if len(f.operands) == 2),
+    )
+    by_word("lanes", "Lanes", ((f, f.lanes) for f in forms if len(f.operands) == 3))
+    lines.append("use crate::aarch64::effects::predicate::Ffr;")
+    by_word("ffr", "Ffr", ((f, f.ffr) for f in forms))
 
     output.write_text("\n".join(lines) + "\n")
+
+
+def ffr(op: str, decode: str, fields: Spans) -> str:
+    if "FFR{}()" not in op and "FFR{PL}() =" not in op:
+        return ""
+    names = declarations(decode)
+
+    def reg(variable: str) -> str:
+        field = names[variable].removeprefix("UInt(").removesuffix(")")
+        start, n = fields[field]
+        assert n == 4
+        bits = f"(word >> {start})" if start else "word"
+        return f"Register{{class:RegisterClass::P,number:{bits} as u8 & 15}}"
+
+    if "FFR{}()" in op:
+        mask = f"Some({reg('g')})" if "P{}(g)" in op else "None"
+        return f"Ffr::Read({reg('d')},{mask})"
+    source = f"Some({reg('n')})" if "P{}(n)" in op else "None"
+    return f"Ffr::Write({source})"
+
+
+def lanes(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
+    """The element loop, including its actual predicate width and transfer size."""
+    scan = re.search(r"ActivePredicateElement\{([^}]+)\}\(mask, [^,]+, (\w+)\)", op)
+    if not scan:
+        transfer = re.search(
+            r"(= )?(?:AArch64_MemSingle|Mem)\{(\w+)\}\(addr, accdesc", op
+        )
+        if not transfer:
+            assert "result[e*:esize] = addr + (offset * mbytes)" in op
+            return "Calculate"
+        load = transfer[1] is not None
+        limit = "None"
+        if m := re.search(r"if VL < (\d+) then EndOfDecode\(Decode_UNDEF\)", op):
+            assert transfer[2] == m[1]
+            limit = f"Some({int(m[1]) // 8})"
+        return f"{'Load' if load else 'Store'}({limit})"
+    names, _, width = decode_values(decode, fields, mask, word)
+    limit = scan[1]
+    if limit in ("PL", "PL*nreg"):
+        limit = "None"
+    else:
+        assert f"P{{PL}}(g)[{int(limit) - 1}:0]" in op
+        limit = f"Some({int(limit)})"
+    element = width(scan[2])
+    step = element // 8 if isinstance(element, int) else f"{element}/8"
+    if "Hint_Prefetch(" in op:
+        role = "Prefetch"
+    elif "MemOp_STORE" in op:
+        role = f"Store({width('msize') if 'msize' in names else element})"
+    elif "ElemFFR(" in op:
+        assert "MemNF{" in op and "ElemFFR(e, esize) = '0'" in op
+        assert "unknown || ElemFFR(e, esize)" in op and "orig[e*:esize]" in op
+        role = "FirstFault" if "if accdesc.first then" in op else "NonFault"
+    else:
+        assert "MemOp_LOAD" in op
+        role = "Load"
+    check = "Unpredictable_CHECKSPNONEACTIVE" in op
+    return f"Lanes{{step:{step},limit:{limit},usage:Use::{role},check_sp:{str(check).lower()}}}"
 
 
 def predicate(group: str, op: str, decode: str) -> str:
@@ -390,6 +466,21 @@ def arg(value: int | str) -> int | str:
             if not depth:
                 return value[1:-1] if i == len(value) - 1 else value
     return value
+
+
+def vector_memory(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
+    if not re.search(r"\bV\{", op):
+        return ""
+    if "MemOp_LOAD" in op:
+        return "Load"
+    if "MemOp_STORE" in op:
+        action = "Store"
+    else:
+        assert "CreateAccDescFPAtomicOp(" in op and "value = V{datasize}(s);" in op
+        action = "Exchange" if "V{datasize}(t) = data;" in op else "Store"
+    _, _, width = decode_values(decode, fields, mask, word)
+    size = width("datasize")
+    return f"{action}({arg(size)})"
 
 
 def governing_predicates(

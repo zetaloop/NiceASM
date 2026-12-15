@@ -66,7 +66,10 @@ class Form:
     choice: str = ""
     pc: aarch64_registers.ProgramCounter | None = None
     general: aarch64_registers.General | None = None
+    lanes: str = ""
+    ffr: str = ""
     region: str | None = None
+    vector_memory: str = ""
     predicate: str = ""
 
 
@@ -1001,9 +1004,20 @@ def forms(
                             )
                         )
                         else None,
+                        aarch64_registers.lanes(
+                            operation_asl, decode, fields, fixed, bits
+                        )
+                        if addressed and entry[0] in scalable
+                        else "",
+                        aarch64_registers.ffr(operation_asl, decode, fields),
                         aarch64_registers.vector_selection(
                             operation_asl, decode, fields, fixed, bits
                         ),
+                        aarch64_registers.vector_memory(
+                            operation_asl, decode + "\n" + post, fields, fixed, bits
+                        )
+                        if entry[0] in integer
+                        else "",
                         aarch64_registers.predicate(entry[0], operation_asl, decode),
                     )
                     for ident, spelling, fixed, bits in identities
