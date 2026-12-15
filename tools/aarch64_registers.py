@@ -199,6 +199,8 @@ def emit(
     for f in forms:
         if f.simd:
             assert not (f.choice or f.lookup or f.matrix or f.lanes), f.name
+        if f.lookup:
+            assert len(f.operands) == 3
         if f.lanes:
             assert len(f.operands) in (2, 3)
 
@@ -206,6 +208,8 @@ def emit(
     by_code("predicate", "Action", predicates())
     lines.append("use crate::aarch64::effects::simd::{Operation,Input,Segment,Shift};")
     by_code("simd", "Operation", ((f, f.simd) for f in forms))
+    lines.append("use crate::aarch64::effects::lookup::Lookup;")
+    by_code("lookup", "Lookup", ((f, f.lookup) for f in forms))
     qc = aarch64_float.fields(system.descriptions, "FPSR")["QC"]
     lines.append(f"pub(in crate::aarch64) const QC:u32={qc.bit_length() - 1};")
     by_word("shift", "(Coverage,Coverage,bool)", ((f, f.shift) for f in forms))
@@ -473,6 +477,27 @@ def simd(group: str, op: str, decode: str, fields: Spans, mask: int, word: int) 
     assert re.search(r"\bV(?:part)?\{[^}]*\}\(r?d(?:, part)?\)\s*=", op), op
     inputs = ",".join("Input::" + reads.get(name, "None") for name in "dnma")
     return f"Read([{inputs}],{str('FPSR().QC' in op).lower()})"
+
+
+def lookup(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
+    if "table[index*:" in op or "table1[index*:" in op:
+        names = declarations(decode)
+        if "isize" in names:
+            return f"Packed{{bits:{names['isize']},word_stride:{str('table[index*:32]' in op).lower()}}}"
+        cond = re.fullmatch(r"\((\w+) == '0'\)", names["is_tbl"])
+        assert cond
+        preserve = bool(constant(cond[1], names, fields, mask, word))
+        segmented = False
+    elif (
+        "operand1[element2*:esize]" in op
+        or "table[idx*:esize]" in op
+        or "operand1[(s * elements + idx)*:esize]" in op
+    ):
+        preserve = "= Z{}(d);" in op
+        segmented = "segments : integer = VL DIV 128" in op
+    else:
+        return ""
+    return f"Elements{{preserve:{str(preserve).lower()},segmented:{str(segmented).lower()}}}"
 
 
 def predicate(group: str, op: str, decode: str) -> str:
