@@ -22,6 +22,9 @@ impl RegList {
 
     pub fn registers(self) -> impl ExactSizeIterator<Item = RegOperand> {
         (0..self.count).map(move |i| {
+            if i == 0 {
+                return self.first;
+            }
             let mut reg = self.first;
             reg.register.number = reg
                 .register
