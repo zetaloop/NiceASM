@@ -113,7 +113,7 @@ impl Effects<'_> {
             FlagRule::Shift(_, _, Some(n)) => {
                 values.and_then(|v| v.read(Register(i.registers[usize::from(n)])))
             }
-            FlagRule::Leaves(_) => values.and_then(super::RegisterValues::selector),
+            FlagRule::Leaves(_) => values.and_then(|v| v.selector()),
             FlagRule::Compare(_, scc) if !matches!(scc, 10 | 11) => {
                 values.and_then(|v| v.read(Register(self.status_register())))
             }

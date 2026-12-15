@@ -404,16 +404,22 @@ pub struct Effects<'a, V = ()> {
     pub(crate) values: V,
 }
 
-pub trait RegisterValues {
+pub trait Source {
     const PROVIDED: bool = true;
-    fn read(&self, input: super::AddressInput) -> Option<u64>;
     fn selector(&self) -> Option<u64> {
         None
     }
 }
 
-impl RegisterValues for () {
+pub trait RegisterValues: Source {
+    fn read(&self, input: super::AddressInput) -> Option<u64>;
+}
+
+impl Source for () {
     const PROVIDED: bool = false;
+}
+
+impl RegisterValues for () {
     #[inline]
     fn read(&self, _: super::AddressInput) -> Option<u64> {
         None
@@ -427,15 +433,17 @@ pub struct Snapshot<F> {
     pub(super) selector: Option<u64>,
 }
 
+impl<F> Source for Snapshot<F> {
+    #[inline]
+    fn selector(&self) -> Option<u64> {
+        self.selector
+    }
+}
+
 impl<F: Fn(super::AddressInput) -> Option<u64>> RegisterValues for Snapshot<F> {
     #[inline]
     fn read(&self, input: super::AddressInput) -> Option<u64> {
         (self.read)(input)
-    }
-
-    #[inline]
-    fn selector(&self) -> Option<u64> {
-        self.selector
     }
 }
 

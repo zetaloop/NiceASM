@@ -37,9 +37,9 @@ pub use flags::FlagEffects;
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind, Syntax};
 pub use generated::cpu::Feature;
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};
-use instruction::RegisterValues;
 pub use instruction::{
-    Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand, Repeat, Rounding, Snapshot,
+    Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand, RegisterValues, Repeat,
+    Rounding, Snapshot,
 };
 pub use memory::{ControlValue, MaskLayout, MemoryAccess, MemoryAddress, MemoryRange, MemorySpace};
 pub use metadata::{
