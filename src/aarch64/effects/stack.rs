@@ -15,8 +15,8 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     /// Byte adjustment of the current stack on normal completion, excluding tag and
     /// authentication changes. Returns `None` if the stack can change or the adjustment varies.
     pub fn stack_delta(&self) -> Option<i64> {
-        let e = self.executing(&mut cpu::Inputs::default())?;
-        let i = e.instruction;
+        let i = self.instruction;
+        let e = self.executing(&super::generated::execution(i), &mut cpu::Inputs::default())?;
         let mode = e.mode;
         match i.code() {
             Code::MSR_SI_PSTATE => {

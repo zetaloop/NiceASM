@@ -6,6 +6,7 @@ pub(super) mod lookup;
 pub(super) mod matrix;
 pub(super) mod predicate;
 pub(super) mod ranges;
+pub(super) mod rcw;
 pub(super) mod select;
 pub(super) mod simd;
 pub(super) mod stack;
@@ -34,6 +35,12 @@ pub struct Mode {
     pub nvx: Option<u8>,
     /// Effective `HCRX_EL2.NVTGE`.
     pub nvtge: Option<bool>,
+    /// Effective use of 128-bit translation descriptors.
+    pub d128: Option<bool>,
+    /// Effective descriptor protection, always enabled for 128-bit descriptors.
+    pub protection: Option<bool>,
+    /// Endianness of explicit data accesses in the current context.
+    pub big_endian: Option<bool>,
     /// Current effective vector length, in bytes.
     pub vl_bytes: Option<u32>,
     /// Streaming vector length, in bytes.
@@ -62,6 +69,7 @@ pub enum Storage {
 
 #[derive(Default)]
 pub(super) struct Execution {
+    pub rcw: Option<rcw::Rcw>,
     pub privileged: bool,
     pub streaming: bool,
     pub full: bool,
@@ -98,6 +106,9 @@ impl Mode {
         el2_host: None,
         nvx: None,
         nvtge: None,
+        d128: None,
+        protection: None,
+        big_endian: None,
         vl_bytes: None,
         svl_bytes: None,
         streaming: None,
@@ -249,11 +260,18 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     }
 
     fn paths(&self) -> Paths {
-        self.execution(&mut cpu::Inputs::default())
+        self.execution(
+            &generated::execution(self.instruction),
+            &mut cpu::Inputs::default(),
+        )
     }
 
-    fn executing(&self, inputs: &mut cpu::Inputs) -> Option<Effects<'a, &V, C>> {
-        let paths = self.execution(inputs);
+    fn executing(
+        &self,
+        execution: &Execution,
+        inputs: &mut cpu::Inputs,
+    ) -> Option<Effects<'a, &V, C>> {
+        let paths = self.execution(execution, inputs);
         if paths.empty() {
             return None;
         }
@@ -276,7 +294,7 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
         })
     }
 
-    fn execution(&self, inputs: &mut cpu::Inputs) -> Paths {
+    fn execution(&self, execution: &Execution, inputs: &mut cpu::Inputs) -> Paths {
         let mode = self.mode;
         if let Some(cpu) = self.cpu
             && self.instruction.requirements().evaluate(cpu, inputs) == Some(false)
@@ -287,13 +305,13 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
                 restricted: false,
             };
         }
-        let execution = generated::execution(self.instruction);
         let available =
             |feature| inputs.get(feature).unwrap_or_else(|| self.feature(feature)) != Some(false);
         let needs_sme = execution.za || execution.streaming;
-        let allowed = !(execution.privileged && mode.el == Some(ExceptionLevel::EL0)
-            || execution.za && mode.za == Some(false)
-            || execution.streaming && mode.streaming == Some(false))
+        let allowed = execution.rcw.is_none_or(|rcw| rcw.allowed(mode, available))
+            && !(execution.privileged && mode.el == Some(ExceptionLevel::EL0)
+                || execution.za && mode.za == Some(false)
+                || execution.streaming && mode.streaming == Some(false))
             && (!execution.zt0 || available(Feature::SME2))
             && (!needs_sme || available(Feature::SME));
         let varies = execution.sve

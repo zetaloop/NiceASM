@@ -355,15 +355,19 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     /// A storage location can have several disjoint ranges in the same direction.
     pub fn registers(&self, mut emit: impl FnMut(RegisterAccess)) {
         let mut inputs = cpu::Inputs::default();
-        let Some(effects) = self.executing(&mut inputs) else {
+        let inst = self.instruction;
+        let execution = generated::execution(inst);
+        let Some(effects) = self.executing(&execution, &mut inputs) else {
             return;
         };
         if effects.system_effects(&mut emit) {
             return;
         }
-        let inst = self.instruction;
         let plan = generated::registers::plan(inst.code());
         if plan.control {
+            if let Some(rcw) = execution.rcw {
+                effects.rcw_masks(rcw, &mut emit);
+            }
             generated::registers::control(inst, &self.values)
                 .accesses(VectorLengths::current(effects.mode.vl_bytes))
                 .map(Into::into)

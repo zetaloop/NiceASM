@@ -147,6 +147,16 @@ def nzcv(
 
 def execution(op: str, decode: str, fields: Spans) -> str:
     conditions = []
+    if match := re.search(r"MemAtomicRCW\{(\d+)\}", op):
+        wide = match[1] == "128"
+        assert wide == ("if !IsD128Enabled(PSTATE.EL)" in op)
+        (operation,) = re.findall(r"CreateAccDescRCW\(MemAtomicOp_(\w+),", op)
+        soft = declarations(decode)["soft"].lower()
+        assert fields["Rt"] == (0, 5)
+        assert fields["Rt2" if wide and operation != "CAS" else "Rs"] == (16, 5)
+        conditions.append(
+            f"rcw:Some(Rcw{{operation:Operation::{operation.title()},wide:{str(wide).lower()},soft:{soft}}})"
+        )
     if re.search(
         r"if (?:!Halted\(\) \|\| )?PSTATE\.EL == EL0(?: \|\| [^;]+)? then\s+Undefined\(\);",
         op,
@@ -227,7 +237,7 @@ def emit(forms: list[Form]) -> list[str]:
                 action = f"{{let taken={f.pc.test};{action}}}"
             rules[action, guard].append(f.name)
     return [
-        "pub(super) fn execution(inst:&Instruction)->super::effects::Execution {use super::{Feature,effects::Execution};match inst.code {",
+        "pub(super) fn execution(inst:&Instruction)->super::effects::Execution {use super::{Feature,effects::{Execution,rcw::{Rcw,Operation}}};match inst.code {",
         *(
             "|".join(f"Code::{n}" for n in ns)
             + f"=>Execution{{{path},..Execution::default()}},"
