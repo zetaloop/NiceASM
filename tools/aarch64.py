@@ -75,9 +75,11 @@ class Form:
     merge: tuple[int, bool] | None = None
     element_copy: bool = False
     shift: str = ""
+    product: str = ""
     lookup: str = ""
     simd: str = ""
     predicate: str = ""
+    matrix: str = ""
 
 
 def text(element: ET.Element) -> str:
@@ -1038,6 +1040,7 @@ def forms(
                             and "result[0+:esize] = operand;" in operation_asl
                         ),
                         aarch64_registers.vector_shift(operation_asl, decode, fields),
+                        aarch64_float.product(operation_asl, decode),
                         aarch64_registers.lookup(
                             operation_asl, decode, fields, fixed, bits
                         ),
@@ -1045,6 +1048,7 @@ def forms(
                             entry[0], operation_asl, decode, fields, fixed, bits
                         ),
                         aarch64_registers.predicate(entry[0], operation_asl, decode),
+                        aarch64_registers.matrix(entry[0], operation_asl),
                     )
                     for ident, spelling, fixed, bits in identities
                 )

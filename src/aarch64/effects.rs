@@ -3,6 +3,7 @@ pub(super) mod general;
 pub(super) mod input;
 pub(super) mod lanes;
 pub(super) mod lookup;
+pub(super) mod matrix;
 pub(super) mod predicate;
 pub(super) mod ranges;
 pub(super) mod select;

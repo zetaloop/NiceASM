@@ -197,6 +197,26 @@ def emit(
                     action = f"Exponent({exponent})"
                 yield f, action
 
+    def matrices():
+        for f in forms:
+            if f.matrix:
+                yield f, f.matrix
+            elif (
+                f.group
+                in {
+                    "mortlach_zero",
+                    "mortlach_multi_zero",
+                    "mortlach_zero_zt",
+                    "mortlach_extract_zt",
+                    "mortlach_insert_zt",
+                    "mortlach_move_to_zt",
+                }
+                or f.product
+                or re.fullmatch(
+                    r"mortlach_(?:i\d+i\d+|bini\d+)(?:_2in4ss)?_prod4?", f.group
+                )
+            ):
+                yield f, "Transfer"
 
     for f in forms:
         if f.simd:
@@ -215,6 +235,8 @@ def emit(
     qc = aarch64_float.fields(system.descriptions, "FPSR")["QC"]
     lines.append(f"pub(in crate::aarch64) const QC:u32={qc.bit_length() - 1};")
     by_word("shift", "(Coverage,Coverage,bool)", ((f, f.shift) for f in forms))
+    lines.append("use crate::aarch64::effects::matrix::Matrix;")
+    by_code("matrix_transfer", "Matrix", matrices())
     lines.append(
         "pub(in crate::aarch64) fn element_copy(code:Code)->bool{matches!(code,"
         + "|".join(f"Code::{f.name}" for f in forms if f.element_copy)
@@ -301,6 +323,53 @@ def lanes(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
         role = "Load"
     check = "Unpredictable_CHECKSPNONEACTIVE" in op
     return f"Lanes{{step:{step},limit:{limit},usage:Use::{role},check_sp:{str(check).lower()}}}"
+
+
+def slices(op: str) -> Iterator[tuple[str, str]]:
+    for source in re.finditer(
+        r"\b(\w+)\s*(?::\s*bits\(128\))?\s*=\s*V\{(?:128)?\}\(([dnma])\);", op
+    ):
+        variable = source[1]
+        tail = op[source.end() :]
+        uses = re.findall(rf"\b{variable}\b(?:\[([^]]+)\])?", tail)
+        if remove := re.search(rf"LSR\({variable}, (\d+)\)", tail):
+            assert uses == [""]
+            uses = [f"127:{remove[1]}"]
+        if not uses or not all(re.fullmatch(r"\d+:\d+", u) for u in uses):
+            continue
+        bits = 0
+        for use in uses:
+            high, low = map(int, use.split(":"))
+            bits |= ((1 << (high + 1)) - 1) ^ ((1 << low) - 1)
+        if bits != (1 << 128) - 1:
+            assert all(
+                (bits >> (32 * i)) & 0xFFFFFFFF in (0, 0xFFFFFFFF) for i in range(4)
+            )
+            words = sum(((bits >> (32 * i)) & 1) << i for i in range(4))
+            yield source[2], f"Words({words})"
+
+
+def matrix(group: str, op: str) -> str:
+    if not group.startswith("mortlach_") or "CheckStreamingSVEAndZAEnabled()" not in op:
+        return ""
+    if "Mem{" in op or not re.search(r"Z\{(?:VL)?\}\(", op):
+        return ""
+    if group == "mortlach_addhv":
+        assert "operand_src[row*:esize]" in op or "operand_src[col*:esize]" in op
+        return f"Add{{horizontal:{str('operand_src[col*:esize]' in op).lower()}}}"
+    if "ZAvector{" not in op and "ZAslice{" not in op:
+        return ""
+    reads = bool(re.search(r"= ZA(?:vector|slice)\{", op))
+    writes = bool(re.search(r"ZA(?:vector|slice)\{[^}]*\}\([^)]+\) =", op))
+    assert reads or writes
+    assert "Mem" not in op
+    half = "None"
+    if pair := re.search(
+        r"let s : integer = 2 \* \(segmentbase \+ index\)( \+ 1)?;", op
+    ):
+        assert "operand2[s*:16]" in op
+        half = f"Some({int(bool(pair[1]))})"
+    return f"Slice{{read:{str(reads).lower()},write:{str(writes).lower()},half:{half}}}"
 
 
 def segment(group: str, op: str, decode: str) -> str:

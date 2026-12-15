@@ -1302,6 +1302,194 @@ impl Search {
     }
 }
 
+impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn tile_add(
+        &self,
+        [lane, other]: [Register; 2],
+        source: Register,
+        step: u32,
+        mut emit: impl FnMut(RegisterAccess),
+    ) {
+        let vl = self.mode.vl_bytes;
+        let common = vl.unwrap_or(MIN_PL);
+        let lengths = VectorLengths::current(vl);
+        let role = |r, access, bits, lengths| RegisterAccess {
+            storage: Storage::Register(r),
+            access,
+            bits,
+            lengths,
+        };
+        emit(role(
+            lane,
+            Access::Read,
+            Predicate::governing(vl, step),
+            lengths,
+        ));
+        let mask = Predicate::mask(&self.values, lane, common, step, 0);
+        if lane == other {
+            mask.vector(source, vl, step, &mut emit);
+            return;
+        }
+        emit(role(
+            other,
+            Access::Read,
+            Predicate::governing(vl, step),
+            lengths,
+        ));
+        if vl.is_some() && mask.any(common, step) == Some(false) {
+            return;
+        }
+        let mut any = Some(false);
+        for bit in (0..common).step_by(step as usize) {
+            match self.values.read(RegisterInput::Predicate {
+                register: other,
+                bit,
+            }) {
+                Some(v) if v & 1 != 0 => {
+                    any = Some(true);
+                    break;
+                }
+                None => any = None,
+                _ => (),
+            }
+        }
+        for (ls, extra) in lengths.groups(|n| n > common) {
+            if !extra && any == Some(false) {
+                continue;
+            }
+            let unit = step * 8;
+            let mut first = 0;
+            while let Some((certain, r)) = mask.selected(common, 0, step, unit, true, first) {
+                first = (r.first + (r.count - 1) * r.stride + r.size) / unit;
+                let access = if certain && any == Some(true) {
+                    Access::Read
+                } else {
+                    Access::ConditionalRead
+                };
+                emit(role(source, access, Some(Selection::Fixed(r)), ls));
+            }
+            if extra {
+                emit(role(
+                    source,
+                    Access::ConditionalRead,
+                    Some(Selection::VectorTail { first: common * 8 }),
+                    ls,
+                ));
+            }
+        }
+    }
+
+    pub(super) fn product(
+        &self,
+        predicates: [Register; 2],
+        sources: [Register; 2],
+        step: u32,
+        group: u32,
+        (kind, absent): (super::float::Product, u32),
+        mut emit: impl FnMut(RegisterAccess),
+    ) {
+        let vl = self.mode.vl_bytes;
+        let common = vl.unwrap_or(MIN_PL);
+        let lengths = VectorLengths::current(vl);
+        let tied = sources[0] == sources[1];
+        let mut control = |p| {
+            emit(RegisterAccess {
+                storage: Storage::Register(p),
+                access: Access::Read,
+                lengths,
+                bits: Predicate::governing(vl, step),
+            });
+        };
+        control(predicates[0]);
+        let distinct = predicates[1] != predicates[0];
+        if distinct {
+            control(predicates[1]);
+        }
+        let left = Predicate::mask(&self.values, predicates[0], common, step, 0);
+        if vl.is_some() && left.any(common, step) == Some(false) {
+            return;
+        }
+        let right = distinct.then(|| Predicate::mask(&self.values, predicates[1], common, step, 0));
+        let inputs = [&left, right.as_ref().unwrap_or(&left)];
+        let output = |r, access, bits, lengths| RegisterAccess {
+            storage: Storage::Register(r),
+            access,
+            bits,
+            lengths,
+        };
+        if !inputs.iter().any(|p| p.has_values()) {
+            emit(output(sources[0], Access::ConditionalRead, None, lengths));
+            if !tied {
+                emit(output(sources[1], Access::ConditionalRead, None, lengths));
+            }
+            self.product_controls(kind, step * group == 2, None, lengths, absent, &mut emit);
+            return;
+        }
+        let unit = step * 8;
+        // Each row element pairs only with columns at the same position in the dot product.
+        let mut enabled = None;
+        for (ls, extra) in lengths.groups(|n| n > common) {
+            let pair = inputs.map(|p| p.partners(common / step, group, extra));
+            let active = if pair[0].0 & pair[1].0 != 0 {
+                Some(true)
+            } else if pair[0].1 & pair[1].1 == 0 {
+                Some(false)
+            } else {
+                None
+            };
+            self.product_controls(kind, step * group == 2, active, ls, absent, &mut emit);
+            if active == Some(false) {
+                continue;
+            }
+            let formats = enabled.get_or_insert_with(|| kind.sources(&self.values));
+            let dot = if kind == super::float::Product::Integer {
+                1
+            } else {
+                group
+            };
+            for (side, &r) in sources.iter().enumerate() {
+                if side == 1 && tied {
+                    continue;
+                }
+                let mut active = inputs[side].paired(pair[1 - side], dot);
+                if formats[side].is_none()
+                    && let Predicate::Mask { set, .. } = &mut active
+                {
+                    set.fill(0);
+                }
+                if tied {
+                    let mut other = inputs[1].paired(pair[0], dot);
+                    if formats[1].is_none()
+                        && let Predicate::Mask { set, .. } = &mut other
+                    {
+                        set.fill(0);
+                    }
+                    active.union(&other);
+                }
+                let mut first = 0;
+                while let Some((certain, bits)) =
+                    active.selected(common, 0, step, unit, true, first)
+                {
+                    first = (bits.first + bits.stride * (bits.count - 1) + bits.size) / unit;
+                    let access = if certain {
+                        Access::Read
+                    } else {
+                        Access::ConditionalRead
+                    };
+                    emit(output(r, access, Some(Selection::Fixed(bits)), ls));
+                }
+                if extra {
+                    emit(output(
+                        r,
+                        Access::ConditionalRead,
+                        Some(Selection::VectorTail { first: common * 8 }),
+                        ls,
+                    ));
+                }
+            }
+        }
+    }
+}
 
 impl PredicateSlice {
     // An unknown index can test any element. If the predicates coincide, the only
@@ -1734,6 +1922,57 @@ impl Predicate {
                 set: set.map(right),
                 clear: clear.map(right),
             }
+        }
+    }
+
+    fn partners(&self, count: u32, group: u32, extra: bool) -> (u64, u64) {
+        let Self::Mask { set, clear } = self else {
+            unreachable!()
+        };
+        let mut possible = if extra { u64::MAX } else { 0 };
+        let mut certain = 0;
+        for block in 0..count.div_ceil(64) as usize {
+            certain |= set[block];
+            possible |= !clear[block] & (u64::MAX >> (64 - (count - block as u32 * 64).min(64)));
+        }
+        let repeat = |mut bits: u64| {
+            let mut shift = group;
+            while shift < 64 {
+                bits |= bits.rotate_left(shift);
+                shift *= 2;
+            }
+            bits
+        };
+        (repeat(certain), repeat(possible))
+    }
+
+    fn paired(&self, (certain, possible): (u64, u64), dot: u32) -> Self {
+        let Self::Mask { set, clear } = self else {
+            unreachable!()
+        };
+        // A floating dot evaluates all enabled inputs of a group containing a pair.
+        let expand = |mut bits: u64| {
+            let mut n = 1;
+            while n < dot {
+                let low = u64::MAX / ((1 << n) + 1);
+                bits |= ((bits & low) << n) | ((bits & !low) >> n);
+                n *= 2;
+            }
+            bits
+        };
+        Self::Mask {
+            set: set.map(|v| v & expand(v & certain)),
+            clear: clear.map(|v| v | !expand(!v & possible)),
+        }
+    }
+
+    fn union(&mut self, other: &Self) {
+        let (Self::Mask { set, clear }, Self::Mask { set: b, clear: c }) = (self, other) else {
+            unreachable!()
+        };
+        for j in 0..set.len() {
+            set[j] |= b[j];
+            clear[j] &= c[j];
         }
     }
 
