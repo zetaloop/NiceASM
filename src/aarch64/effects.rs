@@ -251,6 +251,30 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
         self.execution(&mut cpu::Inputs::default())
     }
 
+    fn executing(&self, inputs: &mut cpu::Inputs) -> Option<Effects<'a, &V, C>> {
+        let paths = self.execution(inputs);
+        if paths.empty() {
+            return None;
+        }
+        let mut mode = self.mode;
+        if !paths.normal {
+            mode.streaming = Some(true);
+            mode.vl_bytes = mode.vl_bytes.or(mode.svl_bytes);
+            mode.svl_bytes = mode.vl_bytes;
+        } else if !(paths.full || paths.restricted) {
+            mode.streaming = Some(false);
+        }
+        if paths.full != paths.restricted {
+            mode.full_a64 = Some(paths.full);
+        }
+        Some(Effects {
+            instruction: self.instruction,
+            values: &self.values,
+            mode,
+            cpu: self.cpu,
+        })
+    }
+
     fn execution(&self, inputs: &mut cpu::Inputs) -> Paths {
         let mode = self.mode;
         if let Some(cpu) = self.cpu
@@ -298,14 +322,7 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     }
 
     /// Supplies the execution state shared by the instruction's effect queries.
-    pub fn with_mode(mut self, mut mode: Mode) -> Self {
-        if mode.streaming.is_none() && generated::execution(self.instruction).streaming {
-            mode.streaming = Some(true);
-        }
-        if mode.streaming == Some(true) && (mode.vl_bytes.is_some() != mode.svl_bytes.is_some()) {
-            mode.vl_bytes = mode.vl_bytes.or(mode.svl_bytes);
-            mode.svl_bytes = mode.vl_bytes;
-        }
+    pub fn with_mode(mut self, mode: Mode) -> Self {
         self.mode = mode;
         self
     }

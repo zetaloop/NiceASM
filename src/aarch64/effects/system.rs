@@ -471,6 +471,9 @@ impl<V> Effects<'_, V> {
         };
         let raw = (word >> 5) as u16 | 0x8000;
         let selector = SysReg::decode(raw, write);
+        if selector == SysReg::SP_EL0 && mode.spsel == Some(false) {
+            return None;
+        }
         let role = if let Some(one) = rules::MOVES.get(usize::from(selector.0)) {
             let plan = if pair { rules::pair(selector)? } else { *one };
             lookup(plan[usize::from(write)])?

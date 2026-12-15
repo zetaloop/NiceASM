@@ -27,6 +27,12 @@ pub trait RegisterValues {
     fn read(&self, input: RegisterInput) -> Option<u64>;
 }
 
+impl<V: RegisterValues> RegisterValues for &V {
+    fn read(&self, input: RegisterInput) -> Option<u64> {
+        V::read(self, input)
+    }
+}
+
 impl RegisterValues for () {
     #[inline]
     fn read(&self, input: RegisterInput) -> Option<u64> {

@@ -355,46 +355,34 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     /// A storage location can have several disjoint ranges in the same direction.
     pub fn registers(&self, mut emit: impl FnMut(RegisterAccess)) {
         let mut inputs = cpu::Inputs::default();
-        let paths = self.execution(&mut inputs);
-        if paths.empty() || self.system_effects(&mut emit) {
+        let Some(effects) = self.executing(&mut inputs) else {
+            return;
+        };
+        if effects.system_effects(&mut emit) {
             return;
         }
         let inst = self.instruction;
         let plan = generated::registers::plan(inst.code());
         if plan.control {
             generated::registers::control(inst, &self.values)
-                .accesses(VectorLengths::current(self.mode.vl_bytes))
+                .accesses(VectorLengths::current(effects.mode.vl_bytes))
                 .map(Into::into)
                 .for_each(&mut emit);
         }
         if plan.extended {
-            self.extended(&mut emit, paths, inputs);
+            effects.extended(&mut emit, inputs);
         }
         if plan.general {
-            self.general().map(Into::into).for_each(&mut emit);
+            effects.general().map(Into::into).for_each(&mut emit);
         }
         if plan.vector
-            && let Some(rows) = self.vector_memory()
+            && let Some(rows) = effects.vector_memory()
         {
             rows.map(Into::into).for_each(emit);
         }
     }
 
-    fn extended(
-        &self,
-        emit: &mut dyn FnMut(RegisterAccess),
-        paths: super::Paths,
-        inputs: cpu::Inputs,
-    ) {
-        let mut mode = self.mode;
-        if !paths.normal {
-            mode.streaming = Some(true);
-        } else if !(paths.full || paths.restricted) {
-            mode.streaming = Some(false);
-        }
-        if paths.full != paths.restricted {
-            mode.full_a64 = Some(paths.full);
-        }
+    fn extended(&self, emit: &mut dyn FnMut(RegisterAccess), inputs: cpu::Inputs) {
         let mut absent = 0;
         if self.cpu.is_some() {
             let used = super::float::optional_fields(self.instruction);
@@ -408,7 +396,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         }
         self.instruction
             .effects()
-            .with_mode(mode)
+            .with_mode(self.mode)
             .with_registers(|r| {
                 if let super::RegisterInput::System {
                     register: SysReg::FPCR,
