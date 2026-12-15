@@ -1554,6 +1554,30 @@ def general(
     return General(tuple(inputs), tuple(writes.items()), path)
 
 
+def stack(forms: list[Form]) -> Iterator[str]:
+    """Project only operands used to compute SP, reusing their normal field readers."""
+    cases: dict[tuple[str, str], list[str]] = {}
+    for f in forms:
+        if not f.general:
+            continue
+        for dest, optional in f.general.writes:
+            if not dest.startswith("Stack("):
+                continue
+            assert not optional
+            if f.operands[-1].startswith("Slot::Memory("):
+                expr = f"Stack::Writeback(const {{{f.operands[-1]}}}.read(inst))"
+            else:
+                assert f.operands[0].startswith("Slot::StackRegister(")
+                source, value = f.operands[1:3]
+                expr = f"Stack::Compute(Mnemonic::{f.mnemonic},const {{{source}}}.read(inst),const {{{value}}}.read(inst))"
+            cases.setdefault((dest, expr), []).append(f.name)
+    yield "pub(super) fn stack(inst:&Instruction)->Option<super::effects::stack::Stack>{use super::effects::{stack::Stack,general::Field};Some(match inst.code(){"
+    for (dest, expr), codes in cases.items():
+        arm = "|".join(f"Code::{name}" for name in codes)
+        yield f"{arm} if Field::{dest}.register(inst.fields)==Register::SP=>{expr},"
+    yield "_=>return None,})}"
+
+
 def emit_general(forms: list[Form]) -> list[str]:
     roles: dict[str, int] = {}
     plans: dict[General, list[str]] = {}

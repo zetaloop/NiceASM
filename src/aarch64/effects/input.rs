@@ -60,7 +60,7 @@ pub(in crate::aarch64) fn condition(values: &impl RegisterValues, c: Condition) 
     c.evaluate(|flag| values.read(RegisterInput::Flag(flag)).map(|v| v & 1 != 0))
 }
 
-fn scalar(values: &impl RegisterValues, op: Operand) -> Option<u64> {
+pub(super) fn scalar(values: &impl RegisterValues, op: Operand) -> Option<u64> {
     match op {
         Operand::Immediate(value) => Some(value),
         Operand::Register(r) => {

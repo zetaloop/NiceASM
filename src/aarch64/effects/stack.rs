@@ -1,0 +1,172 @@
+use super::{
+    Effects, ExceptionLevel, RegisterInput, RegisterValues, cpu, generated::registers, input,
+};
+use crate::aarch64::{
+    Code, Mnemonic, ModifierKind, Offset, Operand, PstateField, RegOperand, Register,
+    RegisterClass, SysReg,
+};
+
+pub(in crate::aarch64) enum Stack {
+    Writeback(Operand),
+    Compute(Mnemonic, Operand, Operand),
+}
+
+impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+    /// Byte adjustment of the current stack on normal completion, excluding tag and
+    /// authentication changes. Returns `None` if the stack can change or the adjustment varies.
+    pub fn stack_delta(&self) -> Option<i64> {
+        let e = self.executing(&mut cpu::Inputs::default())?;
+        let i = e.instruction;
+        let mode = e.mode;
+        match i.code() {
+            Code::MSR_SI_PSTATE => {
+                if mode.el == Some(ExceptionLevel::EL0) && i.fields >> 16 & 7 != 3 {
+                    return None;
+                }
+                if PstateField::read(i.fields) == Some(PstateField::SpSel) {
+                    return (mode.spsel? == (i.fields >> 8 & 1 != 0)).then_some(0);
+                }
+            }
+            Code::MSR_SR_SYSTEMMOVE | Code::MRS_RS_SYSTEMMOVE => {
+                // SP_EL0 is accessible by name only when it is not the current stack.
+                let write = i.code() == Code::MSR_SR_SYSTEMMOVE;
+                let reg = SysReg::decode((i.fields >> 5) as u16 | 0x8000, write);
+                if matches!(
+                    reg,
+                    SysReg::SP_EL0 | SysReg::SP_EL1 | SysReg::SP_EL2 | SysReg::SPSEL
+                ) {
+                    e.transfer()?;
+                    if reg == SysReg::SPSEL && write {
+                        let r = Register::new(RegisterClass::X, (i.fields & 31) as u8)?;
+                        return (mode.spsel? == (input::scalar(e.values, r.into())? & 1 != 0))
+                            .then_some(0);
+                    }
+                }
+            }
+            Code::ERET_64E_BRANCH_REG
+            | Code::ERETAA_64E_BRANCH_REG
+            | Code::ERETAB_64E_BRANCH_REG
+            | Code::DRPS_64E_BRANCH_REG
+            | Code::TEXIT_TE_BRANCH_REG => {
+                let el = mode.el? as usize;
+                let selected = mode.spsel?;
+                let register = registers::BANKS[el - 1][1];
+                let bit = |bit| {
+                    e.values
+                        .read(RegisterInput::System { register, bit })
+                        .map(|v| v & 1 != 0)
+                };
+                if bit(4)? || bit(0)? != selected {
+                    return None;
+                }
+                if selected && (bit(2)? != (el & 1 != 0) || bit(3)? != (el & 2 != 0)) {
+                    return None;
+                }
+            }
+            Code::DCPS1_DC_EXCEPTION | Code::DCPS2_DC_EXCEPTION | Code::DCPS3_DC_EXCEPTION => {
+                return (mode.spsel? && mode.el? as u32 >= i.fields & 3).then_some(0);
+            }
+            Code::SMC_EX_EXCEPTION
+            | Code::HVC_EX_EXCEPTION
+            | Code::SVC_EX_EXCEPTION
+            | Code::BRK_EX_EXCEPTION
+            | Code::TENTER_TE_EXCEPTION => return e.same_stack().then_some(0),
+            code if registers::fault(code) => {
+                return (e.same_stack() || registers::control(i, e.values).taken == Some(false))
+                    .then_some(0);
+            }
+            _ => (),
+        }
+        match super::generated::stack(i) {
+            None => Some(0),
+            Some(Stack::Writeback(Operand::Memory(m))) => {
+                let delta = match m.offset {
+                    Offset::Immediate(n) => n,
+                    Offset::Register(r) => input::scalar(e.values, r.into())? as i64,
+                    Offset::VectorLength(_) => unreachable!(),
+                };
+                (delta == 0 || !i.unpredictable()).then_some(delta)
+            }
+            Some(Stack::Compute(mnemonic, Operand::Register(base), op)) => {
+                e.arithmetic(mnemonic, base.register, op)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn same_stack(&self) -> bool {
+        self.mode.spsel == Some(true)
+            && self.mode.el.is_some_and(|el| {
+                el != ExceptionLevel::EL0 && self.entry_levels() == 1 << (el as u8 - 1)
+            })
+    }
+
+    fn arithmetic(&self, mnemonic: Mnemonic, base: Register, op: Operand) -> Option<i64> {
+        // A full-width SP-relative adjustment is independent of the initial address.
+        let sp = if base == Register::SP {
+            0
+        } else {
+            self.values.read(RegisterInput::Register(Register::SP))?
+        };
+        let left = if base.root() == Some(Register::SP) {
+            sp
+        } else {
+            input::scalar(&self.values, base.into())?
+        };
+        let arg = match (mnemonic, op) {
+            (Mnemonic::IRG, _) => 0,
+            (
+                Mnemonic::ADDVL | Mnemonic::ADDPL | Mnemonic::ADDSVL | Mnemonic::ADDSPL,
+                Operand::Immediate(n),
+            ) if n != 0 => {
+                let length = match mnemonic {
+                    Mnemonic::ADDVL => self.mode.vl_bytes?,
+                    Mnemonic::ADDPL => self.mode.vl_bytes? / 8,
+                    Mnemonic::ADDSVL => self.mode.svl_bytes?,
+                    _ => self.mode.svl_bytes? / 8,
+                };
+                n.wrapping_mul(length.into())
+            }
+            (_, Operand::Immediate(n)) => n,
+            (_, Operand::ShiftedImmediate(n)) => n.value << n.shift.get(),
+            (_, Operand::Register(r)) => {
+                let value = if r.register.root() == base.root() {
+                    left
+                } else {
+                    input::scalar(&self.values, r.into())?
+                };
+                extend(r, value)
+            }
+            _ => unreachable!(),
+        };
+        let result = match mnemonic {
+            Mnemonic::SUB | Mnemonic::SUBG | Mnemonic::SUBPT => left.wrapping_sub(arg),
+            Mnemonic::AND => left & arg,
+            Mnemonic::ORR => left | arg,
+            Mnemonic::EOR => left ^ arg,
+            _ => left.wrapping_add(arg),
+        };
+        let result = if base.class() == RegisterClass::W {
+            u64::from(result as u32)
+        } else {
+            result
+        };
+        Some(result.wrapping_sub(sp) as i64)
+    }
+}
+
+fn extend(r: RegOperand, v: u64) -> u64 {
+    use ModifierKind::*;
+    let Some(m) = r.modifier() else { return v };
+    let value = match m.kind {
+        Uxtb => v & 0xff,
+        Uxth => v & 0xffff,
+        Uxtw => v & 0xffff_ffff,
+        Sxtb => v as i8 as u64,
+        Sxth => v as i16 as u64,
+        Sxtw => v as i32 as u64,
+        Uxtx | Sxtx | Lsl => v,
+        _ => unreachable!(),
+    };
+    value << m.amount
+}

@@ -1303,6 +1303,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         lines.append(f"_ => {default}, }} }}")
     lines.extend(aarch64_alias.emit(rows, ordered, upper_names))
     lines.extend(aarch64_effects.emit(rows))
+    lines.extend(aarch64_registers.stack(rows))
     lines.extend(aarch64_format.generate(rows))
     output.mkdir(parents=True, exist_ok=True)
     system = aarch64_system.generate(registers, source, output / "system.rs")

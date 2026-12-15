@@ -29,9 +29,22 @@ fn interval((first, size): (u32, u32)) -> Runs {
 }
 
 impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+    pub(super) fn entry_levels(&self) -> u8 {
+        use ExceptionLevel::*;
+        let code = self.instruction.code();
+        match (code, self.mode.el) {
+            (Code::SMC_EX_EXCEPTION, _) | (_, Some(EL3)) => 0b100,
+            (Code::HVC_EX_EXCEPTION, None) => 0b110,
+            (Code::HVC_EX_EXCEPTION, _) | (_, Some(EL2)) => 0b010,
+            (_, Some(EL1)) if code != Code::BRK_EX_EXCEPTION => 0b001,
+            (_, None) => 0b111,
+            _ if self.feature(Feature::EL2) == Some(false) => 0b001,
+            _ => 0b011,
+        }
+    }
+
     fn exception_entry(&self, emit: &mut dyn FnMut(RegisterAccess)) {
         use Access::*;
-        use ExceptionLevel::*;
         let inst = self.instruction;
         let lengths = VectorLengths::current(self.mode.vl_bytes);
         let control = rules::control(inst, &self.values);
@@ -52,17 +65,8 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             return;
         }
         let code = inst.code();
-        let current = self.mode.el;
         let te = code == Code::TENTER_TE_EXCEPTION;
-        let targets = match (code, current) {
-            (Code::SMC_EX_EXCEPTION, _) | (_, Some(EL3)) => 0b100,
-            (Code::HVC_EX_EXCEPTION, None) => 0b110,
-            (Code::HVC_EX_EXCEPTION, _) | (_, Some(EL2)) => 0b010,
-            (_, Some(EL1)) if code != Code::BRK_EX_EXCEPTION => 0b001,
-            (_, None) => 0b111,
-            _ if self.feature(Feature::EL2) == Some(false) => 0b001,
-            _ => 0b011,
-        };
+        let targets = self.entry_levels();
         let mut record = |reg, access, field: Option<(u32, u32)>| {
             emit(RegisterAccess {
                 storage: Storage::System(reg),
@@ -436,7 +440,7 @@ impl Transfer {
     }
 }
 
-impl<V> Effects<'_, V> {
+impl<V, C> Effects<'_, V, C> {
     pub(super) fn transfer(&self) -> Option<Transfer> {
         let mode = self.mode;
         let lengths = VectorLengths::current(mode.vl_bytes);
