@@ -350,6 +350,181 @@ impl From<RegisterAccess<Runs>> for RegisterAccess {
     }
 }
 
+impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+    /// Visits register accesses on normal completion, including implicit operands.
+    /// A storage location can have several disjoint ranges in the same direction.
+    pub fn registers(&self, mut emit: impl FnMut(RegisterAccess)) {
+        let mut inputs = cpu::Inputs::default();
+        let paths = self.execution(&mut inputs);
+        if paths.empty() || self.system_effects(&mut emit) {
+            return;
+        }
+        let inst = self.instruction;
+        let plan = generated::registers::plan(inst.code());
+        if plan.control {
+            generated::registers::control(inst, &self.values)
+                .accesses(VectorLengths::current(self.mode.vl_bytes))
+                .map(Into::into)
+                .for_each(&mut emit);
+        }
+        if plan.extended {
+            self.extended(&mut emit, paths, inputs);
+        }
+        if plan.general {
+            self.general().map(Into::into).for_each(&mut emit);
+        }
+        if plan.vector
+            && let Some(rows) = self.vector_memory()
+        {
+            rows.map(Into::into).for_each(emit);
+        }
+    }
+
+    fn extended(
+        &self,
+        emit: &mut dyn FnMut(RegisterAccess),
+        paths: super::Paths,
+        inputs: cpu::Inputs,
+    ) {
+        let mut mode = self.mode;
+        if !paths.normal {
+            mode.streaming = Some(true);
+        } else if !(paths.full || paths.restricted) {
+            mode.streaming = Some(false);
+        }
+        if paths.full != paths.restricted {
+            mode.full_a64 = Some(paths.full);
+        }
+        let mut absent = 0;
+        if self.cpu.is_some() {
+            let used = super::float::optional_fields(self.instruction);
+            for &(feature, bits) in generated::registers::fp::OPTIONAL {
+                if bits & used != 0
+                    && inputs.get(feature).unwrap_or_else(|| self.feature(feature)) == Some(false)
+                {
+                    absent |= bits;
+                }
+            }
+        }
+        self.instruction
+            .effects()
+            .with_mode(mode)
+            .with_registers(|r| {
+                if let super::RegisterInput::System {
+                    register: SysReg::FPCR,
+                    bit,
+                } = r
+                    && absent & (1 << bit) != 0
+                {
+                    return Some(0);
+                }
+                self.values.read(r)
+            })
+            .emit(emit, absent);
+    }
+}
+
+pub(in crate::aarch64) struct Plan {
+    pub extended: bool,
+    pub control: bool,
+    pub general: bool,
+    pub vector: bool,
+}
+
+impl<V: RegisterValues> Effects<'_, V> {
+    fn emit(&self, mut emit: impl FnMut(RegisterAccess), absent: u32) {
+        let inst = self.instruction;
+        let mode = self.mode;
+        if let Some(op) = generated::registers::simd(inst.code()) {
+            self.simd(op, emit);
+            return;
+        }
+        if let Some(lookup) = generated::registers::lookup(inst.code()) {
+            self.lookup(lookup, emit);
+            return;
+        }
+        if let Some(op) = generated::registers::matrix_transfer(inst.code()) {
+            self.matrix_transfer(op, emit, absent);
+            return;
+        }
+        if let Some((old, source, saturate)) = generated::registers::shift(inst) {
+            let lengths = VectorLengths::current(mode.vl_bytes);
+            let vector = |number| {
+                Storage::Register(Register {
+                    class: crate::aarch64::RegisterClass::Z,
+                    number,
+                })
+            };
+            let d = vector((inst.fields & 31) as u8);
+            let n = vector(((inst.fields >> 5) & 31) as u8);
+            fixed([(Some(d), old), (Some(n), source)], false, lengths)
+                .map(Into::into)
+                .for_each(&mut emit);
+            emit(RegisterAccess {
+                storage: d,
+                access: Access::Write,
+                lengths,
+                bits: None,
+            });
+            if saturate {
+                emit(RegisterAccess {
+                    storage: Storage::System(SysReg::FPSR),
+                    access: Access::ConditionalWrite,
+                    lengths,
+                    bits: Some(Selection::Fixed(Runs {
+                        first: generated::registers::QC,
+                        size: 1,
+                        stride: 0,
+                        count: 1,
+                    })),
+                });
+            }
+            return;
+        }
+        if let Some(choice) = generated::registers::choice(inst) {
+            choice.registers(mode, &self.values, emit);
+            return;
+        }
+        if let Some(memory) = self.lanes() {
+            memory.registers(mode).for_each(emit);
+            return;
+        }
+        if let Some(rows) = self.address_use() {
+            rows.for_each(emit);
+            return;
+        }
+        if let Some(rows) = self.region() {
+            rows.for_each(emit);
+            return;
+        }
+        if let Some(rows) = self.predicate_slice() {
+            rows.for_each(emit);
+            return;
+        }
+        if let Some(rows) = self.element_copy() {
+            rows.map(Into::into).for_each(emit);
+            return;
+        }
+        if let Some(action) = generated::registers::predicate(inst.code()) {
+            self.predicate(action, absent, emit);
+            return;
+        }
+        if let Some(rows) = self.ffr() {
+            rows.for_each(emit);
+            return;
+        }
+        if let Some(transfer) = self.transfer() {
+            transfer.registers().map(Into::into).for_each(emit);
+            return;
+        }
+        if let Some(rows) = self.floating(&mut emit, absent) {
+            rows.map(Into::into).for_each(&mut emit);
+        }
+        if let Some(rows) = self.scalar_float() {
+            rows.map(Into::into).for_each(emit);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(in crate::aarch64) struct Control {

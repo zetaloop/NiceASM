@@ -26,7 +26,8 @@ pub use block::{
 };
 pub use cpu::Requirements;
 pub use effects::{
-    Effects, ExceptionLevel, FlagEffects, Mode, RegisterInput, RegisterValues, Snapshot, Storage,
+    Access, Effects, ExceptionLevel, FlagEffects, Mode, RegisterAccess, RegisterInput,
+    RegisterValues, Selection, Snapshot, Storage, VectorLengths,
 };
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::features::Feature;
@@ -171,7 +172,7 @@ impl Instruction {
         self.code.slots().get(index).map(|slot| slot.read(self))
     }
 
-    pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + '_ {
+    pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + DoubleEndedIterator + '_ {
         self.code.slots().iter().map(|s| s.read(self))
     }
 

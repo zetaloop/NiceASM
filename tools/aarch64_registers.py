@@ -263,6 +263,41 @@ def emit(
     lines.append("use crate::aarch64::effects::predicate::Ffr;")
     by_word("ffr", "Ffr", ((f, f.ffr) for f in forms))
 
+    plans: dict[str, int] = {}
+    index = []
+    for f in forms:
+        traits = dict(
+            control=f.pc or (f.nzcv and not f.choice),
+            general=f.general,
+            vector=f.vector_memory,
+            extended=not (f.general or f.pc)
+            or f.floating
+            or f.merge
+            or f.lanes
+            or f.element_copy
+            or f.choice
+            or f.predicate
+            or f.simd
+            or f.matrix
+            or f.lookup
+            or f.shift
+            or f.region
+            or f.ffr,
+        )
+        plan = ",".join(
+            f"{key}:{str(bool(value)).lower()}" for key, value in traits.items()
+        )
+        index.append(plans.setdefault(plan, len(plans)))
+    lines.extend(
+        [
+            "use crate::aarch64::effects::ranges::Plan;",
+            "pub(in crate::aarch64) fn plan(code:Code)->&'static Plan{",
+            f"static INDEX:[u8;{len(index)}]={index};",
+            f"static PLANS:[Plan;{len(plans)}]=[",
+            *(f"Plan{{{expr}}}," for expr in plans),
+            "];&PLANS[INDEX[code.0 as usize] as usize]}",
+        ]
+    )
     output.write_text("\n".join(lines) + "\n")
 
 

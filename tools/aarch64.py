@@ -1309,5 +1309,8 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     aarch64_requirements.generate(rows, system, source, output / "requirements.rs")
     nep = aarch64_float.fields(system.descriptions, "FPCR")["NEP"]
     lines.append(f"pub(super) const NEP:u32={nep.bit_length() - 1};")
+    aarch64_registers.emit(
+        rows, int(constants["MAX_PL"]), output / "registers.rs", system, shared
+    )
     (output / "mod.rs").write_text("\n".join(lines) + "\n")
     (output / "notice.xml").write_bytes((source / "notice.xml").read_bytes())
