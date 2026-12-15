@@ -398,22 +398,36 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 }
             }
         }
-        self.instruction
-            .effects()
-            .with_mode(self.mode)
-            .with_registers(|r| {
-                if let super::RegisterInput::System {
-                    register: SysReg::FPCR,
-                    bit,
-                } = r
-                    && absent & (1 << bit) != 0
-                {
-                    return Some(0);
-                }
-                self.values.read(r)
-            })
-            .emit(emit, absent);
+        let inst = self.instruction;
+        let mode = self.mode;
+        match self.values.snapshot() {
+            Some(values) => extended(inst, mode, values, emit, absent),
+            None => extended(inst, mode, &(), emit, absent),
+        }
     }
+}
+
+fn extended(
+    inst: &crate::aarch64::Instruction,
+    mode: crate::aarch64::Mode,
+    values: &(impl RegisterValues + ?Sized),
+    emit: &mut dyn FnMut(RegisterAccess),
+    absent: u32,
+) {
+    inst.effects()
+        .with_mode(mode)
+        .with_registers(|r| {
+            if let super::RegisterInput::System {
+                register: SysReg::FPCR,
+                bit,
+            } = r
+                && absent & (1 << bit) != 0
+            {
+                return Some(0);
+            }
+            values.read(r)
+        })
+        .emit(emit, absent);
 }
 
 pub(in crate::aarch64) struct Plan {

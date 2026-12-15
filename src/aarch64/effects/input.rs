@@ -23,8 +23,30 @@ pub enum RegisterInput {
     System { register: SysReg, bit: u32 },
 }
 
-pub trait RegisterValues {
+pub trait RegisterValues: Source {
     fn read(&self, input: RegisterInput) -> Option<u64>;
+}
+
+pub trait Source {
+    fn snapshot(&self) -> Option<&dyn RegisterValues>;
+}
+
+impl<V: RegisterValues> Source for &V {
+    fn snapshot(&self) -> Option<&dyn RegisterValues> {
+        V::snapshot(self)
+    }
+}
+
+impl Source for () {
+    fn snapshot(&self) -> Option<&dyn RegisterValues> {
+        None
+    }
+}
+
+impl<F: Fn(RegisterInput) -> Option<u64>> Source for Snapshot<F> {
+    fn snapshot(&self) -> Option<&dyn RegisterValues> {
+        Some(self)
+    }
 }
 
 impl<V: RegisterValues> RegisterValues for &V {
