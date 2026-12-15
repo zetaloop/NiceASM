@@ -44,10 +44,21 @@ fn declared(
             break;
         }
     }
-    move |f| if set.contains(f) { Some(true) } else { other }
+    move |f| {
+        if set.contains(f) {
+            Some(true)
+        } else {
+            other.or_else(|| {
+                f.excludes()
+                    .iter()
+                    .any(|&other| set.contains(other))
+                    .then_some(false)
+            })
+        }
+    }
 }
 
-/// A minimum feature set. Capabilities outside its dependencies remain unknown.
+/// A minimum feature set, including implied capabilities and exclusions.
 pub fn baseline(features: &[Feature]) -> impl Fn(Feature) -> Option<bool> + Copy + use<> {
     declared(features, None)
 }
