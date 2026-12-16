@@ -365,6 +365,9 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         }
         let plan = generated::registers::plan(inst.code());
         if plan.control {
+            if let Some(op) = execution.gcs {
+                op.registers(effects.mode, &mut emit);
+            }
             if let Some(op) = execution.mops {
                 op.registers(&effects, &mut emit);
                 return;

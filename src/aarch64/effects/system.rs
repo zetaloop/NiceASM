@@ -158,6 +158,12 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         };
         let el = self.mode.el;
         match code {
+            Code::SYS_CR_SYSTEMINSTRS
+            | Code::SYSL_RC_SYSTEMINSTRS
+            | Code::SYSP_CR_SYSPAIRINSTRS => {
+                self.operation(emit);
+                return true;
+            }
             Code::SMC_EX_EXCEPTION
             | Code::HVC_EX_EXCEPTION
             | Code::SVC_EX_EXCEPTION
@@ -450,32 +456,56 @@ impl Transfer {
 }
 
 impl<V, C> Effects<'_, V, C> {
+    fn role(&self, id: u8) -> Option<(Argument, Access)> {
+        PLANS[usize::from(id)][self.mode.el.map_or(0, |el| el as usize + 1)]
+    }
+
+    fn operation(&self, emit: &mut dyn FnMut(RegisterAccess)) {
+        let inst = self.instruction;
+        let op = SysOp::read(inst.fields);
+        let role = if let Some(&id) = rules::OPERATIONS.get(usize::from(op.0)) {
+            let gcs = super::gcs::Gcs::system(op);
+            if gcs.is_some_and(|g| !g.registers(self.mode, emit)) {
+                return;
+            }
+            let Some((arg, mut access)) = self.role(id) else {
+                return;
+            };
+            if gcs.is_some() && self.mode.gcs == Some(true) {
+                access = match access {
+                    Access::ConditionalRead => Access::Read,
+                    Access::ConditionalWrite => Access::Write,
+                    other => other,
+                };
+            }
+            (arg, access)
+        } else {
+            let (mask, value) = rules::PRIVATE_OPERATION;
+            if ((inst.fields >> 5) as u16) & mask != value {
+                return;
+            }
+            match inst.code {
+                Code::SYSL_RC_SYSTEMINSTRS => (Argument::Single, Access::Write),
+                Code::SYSP_CR_SYSPAIRINSTRS => (Argument::Pair, Access::ConditionalRead),
+                _ => (Argument::Single, Access::ConditionalRead),
+            }
+        };
+        Transfer::new(
+            inst.fields,
+            role,
+            VectorLengths::current(self.mode.vl_bytes),
+        )
+        .registers()
+        .map(Into::into)
+        .for_each(emit);
+    }
+
     pub(super) fn transfer(&self) -> Option<Transfer> {
         let mode = self.mode;
         let lengths = VectorLengths::current(mode.vl_bytes);
         let word = self.instruction.fields;
-        let lookup = |id: u8| PLANS[usize::from(id)][mode.el.map_or(0, |el| el as usize + 1)];
         let code = self.instruction.code;
         let (write, pair) = match code {
-            Code::SYS_CR_SYSTEMINSTRS
-            | Code::SYSL_RC_SYSTEMINSTRS
-            | Code::SYSP_CR_SYSPAIRINSTRS => {
-                let op = SysOp::read(word);
-                let role = if let Some(id) = rules::OPERATIONS.get(usize::from(op.0)) {
-                    lookup(*id)?
-                } else {
-                    let (mask, value) = rules::PRIVATE_OPERATION;
-                    if ((word >> 5) as u16) & mask != value {
-                        return None;
-                    }
-                    match code {
-                        Code::SYSL_RC_SYSTEMINSTRS => (Argument::Single, Access::Write),
-                        Code::SYSP_CR_SYSPAIRINSTRS => (Argument::Pair, Access::ConditionalRead),
-                        _ => (Argument::Single, Access::ConditionalRead),
-                    }
-                };
-                return Some(Transfer::new(word, role, lengths));
-            }
             Code::MRS_RS_SYSTEMMOVE => (false, false),
             Code::MSR_SR_SYSTEMMOVE => (true, false),
             Code::MRRS_RS_SYSTEMMOVEPR => (false, true),
@@ -489,7 +519,7 @@ impl<V, C> Effects<'_, V, C> {
         }
         let role = if let Some(one) = rules::MOVES.get(usize::from(selector.0)) {
             let plan = if pair { rules::pair(selector)? } else { *one };
-            lookup(plan[usize::from(write)])?
+            self.role(plan[usize::from(write)])?
         } else {
             let (mask, value) = rules::PRIVATE_REGISTER;
             if raw & mask != value {

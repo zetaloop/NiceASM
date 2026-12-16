@@ -195,7 +195,10 @@ def emit(forms: list[Form]) -> list[str]:
     rules: defaultdict[str, list[str]] = defaultdict(list)
     paths: defaultdict[str, list[str]] = defaultdict(list)
     for f in forms:
-        if f.mops:
+        if f.pc and f.pc.gcs:
+            assert not f.execution
+            paths[f"gcs:Some(super::effects::gcs::Gcs::{f.pc.gcs})"].append(f.name)
+        elif f.mops:
             assert not f.execution
             paths[f"mops:Some({f.mops})"].append(f.name)
         elif f.execution:

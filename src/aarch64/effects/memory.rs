@@ -85,6 +85,11 @@ pub struct MemoryDirection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryOperation {
     Transfer,
+    /// Guarded control stack access. Successful reads also induce a write
+    /// in the Arm memory model (SJPKS), distinct from an explicit store.
+    Gcs,
+    /// Atomic read-modify-write of a GCS cap by GCSSS1.
+    GcsAtomic,
     Exclusive,
     /// Single-copy atomic 64-byte load or store.
     Block,
@@ -192,6 +197,15 @@ impl MemoryRange {
 pub enum MemoryAddress {
     Literal(u64),
     Base(Memory),
+    /// Offset from the active GCSPR_ELx.
+    Gcs {
+        el: Option<super::ExceptionLevel>,
+        offset: i8,
+    },
+    /// Outgoing cap address derived from the indexed read in this instruction.
+    GcsCap {
+        source: usize,
+    },
     Bulk {
         base: Register,
         progress: MopsProgress,
@@ -230,6 +244,14 @@ pub enum MemoryAddress {
 }
 
 impl MemoryAddress {
+    /// Applies the address transformation to a preceding read's architectural value.
+    pub fn resolve_read(self, value: u64) -> Option<u64> {
+        match self {
+            Self::GcsCap { .. } if value & 7 == 5 => Some((value & !7).wrapping_sub(8)),
+            _ => None,
+        }
+    }
+
     pub(super) fn vector(m: Memory, unit: VectorUnit, bytes: u32) -> Self {
         match m.offset {
             Offset::VectorLength(0) => Self::Base(Memory::new(m.base, i64::from(bytes))),
@@ -254,6 +276,14 @@ impl MemoryAddress {
     pub fn resolve(self, mut read: impl FnMut(RegisterInput) -> Option<u64>) -> Option<u64> {
         let (m, alignment) = match self {
             Self::Literal(v) => return Some(v),
+            Self::Gcs { el, offset } => {
+                let register = super::gcs::pointer(el?);
+                let mut ptr = 0u64;
+                for bit in 3..64 {
+                    ptr |= (read(RegisterInput::System { register, bit })? & 1) << bit;
+                }
+                return Some(ptr.wrapping_add_signed(offset.into()));
+            }
             Self::Bulk { base, progress } => {
                 let offset = progress.offset()?;
                 return Some(read(RegisterInput::Register(base))?.wrapping_add_signed(offset));
@@ -435,6 +465,8 @@ impl MemoryAccess {
 
 pub(in crate::aarch64) enum Plan {
     Fixed(MemoryAddress, Transfer),
+    Guarded,
+    GuardedSystem(super::gcs::Gcs),
     Mops,
     System,
     Whole,
@@ -500,6 +532,13 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         };
         let (address, transfer) = match plan {
             Plan::Fixed(address, transfer) => (address, transfer),
+            Plan::Guarded => {
+                return execution
+                    .gcs
+                    .unwrap()
+                    .memory(inst.fields, effects.mode, &mut emit);
+            }
+            Plan::GuardedSystem(op) => return op.memory(inst.fields, effects.mode, &mut emit),
             Plan::Mops => {
                 execution.mops.unwrap().memory(&effects, &mut emit);
                 return;

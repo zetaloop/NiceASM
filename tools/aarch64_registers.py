@@ -1347,6 +1347,7 @@ class ProgramCounter:
     write: bool
     test: str
     fault: bool
+    gcs: str
 
 
 def selected_case(decode: str, fields: Spans, mask: int, value: int) -> str:
@@ -1406,7 +1407,13 @@ def pc_access(
             if "source_is_sp = TRUE;" not in arm:
                 return None
             test = "None"
-    return ProgramCounter(low, write, test, fault) if low is not None or write else None
+    if low is None and not write:
+        return None
+    gcs = ""
+    if "GCSPCREnabled(" in op:
+        assert ("AddGCSRecord(" in op) != ("LoadCheckGCSRecord(" in op)
+        gcs = "Call" if "AddGCSRecord(" in op else "Return"
+    return ProgramCounter(low, write, test, fault, gcs)
 
 
 @dataclass(frozen=True)

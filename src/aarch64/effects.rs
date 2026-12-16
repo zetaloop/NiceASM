@@ -1,4 +1,5 @@
 pub(super) mod float;
+pub(super) mod gcs;
 pub(super) mod general;
 pub(super) mod input;
 pub(super) mod lanes;
@@ -50,6 +51,8 @@ pub struct Mode {
     pub big_endian: Option<bool>,
     /// Effective permission for block allocation tag instructions at EL0.
     pub gm0: Option<bool>,
+    /// Effective guarded control stack enablement at the current exception level.
+    pub gcs: Option<bool>,
     /// Current effective vector length, in bytes.
     pub vl_bytes: Option<u32>,
     /// Streaming vector length, in bytes.
@@ -78,6 +81,7 @@ pub enum Storage {
 
 #[derive(Default)]
 pub(super) struct Execution {
+    pub gcs: Option<gcs::Gcs>,
     pub mops: Option<mops::Mops>,
     pub rcw: Option<rcw::Rcw>,
     pub gm: bool,
@@ -121,6 +125,7 @@ impl Mode {
         protection: None,
         big_endian: None,
         gm0: None,
+        gcs: None,
         vl_bytes: None,
         svl_bytes: None,
         streaming: None,
@@ -288,6 +293,12 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
             return None;
         }
         let mut mode = self.mode;
+        if execution.gcs.is_some()
+            && mode.gcs != Some(false)
+            && self.feature(Feature::GCS) == Some(false)
+        {
+            mode.gcs = Some(false);
+        }
         if !paths.normal {
             mode.streaming = Some(true);
             mode.vl_bytes = mode.vl_bytes.or(mode.svl_bytes);
