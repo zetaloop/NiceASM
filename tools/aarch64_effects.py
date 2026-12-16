@@ -207,7 +207,10 @@ def execution(op: str, decode: str, fields: Spans) -> str:
 def emit(forms: list[Form]) -> list[str]:
     rules: defaultdict[str, list[str]] = defaultdict(list)
     paths: defaultdict[str, list[str]] = defaultdict(list)
-    for f in forms:
+    flags = [0] * ((len(forms) + 63) // 64)
+    for i, f in enumerate(forms):
+        if f.nzcv or f.mops:
+            flags[i >> 6] |= 1 << (i & 63)
         if f.transition:
             path = f"transition:Some(super::effects::transition::Transition::{f.transition})"
             paths[",".join(filter(None, (f.execution, path)))].append(f.name)
@@ -225,6 +228,7 @@ def emit(forms: list[Form]) -> list[str]:
                 action = f"{{let taken={f.pc.test};{action}}}"
             rules[action].append(f.name)
     return [
+        f"pub(super) static FLAG_CODES:[u64;{len(flags)}]={flags};",
         "pub(super) fn execution(inst:&Instruction)->super::effects::Execution {use super::{Feature,effects::{Execution,rcw::{Rcw,Operation},mops::{Mops,Kind,MopsStage as Stage}}};match inst.code {",
         *(
             "|".join(f"Code::{n}" for n in ns)

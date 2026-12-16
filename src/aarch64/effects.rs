@@ -417,6 +417,10 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
 
     /// NZCV data accesses, including state saved or restored by an explicit exception transfer.
     pub fn flags(&self) -> FlagEffects {
+        let code = self.instruction.code.0 as usize;
+        if generated::FLAG_CODES[code >> 6] & (1 << (code & 63)) == 0 {
+            return FlagEffects::default();
+        }
         let execution = generated::execution(self.instruction);
         if self
             .executing(&execution, &mut cpu::Inputs::default())
