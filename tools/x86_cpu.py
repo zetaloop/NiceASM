@@ -121,12 +121,12 @@ def generate(
     output: Path,
 ) -> None:
     reader = importlib.import_module("cpuid_rdr")
-    sets = reader.read_file(str(source))
+    cpuid = reader.read_file(str(source))
     records = {}
     alternatives = {}
     for name in isa_sets[1:]:
         groups = []
-        for group in sets.get("XED_ISA_SET_" + name.upper(), ()):
+        for group in cpuid.get("XED_ISA_SET_" + name.upper(), ()):
             terms = []
             for record in group.get_records():
                 data = record.to_serializable()
@@ -136,11 +136,21 @@ def generate(
             groups.append(tuple(terms))
         alternatives[name] = groups or [(name.upper(),)]
 
-    records["CET_IBT"] = dict(
-        leaf=7, subleaf=0, reg="EDX", bit_start=20, bit_end=20, value=1
-    )
+    # Intel SDM Vol. 1 and AMD APM Vol. 3, CPUID feature enumeration.
+    for field in (
+        "CET_IBT.7.0.EDX[20]",
+        "SVM.80000001.0.ECX[2]",
+        "SKINIT.80000001.0.ECX[12]",
+        "SVML.8000000A.0.EDX[2]",
+        "CLZERO.80000008.0.EBX[0]",
+        "AMD_INVLPGB.80000008.0.EBX[3]",
+    ):
+        record = reader.cpuid_record_t(field)
+        records[record.fname] = record.to_serializable()
     alternatives["CET_IBT"] = [("CET_IBT",)]
     alternatives["CR4_ACCESS"] = [("I386", "CR4")]
+    # AMD APM Vol. 2 §§15.4, 15.31: SKINIT and STGI can execute with SVME clear.
+    alternatives["SKINIT_ACCESS"] = [("SVM",), ("SKINIT",), ("SVML",)]
     opaque = (
         {a for groups in alternatives.values() for g in groups for a in g}
         | {f for _, f in CONTROLS.values()}
@@ -185,7 +195,12 @@ def generate(
         for c, d in codes.items()
         if d.isa_set == "I86" and d.opcode.space == 0 and d.opcode.map == 1
     )
-    overrides = [(len(isa_sets), IBT), (isa_sets.index("I386"), escaped)]
+    sets = [*isa_sets, "CET_IBT", "CR4_ACCESS", "SKINIT_ACCESS"]
+    overrides = [
+        (sets.index("CET_IBT"), IBT),
+        (sets.index("I386"), escaped),
+        (sets.index("SKINIT_ACCESS"), ("SKINIT_EAX", "STGI")),
+    ]
     register_cases = defaultdict(list)
     for c, d in codes.items():
         for op in d.operands:
@@ -194,7 +209,7 @@ def generate(
                 register_cases[
                     (
                         "bits!=Bitness::Bits64 && (modrm >> 3 & 7) == 4",
-                        len(isa_sets) + 1,
+                        sets.index("CR4_ACCESS"),
                     )
                 ].append(c)
             if d.isa_set == "I86" and d.opcode.map == 0 and op.registers & {"FS", "GS"}:
@@ -229,7 +244,7 @@ def generate(
     groups = {}
     group_ids = []
     set_offsets = [0]
-    for name in [*isa_sets, "CET_IBT", "CR4_ACCESS"]:
+    for name in sets:
         for g in alternatives.get(name, ()):
             group_ids.append(groups.setdefault(g, len(groups)))
         set_offsets.append(len(group_ids))
