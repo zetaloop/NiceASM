@@ -32,6 +32,22 @@ fn interval((first, size): (u32, u32)) -> Runs {
 }
 
 impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+    pub(super) fn debug_levels(&self) -> u8 {
+        use ExceptionLevel::*;
+        // DCPS requires the requested level even when execution stays at a higher EL.
+        let requested = self.instruction.fields as u8 & 3;
+        let levels = [EL1, EL2, EL3].into_iter().fold(0u8, |set, el| {
+            set | (u8::from(self.have_el(el)) << el as u8)
+        });
+        if levels & (1 << requested) == 0 {
+            return 0;
+        }
+        match self.mode.el {
+            Some(el) => levels & (1 << (el as u8).max(requested)),
+            None => levels & (u8::MAX << requested),
+        }
+    }
+
     pub(super) fn entry_levels(&self) -> u8 {
         use ExceptionLevel::*;
         let code = self.instruction.code();
@@ -157,7 +173,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             })
         };
         let el = self.mode.el;
-        match code {
+        let debug = match code {
             Code::SYS_CR_SYSTEMINSTRS
             | Code::SYSL_RC_SYSTEMINSTRS
             | Code::SYSP_CR_SYSPAIRINSTRS => {
@@ -205,58 +221,56 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 }
                 return true;
             }
+            Code::DCPS1_DC_EXCEPTION | Code::DCPS2_DC_EXCEPTION | Code::DCPS3_DC_EXCEPTION => true,
             Code::HLT_EX_EXCEPTION
             | Code::DRPS_64E_BRANCH_REG
-            | Code::DCPS1_DC_EXCEPTION
-            | Code::DCPS2_DC_EXCEPTION
-            | Code::DCPS3_DC_EXCEPTION => {
-                record(SysReg::DLR_EL0, Write, None);
-                record(SysReg::DSPSR_EL0, Write, None);
-                if code == Code::HLT_EX_EXCEPTION {
-                    return false;
-                }
-            }
-            Code::ERET_64E_BRANCH_REG
+            | Code::ERET_64E_BRANCH_REG
             | Code::ERETAA_64E_BRANCH_REG
             | Code::ERETAB_64E_BRANCH_REG
-            | Code::TEXIT_TE_BRANCH_REG => (),
+            | Code::TEXIT_TE_BRANCH_REG => false,
             _ if rules::fault(code) => {
                 self.exception_entry(levels, emit);
                 return true;
             }
             _ => return false,
-        }
-        let debug = match code {
-            Code::DCPS1_DC_EXCEPTION => Some(EL1),
-            Code::DCPS2_DC_EXCEPTION => Some(EL2),
-            Code::DCPS3_DC_EXCEPTION => Some(EL3),
-            _ => None,
         };
-        // DCPS enters the higher of the requested and current AArch64 levels.
-        let first = debug.unwrap_or(EL1) as usize;
-        let low = first.max(el.map_or(1, |e| e as usize));
-        let high = if el.is_some() { low } else { 3 };
+        let levels = if debug {
+            self.debug_levels()
+        } else {
+            el.map_or(levels, |level| 1 << level as u8)
+        };
+        if levels == 0 {
+            return true;
+        }
+        if debug || matches!(code, Code::HLT_EX_EXCEPTION | Code::DRPS_64E_BRANCH_REG) {
+            record(SysReg::DLR_EL0, Write, None);
+            record(SysReg::DSPSR_EL0, Write, None);
+            if code == Code::HLT_EX_EXCEPTION {
+                return false;
+            }
+        }
+        let low = (levels & 0b1110).trailing_zeros() as usize;
         record(SysReg::CURRENTEL, Write, Some((2, 2)));
         record(SysReg::SPSEL, Write, rules::source(SysReg::SPSEL));
-        let index = if debug.is_some() {
+        let index = if debug {
             self.feature(Feature::S1POE2)
         } else {
             Some(false)
         };
-        for level in low..=high {
+        for level in low..=3 {
             if levels & (1 << level) == 0 {
                 continue;
             }
             let [link, saved, syndrome, current, previous, ..] = rules::BANKS[level - 1];
-            let definite = low == high;
+            let definite = levels.is_power_of_two();
             let read = if definite { Read } else { ConditionalRead };
             let write = if definite { Write } else { ConditionalWrite };
-            if debug.is_some() {
+            if debug {
                 for reg in [link, saved, syndrome] {
                     record(reg, write, None);
                 }
                 if index != Some(false) {
-                    let sure = index == Some(true) && low == high;
+                    let sure = index == Some(true) && definite;
                     record(current, if sure { Read } else { ConditionalRead }, None);
                     record(previous, if sure { Write } else { ConditionalWrite }, None);
                     record(current, ConditionalWrite, None);
@@ -272,7 +286,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 }
             }
         }
-        if debug.is_some() {
+        if debug {
             for (feature, reg) in [
                 (Feature::UAO, SysReg::UAO),
                 (Feature::MTE, SysReg::TCO),

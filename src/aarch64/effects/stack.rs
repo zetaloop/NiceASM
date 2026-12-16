@@ -72,7 +72,8 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 }
             }
             Code::DCPS1_DC_EXCEPTION | Code::DCPS2_DC_EXCEPTION | Code::DCPS3_DC_EXCEPTION => {
-                return (mode.spsel? && mode.el? as u32 >= i.fields & 3).then_some(0);
+                return (mode.spsel? && mode.el? as u32 >= i.fields & 3 && e.debug_levels() != 0)
+                    .then_some(0);
             }
             Code::TENTER_TE_EXCEPTION => return mode.spsel?.then_some(0),
             Code::SMC_EX_EXCEPTION

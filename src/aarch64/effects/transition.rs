@@ -272,16 +272,13 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         if unique {
             banks &= !USER;
         }
-        // HaveEL assumes EL0 and EL1. Both EL0 host translation and EL2 use AA64EL2.
-        let present =
-            |el, aa64| self.feature(aa64) != Some(false) && self.feature(el) != Some(false);
         if self.mode.el2_host == Some(false) {
             banks &= !USER_EL2;
         }
-        if banks & EL2_TABLES != 0 && !present(Feature::EL2, Feature::AA64EL2) {
+        if banks & EL2_TABLES != 0 && !self.have_el(EL2) {
             banks &= !EL2_TABLES;
         }
-        if banks & EL3_TABLE != 0 && !present(Feature::EL3, Feature::AA64EL3) {
+        if banks & EL3_TABLE != 0 && !self.have_el(EL3) {
             banks &= !EL3_TABLE;
         }
         let host = if banks & USER_EL2 != 0 && self.feature(Feature::VHE) != Some(false) {

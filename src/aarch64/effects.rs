@@ -279,6 +279,15 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
         self.cpu.and_then(|target| target.feature(feature))
     }
 
+    fn have_el(&self, level: ExceptionLevel) -> bool {
+        let (el, aa64) = match level {
+            ExceptionLevel::EL0 | ExceptionLevel::EL1 => return true,
+            ExceptionLevel::EL2 => (Feature::EL2, Feature::AA64EL2),
+            ExceptionLevel::EL3 => (Feature::EL3, Feature::AA64EL3),
+        };
+        self.feature(aa64) != Some(false) && self.feature(el) != Some(false)
+    }
+
     fn paths(&self) -> Paths {
         self.execution(
             &generated::execution(self.instruction),
