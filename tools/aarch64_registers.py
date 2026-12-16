@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 from . import aarch64_float
 from .aarch64_effects import branch_test
 from .aarch64_memory import Spans, constant, declarations, decode_values, read_address
+from .aarch64_requirements import extent
 from .aarch64_system import FIELDS, System
 
 if TYPE_CHECKING:
@@ -1279,7 +1280,9 @@ def system_access(system: System, helpers: dict[str, str]) -> list[str]:
         pending["SERROR" if field == "A" else field] = bit.bit_length() - 1
     register_plans = {}
     slices = {}
-    for name, a, _ in system.accessors:
+    for name, a, index in system.accessors:
+        if not extent(a, index):
+            continue
         family = a["name"].removeprefix("A64.")
         role = plan(a["access"], "Required")
         assert register_plans.setdefault((name, family), role) == role
