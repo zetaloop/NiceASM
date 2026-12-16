@@ -148,6 +148,7 @@ def projection(
     execute: str,
     readers: tuple[str, ...],
     base_definitions: dict[str, ET.Element],
+    tables: aarch64_vector.Tables,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     symbols = [a.text or "" for a in alias.findall("asmtemplate/a")]
     base_symbols = [a.text or "" for a in base.findall("asmtemplate/a")]
@@ -192,7 +193,7 @@ def projection(
             for n in desc
             if "encodedin" in n.attrib
         }
-        scalar, _ = aarch64_vector.scalar("<V>", "<n>", definitions, fields)
+        scalar, _ = aarch64_vector.scalar("<V>", "<n>", definitions, fields, tables)
         return (
             (readers[0], f"{scalar}.read(inst)"),
             ("ops[0]", "super::alias::vector_element(ops[1])?"),
@@ -331,9 +332,7 @@ def projection(
                     assert cls and account is not None
                     start, width = fields[account.attrib["encodedin"]]
                     assert width == 5
-                    read[t] = (
-                        f"Slot::Register(RegisterClass::{cls}, {start}).read(inst)"
-                    )
+                    read[t] = f"{tables.register(cls, start)}.read(inst)"
                     write.append(f"ops[{j}].bare()?.into()")
                 else:
                     read.setdefault(t, readers[i])
@@ -460,6 +459,7 @@ def aliases(
     execute: str,
     readers: tuple[str, ...],
     definitions: dict[str, ET.Element],
+    tables: aarch64_vector.Tables,
 ) -> tuple[Alias, ...]:
     result = []
     base = enc.attrib["name"]
@@ -490,14 +490,27 @@ def aliases(
                     base.upper(),
                     condition(pref, fields, mask, value),
                     *projection(
-                        enc, a, desc, fields, value, execute, readers, definitions
+                        enc,
+                        a,
+                        desc,
+                        fields,
+                        value,
+                        execute,
+                        readers,
+                        definitions,
+                        tables,
                     ),
                 )
             )
     return tuple(result)
 
 
-def emit(rows: list[Form], ordered: list[Form], upper_names: set[str]) -> list[str]:
+def emit(
+    rows: list[Form],
+    ordered: list[Form],
+    upper_names: set[str],
+    tables: aarch64_vector.Tables,
+) -> list[str]:
     lines = ["use super::{Error, Instruction, Operand, Spelling};"]
     choices: defaultdict[str, list[str]] = defaultdict(list)
     for f in ordered:
@@ -539,24 +552,35 @@ def emit(rows: list[Form], ordered: list[Form], upper_names: set[str]) -> list[s
                 "_=>Spelling(inst.code.0),},",
             ]
         )
-    readers = {
-        expr: i
-        for i, expr in enumerate(dict.fromkeys(s for _, ops in spellings for s in ops))
-    }
-    for expr, i in readers.items():
+    readers = tables.readers.copy()
+    computed = []
+    for expr in dict.fromkeys(s for _, ops in spellings for s in ops):
+        if expr in readers:
+            continue
+        i = len(computed)
+        computed.append(f"arg_{i}")
+        readers[expr] = f"Reader::Computed({i})"
         lines.append(f"fn arg_{i}(inst: &Instruction) -> Operand {{ {expr} }}")
+    lines.append(
+        "pub(super) fn read_vector(n:u16,word:u32)->super::RegOperand{match n{"
+    )
+    lines.extend(f"{i}=>{form}.read(word)," for form, i in tables.vectors.items())
+    lines.append("_=>unreachable!(),}}")
+    lines.append(
+        f"pub(super) static COMPUTED:[fn(&Instruction)->Operand;{len(computed)}]=[{','.join(computed)}];"
+    )
     lines.append(f"pub(super) static MNEMONICS: [Mnemonic; {len(spellings)}] = [")
     lines.extend(f"Mnemonic::{name}," for name, _ in spellings)
     lines.extend(
         [
             "];",
-            "type Reader = fn(&Instruction) -> Operand;",
+            "use super::alias::Reader;",
             "impl Spelling { pub(super) fn operands(self) -> &'static [Reader] {",
             f"static OPERANDS: [&[Reader]; {len(spellings)}] = [",
         ]
     )
     lines.extend(
-        "&[" + ",".join(f"arg_{readers[e]}" for e in ops) + "]," for _, ops in spellings
+        "&[" + ",".join(readers[e] for e in ops) + "]," for _, ops in spellings
     )
     lines.extend(
         [

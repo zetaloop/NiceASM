@@ -1,6 +1,7 @@
 import re
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -129,7 +130,8 @@ def relative(
     raise ValueError(f"no PC-relative transform for {names}")
 
 
-def operands(
+def operand_slots(
+    tables: aarch64_vector.Tables,
     symbols: list[tuple[str, Wire]],
     scales: dict[Wire, int] | None = None,
     selection: aarch64_selectors.Selector | None = None,
@@ -170,7 +172,8 @@ def operands(
             case _ if re.fullmatch(r"<[WX][a-z]\|W?SP>", name):
                 ((start, width),) = parts
                 assert width == 5
-                slot = f"StackRegister(RegisterClass::{name[1]}, {start})"
+                result.append(tables.register(name[1], start, stack=True))
+                continue
             case _ if re.fullmatch(r"<[WX]\([st]\+1\)>", name):
                 ((start, width),) = parts
                 assert width == 5
@@ -178,7 +181,8 @@ def operands(
             case _ if re.fullmatch(r"<[WXBHSDQ][a-z]+\d?>", name):
                 ((start, width),) = parts
                 assert width == 5
-                slot = f"Register(RegisterClass::{name[1]}, {start})"
+                result.append(tables.register(name[1], start))
+                continue
             case _:
                 raise ValueError(f"unknown operand {name}")
         result.append("Slot::" + slot)
@@ -216,6 +220,7 @@ def omissions(
 
 
 def direct(
+    tables: aarch64_vector.Tables,
     enc: ET.Element,
     mnemonic: str,
     symbols: list[tuple[str, Wire]],
@@ -232,7 +237,7 @@ def direct(
         and not optional
         and all(s not in aarch64_selectors.HINTS for s, _ in symbols)
     ):
-        return operands(symbols, selection=selection), ()
+        return operand_slots(tables, symbols, selection=selection), ()
     for name, parts in symbols:
         definition = definitions[name]
         if choices := aarch64_selectors.HINTS.get(name):
@@ -249,7 +254,7 @@ def direct(
             assert all(hints)
             slots.append(f"Slot::Hint({start}, &[{', '.join(hints)}])")
         else:
-            slots.extend(operands([(name, parts)], selection=selection))
+            slots.extend(operand_slots(tables, [(name, parts)], selection=selection))
             if optional and optional[1] == name:
                 if selection and selection.symbol == name and selection.numeric:
                     definition = definitions[selection.numeric]
@@ -286,6 +291,7 @@ def forms(
     shared: ET.Element,
     constants: dict[str, str],
 ) -> list[Form]:
+    operands = partial(operand_slots, tables)
     result = []
     selected = {}
     classes = {
@@ -487,9 +493,10 @@ def forms(
                     )
                     vectors = {}
                     for term in re.findall(r"<Z[nm]>\.(?:[SD]|<T>)", syntax):
-                        vectors[term], reserved = aarch64_vector.vector_form(
+                        layout, reserved = aarch64_vector.vector_form(
                             term, fields, definitions, body, mask, value, tables
                         )
+                        vectors[term] = f"&{layout}"
                         excluded = tuple(dict.fromkeys((*excluded, *reserved)))
                     form, redundant = memory.addressing(
                         fields,
@@ -788,7 +795,7 @@ def forms(
                             r"([BHSDQ]|<V[ab]?>|<R>)(<(?:dn|[dnm])>)", term
                         ):
                             slot, exclusions = aarch64_vector.scalar(
-                                scalar[1], scalar[2], definitions, fields
+                                scalar[1], scalar[2], definitions, fields, tables
                             )
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
@@ -885,7 +892,12 @@ def forms(
                     )
                 else:
                     slots, omitted = direct(
-                        enc, mnemonic.attrib["value"], symbols, definitions, selection
+                        tables,
+                        enc,
+                        mnemonic.attrib["value"],
+                        symbols,
+                        definitions,
+                        selection,
                     )
                     if text(template).rstrip().endswith(", #0.0"):
                         slots += (
@@ -923,6 +935,7 @@ def forms(
                         execute,
                         readers,
                         definitions,
+                        tables,
                     )
                 operation = mnemonic.attrib["value"]
                 identities = [(name.upper(), operation, mask, value)]
@@ -1314,7 +1327,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         for expr, codes in groups.items():
             lines.append(f"{' | '.join(codes)} => {expr},")
         lines.append(f"_ => {default}, }} }}")
-    lines.extend(aarch64_alias.emit(rows, ordered, upper_names))
+    lines.extend(aarch64_alias.emit(rows, ordered, upper_names, vectors))
     lines.extend(aarch64_effects.emit(rows))
     lines.extend(aarch64_registers.stack(rows))
     lines.extend(aarch64_format.generate(rows))

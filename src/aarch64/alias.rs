@@ -1,5 +1,5 @@
 use super::{
-    Error, Instruction, Mnemonic, Operand, Register, RegisterClass, cpu, encode, generated,
+    Error, Instruction, Mnemonic, Operand, Register, RegisterClass, Slot, cpu, encode, generated,
 };
 
 /// An assembly mnemonic, optionally paired with a borrowed CPU target.
@@ -29,6 +29,26 @@ impl<C: cpu::Target> AssemblyTarget for (Mnemonic, &C) {
 #[derive(Clone, Copy)]
 pub(super) struct Spelling(pub u16);
 
+#[derive(Clone, Copy)]
+pub(super) enum Reader {
+    Register(RegisterClass, u8),
+    StackRegister(RegisterClass, u8),
+    Vector(u16),
+    Computed(u16),
+}
+
+impl Reader {
+    #[inline(never)]
+    fn get(self, inst: &Instruction) -> Operand {
+        match self {
+            Self::Register(class, start) => Slot::Register(class, start).read(inst),
+            Self::StackRegister(class, start) => Slot::StackRegister(class, start).read(inst),
+            Self::Vector(i) => generated::read_vector(i, inst.fields).into(),
+            Self::Computed(i) => generated::COMPUTED[i as usize](inst),
+        }
+    }
+}
+
 /// The preferred assembly mnemonic and its operands, in assembly order.
 #[derive(Clone, Copy)]
 pub struct Preferred<'a> {
@@ -47,7 +67,7 @@ impl Preferred<'_> {
         self.spelling
             .operands()
             .get(index)
-            .map(|read| read(self.instruction))
+            .map(|reader| reader.get(self.instruction))
     }
 
     #[inline]
@@ -55,7 +75,7 @@ impl Preferred<'_> {
         self.spelling
             .operands()
             .iter()
-            .map(|read| read(self.instruction))
+            .map(|reader| reader.get(self.instruction))
     }
 }
 

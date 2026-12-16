@@ -14,6 +14,19 @@ class Tables:
         self.lanes: Lanes = {}
         self.elements: dict[tuple[str, ...], int] = {}
         self.forms: dict[str, int] = {}
+        self.readers: dict[str, str] = {}
+        self.vectors: dict[str, int] = {}
+
+    def register(self, cls: str, start: int, *, stack: bool = False) -> str:
+        kind = "StackRegister" if stack else "Register"
+        slot = f"{kind}(RegisterClass::{cls}, {start})"
+        return self.direct(slot, slot)
+
+    def direct(self, slot: str, reader: str) -> str:
+        slot = f"Slot::{slot}"
+        for method in ("preferred", "read"):
+            self.readers[f"{slot}.{method}(inst)"] = f"Reader::{reader}"
+        return slot
 
     def emit(self) -> list[str]:
         return [
@@ -215,7 +228,7 @@ def vector(
             bits,
             tables,
         )
-        return f"Slot::PredicateSlice({form},{start})", excluded
+        return f"Slot::PredicateSlice(&{form},{start})", excluded
     if "/" in operand:
         symbol, mode = operand.split("/")
         desc = definitions[symbol]
@@ -268,9 +281,10 @@ def vector(
     form, exclusions = vector_form(
         operand, fields, definitions, decode, fixed, bits, tables
     )
-    return (
-        f"Slot::List({form}, {count},{stride})" if count else f"Slot::Vector({form})"
-    ), exclusions
+    if count:
+        return f"Slot::List(&{form}, {count},{stride})", exclusions
+    index = tables.vectors.setdefault(form, len(tables.vectors))
+    return tables.direct(f"Vector(&{form})", f"Vector({index})"), exclusions
 
 
 def vector_form(
@@ -473,7 +487,7 @@ def vector_form(
     elements = tables.elements.setdefault(entries, len(tables.elements))
     form = f"super::vector::VectorForm {{ class:RegisterClass::{cls},register:{reg},shape:{wire(columns)},elements:&ELEMENTS_{elements} }}"
     index = tables.forms.setdefault(form, len(tables.forms))
-    return f"&VECTOR_{index}", exclusions
+    return f"VECTOR_{index}", exclusions
 
 
 def lane_methods(lanes: Lanes) -> list[str]:
@@ -527,17 +541,21 @@ def shift(definition: ET.Element, fields: Spans, decode: str) -> str:
 
 
 def scalar(
-    kind: str, symbol: str, definitions: dict[str, ET.Element], fields: Spans
+    kind: str,
+    symbol: str,
+    definitions: dict[str, ET.Element],
+    fields: Spans,
+    tables: Tables,
 ) -> tuple[str, list[tuple[int, int]]]:
     start, width = span(definitions[symbol].attrib["encodedin"], fields)
     assert width == 5
     if kind not in definitions:
-        return f"Slot::Register(RegisterClass::{kind},{start})", []
+        return tables.register(kind, start), []
     desc = definitions[kind]
     if not desc.attrib["encodedin"]:
         fixed = re.search(r"width specifier, ([BHSDQ])\.", "".join(desc.itertext()))
         assert fixed
-        return f"Slot::Register(RegisterClass::{fixed[1]},{start})", []
+        return tables.register(fixed[1], start), []
     pos, n = span(desc.attrib["encodedin"], fields)
     entries = ["(None,0)"] * (1 << n)
     exclusions = []
