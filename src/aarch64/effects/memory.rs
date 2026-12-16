@@ -138,6 +138,9 @@ pub enum MemoryRange {
         unit: VectorUnit,
         element_bytes: u16,
         elements: u16,
+        /// Structure count is `unit.bytes * vectors / element_bytes - skip`.
+        vectors: u8,
+        skip: u32,
     },
     /// Bit `e` selects logical lane `e`. Its vector operands start at byte `e * step`.
     Indexed {
@@ -184,6 +187,12 @@ impl MemoryRange {
 pub enum MemoryAddress {
     Literal(u64),
     Base(Memory),
+    /// An active structure displaced from a register-indexed scalar address.
+    Displaced {
+        base: Register,
+        index: RegOperand,
+        bytes: u32,
+    },
     /// Byte position of the selected address element in a Z register.
     Indexed {
         base: RegOperand,
@@ -206,16 +215,22 @@ pub enum MemoryAddress {
 }
 
 impl MemoryAddress {
-    pub(super) fn vector(m: Memory, unit: VectorUnit) -> Self {
+    pub(super) fn vector(m: Memory, unit: VectorUnit, bytes: u32) -> Self {
         match m.offset {
-            Offset::VectorLength(0) => Self::Base(m.base.into()),
+            Offset::VectorLength(0) => Self::Base(Memory::new(m.base, i64::from(bytes))),
             Offset::VectorLength(n) => Self::Scalable {
                 base: m.base.register,
                 unit,
                 coefficient: n as i16,
-                bytes: 0,
+                bytes: bytes as i32,
             },
-            _ => Self::Base(m),
+            Offset::Immediate(n) => Self::Base(Memory::new(m.base, n + i64::from(bytes))),
+            Offset::Register(index) if bytes != 0 => Self::Displaced {
+                base: m.base.register,
+                index,
+                bytes,
+            },
+            Offset::Register(_) => Self::Base(m),
         }
     }
 
@@ -226,6 +241,7 @@ impl MemoryAddress {
             Self::Literal(v) => return Some(v),
             Self::Base(m) => (m, 1),
             Self::Indexed { base, offset, .. } => (Memory::new(base, offset), 1),
+            Self::Displaced { base, index, .. } => (Memory::new(base, index), 1),
             Self::Aligned {
                 base,
                 size: BlockSize::Bytes(bytes),
@@ -270,7 +286,11 @@ impl MemoryAddress {
             }
             Offset::VectorLength(_) => return None,
         };
-        Some(value.wrapping_add(delta) & !u64::from(alignment.wrapping_sub(1)))
+        let address = value.wrapping_add(delta);
+        if let Self::Displaced { bytes, .. } = self {
+            return Some(address.wrapping_add(bytes.into()));
+        }
+        Some(address & !u64::from(alignment.wrapping_sub(1)))
     }
 }
 
@@ -348,11 +368,16 @@ impl MemoryAccess {
             unit,
             element_bytes,
             elements,
+            vectors,
+            skip,
         } = self.range
             && let Some(bytes) = unit.bytes(mode)
         {
-            self.range =
-                MemoryRange::contiguous(element_bytes, elements, bytes / u32::from(element_bytes));
+            let total = bytes * u32::from(vectors) / u32::from(element_bytes);
+            if total <= skip {
+                return None;
+            }
+            self.range = MemoryRange::contiguous(element_bytes, elements, total - skip);
         }
         if let MemoryRange::Indexed {
             step,

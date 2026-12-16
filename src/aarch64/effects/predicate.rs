@@ -1746,18 +1746,45 @@ impl CounterLanes {
         step: u32,
         active: bool,
     ) -> Option<(VectorLengths, Access, Runs)> {
+        let (lengths, certain, r) = self.selection(predicate, member, 1, step, active)?;
+        let unit = 8 * step;
+        Some((
+            lengths,
+            if certain {
+                Access::Read
+            } else {
+                Access::ConditionalRead
+            },
+            Runs {
+                first: r.first * unit,
+                size: r.size * unit,
+                stride: r.stride * unit,
+                count: r.count,
+            },
+        ))
+    }
+
+    pub(super) fn selection(
+        &mut self,
+        predicate: &Predicate,
+        member: u8,
+        vectors: u8,
+        step: u32,
+        active: bool,
+    ) -> Option<(VectorLengths, bool, Runs)> {
         let mut next: Option<(bool, Runs)> = None;
         let mut lengths = 0;
         for (i, vl) in LENGTHS.into_iter().enumerate() {
+            let span = vl * u32::from(vectors);
             let first = u32::from(self.0[i]);
-            if first >= vl / step {
+            if first >= span / step {
                 continue;
             }
             let Some(part) = predicate
                 .at_length(vl)
-                .selected(vl, member, step, 1, active, first)
+                .selected(span, member, step, 1, active, first)
             else {
-                self.0[i] = (vl / step) as u16;
+                self.0[i] = (span / step) as u16;
                 continue;
             };
             if next.is_none_or(|(_, r)| part.1.first < r.first) {
@@ -1775,21 +1802,7 @@ impl CounterLanes {
                 *first = end as u16;
             }
         }
-        let unit = 8 * step;
-        Some((
-            VectorLengths(lengths),
-            if certain {
-                Access::Read
-            } else {
-                Access::ConditionalRead
-            },
-            Runs {
-                first: r.first * unit,
-                size: r.size * unit,
-                stride: r.stride * unit,
-                count: r.count,
-            },
-        ))
+        Some((VectorLengths(lengths), certain, r))
     }
 }
 
@@ -1979,7 +1992,7 @@ impl Predicate {
     pub(super) fn has_values(&self) -> bool {
         match self {
             Self::Mask { set, clear } => set.iter().chain(clear).any(|&v| v != 0),
-            Self::Counter { .. } => true,
+            Self::Counter { min, max } => *min != 0 || *max != Self::counter_mask(MAX_PL),
         }
     }
 
@@ -2051,11 +2064,15 @@ impl Predicate {
     }
 
     // The count field ends at floor(log2(4 * PL)); bit 15 is always the inversion bit.
-    pub(super) fn at_length(&self, vl: u32) -> Self {
+    fn counter_mask(vl: u32) -> u32 {
+        0x8000 | (vl * 8 - 1)
+    }
+
+    fn at_length(&self, vl: u32) -> Self {
         let Self::Counter { min, max } = self else {
             unreachable!()
         };
-        let mask = 0x8000 | (vl * 8 - 1);
+        let mask = Self::counter_mask(vl);
         Self::Counter {
             min: min & mask,
             max: max & mask,

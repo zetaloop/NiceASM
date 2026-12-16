@@ -387,7 +387,8 @@ def lanes(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
     if "contiguous : boolean = FALSE" in op and role != "Prefetch":
         assert isinstance(step, int) and step >= 4
     broadcast = role == "Load" and op.index("Mem{") < scan.start()
-    return f"Lanes{{step:{step},bits:{size},limit:{limit},usage:Use::{role},check_sp:{str(check).lower()},broadcast:{str(broadcast).lower()}}}"
+    registers = int(names.get("nreg", "1"))
+    return f"Lanes{{step:{step},bits:{size},registers:{registers},limit:{limit},usage:Use::{role},check_sp:{str(check).lower()},broadcast:{str(broadcast).lower()}}}"
 
 
 def slices(op: str) -> Iterator[tuple[str, str]]:

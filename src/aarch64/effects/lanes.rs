@@ -22,6 +22,7 @@ pub(in crate::aarch64) enum Use {
 pub(in crate::aarch64) struct Lanes {
     pub step: u32,
     pub bits: u32,
+    pub registers: u8,
     pub broadcast: bool,
     pub limit: Option<u32>,
     pub usage: Use,
@@ -62,26 +63,43 @@ impl Lanes {
         }
         let (control, memory) = registers::lane_address(effects.instruction).unwrap();
         let mode = effects.mode;
-        let Some((mask, lengths)) = self.mask(&effects.values, control, mode) else {
+        let Some((mut mask, lengths)) = self.mask(&effects.values, control, mode) else {
             return;
         };
         let bytes = (self.bits / 8) as u16;
         let store = matches!(self.usage, Use::Store);
+        let vl = self.limit.or(mode.vl_bytes);
+        // MemNF may suppress any access. Only the first active LDFF1 lane uses Mem.
+        if let Predicate::Mask { set, clear } = &mut mask
+            && matches!(self.usage, Use::FirstFault | Use::NonFault)
+        {
+            let mut first = matches!(self.usage, Use::FirstFault);
+            for (certain, &off) in set.iter_mut().zip(clear.iter()) {
+                *certain &= if first {
+                    (!off).isolate_lowest_one()
+                } else {
+                    0
+                };
+                first &= off == u64::MAX;
+            }
+        }
         let mut visit = |address, range, lengths, conditional| {
             let direction = MemoryDirection {
                 order: MemoryOrder::Relaxed,
                 conditional,
             };
-            emit(MemoryAccess {
+            let access = MemoryAccess {
                 address,
                 range,
                 lengths,
                 operation: MemoryOperation::Transfer,
                 read: (!store).then_some(direction),
                 write: store.then_some(direction),
-            })
+            };
+            if let Some(access) = access.at(mode) {
+                emit(access)
+            }
         };
-        let vl = self.limit.or(mode.vl_bytes);
         if self.broadcast {
             for (applicable, active) in lengths.groups(|n| mask.any(n, self.step)) {
                 if active != Some(false) {
@@ -99,12 +117,7 @@ impl Lanes {
             let n = vl.unwrap_or(*LENGTHS.last().unwrap()) / self.step;
             let (set, clear) = mask.block(n * self.step, 0, self.step, 0);
             let possible = !clear & (u64::MAX >> (64 - n));
-            let certain = if matches!(self.usage, Use::FirstFault) {
-                set & possible.isolate_lowest_one()
-            } else {
-                set
-            };
-            for (lanes, conditional) in [(certain, false), (possible & !certain, true)] {
+            for (lanes, conditional) in [(set, false), (possible & !set, true)] {
                 if lanes == 0 {
                     continue;
                 }
@@ -122,7 +135,94 @@ impl Lanes {
                     conditional,
                 );
             }
+        } else {
+            self.contiguous(memory, &mask, vl, lengths, visit);
         }
+    }
+
+    fn contiguous(
+        &self,
+        memory: Memory,
+        mask: &Predicate,
+        vl: Option<u32>,
+        lengths: VectorLengths,
+        mut visit: impl FnMut(MemoryAddress, MemoryRange, VectorLengths, bool),
+    ) {
+        let bytes = (self.bits / 8) as u16;
+        let unit = match self.step / u32::from(bytes) {
+            1 => VectorUnit::Vl,
+            2 => VectorUnit::Half,
+            4 => VectorUnit::Quarter,
+            8 => VectorUnit::Eighth,
+            _ => unreachable!(),
+        };
+        // P controls a structure; PN runs across successive vectors.
+        let counter = matches!(mask, Predicate::Counter { .. });
+        let (elements, vectors) = if counter {
+            (1, self.registers)
+        } else {
+            (u16::from(self.registers), 1)
+        };
+        let stride = u32::from(elements) * u32::from(bytes);
+        let address = |first| MemoryAddress::vector(memory, unit, first * stride);
+        let mut selected = |r: Runs, ls, conditional| {
+            if r.size == 1 && r.count > 1 {
+                visit(
+                    address(r.first),
+                    MemoryRange::Data {
+                        element_bytes: bytes,
+                        elements,
+                        structures: r.count,
+                        stride: r.stride * stride,
+                    },
+                    ls,
+                    conditional,
+                );
+            } else {
+                for chunk in r.ranges() {
+                    visit(
+                        address(chunk.start),
+                        MemoryRange::contiguous(bytes, elements, r.size),
+                        ls,
+                        conditional,
+                    );
+                }
+            }
+        };
+        if let Some(n) = vl {
+            for (access, r) in mask.active_lanes(n * u32::from(vectors), 0, self.step) {
+                selected(r, lengths, access == Access::ConditionalRead);
+            }
+            return;
+        }
+        let mut skip = 0;
+        if mask.has_values() {
+            if counter {
+                let mut cursor = CounterLanes::default();
+                while let Some((ls, certain, r)) =
+                    cursor.selection(mask, 0, vectors, self.step, true)
+                {
+                    selected(r, ls, !certain);
+                }
+                return;
+            }
+            for (access, r) in mask.active_lanes(MIN_PL, 0, self.step) {
+                selected(r, lengths, access == Access::ConditionalRead);
+            }
+            skip = MIN_PL / self.step;
+        }
+        visit(
+            address(skip),
+            MemoryRange::Scalable {
+                unit,
+                element_bytes: bytes,
+                elements,
+                vectors,
+                skip,
+            },
+            VectorLengths::above(skip * self.step),
+            true,
+        );
     }
 }
 
@@ -161,11 +261,13 @@ impl AddressUse {
         let (address, range, order) = match self {
             Self::Calculate => return None,
             Self::Vector(unit, _) => (
-                MemoryAddress::vector(m, unit),
+                MemoryAddress::vector(m, unit, 0),
                 MemoryRange::Scalable {
                     unit,
                     element_bytes: 1,
                     elements: 1,
+                    vectors: 1,
+                    skip: 0,
                 },
                 MemoryOrder::Relaxed,
             ),
@@ -456,9 +558,10 @@ impl Transfer {
     }
 
     fn activity(&self) -> impl Iterator<Item = (VectorLengths, Option<bool>)> {
-        let count = match self.data {
-            Operand::List(g) if self.counter() => u32::from(g.count),
-            _ => 1,
+        let count = if self.counter() {
+            u32::from(self.rule.registers)
+        } else {
+            1
         };
         let fixed = self.vl.map(|n| self.mask.any(n * count, self.rule.step));
         self.lengths
