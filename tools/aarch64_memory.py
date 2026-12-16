@@ -339,14 +339,23 @@ def transfers(forms: list[Form], system: System) -> list[str]:
         if f.transfer:
             groups[f.transfer].append(f.name)
     return [
-        "use super::effects::memory::{BlockSize,Transfer,MemoryAddress,MemoryOperation,MemoryOrder,MemoryRange};",
-        "pub(super) fn transfer(inst:&Instruction)->Option<(MemoryAddress,Transfer)>{Some(match inst.code(){",
+        "use super::effects::memory::{BlockSize,Plan,Transfer,MemoryAddress,MemoryOperation,MemoryOrder,MemoryRange};",
+        "pub(super) fn transfer(inst:&Instruction)->Option<Plan>{Some(match inst.code(){",
         "Code::SYS_CR_SYSTEMINSTRS=>{let(size,transfer)=match super::SysOp::read(inst.fields){",
         *zero_blocks(system),
-        "_=>return None,};let base=super::effects::general::Field::X(0).register(inst.fields).into();(MemoryAddress::Aligned{base,size},transfer)},",
+        "_=>return None,};let base=super::effects::general::Field::X(0).register(inst.fields).into();Plan::Fixed(MemoryAddress::Aligned{base,size},transfer)},",
         *(
-            "|".join(f"Code::{n}" for n in codes) + f"=>({slot},{action}),"
+            "|".join(f"Code::{n}" for n in codes) + f"=>Plan::Fixed({slot},{action}),"
             for (slot, action), codes in groups.items()
+        ),
+        *(
+            "|".join(
+                f"Code::{f.name}"
+                for f in forms
+                if f.lanes and len(f.operands) == count and f.lanes != "Calculate"
+            )
+            + f"=>Plan::{kind},"
+            for count, kind in ((2, "Whole"), (3, "Predicated"))
         ),
         "_=>return None,})}",
     ]

@@ -2051,7 +2051,7 @@ impl Predicate {
     }
 
     // The count field ends at floor(log2(4 * PL)); bit 15 is always the inversion bit.
-    fn at_length(&self, vl: u32) -> Self {
+    pub(super) fn at_length(&self, vl: u32) -> Self {
         let Self::Counter { min, max } = self else {
             unreachable!()
         };
@@ -2192,7 +2192,7 @@ impl Predicate {
         (set.iter().map(|x| x.count_ones()).sum::<u32>() == vl / step).then_some(false)
     }
 
-    fn block(&self, vl: u32, member: u8, element: u32, block: u32) -> (u64, u64) {
+    pub(super) fn block(&self, vl: u32, member: u8, element: u32, block: u32) -> (u64, u64) {
         match self {
             Self::Mask { set, clear } => (set[block as usize], clear[block as usize]),
             Self::Counter { min, max } => Self::counter_bits(

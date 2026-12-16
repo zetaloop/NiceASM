@@ -269,6 +269,18 @@ def emit(
         ),
     )
     by_word("lanes", "Lanes", ((f, f.lanes) for f in forms if len(f.operands) == 3))
+    by_word(
+        "lane_address",
+        "(Register,Memory)",
+        (
+            (
+                f,
+                f"(const{{{f.operands[1]}}}.read(inst).group().first.register,{read_address(f.operands[2], 'word')})",
+            )
+            for f in forms
+            if len(f.operands) == 3 and f.lanes
+        ),
+    )
     lines.append("use crate::aarch64::effects::predicate::Ffr;")
     by_word("ffr", "Ffr", ((f, f.ffr) for f in forms))
 
@@ -362,7 +374,7 @@ def lanes(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
     if "Hint_Prefetch(" in op:
         role = "Prefetch"
     elif "MemOp_STORE" in op:
-        role = f"Store({width('msize') if 'msize' in names else element})"
+        role = "Store"
     elif "ElemFFR(" in op:
         assert "MemNF{" in op and "ElemFFR(e, esize) = '0'" in op
         assert "unknown || ElemFFR(e, esize)" in op and "orig[e*:esize]" in op
@@ -371,7 +383,11 @@ def lanes(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
         assert "MemOp_LOAD" in op
         role = "Load"
     check = "Unpredictable_CHECKSPNONEACTIVE" in op
-    return f"Lanes{{step:{step},limit:{limit},usage:Use::{role},check_sp:{str(check).lower()}}}"
+    size = width("msize") if "msize" in names else element
+    if "contiguous : boolean = FALSE" in op and role != "Prefetch":
+        assert isinstance(step, int) and step >= 4
+    broadcast = role == "Load" and op.index("Mem{") < scan.start()
+    return f"Lanes{{step:{step},bits:{size},limit:{limit},usage:Use::{role},check_sp:{str(check).lower()},broadcast:{str(broadcast).lower()}}}"
 
 
 def slices(op: str) -> Iterator[tuple[str, str]]:

@@ -15,15 +15,115 @@ pub(in crate::aarch64) enum Use {
     Load,
     FirstFault,
     NonFault,
-    Store(u32),
+    Store,
     Prefetch,
 }
 
 pub(in crate::aarch64) struct Lanes {
     pub step: u32,
+    pub bits: u32,
+    pub broadcast: bool,
     pub limit: Option<u32>,
     pub usage: Use,
     pub check_sp: bool,
+}
+
+impl Lanes {
+    fn mask(
+        &self,
+        values: &impl RegisterValues,
+        control: Register,
+        mode: Mode,
+    ) -> Option<(Predicate, VectorLengths)> {
+        let mut lengths = VectorLengths::current(mode.vl_bytes);
+        if let Some(limit) = self.limit {
+            lengths.0 &= VectorLengths::above(limit - 1).0;
+        }
+        if lengths.0 == 0 {
+            return None;
+        }
+        let vl = self.limit.or(mode.vl_bytes);
+        let root = control.root()?;
+        let mask = if control.class() == RegisterClass::PN {
+            Predicate::counter(values, root, vl, true)
+        } else {
+            Predicate::mask(values, root, vl.unwrap_or(MIN_PL), self.step, 0)
+        };
+        Some((mask, lengths))
+    }
+
+    pub(super) fn memory<V: RegisterValues, C>(
+        &self,
+        effects: &Effects<'_, V, C>,
+        emit: &mut dyn FnMut(MemoryAccess),
+    ) {
+        if matches!(self.usage, Use::Prefetch) {
+            return;
+        }
+        let (control, memory) = registers::lane_address(effects.instruction).unwrap();
+        let mode = effects.mode;
+        let Some((mask, lengths)) = self.mask(&effects.values, control, mode) else {
+            return;
+        };
+        let bytes = (self.bits / 8) as u16;
+        let store = matches!(self.usage, Use::Store);
+        let mut visit = |address, range, lengths, conditional| {
+            let direction = MemoryDirection {
+                order: MemoryOrder::Relaxed,
+                conditional,
+            };
+            emit(MemoryAccess {
+                address,
+                range,
+                lengths,
+                operation: MemoryOperation::Transfer,
+                read: (!store).then_some(direction),
+                write: store.then_some(direction),
+            })
+        };
+        let vl = self.limit.or(mode.vl_bytes);
+        if self.broadcast {
+            for (applicable, active) in lengths.groups(|n| mask.any(n, self.step)) {
+                if active != Some(false) {
+                    visit(
+                        MemoryAddress::Base(memory),
+                        MemoryRange::single(bytes),
+                        applicable,
+                        active.is_none(),
+                    );
+                }
+            }
+        } else if memory.base.register.class() == RegisterClass::Z
+            || matches!(memory.offset,Offset::Register(r) if r.register.class()==RegisterClass::Z)
+        {
+            let n = vl.unwrap_or(*LENGTHS.last().unwrap()) / self.step;
+            let (set, clear) = mask.block(n * self.step, 0, self.step, 0);
+            let possible = !clear & (u64::MAX >> (64 - n));
+            let certain = if matches!(self.usage, Use::FirstFault) {
+                set & possible.isolate_lowest_one()
+            } else {
+                set
+            };
+            for (lanes, conditional) in [(certain, false), (possible & !certain, true)] {
+                if lanes == 0 {
+                    continue;
+                }
+                let lengths = VectorLengths(
+                    lengths.0 & VectorLengths::above(lanes.trailing_zeros() * self.step).0,
+                );
+                visit(
+                    MemoryAddress::Base(memory),
+                    MemoryRange::Indexed {
+                        element_bytes: bytes as u8,
+                        step: self.step as u8,
+                        lanes,
+                    },
+                    lengths,
+                    conditional,
+                );
+            }
+        }
+    }
 }
 
 pub(in crate::aarch64) enum AddressUse {
@@ -295,31 +395,10 @@ impl<V: RegisterValues> Effects<'_, V> {
     pub(super) fn lanes(&self) -> Option<Transfer> {
         let inst = self.instruction;
         let rule = registers::lanes(inst)?;
-        if self
-            .mode
-            .vl_bytes
-            .is_some_and(|vl| !LENGTHS.contains(&vl) || rule.limit.is_some_and(|bytes| vl < bytes))
-        {
-            return None;
-        }
+        let (control, memory) = registers::lane_address(inst)?;
+        let (mask, lengths) = rule.mask(&self.values, control, self.mode)?;
         let vl = rule.limit.or(self.mode.vl_bytes);
         let data = inst.operand(0)?;
-        let Operand::Register(p) = inst.operand(1)? else {
-            unreachable!()
-        };
-        let Operand::Memory(memory) = inst.operand(2)? else {
-            unreachable!()
-        };
-        let control = p.register.root()?;
-        let lengths = match (self.mode.vl_bytes, rule.limit) {
-            (None, Some(n)) => VectorLengths::above(n - 1),
-            _ => VectorLengths::current(self.mode.vl_bytes),
-        };
-        let mask = if p.register.class() == RegisterClass::PN {
-            Predicate::counter(&self.values, control, vl, true)
-        } else {
-            Predicate::mask(&self.values, control, vl.unwrap_or(MIN_PL), rule.step, 0)
-        };
         let fault = matches!(rule.usage, Use::FirstFault | Use::NonFault).then(|| {
             Fault::load(
                 &self.values,
@@ -333,7 +412,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             rule,
             data,
             memory,
-            control: p.register,
+            control,
             vl,
             mask,
             lengths,
@@ -560,7 +639,7 @@ impl Transfer {
             Operand::List(g) => Some(g),
             _ => None,
         };
-        let store = matches!(self.rule.usage, Use::Store(_));
+        let store = matches!(self.rule.usage, Use::Store);
         let stored = store.then_some(data).flatten();
         let merge = self
             .fault
@@ -574,9 +653,7 @@ impl Transfer {
                 .into_iter()
                 .map(|(r, size)| (r, 0, size))
                 .chain(stored.into_iter().flat_map(move |g| {
-                    let Use::Store(size) = self.rule.usage else {
-                        unreachable!()
-                    };
+                    let size = self.rule.bits;
                     g.registers().enumerate().map(move |(j, op)| {
                         let width = address
                             .filter(|a| a.0 == op.register)

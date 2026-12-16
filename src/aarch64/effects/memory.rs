@@ -1,7 +1,9 @@
 use super::{
     Effects, Mode, RegisterInput, RegisterValues, VectorLengths, cpu, generated, ranges::Coverage,
 };
-use crate::aarch64::{Memory, Offset, Operand, Register, SysReg, Writeback};
+use crate::aarch64::{
+    Memory, Offset, Operand, RegOperand, Register, RegisterClass, SysReg, Writeback,
+};
 
 const GRANULE: u32 = 16;
 
@@ -137,6 +139,12 @@ pub enum MemoryRange {
         element_bytes: u16,
         elements: u16,
     },
+    /// Bit `e` selects logical lane `e`. Its vector operands start at byte `e * step`.
+    Indexed {
+        element_bytes: u8,
+        step: u8,
+        lanes: u64,
+    },
 }
 
 impl MemoryRange {
@@ -176,6 +184,12 @@ impl MemoryRange {
 pub enum MemoryAddress {
     Literal(u64),
     Base(Memory),
+    /// Byte position of the selected address element in a Z register.
+    Indexed {
+        base: RegOperand,
+        offset: Offset,
+        byte: u8,
+    },
     /// The displacement is `coefficient * unit + bytes`.
     Scalable {
         base: Register,
@@ -207,32 +221,50 @@ impl MemoryAddress {
 
     /// Computes the first byte from the pre-instruction registers. Authentication
     /// requires a separately authenticated base.
-    pub fn resolve(self, mut read: impl FnMut(Register) -> Option<u64>) -> Option<u64> {
+    pub fn resolve(self, mut read: impl FnMut(RegisterInput) -> Option<u64>) -> Option<u64> {
         let (m, alignment) = match self {
             Self::Literal(v) => return Some(v),
             Self::Base(m) => (m, 1),
+            Self::Indexed { base, offset, .. } => (Memory::new(base, offset), 1),
             Self::Aligned {
                 base,
                 size: BlockSize::Bytes(bytes),
             } => (base, bytes),
             _ => return None,
         };
-        let base = m.base.register;
-        let value = if base == Register::XZR {
-            0
-        } else {
-            read(base)?
+        let mut operand = |op: RegOperand| {
+            let Some(register) = op.register.root() else {
+                return Some(0);
+            };
+            if register.class() != RegisterClass::Z {
+                return read(RegisterInput::Register(register));
+            }
+            let Self::Indexed { byte, .. } = self else {
+                return None;
+            };
+            let bytes = op.arrangement()?.element_bytes();
+            let raw = read(RegisterInput::VectorElement {
+                register,
+                index: usize::from(byte / bytes),
+                bytes,
+            })?;
+            Some(if bytes == 4 {
+                u64::from(raw as u32)
+            } else {
+                raw
+            })
         };
+        let value = operand(m.base)?;
         if m.writeback == Writeback::Post {
             return Some(value);
         }
         let delta = match m.offset {
             Offset::Immediate(n) => n as u64,
             Offset::Register(index) => {
-                let raw = match index.register.root() {
-                    None => 0,
-                    Some(r) if r == base => value,
-                    Some(r) => read(r)?,
+                let raw = if index.register.root() == Some(m.base.register) {
+                    value
+                } else {
+                    operand(index)?
                 };
                 index.extend(raw)
             }
@@ -253,6 +285,40 @@ pub struct MemoryAccess {
 }
 
 impl MemoryAccess {
+    /// Selected logical lane numbers of an indexed transfer, in original order.
+    pub fn lanes(self) -> impl Iterator<Item = u32> {
+        let mut bits = match self.range {
+            MemoryRange::Indexed { lanes, .. } => lanes,
+            _ => 0,
+        };
+        core::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let lane = bits.trailing_zeros();
+            bits &= bits - 1;
+            Some(lane)
+        })
+    }
+
+    /// Selects an address by original lane number, including repeated addresses.
+    pub fn element(self, lane: u32) -> Option<MemoryAddress> {
+        let MemoryRange::Indexed { lanes, step, .. } = self.range else {
+            return None;
+        };
+        let MemoryAddress::Base(m) = self.address else {
+            return None;
+        };
+        if lanes.checked_shr(lane)? & 1 == 0 {
+            return None;
+        }
+        Some(MemoryAddress::Indexed {
+            base: m.base,
+            offset: m.offset,
+            byte: (lane as u8).checked_mul(step)?,
+        })
+    }
+
     /// Specializes the recorded geometry without consulting any new register values.
     pub fn resolve(self, vl_bytes: u32, svl_bytes: u32) -> Option<Self> {
         self.at(Mode {
@@ -288,8 +354,26 @@ impl MemoryAccess {
             self.range =
                 MemoryRange::contiguous(element_bytes, elements, bytes / u32::from(element_bytes));
         }
+        if let MemoryRange::Indexed {
+            step,
+            ref mut lanes,
+            ..
+        } = self.range
+            && let Some(vl) = mode.vl_bytes
+        {
+            *lanes &= u64::MAX >> (64 - vl / u32::from(step));
+            if *lanes == 0 {
+                return None;
+            }
+        }
         Some(self)
     }
+}
+
+pub(in crate::aarch64) enum Plan {
+    Fixed(MemoryAddress, Transfer),
+    Whole,
+    Predicated,
 }
 
 pub(in crate::aarch64) struct Transfer {
@@ -342,26 +426,28 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     /// Visits logical accesses on normal completion in memory supporting the operation.
     pub fn memory(&self, mut emit: impl FnMut(MemoryAccess)) {
         let inst = self.instruction;
-        let fixed = generated::transfer(inst);
-        let whole = if fixed.is_none() {
-            generated::registers::address_use(inst)
-        } else {
-            None
-        };
-        if fixed.is_none() && whole.is_none() {
+        let Some(plan) = generated::transfer(inst) else {
             return;
-        }
+        };
         let execution = generated::execution(inst);
         let Some(effects) = self.executing(&execution, &mut cpu::Inputs::default()) else {
             return;
         };
-        let Some((address, transfer)) = fixed else {
-            if let Some((usage, memory)) = whole
-                && let Some(access) = usage.memory(memory, effects.mode)
-            {
-                emit(access);
+        let (address, transfer) = match plan {
+            Plan::Fixed(address, transfer) => (address, transfer),
+            Plan::Whole => {
+                let (usage, memory) = generated::registers::address_use(inst).unwrap();
+                if let Some(access) = usage.memory(memory, effects.mode) {
+                    emit(access);
+                }
+                return;
             }
-            return;
+            Plan::Predicated => {
+                generated::registers::lanes(inst)
+                    .unwrap()
+                    .memory(&effects, &mut emit);
+                return;
+            }
         };
         let conditional = inst.unpredictable();
         let store = conditional
