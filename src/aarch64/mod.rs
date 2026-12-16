@@ -29,7 +29,7 @@ pub use effects::{
     Access, BlockSize, Effects, ExceptionLevel, FlagEffects, MemoryAccess, MemoryAddress,
     MemoryDirection, MemoryOperation, MemoryOrder, MemoryRange, Mode, MopsCursor, MopsProgress,
     MopsRegion, MopsStage, RegisterAccess, RegisterInput, RegisterValues, Selection, Snapshot,
-    Storage, VectorLengths, VectorUnit,
+    Storage, TransitionEntry, TransitionTable, TransitionTarget, VectorLengths, VectorUnit,
 };
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::features::Feature;

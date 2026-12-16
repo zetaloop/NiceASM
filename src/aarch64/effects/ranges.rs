@@ -357,10 +357,16 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         let mut inputs = cpu::Inputs::default();
         let inst = self.instruction;
         let execution = generated::execution(inst);
-        let Some(effects) = self.executing(&execution, &mut inputs) else {
+        let Some((effects, tables)) = self.executing(&execution, &mut inputs) else {
             return;
         };
-        if effects.system_effects(&mut emit) {
+        let levels = if let Some(tables) = tables {
+            tables.registers(effects.mode, &mut emit);
+            tables.levels()
+        } else {
+            0xf
+        };
+        if effects.system_effects(levels, &mut emit) {
             return;
         }
         let plan = generated::registers::plan(inst.code());

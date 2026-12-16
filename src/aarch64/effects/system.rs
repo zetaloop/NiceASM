@@ -46,7 +46,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         }
     }
 
-    fn exception_entry(&self, emit: &mut dyn FnMut(RegisterAccess)) {
+    fn exception_entry(&self, levels: u8, emit: &mut dyn FnMut(RegisterAccess)) {
         use Access::*;
         let inst = self.instruction;
         let lengths = VectorLengths::current(self.mode.vl_bytes);
@@ -69,7 +69,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         }
         let code = inst.code();
         let te = code == Code::TENTER_TE_EXCEPTION;
-        let targets = self.entry_levels();
+        let targets = self.entry_levels() & (levels >> 1);
         let mut record = |reg, access, field: Option<(u32, u32)>| {
             emit(RegisterAccess {
                 storage: Storage::System(reg),
@@ -143,7 +143,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         }
     }
 
-    pub(super) fn system_effects(&self, emit: &mut dyn FnMut(RegisterAccess)) -> bool {
+    pub(super) fn system_effects(&self, levels: u8, emit: &mut dyn FnMut(RegisterAccess)) -> bool {
         use Access::*;
         use ExceptionLevel::*;
         let code = self.instruction.code();
@@ -169,7 +169,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             | Code::SVC_EX_EXCEPTION
             | Code::BRK_EX_EXCEPTION
             | Code::TENTER_TE_EXCEPTION => {
-                self.exception_entry(emit);
+                self.exception_entry(levels, emit);
                 return true;
             }
             Code::MSR_SI_PSTATE => {
@@ -221,7 +221,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             | Code::ERETAB_64E_BRANCH_REG
             | Code::TEXIT_TE_BRANCH_REG => (),
             _ if rules::fault(code) => {
-                self.exception_entry(emit);
+                self.exception_entry(levels, emit);
                 return true;
             }
             _ => return false,
@@ -244,9 +244,13 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             Some(false)
         };
         for level in low..=high {
+            if levels & (1 << level) == 0 {
+                continue;
+            }
             let [link, saved, syndrome, current, previous, ..] = rules::BANKS[level - 1];
-            let read = if low == high { Read } else { ConditionalRead };
-            let write = if low == high { Write } else { ConditionalWrite };
+            let definite = low == high;
+            let read = if definite { Read } else { ConditionalRead };
+            let write = if definite { Write } else { ConditionalWrite };
             if debug.is_some() {
                 for reg in [link, saved, syndrome] {
                     record(reg, write, None);

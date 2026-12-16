@@ -15,7 +15,8 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     /// authentication changes. Returns `None` if the stack can change or the adjustment varies.
     pub fn stack_delta(&self) -> Option<i64> {
         let i = self.instruction;
-        let e = self.executing(&super::generated::execution(i), &mut cpu::Inputs::default())?;
+        let (e, tables) =
+            self.executing(&super::generated::execution(i), &mut cpu::Inputs::default())?;
         let mode = e.mode;
         match i.code() {
             Code::MSR_SI_PSTATE => {
@@ -47,29 +48,37 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             | Code::ERETAB_64E_BRANCH_REG
             | Code::DRPS_64E_BRANCH_REG
             | Code::TEXIT_TE_BRANCH_REG => {
-                let el = mode.el? as usize;
                 let selected = mode.spsel?;
-                let register = registers::BANKS[el - 1][1];
-                let bit = |bit| {
-                    e.values
-                        .read(RegisterInput::System { register, bit })
-                        .map(|v| v & 1 != 0)
+                let levels = match tables {
+                    Some(t) => t.levels(),
+                    None => 1 << mode.el? as u8,
                 };
-                if bit(4)? || bit(0)? != selected {
-                    return None;
-                }
-                if selected && (bit(2)? != (el & 1 != 0) || bit(3)? != (el & 2 != 0)) {
-                    return None;
+                for (bank, [_, register, ..]) in registers::BANKS.into_iter().enumerate() {
+                    let el = bank + 1;
+                    if levels & (1 << el) == 0 {
+                        continue;
+                    }
+                    let bit = |bit| {
+                        e.values
+                            .read(RegisterInput::System { register, bit })
+                            .map(|v| v & 1 != 0)
+                    };
+                    if bit(4)? || bit(0)? != selected {
+                        return None;
+                    }
+                    if selected && (bit(2)? != (el & 1 != 0) || bit(3)? != (el & 2 != 0)) {
+                        return None;
+                    }
                 }
             }
             Code::DCPS1_DC_EXCEPTION | Code::DCPS2_DC_EXCEPTION | Code::DCPS3_DC_EXCEPTION => {
                 return (mode.spsel? && mode.el? as u32 >= i.fields & 3).then_some(0);
             }
+            Code::TENTER_TE_EXCEPTION => return mode.spsel?.then_some(0),
             Code::SMC_EX_EXCEPTION
             | Code::HVC_EX_EXCEPTION
             | Code::SVC_EX_EXCEPTION
-            | Code::BRK_EX_EXCEPTION
-            | Code::TENTER_TE_EXCEPTION => return e.same_stack().then_some(0),
+            | Code::BRK_EX_EXCEPTION => return e.same_stack().then_some(0),
             code if registers::fault(code) => {
                 return (e.same_stack() || registers::control(i, e.values).taken == Some(false))
                     .then_some(0);

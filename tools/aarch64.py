@@ -62,6 +62,7 @@ class Form:
     expansion: str = ""
     nzcv: str = ""
     mops: str = ""
+    transition: str = ""
     execution: str = ""
     requirements: aarch64_requirements.Encoding = (((),), ())
     choice: str = ""
@@ -984,6 +985,7 @@ def forms(
                             slots,
                         ),
                         mops,
+                        aarch64_effects.transition(operation_asl, fields),
                         aarch64_effects.execution(operation_asl, decode, fields),
                         aarch64_requirements.encoding(
                             cls, enc, decode, fields, fixed, bits

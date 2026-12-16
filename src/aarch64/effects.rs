@@ -14,6 +14,7 @@ pub(super) mod select;
 pub(super) mod simd;
 pub(super) mod stack;
 pub(super) mod system;
+pub(super) mod transition;
 
 use super::{Feature, Instruction, Register, SysReg, cpu, generated};
 pub use input::{RegisterInput, RegisterValues, Snapshot};
@@ -23,6 +24,7 @@ pub use memory::{
 };
 pub use mops::{MopsCursor, MopsProgress, MopsRegion, MopsStage};
 pub use ranges::{Access, RegisterAccess, Selection, VectorLengths};
+pub use transition::{TransitionEntry, TransitionTable, TransitionTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExceptionLevel {
@@ -81,6 +83,7 @@ pub enum Storage {
 
 #[derive(Default)]
 pub(super) struct Execution {
+    pub transition: Option<transition::Transition>,
     pub gcs: Option<gcs::Gcs>,
     pub mops: Option<mops::Mops>,
     pub rcw: Option<rcw::Rcw>,
@@ -283,16 +286,26 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
         )
     }
 
+    #[inline(always)]
     fn executing(
         &self,
         execution: &Execution,
         inputs: &mut cpu::Inputs,
-    ) -> Option<Effects<'a, &V, C>> {
+    ) -> Option<(Effects<'a, &V, C>, Option<transition::Tables>)> {
         let paths = self.execution(execution, inputs);
         if paths.empty() {
             return None;
         }
         let mut mode = self.mode;
+        let tables = if let Some(kind) = execution.transition {
+            let tables = self.transition(kind)?;
+            if let Some(el) = tables.level() {
+                mode.el = Some(el);
+            }
+            Some(tables)
+        } else {
+            None
+        };
         if execution.gcs.is_some()
             && mode.gcs != Some(false)
             && self.feature(Feature::GCS) == Some(false)
@@ -309,12 +322,15 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
         if paths.full != paths.restricted {
             mode.full_a64 = Some(paths.full);
         }
-        Some(Effects {
-            instruction: self.instruction,
-            values: &self.values,
-            mode,
-            cpu: self.cpu,
-        })
+        Some((
+            Effects {
+                instruction: self.instruction,
+                values: &self.values,
+                mode,
+                cpu: self.cpu,
+            },
+            tables,
+        ))
     }
 
     fn execution(&self, execution: &Execution, inputs: &mut cpu::Inputs) -> Paths {
@@ -403,8 +419,8 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     pub fn flags(&self) -> FlagEffects {
         let execution = generated::execution(self.instruction);
         if self
-            .execution(&execution, &mut cpu::Inputs::default())
-            .empty()
+            .executing(&execution, &mut cpu::Inputs::default())
+            .is_none()
         {
             FlagEffects::default()
         } else if let Some(op) = execution.mops {

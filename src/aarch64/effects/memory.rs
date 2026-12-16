@@ -90,6 +90,8 @@ pub enum MemoryOperation {
     Gcs,
     /// Atomic read-modify-write of a GCS cap by GCSSS1.
     GcsAtomic,
+    /// Permission overlay table fetch (AccessType_OFETCH).
+    OverlayFetch,
     Exclusive,
     /// Single-copy atomic 64-byte load or store.
     Block,
@@ -206,6 +208,7 @@ pub enum MemoryAddress {
     GcsCap {
         source: usize,
     },
+    Transition(super::TransitionTable),
     Bulk {
         base: Register,
         progress: MopsProgress,
@@ -293,19 +296,8 @@ impl MemoryAddress {
                 min_bits,
                 max_bits,
             } => {
-                let mut base = 0u64;
-                for bit in 12..u32::from(max_bits) {
-                    let v = read(RegisterInput::System {
-                        register: SysReg::VNCR_EL2,
-                        bit,
-                    })?;
-                    base |= (v & 1) << bit;
-                }
-                let extend = |n: u8| ((base << (64 - n)) as i64 >> (64 - n)) as u64;
-                // A common sign extension at both extremes also covers intermediate widths.
-                let address = extend(min_bits);
-                return (address == extend(max_bits))
-                    .then_some(address.wrapping_add(offset.into()));
+                let address = effective_base(SysReg::VNCR_EL2, 12, (min_bits, max_bits), read)?;
+                return Some(address.wrapping_add(offset.into()));
             }
             Self::Base(m) => (m, 1),
             Self::Indexed { base, offset, .. } => (Memory::new(base, offset), 1),
@@ -360,6 +352,26 @@ impl MemoryAddress {
         }
         Some(address & !u64::from(alignment.wrapping_sub(1)))
     }
+}
+
+pub(super) fn effective_base(
+    register: SysReg,
+    first: u8,
+    (min, max): (u8, u8),
+    mut read: impl FnMut(RegisterInput) -> Option<u64>,
+) -> Option<u64> {
+    let mut base = 0;
+    for bit in first..max {
+        base |= (read(RegisterInput::System {
+            register,
+            bit: bit.into(),
+        })? & 1)
+            << bit;
+    }
+    let extend = |n: u8| ((base << (64 - n)) as i64 >> (64 - n)) as u64;
+    // A common sign extension at both extremes also covers intermediate widths.
+    let address = extend(min);
+    (address == extend(max)).then_some(address)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -469,6 +481,7 @@ pub(in crate::aarch64) enum Plan {
     GuardedSystem(super::gcs::Gcs),
     Mops,
     System,
+    Transition,
     Whole,
     Predicated,
 }
@@ -520,6 +533,19 @@ impl Transfer {
 }
 
 impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+    pub(super) fn address_widths(&self) -> (u8, u8) {
+        match self.feature(Feature::LVA3) {
+            Some(true) => (57, 57),
+            lva3 => match self.feature(Feature::LVA) {
+                Some(false) => (49, 49),
+                lva => (
+                    if lva == Some(true) { 53 } else { 49 },
+                    if lva3 == Some(false) { 53 } else { 57 },
+                ),
+            },
+        }
+    }
+
     /// Visits logical accesses on normal completion in memory supporting the operation.
     pub fn memory(&self, mut emit: impl FnMut(MemoryAccess)) {
         let inst = self.instruction;
@@ -527,7 +553,8 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             return;
         };
         let execution = generated::execution(inst);
-        let Some(effects) = self.executing(&execution, &mut cpu::Inputs::default()) else {
+        let Some((effects, tables)) = self.executing(&execution, &mut cpu::Inputs::default())
+        else {
             return;
         };
         let (address, transfer) = match plan {
@@ -543,31 +570,28 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 execution.mops.unwrap().memory(&effects, &mut emit);
                 return;
             }
+            Plan::Transition => {
+                let table = super::TransitionTable {
+                    target: execution.transition.unwrap().target(inst.fields),
+                    tables: tables.unwrap(),
+                    widths: effects.address_widths(),
+                };
+                (
+                    MemoryAddress::Transition(table),
+                    Transfer::direct(
+                        MemoryRange::single(1),
+                        MemoryOperation::OverlayFetch,
+                        MemoryOrder::Relaxed,
+                        true,
+                    ),
+                )
+            }
             Plan::System => {
                 let Some((offset, bytes, load)) = effects.transfer().and_then(|t| t.nested())
                 else {
                     return;
                 };
-                let lva3 = self.feature(Feature::LVA3);
-                let lva = if lva3 == Some(true) {
-                    Some(true)
-                } else {
-                    self.feature(Feature::LVA)
-                };
-                let min_bits = if lva3 == Some(true) {
-                    57
-                } else if lva == Some(true) {
-                    53
-                } else {
-                    49
-                };
-                let max_bits = if lva == Some(false) {
-                    49
-                } else if lva3 == Some(false) {
-                    53
-                } else {
-                    57
-                };
+                let (min_bits, max_bits) = self.address_widths();
                 (
                     MemoryAddress::Nested {
                         offset,

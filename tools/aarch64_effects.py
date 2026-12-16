@@ -110,6 +110,19 @@ def nzcv(
     return f"F::masks({read},{write})" if read or write else ""
 
 
+def transition(op: str, fields: Spans) -> str:
+    if not (match := re.search(r"AArch64_CheckTTT([BFEX])\(target\)", op)):
+        return ""
+    if "imm7" in fields:
+        assert fields["imm7"] == (5, 7)
+        return "Enter" if match[1] == "E" else "Immediate"
+    if match[1] == "X":
+        assert "STINDEX_ELx()[6:0]" in op
+        return "Exit"
+    assert fields["Rn"] == (5, 5) and "regval[31:7]" in op
+    return "Register"
+
+
 def execution(op: str, decode: str, fields: Spans) -> str:
     conditions = []
     if "IsGMEnabledAtEL0()" in op:
@@ -195,7 +208,10 @@ def emit(forms: list[Form]) -> list[str]:
     rules: defaultdict[str, list[str]] = defaultdict(list)
     paths: defaultdict[str, list[str]] = defaultdict(list)
     for f in forms:
-        if f.pc and f.pc.gcs:
+        if f.transition:
+            path = f"transition:Some(super::effects::transition::Transition::{f.transition})"
+            paths[",".join(filter(None, (f.execution, path)))].append(f.name)
+        elif f.pc and f.pc.gcs:
             assert not f.execution
             paths[f"gcs:Some(super::effects::gcs::Gcs::{f.pc.gcs})"].append(f.name)
         elif f.mops:
