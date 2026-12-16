@@ -83,6 +83,7 @@ class Form:
     matrix: str = ""
     transfer: tuple[str, str] | None = None
     barrier: str = ""
+    state: str = ""
 
 
 def text(element: ET.Element) -> str:
@@ -1060,6 +1061,7 @@ def forms(
                             slots,
                         ),
                         aarch64_effects.barrier(operation_asl, fields),
+                        aarch64_effects.state(operation_asl),
                     )
                     for ident, spelling, fixed, bits in identities
                 )

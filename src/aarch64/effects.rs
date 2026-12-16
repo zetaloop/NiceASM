@@ -14,6 +14,7 @@ pub(super) mod rcw;
 pub(super) mod select;
 pub(super) mod simd;
 pub(super) mod stack;
+pub(super) mod state;
 pub(super) mod system;
 pub(super) mod transition;
 
@@ -26,6 +27,7 @@ pub use memory::{
 };
 pub use mops::{MopsCursor, MopsProgress, MopsRegion, MopsStage};
 pub use ranges::{Access, RegisterAccess, Selection, VectorLengths};
+pub use state::{StateAccess, StateOperation, StateResource};
 pub use transition::{TransitionEntry, TransitionTable, TransitionTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

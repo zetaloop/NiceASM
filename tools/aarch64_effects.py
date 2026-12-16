@@ -205,9 +205,15 @@ def execution(op: str, decode: str, fields: Spans) -> str:
     return ",".join(conditions)
 
 
-def barrier(op: str, fields: Spans) -> str:
+def action(op: str, calls: dict[str, str]) -> str:
     if "SystemHintOp_" in op:
         return ""
+    actions = {calls[f] for f in re.findall(r"\b(\w+)\(", op) if f in calls}
+    assert len(actions) <= 1
+    return next(iter(actions), "")
+
+
+def barrier(op: str, fields: Spans) -> str:
     if "DataMemoryBarrier(" in op or "DataSynchronizationBarrier(" in op:
         if "imm2" in fields:
             assert fields["imm2"] == (10, 2)
@@ -235,9 +241,22 @@ def barrier(op: str, fields: Spans) -> str:
         "AArch64_CallSecureMonitor": "Entry",
         "AArch64_SysInstrWithResult": "System",
     }
-    actions = {calls[f] for f in re.findall(r"\b(\w+)\(", op) if f in calls}
-    assert len(actions) <= 1
-    return next(iter(actions), "")
+    return action(op, calls)
+
+
+def state(op: str) -> str:
+    calls = {
+        "AArch64_SetExclusiveMonitors": "Load",
+        "AArch64_ExclusiveMonitorsPass": "Store",
+        "ClearExclusiveLocal": "Clear",
+        "AArch64_ExceptionReturn": "Return",
+        "DRPSInstruction": "DebugReturn",
+        "SendEvent": "Broadcast",
+        "SendEventLocal": "Signal",
+        "Hint_WFE": "Wait",
+        "Hint_WFET": "Wait",
+    }
+    return action(op, calls)
 
 
 def sync_fields(rows: list[dict]) -> list[str]:
@@ -258,16 +277,31 @@ def sync_fields(rows: list[dict]) -> list[str]:
     return [*lines, "}"]
 
 
+def dispatch(module: str, groups: dict[str, list[str]]) -> list[str]:
+    imports = "use super::BarrierKind as B;" if module == "barrier" else ""
+    return [
+        f"pub(super) fn {module}(code:Code)->Option<super::effects::{module}::Action>{{use super::effects::{module}::Action;{imports}Some(match code{{",
+        *(
+            "|".join(f"Code::{n}" for n in ns) + f"=>Action::{kind},"
+            for kind, ns in groups.items()
+        ),
+        "_=>return None,})}",
+    ]
+
+
 def emit(forms: list[Form]) -> list[str]:
     rules: defaultdict[str, list[str]] = defaultdict(list)
     paths: defaultdict[str, list[str]] = defaultdict(list)
     barriers: defaultdict[str, list[str]] = defaultdict(list)
+    states: defaultdict[str, list[str]] = defaultdict(list)
     flags = [0] * ((len(forms) + 63) // 64)
     for i, f in enumerate(forms):
         if f.nzcv or f.mops:
             flags[i >> 6] |= 1 << (i & 63)
         if f.barrier:
             barriers[f.barrier].append(f.name)
+        if f.state:
+            states[f.state].append(f.name)
         if f.transition:
             path = f"transition:Some(super::effects::transition::Transition::{f.transition})"
             paths[",".join(filter(None, (f.execution, path)))].append(f.name)
@@ -286,12 +320,8 @@ def emit(forms: list[Form]) -> list[str]:
             rules[action].append(f.name)
     return [
         f"pub(super) static FLAG_CODES:[u64;{len(flags)}]={flags};",
-        "pub(super) fn barrier(code:Code)->Option<super::effects::barrier::Action>{use super::{BarrierKind as B,effects::barrier::Action};Some(match code{",
-        *(
-            "|".join(f"Code::{n}" for n in ns) + f"=>Action::{kind},"
-            for kind, ns in barriers.items()
-        ),
-        "_=>return None,})}",
+        *dispatch("state", states),
+        *dispatch("barrier", barriers),
         "pub(super) fn execution(inst:&Instruction)->super::effects::Execution {use super::{Feature,effects::{Execution,rcw::{Rcw,Operation},mops::{Mops,Kind,MopsStage as Stage}}};match inst.code {",
         *(
             "|".join(f"Code::{n}" for n in ns)

@@ -29,8 +29,9 @@ pub use effects::{
     Access, BarrierAccess, BarrierCondition, BarrierEffect, BarrierKind, BlockSize, Effects,
     ExceptionLevel, FlagEffects, MaintenanceScope, MemoryAccess, MemoryAddress, MemoryDirection,
     MemoryOperation, MemoryOrder, MemoryRange, Mode, MopsCursor, MopsProgress, MopsRegion,
-    MopsStage, RegisterAccess, RegisterInput, RegisterValues, Selection, Snapshot, Storage,
-    TransitionEntry, TransitionTable, TransitionTarget, VectorLengths, VectorUnit,
+    MopsStage, RegisterAccess, RegisterInput, RegisterValues, Selection, Snapshot, StateAccess,
+    StateOperation, StateResource, Storage, TransitionEntry, TransitionTable, TransitionTarget,
+    VectorLengths, VectorUnit,
 };
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::features::Feature;

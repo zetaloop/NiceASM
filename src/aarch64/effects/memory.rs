@@ -385,6 +385,15 @@ pub struct MemoryAccess {
 }
 
 impl MemoryAccess {
+    /// May invalidate global reservations by physical address in shareable memory.
+    /// Block loads and atomic operations can do so even without a data write.
+    pub const fn may_clear_exclusives(&self) -> bool {
+        match self.range {
+            MemoryRange::Tags(_) | MemoryRange::TagBlock | MemoryRange::BulkTags => false,
+            _ => self.write.is_some() || matches!(self.operation, MemoryOperation::Block),
+        }
+    }
+
     /// Selected logical lane numbers of an indexed transfer, in original order.
     pub fn lanes(self) -> impl Iterator<Item = u32> {
         let mut bits = match self.range {
