@@ -1,6 +1,8 @@
 use super::generated::registers::{self as rules, PLANS};
 use super::ranges::{Access, Coverage, RegisterAccess, Selection, VectorLengths};
-use super::{Effects, ExceptionLevel, Register, RegisterInput, RegisterValues, Storage, SysReg};
+use super::{
+    Binding, Effects, ExceptionLevel, Register, RegisterInput, RegisterValues, Storage, SysReg,
+};
 use crate::aarch64::{Code, Feature, Operand, PstateField, RegisterClass, Runs, SysOp, cpu};
 
 #[derive(Clone, Copy)]
@@ -17,6 +19,7 @@ pub(super) struct Transfer {
     access: Access,
     source: Option<Runs>,
     system: Option<RegisterAccess<Runs>>,
+    offset: Option<u16>,
 }
 
 fn interval((first, size): (u32, u32)) -> Runs {
@@ -421,7 +424,13 @@ impl Transfer {
             access,
             source: None,
             system: None,
+            offset: None,
         }
+    }
+
+    pub(super) fn nested(&self) -> Option<(u16, u16, bool)> {
+        let load = matches!(self.access, Access::Write | Access::ConditionalWrite);
+        Some((self.offset?, 8 * u16::from(self.count), load))
     }
 
     pub(super) fn registers(self) -> impl Iterator<Item = RegisterAccess<Runs>> {
@@ -510,7 +519,15 @@ impl<V, C> Effects<'_, V, C> {
             Access::ConditionalWrite => Access::ConditionalRead,
         };
         let binding = selector.binding(mode, Some(write))?;
-        transfer.system = Some(if let Some(storage) = binding.storage(selector) {
+        transfer.system = Some(if let Binding::Memory(offset) = binding {
+            transfer.offset = Some(offset);
+            RegisterAccess {
+                lengths,
+                storage: Storage::System(SysReg::VNCR_EL2),
+                access: Access::Read,
+                bits: Some(interval(rules::BASE)),
+            }
+        } else {
             let bits = if let Some(field) = rules::source(selector) {
                 Some(interval(field))
             } else if !pair && rules::pair(selector).is_some() {
@@ -519,17 +536,10 @@ impl<V, C> Effects<'_, V, C> {
                 None
             };
             RegisterAccess {
-                storage,
+                storage: binding.storage(selector)?,
                 lengths,
                 access,
                 bits,
-            }
-        } else {
-            RegisterAccess {
-                lengths,
-                storage: Storage::System(SysReg::VNCR_EL2),
-                access: Access::Read,
-                bits: Some(interval(rules::BASE)),
             }
         });
         Some(transfer)

@@ -2,7 +2,7 @@ use super::{
     Effects, Mode, RegisterInput, RegisterValues, VectorLengths, cpu, generated, ranges::Coverage,
 };
 use crate::aarch64::{
-    Memory, Offset, Operand, RegOperand, Register, RegisterClass, SysReg, Writeback,
+    Feature, Memory, Offset, Operand, RegOperand, Register, RegisterClass, SysReg, Writeback,
 };
 
 const GRANULE: u32 = 16;
@@ -187,6 +187,12 @@ impl MemoryRange {
 pub enum MemoryAddress {
     Literal(u64),
     Base(Memory),
+    /// EL2 access through VNCR_EL2.BADDR, sign-extended at the target's effective width.
+    Nested {
+        offset: u16,
+        min_bits: u8,
+        max_bits: u8,
+    },
     /// An active structure displaced from a register-indexed scalar address.
     Displaced {
         base: Register,
@@ -239,6 +245,25 @@ impl MemoryAddress {
     pub fn resolve(self, mut read: impl FnMut(RegisterInput) -> Option<u64>) -> Option<u64> {
         let (m, alignment) = match self {
             Self::Literal(v) => return Some(v),
+            Self::Nested {
+                offset,
+                min_bits,
+                max_bits,
+            } => {
+                let mut base = 0u64;
+                for bit in 12..u32::from(max_bits) {
+                    let v = read(RegisterInput::System {
+                        register: SysReg::VNCR_EL2,
+                        bit,
+                    })?;
+                    base |= (v & 1) << bit;
+                }
+                let extend = |n: u8| ((base << (64 - n)) as i64 >> (64 - n)) as u64;
+                // A common sign extension at both extremes also covers intermediate widths.
+                let address = extend(min_bits);
+                return (address == extend(max_bits))
+                    .then_some(address.wrapping_add(offset.into()));
+            }
             Self::Base(m) => (m, 1),
             Self::Indexed { base, offset, .. } => (Memory::new(base, offset), 1),
             Self::Displaced { base, index, .. } => (Memory::new(base, index), 1),
@@ -397,6 +422,7 @@ impl MemoryAccess {
 
 pub(in crate::aarch64) enum Plan {
     Fixed(MemoryAddress, Transfer),
+    System,
     Whole,
     Predicated,
 }
@@ -460,6 +486,45 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         };
         let (address, transfer) = match plan {
             Plan::Fixed(address, transfer) => (address, transfer),
+            Plan::System => {
+                let Some((offset, bytes, load)) = effects.transfer().and_then(|t| t.nested())
+                else {
+                    return;
+                };
+                let lva3 = self.feature(Feature::LVA3);
+                let lva = if lva3 == Some(true) {
+                    Some(true)
+                } else {
+                    self.feature(Feature::LVA)
+                };
+                let min_bits = if lva3 == Some(true) {
+                    57
+                } else if lva == Some(true) {
+                    53
+                } else {
+                    49
+                };
+                let max_bits = if lva == Some(false) {
+                    49
+                } else if lva3 == Some(false) {
+                    53
+                } else {
+                    57
+                };
+                (
+                    MemoryAddress::Nested {
+                        offset,
+                        min_bits,
+                        max_bits,
+                    },
+                    Transfer::direct(
+                        MemoryRange::single(bytes),
+                        MemoryOperation::Transfer,
+                        MemoryOrder::Relaxed,
+                        load,
+                    ),
+                )
+            }
             Plan::Whole => {
                 let (usage, memory) = generated::registers::address_use(inst).unwrap();
                 if let Some(access) = usage.memory(memory, effects.mode) {

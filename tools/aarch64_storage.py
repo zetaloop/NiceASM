@@ -156,7 +156,7 @@ def emit(bindings: Routes, names: list[str]) -> list[str]:
     for name in names:
         for target, (read, write) in bindings.get(name, {}).items():
             if isinstance(target, int):
-                kind = "Memory"
+                kind = f"Memory({target})"
             elif target is None:
                 kind = "Unresolved"
             else:

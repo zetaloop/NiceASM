@@ -341,6 +341,7 @@ def transfers(forms: list[Form], system: System) -> list[str]:
     return [
         "use super::effects::memory::{BlockSize,Plan,Transfer,MemoryAddress,MemoryOperation,MemoryOrder,MemoryRange};",
         "pub(super) fn transfer(inst:&Instruction)->Option<Plan>{Some(match inst.code(){",
+        "Code::MRS_RS_SYSTEMMOVE|Code::MSR_SR_SYSTEMMOVE|Code::MRRS_RS_SYSTEMMOVEPR|Code::MSRR_SR_SYSTEMMOVEPR=>Plan::System,",
         "Code::SYS_CR_SYSTEMINSTRS=>{let(size,transfer)=match super::SysOp::read(inst.fields){",
         *zero_blocks(system),
         "_=>return None,};let base=super::effects::general::Field::X(0).register(inst.fields).into();Plan::Fixed(MemoryAddress::Aligned{base,size},transfer)},",

@@ -169,7 +169,7 @@ impl Register {
 #[derive(Clone, Copy)]
 pub(super) enum Binding {
     Register(SysReg),
-    Memory,
+    Memory(u16),
     Unresolved,
 }
 
@@ -181,7 +181,7 @@ impl Binding {
             Self::Register(SysReg::SP_EL2) => Storage::Stack(ExceptionLevel::EL2),
             Self::Register(r) => Storage::System(r),
             Self::Unresolved => Storage::Selector(selector),
-            Self::Memory => return None,
+            Self::Memory(_) => return None,
         })
     }
 }
