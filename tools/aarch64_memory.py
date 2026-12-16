@@ -275,10 +275,11 @@ def transfer(
         (width,) = re.findall(r"bits\(([^)]+)\)\s*=\s*MemAtomic\{", op)
     bits = size(width)
     acquire = "false"
-    if names["acquire"] != "FALSE" and constant("A", names, fields, mask, value):
+    zero = "false"
+    if names["acquire"] != "FALSE":
         test, _, dest = names["acquire"].partition(" && ")
         assert test == "A == '1'"
-        acquire = "true"
+        acquire = str(bool(constant("A", names, fields, mask, value))).lower()
         if dest:
             reg = dest.split()[0]
             if reg in names:
@@ -286,9 +287,7 @@ def transfer(
             assert dest.endswith(("!= 31", "!= '11111'"))
             start, n = fields[reg]
             assert n == 5
-            acquire = (
-                f"(inst.fields>>{start})&31!=31" if start else "inst.fields&31!=31"
-            )
+            zero = f"(inst.fields>>{start})&31==31" if start else "inst.fields&31==31"
     assert names["release"] == "R == '1'"
     release = str(bool(constant("R", names, fields, mask, value))).lower()
     compare = "MemAtomicOp_CAS" in op
@@ -298,7 +297,7 @@ def transfer(
     )
     return (
         address(),
-        f"Transfer::atomic({bits // 8},MemoryOperation::{relation},{acquire},{release})",
+        f"Transfer::atomic({bits // 8},MemoryOperation::{relation},{acquire},{release},{zero})",
     )
 
 

@@ -260,6 +260,7 @@ impl Mops {
                 },
                 range,
                 operation: MemoryOperation::Transfer,
+                atomic_to_zero: false,
                 read: load.then_some(direction),
                 write: (!load).then_some(direction),
                 lengths: VectorLengths::current(e.mode.vl_bytes),

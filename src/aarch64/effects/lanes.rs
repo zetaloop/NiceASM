@@ -93,6 +93,7 @@ impl Lanes {
                 range,
                 lengths,
                 operation: MemoryOperation::Transfer,
+                atomic_to_zero: false,
                 read: (!store).then_some(direction),
                 write: store.then_some(direction),
             };
@@ -294,6 +295,7 @@ impl AddressUse {
             address,
             range,
             operation: MemoryOperation::Transfer,
+            atomic_to_zero: false,
             lengths: self.lengths(mode),
             read: self.load().then_some(direction),
             write: (!self.load()).then_some(direction),

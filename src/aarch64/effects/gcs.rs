@@ -116,6 +116,7 @@ impl Gcs {
             },
             range: MemoryRange::single(8),
             operation: MemoryOperation::Gcs,
+            atomic_to_zero: false,
             lengths: VectorLengths::current(mode.vl_bytes),
             read: Some(direction),
             write: None,

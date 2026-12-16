@@ -379,12 +379,24 @@ pub struct MemoryAccess {
     pub address: MemoryAddress,
     pub range: MemoryRange,
     pub operation: MemoryOperation,
+    /// The destination of an atomic read-modify-write is WZR or XZR.
+    pub atomic_to_zero: bool,
     pub read: Option<MemoryDirection>,
     pub write: Option<MemoryDirection>,
     pub lengths: VectorLengths,
 }
 
 impl MemoryAccess {
+    /// Counts as a preceding read for DMB LD against a later explicit memory effect.
+    pub const fn is_dmb_ld_read(&self) -> bool {
+        self.read.is_some()
+            && !self.atomic_to_zero
+            && !matches!(
+                self.operation,
+                MemoryOperation::Gcs | MemoryOperation::OverlayFetch
+            )
+    }
+
     /// May invalidate global reservations by physical address in shareable memory.
     /// Block loads and atomic operations can do so even without a data write.
     pub const fn may_clear_exclusives(&self) -> bool {
@@ -501,6 +513,7 @@ pub(in crate::aarch64) struct Transfer {
     read: Option<MemoryOrder>,
     write: Option<MemoryOrder>,
     tags: bool,
+    atomic_to_zero: bool,
 }
 
 impl Transfer {
@@ -513,6 +526,7 @@ impl Transfer {
         Self {
             range,
             tags: false,
+            atomic_to_zero: false,
             operation,
             read: load.then_some(order),
             write: (!load).then_some(order),
@@ -524,13 +538,19 @@ impl Transfer {
         operation: MemoryOperation,
         acquire: bool,
         release: bool,
+        atomic_to_zero: bool,
     ) -> Self {
         use MemoryOrder::*;
         Self {
             range: MemoryRange::single(bytes),
             tags: false,
+            atomic_to_zero,
             operation,
-            read: Some(if acquire { Acquire } else { Relaxed }),
+            read: Some(if acquire && !atomic_to_zero {
+                Acquire
+            } else {
+                Relaxed
+            }),
             write: Some(if release { Release } else { Relaxed }),
         }
     }
@@ -641,6 +661,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             lengths: VectorLengths::current(effects.mode.vl_bytes),
             range: transfer.range,
             operation: transfer.operation,
+            atomic_to_zero: transfer.atomic_to_zero,
             read: transfer
                 .read
                 .map(|order| MemoryDirection { order, conditional }),
