@@ -2,6 +2,7 @@ import re
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from .aarch64_float import fields as register_fields
 from .aarch64_memory import Spans, constant, declarations, span
 
 if TYPE_CHECKING:
@@ -204,13 +205,69 @@ def execution(op: str, decode: str, fields: Spans) -> str:
     return ",".join(conditions)
 
 
+def barrier(op: str, fields: Spans) -> str:
+    if "SystemHintOp_" in op:
+        return ""
+    if "DataMemoryBarrier(" in op or "DataSynchronizationBarrier(" in op:
+        if "imm2" in fields:
+            assert fields["imm2"] == (10, 2)
+            return "Nxs"
+        assert fields["CRm"] == (8, 4)
+        return "Dmb" if "DataMemoryBarrier(" in op else "Dsb"
+    if "AArch64_CheckTTT" in op:
+        assert "SpeculationBarrier();" in op
+        return "Transition"
+    calls = {
+        "InstructionSynchronizationBarrier": "Fixed(B::Context)",
+        "DCPSInstruction": "Debug",
+        "DRPSInstruction": "Fixed(B::Context)",
+        "ConsumptionOfSpeculativeDataBarrier": "Fixed(B::Consumption)",
+        "SpeculationBarrier": "Fixed(B::Speculation)",
+        "GCSSynchronizationBarrier": "Fixed(B::Gcs)",
+        "SynchronizeErrors": "Fixed(B::Error)",
+        "ProfilingSynchronizationBarrier": "Fixed(B::Profiling)",
+        "TraceSynchronizationBarrier": "Fixed(B::Trace)",
+        "AArch64_ExceptionReturn": "Return",
+        "AArch64_ConditionalFault": "Fault",
+        "AArch64_SoftwareBreakpoint": "Entry",
+        "AArch64_CallSupervisor": "Entry",
+        "AArch64_CallHypervisor": "Entry",
+        "AArch64_CallSecureMonitor": "Entry",
+        "AArch64_SysInstrWithResult": "System",
+    }
+    actions = {calls[f] for f in re.findall(r"\b(\w+)\(", op) if f in calls}
+    assert len(actions) <= 1
+    return next(iter(actions), "")
+
+
+def sync_fields(rows: list[dict]) -> list[str]:
+    lines = ["pub(super) mod sync {"]
+    for reg, names in [
+        ("SCTLR_EL1", ("EIS", "EOS", "IESB")),
+        ("SCTLR2_EL1", ("TEIS", "TEOS", "NMEA")),
+        ("HCRX_EL2", ("FnXS", "SCTLR2En")),
+        ("SCR_EL3", ("HXEn", "SCTLR2En", "NS", "EEL2", "EA", "NMEA")),
+    ]:
+        bits = register_fields(rows, reg)
+        for name in names:
+            mask = bits[name]
+            assert mask.bit_count() == 1
+            lines.append(
+                f"pub const {reg.split('_')[0]}_{name.upper()}:u32={mask.bit_length() - 1};"
+            )
+    return [*lines, "}"]
+
+
 def emit(forms: list[Form]) -> list[str]:
     rules: defaultdict[str, list[str]] = defaultdict(list)
     paths: defaultdict[str, list[str]] = defaultdict(list)
+    barriers: defaultdict[str, list[str]] = defaultdict(list)
     flags = [0] * ((len(forms) + 63) // 64)
     for i, f in enumerate(forms):
         if f.nzcv or f.mops:
             flags[i >> 6] |= 1 << (i & 63)
+        if f.barrier:
+            barriers[f.barrier].append(f.name)
         if f.transition:
             path = f"transition:Some(super::effects::transition::Transition::{f.transition})"
             paths[",".join(filter(None, (f.execution, path)))].append(f.name)
@@ -229,6 +286,12 @@ def emit(forms: list[Form]) -> list[str]:
             rules[action].append(f.name)
     return [
         f"pub(super) static FLAG_CODES:[u64;{len(flags)}]={flags};",
+        "pub(super) fn barrier(code:Code)->Option<super::effects::barrier::Action>{use super::{BarrierKind as B,effects::barrier::Action};Some(match code{",
+        *(
+            "|".join(f"Code::{n}" for n in ns) + f"=>Action::{kind},"
+            for kind, ns in barriers.items()
+        ),
+        "_=>return None,})}",
         "pub(super) fn execution(inst:&Instruction)->super::effects::Execution {use super::{Feature,effects::{Execution,rcw::{Rcw,Operation},mops::{Mops,Kind,MopsStage as Stage}}};match inst.code {",
         *(
             "|".join(f"Code::{n}" for n in ns)

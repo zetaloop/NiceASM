@@ -26,10 +26,11 @@ pub use block::{
 };
 pub use cpu::Requirements;
 pub use effects::{
-    Access, BlockSize, Effects, ExceptionLevel, FlagEffects, MemoryAccess, MemoryAddress,
-    MemoryDirection, MemoryOperation, MemoryOrder, MemoryRange, Mode, MopsCursor, MopsProgress,
-    MopsRegion, MopsStage, RegisterAccess, RegisterInput, RegisterValues, Selection, Snapshot,
-    Storage, TransitionEntry, TransitionTable, TransitionTarget, VectorLengths, VectorUnit,
+    Access, BarrierAccess, BarrierCondition, BarrierEffect, BarrierKind, BlockSize, Effects,
+    ExceptionLevel, FlagEffects, MaintenanceScope, MemoryAccess, MemoryAddress, MemoryDirection,
+    MemoryOperation, MemoryOrder, MemoryRange, Mode, MopsCursor, MopsProgress, MopsRegion,
+    MopsStage, RegisterAccess, RegisterInput, RegisterValues, Selection, Snapshot, Storage,
+    TransitionEntry, TransitionTable, TransitionTarget, VectorLengths, VectorUnit,
 };
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::features::Feature;

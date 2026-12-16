@@ -1,3 +1,4 @@
+pub(super) mod barrier;
 pub(super) mod float;
 pub(super) mod gcs;
 pub(super) mod general;
@@ -17,6 +18,7 @@ pub(super) mod system;
 pub(super) mod transition;
 
 use super::{Feature, Instruction, Register, SysReg, cpu, generated};
+pub use barrier::{BarrierAccess, BarrierCondition, BarrierEffect, BarrierKind, MaintenanceScope};
 pub use input::{RegisterInput, RegisterValues, Snapshot};
 pub use memory::{
     BlockSize, MemoryAccess, MemoryAddress, MemoryDirection, MemoryOperation, MemoryOrder,

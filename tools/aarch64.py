@@ -82,6 +82,7 @@ class Form:
     predicate: str = ""
     matrix: str = ""
     transfer: tuple[str, str] | None = None
+    barrier: str = ""
 
 
 def text(element: ET.Element) -> str:
@@ -1058,6 +1059,7 @@ def forms(
                             bits,
                             slots,
                         ),
+                        aarch64_effects.barrier(operation_asl, fields),
                     )
                     for ident, spelling, fixed, bits in identities
                 )
@@ -1316,6 +1318,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     lines.extend(aarch64_format.generate(rows))
     output.mkdir(parents=True, exist_ok=True)
     system = aarch64_system.generate(registers, source, output / "system.rs")
+    lines.extend(aarch64_effects.sync_fields(system.descriptions))
     lines.extend(memory.transfers(rows, system))
     aarch64_requirements.generate(rows, system, source, output / "requirements.rs")
     nep = aarch64_float.fields(system.descriptions, "FPCR")["NEP"]
