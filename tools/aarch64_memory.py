@@ -397,9 +397,23 @@ def constraints(
     return " || ".join(parts)
 
 
-def mops_constraints(
-    shared: dict[str, str], decode: str, execute: str
-) -> tuple[str, bool]:
+def mops(decode: str, execute: str, fields: Spans, mask: int, word: int) -> str:
+    (family,) = re.findall(r"\.implements_option_a = (\w+)OptionA\(\);", execute)
+    (selector,) = re.findall(r"case (\S+) of\s*when '[01]+' => \w+\.stage =", decode)
+    value = constant(selector, declarations(decode), fields, mask, word)
+    (stage,) = [
+        name
+        for bits, name in re.findall(
+            r"when '([01]+)' => \w+\.stage = MOPSStage_(\w+);", decode
+        )
+        if int(bits, 2) == value
+    ]
+    assert fields["Rd"] == (0, 5) and fields["Rn"] == (5, 5)
+    assert family == "SETGO" or fields["Rs"] == (16, 5)
+    return f"Mops{{kind:Kind::{family.title()},stage:Stage::{stage}}}"
+
+
+def mops_constraints(shared: dict[str, str], decode: str, execute: str) -> str:
     (call,) = re.finditer(r"\b(Check\w+ConstrainedUnpredictable)\(([^)]+)\);", execute)
     source = shared[call[1]]
     formals = re.search(r"^func \w+\(([^)]+)\)", source, re.M)
@@ -427,10 +441,10 @@ def mops_constraints(
             cases.append(" && ".join(t for t in group if t not in {"TRUE", "!FALSE"}))
     outcomes = re.findall(r"when Constraint_\w+\s*=>\s*([^;]+);", source)
     assert outcomes
-    stops = all(
+    assert all(
         action.strip() in {"Undefined()", "ExecuteAsNOP()"} for action in outcomes
     )
-    return " || ".join(cases), stops
+    return " || ".join(cases)
 
 
 def addressing(

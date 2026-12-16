@@ -35,13 +35,12 @@ pub(in crate::aarch64) enum Path {
     Always,
     Conditional,
     Constrained,
-    Checked,
 }
 
 #[derive(Default)]
 pub(in crate::aarch64) struct General {
     pub reads: &'static [(Field, u8)],
-    pub writes: &'static [(Field, bool)],
+    pub writes: &'static [Field],
     pub path: Path,
 }
 
@@ -138,7 +137,6 @@ impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
             Path::Always => Some(true),
             Path::Conditional => input::condition(&self.values, inst.condition().unwrap()),
             Path::Constrained => (!inst.unpredictable()).then_some(true),
-            Path::Checked => Some(!inst.unpredictable()),
         };
         let terms = plan.reads;
         let reads = terms
@@ -159,32 +157,23 @@ impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
             })
             .flat_map(move |(storage, bits)| bits.accesses(storage, false, lengths));
         let writes = plan.writes;
-        let writes = writes
-            .iter()
-            .enumerate()
-            .filter_map(move |(i, &(field, optional))| {
-                let reg = field.register(word);
-                let storage = reg.storage(mode)?;
-                if taken == Some(false) || writes[..i].iter().any(|(f, _)| f.register(word) == reg)
-                {
-                    return None;
-                }
-                let definite = taken.is_some()
-                    && (!optional
-                        || writes[i + 1..]
-                            .iter()
-                            .any(|&(f, maybe)| !maybe && f.register(word) == reg));
-                Some(RegisterAccess {
-                    storage,
-                    lengths,
-                    access: if definite {
-                        Access::Write
-                    } else {
-                        Access::ConditionalWrite
-                    },
-                    bits: None,
-                })
-            });
+        let writes = writes.iter().enumerate().filter_map(move |(i, &field)| {
+            let reg = field.register(word);
+            let storage = reg.storage(mode)?;
+            if taken == Some(false) || writes[..i].iter().any(|f| f.register(word) == reg) {
+                return None;
+            }
+            Some(RegisterAccess {
+                storage,
+                lengths,
+                access: if taken.is_some() {
+                    Access::Write
+                } else {
+                    Access::ConditionalWrite
+                },
+                bits: None,
+            })
+        });
         reads.chain(writes)
     }
 }

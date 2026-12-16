@@ -289,7 +289,7 @@ def emit(
     index = []
     for f in forms:
         traits = dict(
-            control=f.pc or (f.nzcv and not f.choice),
+            control=f.pc or f.mops or (f.nzcv and not f.choice),
             general=f.general,
             vector=f.vector_memory,
             extended=not (f.general or f.pc)
@@ -1412,32 +1412,8 @@ def pc_access(
 @dataclass(frozen=True)
 class General:
     reads: tuple[tuple[str, str], ...]
-    writes: tuple[tuple[str, bool], ...]
+    writes: tuple[str, ...]
     path: str
-
-
-def updates(shared: ET.Element) -> dict[str, dict[str, bool]]:
-    """Register assignments on normal completion of the memory operation."""
-    result = {}
-    for section in shared.iter("pstext"):
-        source = "".join(section.itertext())
-        header = re.search(
-            r"^func (Update\w+Registers)\((\w+) : \w+, fault : boolean,", source, re.M
-        )
-        if not header:
-            continue
-        name, var = header.groups()
-        normal = source.rsplit("\n    else\n", 1)[1]
-        guard = re.search(
-            rf"if {var}\.stage == MOPSStage_Prologue \|\| !{var}\.implements_option_a then",
-            normal,
-        )
-        assert guard
-        result[name] = {
-            m[1]: m.start() > guard.start()
-            for m in re.finditer(rf"X\{{64\}}\(({var}\.\w+)\)\s*=", normal)
-        }
-    return result
 
 
 def general(
@@ -1447,7 +1423,6 @@ def general(
     mask: int,
     word: int,
     slots: tuple[str, ...],
-    updates: dict[str, dict[str, bool]],
 ) -> General | None:
     op = re.sub(r"//[^\n]*", "", operation)
     decode = re.sub(r"//[^\n]*", "", decode)
@@ -1514,20 +1489,10 @@ def general(
         if target == "n" and "SP{64}() = address;" in op and not wb:
             continue
         for var in expand(target.replace(" ", "")):
-            writes[location(var)] = False
+            writes[location(var)] = None
     path = "Conditional" if "ConditionHolds(" in op else "Always"
     if "Constraint_NOP" in decode:
         path = "Constrained"
-    if call := re.search(r"\b(Update\w+Registers)\((\w+),", op):
-        stage = re.search(
-            rf"case (\S+) of\s*when '([01]+)' => {call[2]}\.stage = MOPSStage_Prologue;",
-            decode,
-        )
-        assert stage
-        prologue = constant(stage[1], names, fields, mask, word) == int(stage[2], 2)
-        for var, optional in updates[call[1]].items():
-            writes[location(var)] = optional and not prologue
-        path = "Checked"
     inputs = {}
     # A paired SP/X access is a single register field with the SP interpretation of 31.
     uses_sp = "if source_is_sp then" in op or sp
@@ -1587,7 +1552,7 @@ def general(
                 inputs[reg, role] = None
     if not inputs and not writes:
         return None
-    return General(tuple(inputs), tuple(writes.items()), path)
+    return General(tuple(inputs), tuple(writes), path)
 
 
 def stack(forms: list[Form]) -> Iterator[str]:
@@ -1596,10 +1561,9 @@ def stack(forms: list[Form]) -> Iterator[str]:
     for f in forms:
         if not f.general:
             continue
-        for dest, optional in f.general.writes:
+        for dest in f.general.writes:
             if not dest.startswith("Stack("):
                 continue
-            assert not optional
             if f.operands[-1].startswith("Slot::Memory("):
                 expr = f"Stack::Writeback(const {{{f.operands[-1]}}}.read(inst))"
             else:
@@ -1629,9 +1593,7 @@ def emit_general(forms: list[Form]) -> list[str]:
             f"({place},{roles.setdefault(role, len(roles))})"
             for place, role in plan.reads
         )
-        writes = ",".join(
-            f"({place},{str(optional).lower()})" for place, optional in plan.writes
-        )
+        writes = ",".join(plan.writes)
         arm = "|".join(f"Code::{name}" for name in codes)
         lines.append(
             f"{arm}=>General{{reads:&[{terms}],writes:&[{writes}],path:Path::{plan.path}}},"

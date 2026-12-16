@@ -1,7 +1,6 @@
 import re
 from collections import defaultdict
 from typing import TYPE_CHECKING
-from xml.etree import ElementTree as ET
 
 from .aarch64_memory import Spans, constant, declarations, span
 
@@ -14,26 +13,6 @@ def bits(names: str) -> int:
 
 
 FLAGS = r"PSTATE\.(\[[NZCV, ]+\]|[NZCV]\b)"
-
-
-def member_bits(source: str, member: str) -> int:
-    return sum(
-        1 << int(n) for n in set(re.findall(rf"\b{member}\.nzcv\[(\d+)\]", source))
-    )
-
-
-def parameter_reads(shared: ET.Element) -> dict[str, int]:
-    reads = {}
-    for section in shared.iter("ps"):
-        source = "".join(
-            part for text in section.findall("pstext") for part in text.itertext()
-        )
-        match = re.search(r"\b(\w+)\.nzcv\[\d+\]", source)
-        if match:
-            reads[section.attrib["name"].rsplit("/", 1)[-1]] = member_bits(
-                source, match[1]
-            )
-    return reads
 
 
 def branch_test(
@@ -84,7 +63,6 @@ def nzcv(
     fields: Spans,
     mask: int,
     word: int,
-    parameters: dict[str, int],
     slots: tuple[str, ...],
 ) -> str:
     op = re.sub(r"//[^\n]*", "", op)
@@ -109,19 +87,6 @@ def nzcv(
             op,
         )
         assert "if setflags then" not in op
-    if match := re.search(r"\b(\w+)\.nzcv\s*=\s*PSTATE\.\[N,Z,C,V\];", op):
-        var = match[1]
-        stages = re.search(
-            rf"case ([\w\[\]:]+) of\s*when '([01]+)' => {var}\.stage = MOPSStage_Prologue;",
-            decode,
-        )
-        assert stages
-        if constant(stages[1], names, fields, mask, word) == int(stages[2], 2):
-            return "F::masks(0,15)"
-        used = member_bits(op, var)
-        for callee in re.findall(rf"\b(\w+)\({var}\b", op):
-            used |= parameters.get(callee, 0)
-        return f"F::possible_read({used})"
     if "if flagmask[" in op:
         start, width = span(names["flagmask"], fields)
         assert width == 4 and all(
@@ -227,29 +192,31 @@ def execution(op: str, decode: str, fields: Spans) -> str:
 
 
 def emit(forms: list[Form]) -> list[str]:
-    rules: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
+    rules: defaultdict[str, list[str]] = defaultdict(list)
     paths: defaultdict[str, list[str]] = defaultdict(list)
     for f in forms:
-        if f.execution:
+        if f.mops:
+            assert not f.execution
+            paths[f"mops:Some({f.mops})"].append(f.name)
+        elif f.execution:
             paths[f.execution].append(f.name)
         if f.nzcv:
-            guard = f" if !({f.unpredictable})" if f.constraint_skips else ""
             action = f.nzcv
             if f.pc and f.pc.fault:
                 action = f"{{let taken={f.pc.test};{action}}}"
-            rules[action, guard].append(f.name)
+            rules[action].append(f.name)
     return [
-        "pub(super) fn execution(inst:&Instruction)->super::effects::Execution {use super::{Feature,effects::{Execution,rcw::{Rcw,Operation}}};match inst.code {",
+        "pub(super) fn execution(inst:&Instruction)->super::effects::Execution {use super::{Feature,effects::{Execution,rcw::{Rcw,Operation},mops::{Mops,Kind,Stage}}};match inst.code {",
         *(
             "|".join(f"Code::{n}" for n in ns)
             + f"=>Execution{{{path},..Execution::default()}},"
             for path, ns in paths.items()
         ),
         "_=>Execution::default(),}}",
-        "pub(super) fn flag_effects(inst:&Instruction,values:&impl super::RegisterValues)->super::FlagEffects {use super::{Condition,FlagEffects as F,effects::input};let bits=inst.fields;match inst.code {",
+        "pub(super) fn flag_effects(inst:&Instruction,values:&impl super::RegisterValues)->super::FlagEffects {use super::{Condition,FlagEffects as F,effects::input};match inst.code {",
         *(
-            " | ".join(f"Code::{n}" for n in ns) + f"{guard}=>{rule},"
-            for (rule, guard), ns in rules.items()
+            " | ".join(f"Code::{n}" for n in ns) + f"=>{rule},"
+            for rule, ns in rules.items()
         ),
         "_=>F::default(),}}",
     ]

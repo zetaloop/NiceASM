@@ -61,7 +61,7 @@ class Form:
     template: str = ""
     expansion: str = ""
     nzcv: str = ""
-    constraint_skips: bool = False
+    mops: str = ""
     execution: str = ""
     requirements: aarch64_requirements.Encoding = (((),), ())
     choice: str = ""
@@ -321,8 +321,6 @@ def forms(
             selected.setdefault(row.attrib["encname"], (kind, [], columns, catch_all))[
                 1
             ].append(row)
-    parameter_flags = aarch64_effects.parameter_reads(shared)
-    updates = aarch64_registers.updates(shared)
     checks = {
         m[1]: text(section)
         for section in shared.iter("pstext")
@@ -436,7 +434,7 @@ def forms(
                 unused_index = aarch64_vector.unused_index(decode, fields)
                 logical = None
                 constraint = ""
-                constraint_skips = False
+                mops = ""
                 preferred_register = None
                 first = 0
                 omitted = ()
@@ -601,9 +599,8 @@ def forms(
                     target, branch = None, False
                 elif entry[0] in {"memcms", "memset_go"}:
                     slots = operands(symbols)
-                    condition, constraint_skips = memory.mops_constraints(
-                        checks, decode, execute
-                    )
+                    condition = memory.mops_constraints(checks, decode, execute)
+                    mops = memory.mops(decode, execute, fields, mask, value)
                     constraint = aarch64_alias.condition(condition, fields, mask, value)
                     target, branch = None, False
                 elif entry[0] == "addsub_immtags":
@@ -976,16 +973,17 @@ def forms(
                         aarch64_branch.expansion(entry[0], decode, fields, bits)
                         if branch
                         else "",
-                        aarch64_effects.nzcv(
+                        ""
+                        if mops
+                        else aarch64_effects.nzcv(
                             operation_asl,
                             decode,
                             fields,
                             fixed,
                             bits,
-                            parameter_flags,
                             slots,
                         ),
-                        constraint_skips,
+                        mops,
                         aarch64_effects.execution(operation_asl, decode, fields),
                         aarch64_requirements.encoding(
                             cls, enc, decode, fields, fixed, bits
@@ -1001,7 +999,6 @@ def forms(
                             fixed,
                             bits,
                             slots,
-                            updates,
                         )
                         if (entry[0] in integer and entry[0] != "condsel")
                         or entry[0] == "sve_int_cterm"

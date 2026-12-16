@@ -5,6 +5,7 @@ pub(super) mod lanes;
 pub(super) mod lookup;
 pub(super) mod matrix;
 pub(super) mod memory;
+pub(super) mod mops;
 pub(super) mod predicate;
 pub(super) mod ranges;
 pub(super) mod rcw;
@@ -76,6 +77,7 @@ pub enum Storage {
 
 #[derive(Default)]
 pub(super) struct Execution {
+    pub mops: Option<mops::Mops>,
     pub rcw: Option<rcw::Rcw>,
     pub gm: bool,
     pub privileged: bool,
@@ -317,7 +319,8 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
         let available =
             |feature| inputs.get(feature).unwrap_or_else(|| self.feature(feature)) != Some(false);
         let needs_sme = execution.za || execution.streaming;
-        let allowed = execution.rcw.is_none_or(|rcw| rcw.allowed(mode, available))
+        let allowed = (execution.mops.is_none() || !self.instruction.unpredictable())
+            && execution.rcw.is_none_or(|rcw| rcw.allowed(mode, available))
             && (!execution.gm
                 || mode.el != Some(ExceptionLevel::EL0)
                 || (mode.gm0 != Some(false) && available(Feature::MTE_GM0)))
@@ -386,8 +389,14 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
 
     /// NZCV data accesses, including state saved or restored by an explicit exception transfer.
     pub fn flags(&self) -> FlagEffects {
-        if self.paths().empty() {
+        let execution = generated::execution(self.instruction);
+        if self
+            .execution(&execution, &mut cpu::Inputs::default())
+            .empty()
+        {
             FlagEffects::default()
+        } else if let Some(op) = execution.mops {
+            op.flags(self.instruction.fields, &self.values)
         } else {
             generated::flag_effects(self.instruction, &self.values)
         }
