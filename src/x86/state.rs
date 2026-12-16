@@ -98,6 +98,7 @@ pub enum StateResource {
     /// XGETBV selector zero reads XCR0; selector one reads the in-use bitmap.
     ExtendedControl(StateIndex),
     ProtectionKeys,
+    CurrentPrivilegeLevel,
     /// Protected enclave control structures selected by the processor.
     Enclave,
     Table(StateTable, StateIndex),
@@ -188,6 +189,10 @@ impl<V: super::RegisterValues> Effects<'_, V> {
             M::WRMSRLIST => Some((Msr(list), ConditionalWrite)),
             M::RDPMC => Some((PerformanceCounter(ecx()), Read)),
             M::RDPRU => Some((ProcessorRegister(ecx()), Read)),
+            M::VMGEXIT => self
+                .context()
+                .qualify(&[super::environment::When::VmgexitParameter], Read)
+                .map(|access| (StateResource::CurrentPrivilegeLevel, access)),
             M::XGETBV => Some((ExtendedControl(ecx()), Read)),
             M::XSETBV => Some((ExtendedControl(ecx()), Write)),
             M::VMREAD => Some((VmcsField(index(1)), ConditionalRead)),
@@ -290,7 +295,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         use Mnemonic as M;
         let mut far = None;
         let targets: &[(ContextSwitch, Access)] = match self.instruction.code().mnemonic() {
-            M::TDCALL | M::VMMCALL => &[(VmExit, Write)],
+            M::TDCALL | M::VMMCALL | M::VMGEXIT => &[(VmExit, Write)],
             M::VMCALL => &[(VmExit, May), (SmmEntry, May)],
             M::VMLAUNCH | M::VMRESUME | M::VMRUN => &[(VmEntry, May)],
             M::SEAMCALL => &[(SeamEntry, May), (VmExit, May)],

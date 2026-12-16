@@ -64,6 +64,7 @@ def flow_control(record: Any) -> str:
         case (
             "VMCALL"
             | "VMMCALL"
+            | "VMGEXIT"
             | "VMLAUNCH"
             | "VMRESUME"
             | "VMRUN"
@@ -140,6 +141,12 @@ def load(source: Path, output: Path) -> Any:
     agi = generator.all_generator_info_t(options)
     agi.map_info = map_info.read_file(inputs / "all-map-descriptions.txt")
     generator.gen_operand_storage_fields(options, agi)
+    storage = importlib.import_module("operand_storage")
+    agi.operand_storage.get_operands().update(
+        storage.operands_storage_t(
+            ["SEV_ES SCALAR xed_bits_t 1 SUPPRESSED NOPRINT PUBLIC DI EI"]
+        ).get_operands()
+    )
     generator.gen_regs(options, agi)
     generator.gen_widths(options, agi)
     generator.gen_extra_widths(agi)
@@ -156,6 +163,7 @@ def load(source: Path, output: Path) -> Any:
         "all-dec-instructions.txt",
     ):
         lines.extend((inputs / filename).read_text().splitlines())
+    lines.extend(Path(__file__).with_name("x86_amd.xed.txt").read_text().splitlines())
     lines = generator.process_continuations(lines)
     lines = [line for line in lines if generator.no_comments(line).strip()]
     while lines:

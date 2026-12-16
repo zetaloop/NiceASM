@@ -62,6 +62,7 @@ pub struct DecoderOptions {
     pub prefetchit: bool,
     pub prefetchrst: bool,
     pub wbnoinvd: bool,
+    pub sev_es: bool,
     pub ibhf: bool,
     pub apx: bool,
     /// The first F2 or F3 wins when repeat prefixes are repeated.
@@ -83,6 +84,7 @@ impl Default for DecoderOptions {
             prefetchit: true,
             prefetchrst: true,
             wbnoinvd: true,
+            sev_es: true,
             ibhf: true,
             apx: true,
             first_repeat: false,

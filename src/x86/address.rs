@@ -40,6 +40,8 @@ pub struct Mode {
     pub fred: Option<bool>,
     /// Effective MPX enable at the current privilege level.
     pub mpx: Option<bool>,
+    /// Effective VMGEXIT parameter delivery in the current guest.
+    pub vmgexit_parameter: Option<bool>,
     pub shadow_stacks: ShadowStacks,
 }
 
@@ -53,6 +55,7 @@ impl From<Bitness> for Mode {
             cpl: None,
             fred: None,
             mpx: None,
+            vmgexit_parameter: None,
             shadow_stacks: ShadowStacks::default(),
         }
     }

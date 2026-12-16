@@ -21,6 +21,7 @@ CONTROLS = {
     "PREFETCHIT": ("prefetchit", "ICACHE_PREFETCH"),
     "PREFETCHRST": ("prefetchrst", "MOVRS"),
     "WBNOINVD": ("wbnoinvd", "WBNOINVD"),
+    "SEV_ES": ("sev_es", "SEV_ES"),
     "IBHF": ("ibhf", "BHI_CTRL"),
     "NO_APX": ("apx", "APX_F"),
     "MODE_FIRST_PREFIX": ("first_repeat", "FIRST_REPEAT"),
@@ -144,10 +145,13 @@ def generate(
         "SVML.8000000A.0.EDX[2]",
         "CLZERO.80000008.0.EBX[0]",
         "AMD_INVLPGB.80000008.0.EBX[3]",
+        "SEV_ES.8000001F.0.EAX[3]",
+        "VMGEXIT_PARAMETER.8000001F.0.EAX[17]",
     ):
         record = reader.cpuid_record_t(field)
         records[record.fname] = record.to_serializable()
     alternatives["CET_IBT"] = [("CET_IBT",)]
+    alternatives["SEV_ES"] = [("SVM", "SEV_ES")]
     alternatives["CR4_ACCESS"] = [("I386", "CR4")]
     # AMD APM Vol. 2 §§15.4, 15.31: SKINIT and STGI can execute with SVME clear.
     alternatives["SKINIT_ACCESS"] = [("SVM",), ("SKINIT",), ("SVML",)]

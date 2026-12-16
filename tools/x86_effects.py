@@ -928,6 +928,8 @@ def registers(
                     add("Reg", "rw", "IA32_KERNEL_GS_BASE")
                 if r.iclass == "UIRET":
                     add("Reg", "w", "UIF")
+                if r.iclass == "VMGEXIT":
+                    add("When", "r", guarded("RAX", "VmgexitParameter"))
                 # Intel SDM vol. 1, E.5.4: BOUND clears BNDSTATUS on #BR with MPX active.
                 if r.iclass == "BOUND":
                     add("When", "cw", guarded("BNDSTATUS", "Mpx"))
