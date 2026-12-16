@@ -17,7 +17,7 @@ use super::{Feature, Instruction, Register, SysReg, cpu, generated};
 pub use input::{RegisterInput, RegisterValues, Snapshot};
 pub use memory::{
     BlockSize, MemoryAccess, MemoryAddress, MemoryDirection, MemoryOperation, MemoryOrder,
-    MemoryRange,
+    MemoryRange, VectorUnit,
 };
 pub use ranges::{Access, RegisterAccess, Selection, VectorLengths};
 

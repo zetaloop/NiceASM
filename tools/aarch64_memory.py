@@ -171,6 +171,12 @@ def constant(
     return (value & bits) >> start
 
 
+def read_address(slot: str, word: str) -> str:
+    assert slot.startswith("Slot::Memory(&")
+    form = slot.removeprefix("Slot::Memory(&").removesuffix(")")
+    return f"{form}.read({word})"
+
+
 def transfer(
     group: str,
     op: str,
@@ -193,9 +199,7 @@ def transfer(
         slot = slots[-1]
         if slot == "Slot::Address":
             return "MemoryAddress::Literal(inst.target)"
-        assert slot.startswith("Slot::Memory(&")
-        form = slot.removeprefix("Slot::Memory(&").removesuffix(")")
-        base = f"{form}.read(inst.fields)"
+        base = read_address(slot, "inst.fields")
         if alignment:
             return f"MemoryAddress::Aligned{{base:{base},size:BlockSize::{alignment}}}"
         kind = "Authenticated" if group == "ldst_pac" else "Base"
@@ -438,7 +442,7 @@ def addressing(
         base = f"Stack({start})"
 
     def form(offset: str) -> str:
-        return f"AddressForm {{ base:super::memory::BaseForm::{base}, offset:super::memory::OffsetForm::{offset}, writeback:Writeback::{writeback} }}"
+        return f"AddressForm {{ base:memory::BaseForm::{base}, offset:memory::OffsetForm::{offset}, writeback:Writeback::{writeback} }}"
 
     expr = names.get("offset")
     if index := re.search(r", (<Zm>\.(?:[SD]|<T>))", template):
@@ -476,7 +480,7 @@ def addressing(
             amount = int(literal[1])
         index_form = vectors[index[1]]
         return form(
-            f"Vector(&super::memory::VectorIndex {{register:{index_form},kind:super::ModifierKind::{kind},signed:{signed},amount:{amount},shift:{shift},mask:{mask_bits}}})"
+            f"Vector(&memory::VectorIndex {{register:{index_form},kind:ModifierKind::{kind},signed:{signed},amount:{amount},shift:{shift},mask:{mask_bits}}})"
         ), None
     if writeback == "None" and "<Xm>" in template and "extend_type" not in names:
         start, width = fields[definitions["<Xm>"].attrib["encodedin"]]

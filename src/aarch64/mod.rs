@@ -28,7 +28,7 @@ pub use cpu::Requirements;
 pub use effects::{
     Access, BlockSize, Effects, ExceptionLevel, FlagEffects, MemoryAccess, MemoryAddress,
     MemoryDirection, MemoryOperation, MemoryOrder, MemoryRange, Mode, RegisterAccess,
-    RegisterInput, RegisterValues, Selection, Snapshot, Storage, VectorLengths,
+    RegisterInput, RegisterValues, Selection, Snapshot, Storage, VectorLengths, VectorUnit,
 };
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::features::Feature;

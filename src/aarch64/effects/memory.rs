@@ -1,4 +1,6 @@
-use super::{Effects, RegisterInput, RegisterValues, cpu, generated, ranges::Coverage};
+use super::{
+    Effects, Mode, RegisterInput, RegisterValues, VectorLengths, cpu, generated, ranges::Coverage,
+};
 use crate::aarch64::{Memory, Offset, Operand, Register, SysReg, Writeback};
 
 const GRANULE: u32 = 16;
@@ -90,6 +92,28 @@ pub enum MemoryOperation {
     CheckedCompareExchange,
 }
 
+/// Byte scale of a `MUL VL` coefficient or a vector transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VectorUnit {
+    Vl,
+    Half,
+    Quarter,
+    Eighth,
+    Svl,
+}
+
+impl VectorUnit {
+    fn bytes(self, mode: Mode) -> Option<u32> {
+        Some(match self {
+            Self::Vl => mode.vl_bytes?,
+            Self::Half => mode.vl_bytes? / 2,
+            Self::Quarter => mode.vl_bytes? / 4,
+            Self::Eighth => mode.vl_bytes? / 8,
+            Self::Svl => mode.svl_bytes?,
+        })
+    }
+}
+
 /// Logical data elements, independent of how a memory system transfers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryRange {
@@ -107,6 +131,11 @@ pub enum MemoryRange {
     TagBlock,
     DataBlock {
         element_bytes: u16,
+    },
+    Scalable {
+        unit: VectorUnit,
+        element_bytes: u16,
+        elements: u16,
     },
 }
 
@@ -147,6 +176,13 @@ impl MemoryRange {
 pub enum MemoryAddress {
     Literal(u64),
     Base(Memory),
+    /// The displacement is `coefficient * unit + bytes`.
+    Scalable {
+        base: Register,
+        unit: VectorUnit,
+        coefficient: i16,
+        bytes: i32,
+    },
     Aligned {
         base: Memory,
         size: BlockSize,
@@ -156,6 +192,19 @@ pub enum MemoryAddress {
 }
 
 impl MemoryAddress {
+    pub(super) fn vector(m: Memory, unit: VectorUnit) -> Self {
+        match m.offset {
+            Offset::VectorLength(0) => Self::Base(m.base.into()),
+            Offset::VectorLength(n) => Self::Scalable {
+                base: m.base.register,
+                unit,
+                coefficient: n as i16,
+                bytes: 0,
+            },
+            _ => Self::Base(m),
+        }
+    }
+
     /// Computes the first byte from the pre-instruction registers. Authentication
     /// requires a separately authenticated base.
     pub fn resolve(self, mut read: impl FnMut(Register) -> Option<u64>) -> Option<u64> {
@@ -200,6 +249,47 @@ pub struct MemoryAccess {
     pub operation: MemoryOperation,
     pub read: Option<MemoryDirection>,
     pub write: Option<MemoryDirection>,
+    pub lengths: VectorLengths,
+}
+
+impl MemoryAccess {
+    /// Specializes the recorded geometry without consulting any new register values.
+    pub fn resolve(self, vl_bytes: u32, svl_bytes: u32) -> Option<Self> {
+        self.at(Mode {
+            vl_bytes: Some(vl_bytes),
+            svl_bytes: Some(svl_bytes),
+            ..Mode::default()
+        })
+    }
+
+    pub(super) fn at(mut self, mode: Mode) -> Option<Self> {
+        self.lengths.0 &= VectorLengths::current(mode.vl_bytes).0;
+        if self.lengths.0 == 0 {
+            return None;
+        }
+        if let MemoryAddress::Scalable {
+            base,
+            unit,
+            coefficient,
+            bytes,
+        } = self.address
+            && let Some(scale) = unit.bytes(mode)
+        {
+            let offset = i64::from(coefficient) * i64::from(scale) + i64::from(bytes);
+            self.address = MemoryAddress::Base(Memory::new(base, offset));
+        }
+        if let MemoryRange::Scalable {
+            unit,
+            element_bytes,
+            elements,
+        } = self.range
+            && let Some(bytes) = unit.bytes(mode)
+        {
+            self.range =
+                MemoryRange::contiguous(element_bytes, elements, bytes / u32::from(element_bytes));
+        }
+        Some(self)
+    }
 }
 
 pub(in crate::aarch64) struct Transfer {
@@ -252,11 +342,25 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     /// Visits logical accesses on normal completion in memory supporting the operation.
     pub fn memory(&self, mut emit: impl FnMut(MemoryAccess)) {
         let inst = self.instruction;
-        let Some((address, transfer)) = generated::transfer(inst) else {
-            return;
+        let fixed = generated::transfer(inst);
+        let whole = if fixed.is_none() {
+            generated::registers::address_use(inst)
+        } else {
+            None
         };
+        if fixed.is_none() && whole.is_none() {
+            return;
+        }
         let execution = generated::execution(inst);
         let Some(effects) = self.executing(&execution, &mut cpu::Inputs::default()) else {
+            return;
+        };
+        let Some((address, transfer)) = fixed else {
+            if let Some((usage, memory)) = whole
+                && let Some(access) = usage.memory(memory, effects.mode)
+            {
+                emit(access);
+            }
             return;
         };
         let conditional = inst.unpredictable();
@@ -268,6 +372,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             || execution.rcw.is_some_and(|rcw| !effects.rcw_store(rcw));
         let mut access = MemoryAccess {
             address,
+            lengths: VectorLengths::current(effects.mode.vl_bytes),
             range: transfer.range,
             operation: transfer.operation,
             read: transfer

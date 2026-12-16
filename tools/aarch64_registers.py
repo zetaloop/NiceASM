@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 
 from . import aarch64_float
 from .aarch64_effects import branch_test
-from .aarch64_memory import Spans, constant, declarations, decode_values
+from .aarch64_memory import Spans, constant, declarations, decode_values, read_address
 from .aarch64_system import FIELDS, System
 
 if TYPE_CHECKING:
@@ -253,11 +253,20 @@ def emit(
         "region(code:Code,source:RegOperand)->Option<Selection>{Some(match code{",
         ((f, f.region) for f in forms if f.region),
     )
-    lines.append("use crate::aarch64::effects::lanes::{Lanes,Use,AddressUse};")
-    by_code(
+    lines.append(
+        "use crate::aarch64::{Memory,VectorUnit,effects::lanes::{Lanes,Use,AddressUse}};"
+    )
+    by_word(
         "address_use",
-        "AddressUse",
-        ((f, f.lanes) for f in forms if len(f.operands) == 2),
+        "(AddressUse,Memory)",
+        (
+            (
+                f,
+                f"(AddressUse::{f.lanes},{read_address(f.operands[-1], 'word')})",
+            )
+            for f in forms
+            if len(f.operands) == 2 and f.lanes
+        ),
     )
     by_word("lanes", "Lanes", ((f, f.lanes) for f in forms if len(f.operands) == 3))
     lines.append("use crate::aarch64::effects::predicate::Ffr;")
@@ -330,12 +339,17 @@ def lanes(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
         if not transfer:
             assert "result[e*:esize] = addr + (offset * mbytes)" in op
             return "Calculate"
-        load = transfer[1] is not None
-        limit = "None"
+        load = str(transfer[1] is not None).lower()
         if m := re.search(r"if VL < (\d+) then EndOfDecode\(Decode_UNDEF\)", op):
             assert transfer[2] == m[1]
-            limit = f"Some({int(m[1]) // 8})"
-        return f"{'Load' if load else 'Store'}({limit})"
+            assert "CreateAccDescLDAcqPC(" in op or "CreateAccDescAcqRel(" in op
+            return f"Ordered({int(m[1]) // 8},{load})"
+        if "ZT0{" in op:
+            assert declarations(decode)["esize"] == "8"
+            return f"Table({int(declarations(op)['tablesize']) // 8},{load})"
+        assert transfer[2] == "8"
+        unit = "Svl" if "CurrentSVL()" in op else "Eighth" if "PL DIV 8" in op else "Vl"
+        return f"Vector(VectorUnit::{unit},{load})"
     names, _, width = decode_values(decode, fields, mask, word)
     limit = scan[1]
     if limit in ("PL", "PL*nreg"):

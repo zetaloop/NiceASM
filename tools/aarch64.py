@@ -1119,7 +1119,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         "pub(super) mod registers;",
         "pub(super) mod requirements;",
         "pub(super) mod system;",
-        "use super::{AddressForm, Code, Form, Mnemonic, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback};",
+        "use super::{AddressForm, Code, Form, Mnemonic, ModifierKind, Register, RegisterClass, RegisterForm, Relative, Slot, Writeback, memory};",
     ]
     lines.extend(aarch64_selectors.constants([f.selector for f in rows if f.selector]))
     lines.extend(vectors.emit())

@@ -1,4 +1,8 @@
 use super::generated::registers::{self, LENGTHS};
+use super::memory::{
+    MemoryAccess, MemoryAddress, MemoryDirection, MemoryOperation, MemoryOrder, MemoryRange,
+    VectorUnit,
+};
 use super::predicate::{CounterLanes, MIN_PL, Predicate};
 use super::ranges::{Access, Coverage, RegisterAccess, Selection, VectorLengths};
 use super::{Effects, Mode, RegisterInput, RegisterValues, Storage};
@@ -24,8 +28,76 @@ pub(in crate::aarch64) struct Lanes {
 
 pub(in crate::aarch64) enum AddressUse {
     Calculate,
-    Load(Option<u32>),
-    Store(Option<u32>),
+    Vector(VectorUnit, bool),
+    Table(u16, bool),
+    Ordered(u16, bool),
+}
+
+impl AddressUse {
+    fn load(&self) -> bool {
+        match *self {
+            Self::Calculate => true,
+            Self::Vector(_, load) | Self::Table(_, load) | Self::Ordered(_, load) => load,
+        }
+    }
+
+    fn limit(&self) -> Option<u32> {
+        if let Self::Ordered(bytes, _) = *self {
+            Some(bytes.into())
+        } else {
+            None
+        }
+    }
+
+    fn lengths(&self, mode: Mode) -> VectorLengths {
+        let mut lengths = VectorLengths::current(mode.vl_bytes);
+        if let Some(bytes) = self.limit() {
+            lengths.0 &= VectorLengths::above(bytes - 1).0;
+        }
+        lengths
+    }
+
+    pub(super) fn memory(self, m: Memory, mode: Mode) -> Option<MemoryAccess> {
+        let (address, range, order) = match self {
+            Self::Calculate => return None,
+            Self::Vector(unit, _) => (
+                MemoryAddress::vector(m, unit),
+                MemoryRange::Scalable {
+                    unit,
+                    element_bytes: 1,
+                    elements: 1,
+                },
+                MemoryOrder::Relaxed,
+            ),
+            Self::Table(bytes, _) => (
+                MemoryAddress::Base(m),
+                MemoryRange::contiguous(1, 1, bytes.into()),
+                MemoryOrder::Relaxed,
+            ),
+            Self::Ordered(bytes, load) => (
+                MemoryAddress::Base(m),
+                MemoryRange::single(bytes),
+                if load {
+                    MemoryOrder::AcquireRcpc
+                } else {
+                    MemoryOrder::Release
+                },
+            ),
+        };
+        let direction = MemoryDirection {
+            order,
+            conditional: false,
+        };
+        MemoryAccess {
+            address,
+            range,
+            operation: MemoryOperation::Transfer,
+            lengths: self.lengths(mode),
+            read: self.load().then_some(direction),
+            write: (!self.load()).then_some(direction),
+        }
+        .at(mode)
+    }
 }
 
 fn index_width(index: RegOperand, stride: u32, result: u32) -> u32 {
@@ -142,23 +214,17 @@ pub(super) struct Transfer {
 impl<V: RegisterValues> Effects<'_, V> {
     pub(super) fn address_use(&self) -> Option<impl Iterator<Item = RegisterAccess>> {
         let inst = self.instruction;
-        let usage = registers::address_use(inst.code())?;
+        let (usage, memory) = registers::address_use(inst)?;
         let mode = self.mode;
-        let (access, limit) = match usage {
-            AddressUse::Load(n) => (Access::Write, n),
-            AddressUse::Store(n) => (Access::Read, n),
-            AddressUse::Calculate => (Access::Write, None),
+        let access = if usage.load() {
+            Access::Write
+        } else {
+            Access::Read
         };
-        let mut lengths = VectorLengths::current(mode.vl_bytes);
-        if let Some(bytes) = limit {
-            lengths.0 &= VectorLengths::above(bytes - 1).0;
-        }
+        let lengths = usage.lengths(mode);
         if lengths.0 == 0 {
             return None;
         }
-        let Operand::Memory(memory) = inst.operand(1)? else {
-            unreachable!()
-        };
         let base = memory.base.register.storage(mode)?;
         let read = |storage, bits| RegisterAccess {
             storage,
@@ -181,14 +247,17 @@ impl<V: RegisterValues> Effects<'_, V> {
         }
         let (storage, bits) = match inst.operand(0)? {
             Operand::Register(r) => {
-                let bits = limit.filter(|_| access == Access::Read).map(|bytes| {
-                    Selection::Fixed(Runs {
-                        first: 0,
-                        size: bytes * 8,
-                        stride: 0,
-                        count: 1,
-                    })
-                });
+                let bits = usage
+                    .limit()
+                    .filter(|_| access == Access::Read)
+                    .map(|bytes| {
+                        Selection::Fixed(Runs {
+                            first: 0,
+                            size: bytes * 8,
+                            stride: 0,
+                            count: 1,
+                        })
+                    });
                 (r.register.storage(mode)?, bits)
             }
             Operand::ArraySlice(slice) => {
