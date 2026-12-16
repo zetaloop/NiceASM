@@ -206,7 +206,7 @@ def emit(forms: list[Form]) -> list[str]:
                 action = f"{{let taken={f.pc.test};{action}}}"
             rules[action].append(f.name)
     return [
-        "pub(super) fn execution(inst:&Instruction)->super::effects::Execution {use super::{Feature,effects::{Execution,rcw::{Rcw,Operation},mops::{Mops,Kind,Stage}}};match inst.code {",
+        "pub(super) fn execution(inst:&Instruction)->super::effects::Execution {use super::{Feature,effects::{Execution,rcw::{Rcw,Operation},mops::{Mops,Kind,MopsStage as Stage}}};match inst.code {",
         *(
             "|".join(f"Code::{n}" for n in ns)
             + f"=>Execution{{{path},..Execution::default()}},"

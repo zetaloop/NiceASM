@@ -1,5 +1,6 @@
 use super::{
-    Effects, Mode, RegisterInput, RegisterValues, VectorLengths, cpu, generated, ranges::Coverage,
+    Effects, Mode, MopsProgress, RegisterInput, RegisterValues, VectorLengths, cpu, generated,
+    ranges::Coverage,
 };
 use crate::aarch64::{
     Feature, Memory, Offset, Operand, RegOperand, Register, RegisterClass, SysReg, Writeback,
@@ -129,6 +130,10 @@ pub enum MemoryRange {
     },
     /// One four-bit allocation tag per 16-byte granule.
     Tags(u32),
+    /// Data covered by the corresponding MOPS progress.
+    BulkData,
+    /// One allocation tag per 16 bytes covered by the corresponding MOPS progress.
+    BulkTags,
     /// Block sizes are identified by the aligned address.
     TagBlock,
     DataBlock {
@@ -187,6 +192,10 @@ impl MemoryRange {
 pub enum MemoryAddress {
     Literal(u64),
     Base(Memory),
+    Bulk {
+        base: Register,
+        progress: MopsProgress,
+    },
     /// EL2 access through VNCR_EL2.BADDR, sign-extended at the target's effective width.
     Nested {
         offset: u16,
@@ -245,6 +254,10 @@ impl MemoryAddress {
     pub fn resolve(self, mut read: impl FnMut(RegisterInput) -> Option<u64>) -> Option<u64> {
         let (m, alignment) = match self {
             Self::Literal(v) => return Some(v),
+            Self::Bulk { base, progress } => {
+                let offset = progress.offset()?;
+                return Some(read(RegisterInput::Register(base))?.wrapping_add_signed(offset));
+            }
             Self::Nested {
                 offset,
                 min_bits,
@@ -422,6 +435,7 @@ impl MemoryAccess {
 
 pub(in crate::aarch64) enum Plan {
     Fixed(MemoryAddress, Transfer),
+    Mops,
     System,
     Whole,
     Predicated,
@@ -486,6 +500,10 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         };
         let (address, transfer) = match plan {
             Plan::Fixed(address, transfer) => (address, transfer),
+            Plan::Mops => {
+                execution.mops.unwrap().memory(&effects, &mut emit);
+                return;
+            }
             Plan::System => {
                 let Some((offset, bytes, load)) = effects.transfer().and_then(|t| t.nested())
                 else {

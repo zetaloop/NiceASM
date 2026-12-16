@@ -20,6 +20,7 @@ pub use memory::{
     BlockSize, MemoryAccess, MemoryAddress, MemoryDirection, MemoryOperation, MemoryOrder,
     MemoryRange, VectorUnit,
 };
+pub use mops::{MopsCursor, MopsProgress, MopsRegion, MopsStage};
 pub use ranges::{Access, RegisterAccess, Selection, VectorLengths};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
