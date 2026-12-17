@@ -219,12 +219,13 @@ def generate(
                 if r.category == "VIA_PADLOCK":
                     if op.startswith("REP_XCRYPT"):
                         add(loc, "cr" if reg == "SI" else "cw", "Counted(16)")
-                    elif op.startswith("REP_XSHA"):
+                    elif op.startswith("REP_XSHA") or op == "SM3":
                         if reg == "SI":
-                            add(loc, "cr", "Counted(1)")
+                            add(loc, "cr", "Message")
                         else:
-                            add(loc, "r", "Within(128)")
-                            add(loc, "w", "Within(128)")
+                            size = {"PHE2": 64, "CCS": 32}.get(r.extension, 128)
+                            add(loc, "cr", f"Digest({size})")
+                            add(loc, "cw", f"Digest({size})")
                     elif op == "REP_MONTMUL":
                         ctx = add(loc, "r", width)
                         dependent(ctx, "cr", "Dynamic")

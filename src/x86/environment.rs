@@ -23,7 +23,7 @@ pub(crate) enum When {
     LoadSegments,
 }
 
-fn and(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+pub(super) fn and(a: Option<bool>, b: Option<bool>) -> Option<bool> {
     match (a, b) {
         (Some(false), _) | (_, Some(false)) => Some(false),
         (Some(true), b) | (b, Some(true)) => b,

@@ -156,6 +156,11 @@ def generate(
     ):
         record = reader.cpuid_record_t(field)
         records[record.fname] = record.to_serializable()
+    # Zhaoxin PadLock and GMI instruction set references, CPUID flags.
+    for feature, bit in (("CCS", 4), ("PHE2", 25)):
+        for suffix, n in (("", bit), ("_EN", bit + 1)):
+            record = reader.cpuid_record_t(f"{feature}{suffix}.C0000001.0.EDX[{n}]")
+            records[record.fname] = record.to_serializable()
     alternatives["CET_IBT"] = [("CET_IBT",)]
     alternatives["SEV_ES"] = [("SVM", "SEV_ES")]
     # VIA PadLock Programming Guide §1: the enable bits reflect MSR state.

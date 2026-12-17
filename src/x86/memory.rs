@@ -134,6 +134,8 @@ pub(crate) enum Extent {
     Elements(Predicate, u8, u8, MaskLayout),
     String(u16, Option<Condition>),
     Counted(u16),
+    Message,
+    Digest(u16),
     Count(Register),
     EnterStack(u8),
     EnterFrame(u8),
@@ -174,6 +176,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         let uses = generated::memory::uses(self.context(), self.values.selector());
         let mut entries = uses.iter();
         let mut far = None;
+        let mut digest = None;
         core::iter::from_fn(move || {
             loop {
                 let current = entries.clone();
@@ -185,7 +188,10 @@ impl<V: super::RegisterValues> Effects<'_, V> {
                     entries = current;
                     return Some(item);
                 }
-                if let Some(item) = self.context().memory_use(u, uses, &self.values) {
+                if let Some(item) = self
+                    .context()
+                    .memory_use(u, uses, &self.values, &mut digest)
+                {
                     return Some(item);
                 }
             }
@@ -289,7 +295,64 @@ struct FarMemory {
     levels: u8,
 }
 
+pub(super) struct HashInput {
+    message: MemoryRange,
+    pub(super) data: Option<bool>,
+    pub(super) digest: Option<bool>,
+    pub(super) blocks: Option<bool>,
+}
+
 impl Effects<'_> {
+    // VIA PadLock §4.1 and Zhaoxin PadLock §3: rSI already points past the completed bytes.
+    pub(super) fn hash_input(self, values: Option<&impl super::RegisterValues>) -> HashInput {
+        use super::Mnemonic;
+        let size = self.address_size();
+        let mask = u64::MAX >> (64 - size.bits());
+        let read = |r| values?.read(AddressInput::Register(r)).map(|v| v & mask);
+        let cx = bank(Register::CX, size);
+        let count = read(cx);
+        let op = self.instruction.code().mnemonic();
+        let wide = matches!(op, Mnemonic::XSHA384 | Mnemonic::XSHA512);
+        let progress = if wide || (op == Mnemonic::SM3 && count == Some(0)) {
+            None
+        } else {
+            read(bank(Register::AX, size))
+        };
+        let blocks = if wide {
+            Some(true)
+        } else {
+            progress.map(|v| v == mask)
+        };
+        let digest = match count {
+            Some(0) if op != Mnemonic::SM3 && blocks != Some(true) => None,
+            _ => count.map(|v| v != 0),
+        };
+        let counted = |n: Option<u64>, element_bytes| MemoryRange::Counted {
+            count: n.map_or(ControlValue::Register(cx), ControlValue::Constant),
+            element_bytes,
+        };
+        let message = match (blocks, progress, count) {
+            (Some(true), _, _) => counted(count, if wide { 128 } else { 64 }),
+            (_, Some(0), _) => counted(count, 1),
+            (_, Some(done), Some(total)) if done <= total => counted(Some(total - done), 1),
+            _ => MemoryRange::Dynamic,
+        };
+        let data = match message {
+            MemoryRange::Counted {
+                count: ControlValue::Constant(n),
+                ..
+            } => Some(n != 0),
+            _ if count == Some(0) => Some(false),
+            _ => None,
+        };
+        HashInput {
+            message,
+            data,
+            digest,
+            blocks,
+        }
+    }
+
     #[inline(never)]
     fn far_memory(mut self, cursor: &mut Option<FarMemory>) -> Option<MemoryAccess> {
         use super::far::{PL0_SSP, Shadow};
@@ -619,6 +682,7 @@ impl Effects<'_> {
         u: &Use,
         uses: &[Use],
         values: &V,
+        digest: &mut Option<bool>,
     ) -> Option<MemoryAccess> {
         use Register as R;
         let i = self.instruction;
@@ -673,6 +737,24 @@ impl Effects<'_> {
             _ => None,
         };
         let range = match u.2 {
+            Extent::Message => {
+                let input = self.hash_input(V::PROVIDED.then_some(values));
+                *digest = input.digest;
+                match input.data {
+                    Some(false) => return None,
+                    Some(true) => access = certain(access),
+                    None => (),
+                }
+                input.message
+            }
+            Extent::Digest(bytes) => {
+                match digest {
+                    Some(false) => return None,
+                    Some(true) => access = certain(access),
+                    None => (),
+                }
+                MemoryRange::Within(bytes)
+            }
             Extent::Bytes(n) => MemoryRange::Bytes(n),
             Extent::Within(n) => MemoryRange::Within(n),
             Extent::Operand | Extent::Predicated(_) | Extent::Conditional => {

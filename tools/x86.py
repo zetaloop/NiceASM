@@ -163,7 +163,8 @@ def load(source: Path, output: Path) -> Any:
         "all-dec-instructions.txt",
     ):
         lines.extend((inputs / filename).read_text().splitlines())
-    lines.extend(Path(__file__).with_name("x86_amd.xed.txt").read_text().splitlines())
+    for filename in ("x86_amd.xed.txt", "x86_padlock.xed.txt"):
+        lines.extend(Path(__file__).with_name(filename).read_text().splitlines())
     lines = generator.process_continuations(lines)
     lines = [line for line in lines if generator.no_comments(line).strip()]
     while lines:

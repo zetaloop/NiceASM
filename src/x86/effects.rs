@@ -281,6 +281,7 @@ enum Cached {
     #[default]
     Empty,
     Flags(FlagEffects),
+    Hash(super::memory::HashInput),
     Components(u64),
     Far(super::far::Far, u8),
     Selection(Selection),
@@ -339,6 +340,7 @@ pub(crate) enum Source {
     Mxcsr,
     Flags,
     Bits(Register, u8, u8),
+    Hash(Register),
     TlbSync,
     Far,
 }
@@ -899,6 +901,38 @@ impl Effects<'_> {
             }
             Source::Bits(r, first, end) => {
                 bits = Some(RegisterBits::range(first.into()..end.into()));
+                r
+            }
+            Source::Hash(r) => {
+                if !matches!(resolved.cached, Cached::Hash(_)) {
+                    resolved.cached = Cached::Hash(self.hash_input(values));
+                }
+                let Cached::Hash(h) = &resolved.cached else {
+                    unreachable!()
+                };
+                use Register as R;
+                let active = match (r, a) {
+                    (R::SI | R::ESI | R::RSI, _) => h.data,
+                    (R::DI | R::EDI | R::RDI | R::ES, _) => h.digest,
+                    (R::CX | R::ECX | R::RCX, Access::Write) => {
+                        super::environment::and(h.digest, h.blocks)
+                    }
+                    (R::AX | R::EAX | R::RAX, Access::Write) if i.code() == super::Code::SM3 => {
+                        super::environment::and(h.digest, h.blocks.map(|v| !v))
+                    }
+                    // Nano preserves the block-mode sentinel; Zhaoxin clears it.
+                    (_, Access::Write) if h.blocks != Some(false) && h.digest != Some(false) => {
+                        None
+                    }
+                    (_, Access::Write) => h.digest,
+                    _ => Some(true),
+                };
+                match active {
+                    Some(false) => return None,
+                    None if a == Access::Read => a = Access::ConditionalRead,
+                    None => a = Access::ConditionalWrite,
+                    Some(true) => (),
+                }
                 r
             }
             Source::TlbSync => {

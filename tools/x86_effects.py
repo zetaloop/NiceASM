@@ -910,7 +910,9 @@ def registers(
                                 add("Reg", "r" if o.rw == "r" else "cw", "XCR0")
                             else:
                                 value = reg or lookup(nt, mode, easz, eosz)
-                                if (
+                                if r.iclass == "SM3" and nt == "ArBX":
+                                    add("Bits", "r", (value, 5, 6))
+                                elif (
                                     r.extension == "SNP"
                                     and o.rw in {"r", "cw"}
                                     and (
@@ -1198,6 +1200,18 @@ def registers(
                     ]
                 if "MPX_PREFIX_ABLE" in attrs:
                     expanded.append(bounds_init)
+                if r.iclass.startswith("REP_XSHA") or r.iclass == "SM3":
+                    # Data and digest pointers can be active independently on a resumed hash.
+                    accesses = []
+                    for kind, arg, action in expanded:
+                        if kind != "Reg":
+                            accesses.append((kind, arg, action))
+                            continue
+                        if "Read" in action:
+                            accesses.append(("Hash", arg, "Read"))
+                        if "Write" in action:
+                            accesses.append(("Hash", arg, "Write"))
+                    expanded = accesses
                 number = plans.setdefault(tuple(expanded), len(plans))
                 if choices[code].setdefault(key, number) != number:
                     raise ValueError(f"Conflicting register roles: {code} {key}")
