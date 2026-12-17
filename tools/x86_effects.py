@@ -1208,17 +1208,20 @@ def registers(
                     ]
                 if "MPX_PREFIX_ABLE" in attrs:
                     expanded.append(bounds_init)
-                if r.iclass.startswith("REP_XSHA") or r.iclass == "SM3":
-                    # Data and digest pointers can be active independently on a resumed hash.
+                if r.iclass.startswith("REP_XSHA") or r.iclass in {"SM3", "SM4"}:
+                    # Read and write conditions can differ for the same pointer.
+                    source = "Cipher" if r.iclass == "SM4" else "Hash"
                     accesses = []
                     for kind, arg, action in expanded:
                         if kind != "Reg":
                             accesses.append((kind, arg, action))
                             continue
                         if "Read" in action:
-                            accesses.append(("Hash", arg, "Read"))
+                            accesses.append((source, arg, "Read"))
+                            if source == "Cipher" and arg in {"AX", "EAX", "RAX"}:
+                                accesses.append((source, arg, "ConditionalRead"))
                         if "Write" in action:
-                            accesses.append(("Hash", arg, "Write"))
+                            accesses.append((source, arg, "Write"))
                     expanded = accesses
                 number = plans.setdefault(tuple(expanded), len(plans))
                 if choices[code].setdefault(key, number) != number:
@@ -1649,7 +1652,7 @@ def registers(
         "pub(crate) fn selector(e:Effects<'_>)->Option<R>{match e.instruction.code(){"
         "Code::SM2=>Some(crate::x86::memory::bank(R::DX,e.address_size())),"
         "Code::XSTORE if e.instruction.repeat_prefix()==0=>Option::None,"
-        "Code::XSTORE|Code::REP_XRNG2|Code::REP_XMODEXP|Code::REP_MONTMUL2=>Some(crate::x86::memory::bank(R::CX,e.address_size())),"
+        "Code::XSTORE|Code::REP_XRNG2|Code::REP_XMODEXP|Code::REP_MONTMUL2|Code::SM4=>Some(crate::x86::memory::bank(R::CX,e.address_size())),"
         + "".join(
             f"{'|'.join(sorted(group))}=>Some(R::{r}),"
             for r, group in registers_by_selector.items()

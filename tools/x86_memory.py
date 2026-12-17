@@ -219,6 +219,8 @@ def generate(
                 if r.category == "VIA_PADLOCK":
                     if op.startswith("REP_XCRYPT"):
                         add(loc, "cr" if reg == "SI" else "cw", "Counted(16)")
+                    elif op == "SM4":
+                        add(loc, o.rw, "Cipher")
                     elif op.startswith("REP_XSHA") or op == "SM3":
                         if reg == "SI":
                             add(loc, "cr", "Message")
@@ -365,6 +367,10 @@ def generate(
                 hidden(o)
         if op in {"ENQCMD", "ENQCMDS"}:
             add("Destination(0,R::ES)", "cw", 64)
+        elif op == "SM4":
+            add("String(R::BX,R::ES)", "r", "Cipher")
+            add("String(R::DX,R::ES)", "r", "Cipher")
+            add("String(R::DX,R::ES)", "cw", "Cipher")
         elif r.extension == "RSA":
             for reg in ("AX", "BX", "DX"):
                 add(f"String(R::{reg},R::ES)", "r", "Integer")

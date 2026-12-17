@@ -136,6 +136,7 @@ pub(crate) enum Extent {
     Counted(u16),
     Message,
     Digest(u16),
+    Cipher,
     Random,
     RandomTail,
     Integer,
@@ -179,7 +180,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         let uses = generated::memory::uses(self.context(), self.values.selector());
         let mut entries = uses.iter();
         let mut far = None;
-        let mut digest = None;
+        let mut padlock = PadLock::default();
         core::iter::from_fn(move || {
             loop {
                 let current = entries.clone();
@@ -193,7 +194,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
                 }
                 if let Some(item) = self
                     .context()
-                    .memory_use(u, uses, &self.values, &mut digest)
+                    .memory_use(u, uses, &self.values, &mut padlock)
                 {
                     return Some(item);
                 }
@@ -305,7 +306,70 @@ pub(super) struct HashInput {
     pub(super) blocks: Option<bool>,
 }
 
+#[derive(Default)]
+enum PadLock {
+    #[default]
+    Empty,
+    Digest(Option<bool>),
+    Cipher(Cipher),
+}
+
+// Zhaoxin GMI §2.2: ECB has no IV. CBC and CFB can replace the output stream with a MAC.
+#[derive(Clone, Copy)]
+pub(super) struct Cipher {
+    pub active: Option<bool>,
+    control: Option<u8>,
+}
+
+impl Cipher {
+    fn mode(self) -> Option<u8> {
+        self.control.map(|v| v & 31)
+    }
+
+    pub(super) fn iv(self) -> Option<bool> {
+        self.mode().map(|m| m != 1)
+    }
+
+    pub(super) fn mac(self) -> Option<bool> {
+        self.control.map(|v| matches!(v & 31, 2 | 4) && v & 32 != 0)
+    }
+
+    pub(super) fn control_bits(self, access: Access) -> u64 {
+        // Bit 0 is ignored for OFB/CTR. Only CBC/CFB use bit 11.
+        let common = 0x7e0;
+        let possible = match self.mode() {
+            Some(8 | 16) => common,
+            Some(1) => common | 1,
+            _ => common | 1 | 0x800,
+        };
+        let required = if self.control.is_some() {
+            possible
+        } else {
+            common
+        };
+        match (self.active, access) {
+            (Some(true), Access::Read) => required,
+            (Some(true), Access::ConditionalRead) => possible & !required,
+            (None, Access::ConditionalRead) => possible,
+            _ => 0,
+        }
+    }
+}
+
 impl Effects<'_> {
+    pub(super) fn cipher(self, values: Option<&impl super::RegisterValues>) -> Cipher {
+        let active = values.and_then(|v| v.selector()).map(|n| n != 0);
+        let control = values.and_then(|v| {
+            if active == Some(false) {
+                return None;
+            }
+            let ax = bank(Register::AX, self.address_size());
+            v.read(AddressInput::Register(ax))
+                .map(|word| ((word >> 6) & 63) as u8)
+        });
+        Cipher { active, control }
+    }
+
     // VIA PadLock §4.1 and Zhaoxin PadLock §3: rSI already points past the completed bytes.
     pub(super) fn hash_input(self, values: Option<&impl super::RegisterValues>) -> HashInput {
         use super::Mnemonic;
@@ -685,7 +749,7 @@ impl Effects<'_> {
         u: &Use,
         uses: &[Use],
         values: &V,
-        digest: &mut Option<bool>,
+        padlock: &mut PadLock,
     ) -> Option<MemoryAccess> {
         use Register as R;
         let i = self.instruction;
@@ -792,7 +856,7 @@ impl Effects<'_> {
             }
             Extent::Message => {
                 let input = self.hash_input(V::PROVIDED.then_some(values));
-                *digest = input.digest;
+                *padlock = PadLock::Digest(input.digest);
                 match input.data {
                     Some(false) => return None,
                     Some(true) => access = certain(access),
@@ -801,12 +865,48 @@ impl Effects<'_> {
                 input.message
             }
             Extent::Digest(bytes) => {
+                let PadLock::Digest(digest) = padlock else {
+                    unreachable!()
+                };
                 match digest {
                     Some(false) => return None,
                     Some(true) => access = certain(access),
                     None => (),
                 }
                 MemoryRange::Within(bytes)
+            }
+            Extent::Cipher => {
+                if matches!(padlock, PadLock::Empty) {
+                    *padlock = PadLock::Cipher(self.cipher(V::PROVIDED.then_some(values)));
+                }
+                let PadLock::Cipher(c) = padlock else {
+                    unreachable!()
+                };
+                let Location::String(reg, _) = origin else {
+                    unreachable!()
+                };
+                let active = if reg == R::DX {
+                    super::environment::and(c.active, c.iv())
+                } else {
+                    c.active
+                };
+                match active {
+                    Some(false) => return None,
+                    None => access = conditional(access),
+                    Some(true) => (),
+                }
+                match reg {
+                    R::DX => MemoryRange::Bytes(16),
+                    R::BX => MemoryRange::Dynamic,
+                    R::DI if c.mac() == Some(true) => MemoryRange::Bytes(16),
+                    _ => MemoryRange::Counted {
+                        count: values.selector().map_or(
+                            ControlValue::Register(bank(R::CX, size)),
+                            ControlValue::Constant,
+                        ),
+                        element_bytes: 16,
+                    },
+                }
             }
             Extent::Bytes(n) => MemoryRange::Bytes(n),
             Extent::Within(n) => MemoryRange::Within(n),

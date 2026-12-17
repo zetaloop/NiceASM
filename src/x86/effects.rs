@@ -282,6 +282,7 @@ enum Cached {
     Empty,
     Flags(FlagEffects),
     Hash(super::memory::HashInput),
+    Cipher(super::memory::Cipher),
     Components(u64),
     Far(super::far::Far, u8),
     Selection(Selection),
@@ -341,6 +342,7 @@ pub(crate) enum Source {
     Flags,
     Bits(Register, u8, u8),
     Hash(Register),
+    Cipher(Register),
     TlbSync,
     Far,
 }
@@ -901,6 +903,38 @@ impl Effects<'_> {
             }
             Source::Bits(r, first, end) => {
                 bits = Some(RegisterBits::range(first.into()..end.into()));
+                r
+            }
+            Source::Cipher(r) => {
+                if !matches!(resolved.cached, Cached::Cipher(_)) {
+                    resolved.cached = Cached::Cipher(self.cipher(values));
+                }
+                let Cached::Cipher(c) = resolved.cached else {
+                    unreachable!()
+                };
+                use Register as R;
+                let required = match (r, a) {
+                    (R::CX | R::ECX | R::RCX, Access::Read) => {
+                        return Some(RegisterAccess::whole(r, a));
+                    }
+                    (R::DX | R::EDX | R::RDX, _) => c.iv(),
+                    (R::DI | R::EDI | R::RDI, Access::Write) => c.mac().map(|v| !v),
+                    (R::AX | R::EAX | R::RAX, _) => {
+                        bits = Some(RegisterBits::masked(1, c.control_bits(a))?);
+                        return Some(RegisterAccess {
+                            register: r,
+                            access: a,
+                            bits,
+                        });
+                    }
+                    _ => Some(true),
+                };
+                match super::environment::and(c.active, required) {
+                    Some(false) => return None,
+                    None if a == Access::Read => a = Access::ConditionalRead,
+                    None => a = Access::ConditionalWrite,
+                    Some(true) => (),
+                }
                 r
             }
             Source::Hash(r) => {
