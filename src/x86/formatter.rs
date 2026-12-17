@@ -2,6 +2,7 @@ use core::fmt;
 
 use super::decoder::legacy::prefix_flags;
 use super::generated::{FMT_FLAGS, implicit_osz};
+use super::instruction::NO_FLAGS;
 use super::metadata::Slot;
 use super::{
     Bitness, Broadcast, Code, FlowControl, Instruction, Memory, Mnemonic, Register, Repeat,
@@ -204,34 +205,8 @@ impl Formatter {
 
         let fmt_flags = FMT_FLAGS[raw_id];
         let mnem = code.mnemonic();
-        let mods = inst.modifiers();
         let op_count = usize::from(inst.header.layout.count);
         let slots = &inst.header.layout.slots[..op_count];
-
-        let mem_val = inst.has_memory().then(|| inst.memory());
-
-        if mods.notrack {
-            out.write_str("notrack ")?;
-        } else if mods.segment != Register::INVALID {
-            out.write_str(mods.segment.name())?;
-            out.write_char(' ')?;
-        }
-
-        let need_asz_prefix = !matches!(mnem, Mnemonic::JCXZ | Mnemonic::JECXZ | Mnemonic::JRCXZ)
-            && match mem_val {
-                None => true,
-                Some(m) => m.base == Register::INVALID && m.index == Register::INVALID,
-            };
-        if need_asz_prefix
-            && let Some(asz) = inst.address_size()
-            && asz != self.bitness
-        {
-            out.write_str(match asz {
-                Bitness::Bits16 => "addr16 ",
-                Bitness::Bits32 => "addr32 ",
-                Bitness::Bits64 => "addr64 ",
-            })?;
-        }
 
         let sized = implicit_osz(code, self.bitness);
         let sized_name = sized
@@ -245,51 +220,13 @@ impl Formatter {
                     | Mnemonic::PUSHF
                     | Mnemonic::POPF
             );
-        let att_suffix = self.syntax == Syntax::Att
-            && (matches!(mnem, Mnemonic::IRET | Mnemonic::RET | Mnemonic::RETF)
-                || mnem == Mnemonic::PUSH && slots.first() == Some(&Slot::Immediate));
-        if sized && !sized_name && !att_suffix {
-            out.write_str(if self.bitness == Bitness::Bits16 {
-                "data32 "
-            } else {
-                "data16 "
-            })?;
-        }
-
-        let rkind = prefix_flags(code) & 7;
-        if matches!(rkind, 4..=6) {
-            match mods.repeat {
-                Repeat::Repne => out.write_str("xacquire ")?,
-                Repeat::Rep => out.write_str("xrelease ")?,
-                Repeat::None => {}
-            }
-        }
-        if mods.lock {
-            out.write_str("lock ")?;
-        }
-        if !matches!(rkind, 4..=6) {
-            let zf_rep = op_count == 0
-                && matches!(
-                    mnem,
-                    Mnemonic::CMPSB
-                        | Mnemonic::CMPSW
-                        | Mnemonic::CMPSD
-                        | Mnemonic::CMPSQ
-                        | Mnemonic::SCASB
-                        | Mnemonic::SCASW
-                        | Mnemonic::SCASD
-                        | Mnemonic::SCASQ
-                );
-            match (rkind, mods.repeat) {
-                (3, Repeat::Repne) => out.write_str("bnd ")?,
-                (_, Repeat::Rep) if zf_rep => out.write_str("repe ")?,
-                (_, Repeat::Rep) => out.write_str("rep ")?,
-                (_, Repeat::Repne) => out.write_str("repne ")?,
-                _ => {}
-            }
-        }
-        if mods.no_flags {
-            out.write_str("{nf} ")?;
+        if sized
+            || inst.has_legacy_modifiers()
+            || inst.raw_flags() & (1 << NO_FLAGS) != 0
+            || inst.has_segment_prefix()
+            || inst.address_size().is_some_and(|a| a != self.bitness)
+        {
+            self.write_prefixes(inst, sized && !sized_name, out)?;
         }
 
         let is_moffs64 = fmt_flags & FMT_MOFFS != 0
@@ -334,10 +271,22 @@ impl Formatter {
                 }
             }
             Syntax::Att => {
-                self.write_att_mnemonic(inst, code, mnem, fmt_flags, is_moffs64, mem_val, out)?;
+                self.write_att_mnemonic(inst, code, mnem, fmt_flags, is_moffs64, out)?;
             }
         }
 
+        if self.syntax == Syntax::Intel
+            && !inst.has_evex_modifiers()
+            && fmt_flags & FMT_EVAPX_SCC == 0
+        {
+            for idx in 0..op_count {
+                out.write_str(if idx == 0 { " " } else { ", " })?;
+                self.write_operand(inst, idx, fmt_flags, is_moffs64, out, &mut symbols)?;
+            }
+            return Ok(());
+        }
+
+        let mods = inst.modifiers();
         if fmt_flags & FMT_EVAPX_SCC != 0 || mods.default_flags != 0 {
             out.write_str(" {dfv=")?;
             let mut sep = false;
@@ -395,16 +344,7 @@ impl Formatter {
             {
                 out.write_char('*')?;
             }
-            self.write_operand(
-                inst,
-                idx,
-                slots[idx],
-                mem_val,
-                fmt_flags,
-                is_moffs64,
-                out,
-                &mut symbols,
-            )?;
+            self.write_operand(inst, idx, fmt_flags, is_moffs64, out, &mut symbols)?;
             if idx == 0 {
                 if let Some(mask) = mods.mask {
                     out.write_str(if self.syntax == Syntax::Att {
@@ -423,7 +363,87 @@ impl Formatter {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn write_prefixes(
+        &self,
+        inst: &Instruction,
+        sized: bool,
+        out: &mut impl fmt::Write,
+    ) -> fmt::Result {
+        let code = inst.code();
+        let mnem = code.mnemonic();
+        let mods = inst.modifiers();
+        let slots = &inst.header.layout.slots[..usize::from(inst.header.layout.count)];
+        if mods.notrack {
+            out.write_str("notrack ")?;
+        } else if mods.segment != Register::INVALID {
+            out.write_str(mods.segment.name())?;
+            out.write_char(' ')?;
+        }
+
+        let need_asz_prefix = !matches!(mnem, Mnemonic::JCXZ | Mnemonic::JECXZ | Mnemonic::JRCXZ)
+            && (!inst.has_memory()
+                || (inst.base == Register::INVALID && inst.index == Register::INVALID));
+        if need_asz_prefix
+            && let Some(asz) = inst.address_size()
+            && asz != self.bitness
+        {
+            out.write_str(match asz {
+                Bitness::Bits16 => "addr16 ",
+                Bitness::Bits32 => "addr32 ",
+                Bitness::Bits64 => "addr64 ",
+            })?;
+        }
+
+        let att_suffix = self.syntax == Syntax::Att
+            && (matches!(mnem, Mnemonic::IRET | Mnemonic::RET | Mnemonic::RETF)
+                || mnem == Mnemonic::PUSH && slots.first() == Some(&Slot::Immediate));
+        if sized && !att_suffix {
+            out.write_str(if self.bitness == Bitness::Bits16 {
+                "data32 "
+            } else {
+                "data16 "
+            })?;
+        }
+
+        let rkind = prefix_flags(code) & 7;
+        if matches!(rkind, 4..=6) {
+            match mods.repeat {
+                Repeat::Repne => out.write_str("xacquire ")?,
+                Repeat::Rep => out.write_str("xrelease ")?,
+                Repeat::None => {}
+            }
+        }
+        if mods.lock {
+            out.write_str("lock ")?;
+        }
+        if !matches!(rkind, 4..=6) {
+            let zf_rep = slots.is_empty()
+                && matches!(
+                    mnem,
+                    Mnemonic::CMPSB
+                        | Mnemonic::CMPSW
+                        | Mnemonic::CMPSD
+                        | Mnemonic::CMPSQ
+                        | Mnemonic::SCASB
+                        | Mnemonic::SCASW
+                        | Mnemonic::SCASD
+                        | Mnemonic::SCASQ
+                );
+            match (rkind, mods.repeat) {
+                (3, Repeat::Repne) => out.write_str("bnd ")?,
+                (_, Repeat::Rep) if zf_rep => out.write_str("repe ")?,
+                (_, Repeat::Rep) => out.write_str("rep ")?,
+                (_, Repeat::Repne) => out.write_str("repne ")?,
+                _ => {}
+            }
+        }
+        if mods.no_flags {
+            out.write_str("{nf} ")?;
+        }
+
+        Ok(())
+    }
+
     fn write_att_mnemonic(
         &self,
         inst: &Instruction,
@@ -431,9 +451,9 @@ impl Formatter {
         mnem: Mnemonic,
         fmt_flags: u8,
         is_moffs64: bool,
-        memory: Option<Memory>,
         out: &mut impl fmt::Write,
     ) -> fmt::Result {
+        let memory = inst.has_memory().then(|| inst.memory());
         if code == Code::MOV_GPR64_IMM64 {
             return out.write_str("movabsq");
         }
@@ -612,13 +632,11 @@ impl Formatter {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn write_operand<'s, F>(
         &self,
         inst: &Instruction,
         idx: usize,
-        slot: Slot,
-        mem_val: Option<Memory>,
         fmt_flags: u8,
         is_moffs64: bool,
         out: &mut impl fmt::Write,
@@ -627,6 +645,7 @@ impl Formatter {
     where
         F: FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
     {
+        let slot = inst.header.layout.slots[idx];
         match slot {
             Slot::Register => {
                 let reg = inst.registers[idx];
@@ -674,7 +693,7 @@ impl Formatter {
                 }
             }
             Slot::Memory => {
-                let mem = mem_val.expect("memory operand");
+                let mem = inst.memory();
                 self.write_memory(mem, fmt_flags, is_moffs64, out, symbols)?;
                 if let Some(n) = mem.broadcast.and_then(Broadcast::count) {
                     write!(out, "{{1to{n}}}")?;
