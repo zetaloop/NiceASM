@@ -1,3 +1,4 @@
+use alloc::string::String;
 use core::fmt;
 
 use super::decoder::legacy::prefix_flags;
@@ -181,6 +182,13 @@ impl Formatter {
             formatter: *self,
             instruction,
         }
+    }
+
+    #[inline]
+    pub fn format(&self, instruction: &Instruction) -> String {
+        let mut text = String::with_capacity(32);
+        self.write(instruction, &mut text).unwrap();
+        text
     }
 
     #[inline]

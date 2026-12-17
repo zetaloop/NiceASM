@@ -1,3 +1,4 @@
+use alloc::string::String;
 use core::fmt;
 
 use super::{
@@ -65,6 +66,13 @@ impl Formatter {
             formatter: *self,
             instruction,
         }
+    }
+
+    #[inline]
+    pub fn format(&self, instruction: &Instruction) -> String {
+        let mut text = String::with_capacity(32);
+        self.write(instruction, &mut text).unwrap();
+        text
     }
 
     pub fn write(&self, instruction: &Instruction, out: &mut impl fmt::Write) -> fmt::Result {
