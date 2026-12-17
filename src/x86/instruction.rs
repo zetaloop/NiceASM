@@ -479,6 +479,7 @@ impl<'a, V> Effects<'a, V> {
         let selector = super::generated::effects::selector(self.context()).and_then(|r| {
             let v = read(super::AddressInput::Register(r))?;
             Some(match r {
+                Register::DX | Register::EDX | Register::RDX => v & 63,
                 Register::EAX | Register::ECX => u64::from(v as u32),
                 Register::CX => u64::from(v as u16),
                 _ => v,

@@ -1293,6 +1293,39 @@ def registers(
         )
 
     @cache
+    def sm2(mode: int, easz: int) -> str:
+        def encode(leaves, _possible):
+            frequencies: dict[Use, int] = defaultdict(int)
+            dx = lookup("ArDX", mode, easz, 1)
+            for leaf in leaves:
+                items: list[Use] = [("Bits", (dx, 0, 6), "Read")]
+                if leaf.selector != 8:
+                    items.append(("Bits", (dx, 6, 7), "Write"))
+                if mode != 2:
+                    items.append(("Reg", "ES", "Read"))
+                for m in leaf.memory:
+                    items.append(
+                        ("Reg", lookup("Ar" + m.source, mode, easz, 1), "Read")
+                    )
+                for word in leaf.registers:
+                    reg = lookup("Ar" + word.removesuffix("w"), mode, easz, 1)
+                    if word.endswith("w"):
+                        if mode == 2:
+                            reg = regs[reg].max_enclosing_reg
+                        items.append(("Reg", reg, "Write"))
+                    else:
+                        items.append(("Reg", reg, "Read"))
+                for item in items:
+                    frequencies[item] += 1
+            uses = tuple(
+                (kind, arg, action if n == len(leaves) else "Conditional" + action)
+                for (kind, arg, action), n in frequencies.items()
+            )
+            return plans.setdefault(uses, len(plans))
+
+        return x86_leaves.dispatch("SM2", mode, encode)
+
+    @cache
     def leaf_registers(name: str, mode: int) -> str:
         selector = x86_leaves.selector(name)
 
@@ -1458,7 +1491,9 @@ def registers(
         if x86_leaves.rows(op, 2) or op in {"CPUID", "XSTORE", "XRNG2"}:
             by_value.append(table)
         for k, n in table.items():
-            if x86_leaves.rows(op, k[0]):
+            if op == "SM2":
+                table[k] = sm2(k[0], k[1])
+            elif x86_leaves.rows(op, k[0]):
                 table[k] = leaf_registers(op, k[0])
             elif op == "XRNG2" or (op == "XSTORE" and k[3]):
                 assert isinstance(n, int)
@@ -1598,6 +1633,8 @@ def registers(
     )
     registers_by_selector = defaultdict(list)
     for name, d in codes.items():
+        if d.mnemonic == "SM2":
+            continue
         if x86_leaves.rows(d.mnemonic, 2) or d.mnemonic in {
             "CPUID",
             "GETSEC",
@@ -1610,6 +1647,7 @@ def registers(
     output.write_text(
         "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Mapping,Extension,FieldLayout,Inputs,Permutation,Piece,SavedRegister,Span,Source::{self,*}}};\n"
         "pub(crate) fn selector(e:Effects<'_>)->Option<R>{match e.instruction.code(){"
+        "Code::SM2=>Some(crate::x86::memory::bank(R::DX,e.address_size())),"
         "Code::XSTORE if e.instruction.repeat_prefix()==0=>Option::None,"
         "Code::XSTORE|Code::REP_XRNG2|Code::REP_XMODEXP|Code::REP_MONTMUL2=>Some(crate::x86::memory::bank(R::CX,e.address_size())),"
         + "".join(

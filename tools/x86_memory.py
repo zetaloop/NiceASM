@@ -464,6 +464,8 @@ def generate(
                         loc = f"FromRead({indices[m.source]})"
                     elif m.source == "Enclave":
                         loc = "Enclave"
+                    elif op == "SM2":
+                        loc = f"String(R::{m.source},R::ES)"
                     else:
                         seg = (
                             "INVALID"
@@ -489,6 +491,20 @@ def generate(
                         )
                         idx = terms.setdefault((loc, a, s, m.space, ()), len(terms))
                         indices.setdefault(n, idx)
+            if op == "SM2" and possible:
+                # One pointer can denote objects of different sizes across operations.
+                spans = {}
+                for loc, action, size, _, _ in terms:
+                    key = loc, action
+                    if spans.setdefault(key, size) != size:
+                        spans[key] = "Dynamic"
+                return plans.setdefault(
+                    tuple(
+                        (loc, action, size, "Linear", ())
+                        for (loc, action), size in spans.items()
+                    ),
+                    len(plans),
+                )
             return plans.setdefault(tuple(terms), len(plans))
 
         return x86_leaves.dispatch(op, mode, encode)

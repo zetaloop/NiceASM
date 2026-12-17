@@ -78,7 +78,34 @@ def family(name: str) -> Iterator[Leaf]:
             n, tuple(regs.split()), flags, memory, modes, entries, transfer, kernel
         )
 
-    if name == "ENCLU":
+    if name == "SM2":
+        # Zhaoxin GMI §1. Address inputs come from the memory references.
+        scratch = Memory("SI", "rw", 8192)
+        result = Memory("DI", w, "Dynamic")
+        key = Memory("BX", r, "Dynamic")
+        digest = Memory("AX", r, 32)
+        for n in (1, 2):
+            yield row(
+                n,
+                "AXw CX CXw DIw",
+                "",
+                Memory("AX", r, "Counted(1)"),
+                key,
+                scratch,
+                result,
+            )
+        yield row(4, "CXw DIw", "", digest, key, scratch, result)
+        yield row(8, "CXw", "", digest, key, scratch, Memory("DI", r, "Dynamic"))
+        yield row(16, "", "", scratch, result)
+        for n in (17, 21, 18, 22):
+            yield row(n, "CX", "", Memory("AX", r, "Dynamic"), scratch, result)
+        yield row(
+            32, "DIw", "", Memory("AX", r, "Dynamic"), key, scratch, Memory("DI", w, 32)
+        )
+        yield row(
+            33, "CX DIw", "", digest, Memory("BX", r, "Counted(1)"), Memory("DI", w, 32)
+        )
+    elif name == "ENCLU":
         yield row(
             0, "B C D", "", Memory("B", r, 512), Memory("C", r, 64), Memory("D", w, 432)
         )

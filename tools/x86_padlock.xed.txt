@@ -1,6 +1,14 @@
 # Zhaoxin PadLock and GMI instruction set references.
 INSTRUCTIONS()::
 {
+ICLASS    : SM2
+CPL       : 3
+CATEGORY  : VIA_PADLOCK
+EXTENSION : SM2
+PATTERN   : 0x0F 0xA6 MOD[0b11] REG[0b000] RM[0b000] f2_refining_prefix
+OPERANDS  : REG0=ArDX():r:SUPP
+}
+{
 ICLASS    : REP_XSHA384
 DISASM    : xsha384
 CPL       : 3
