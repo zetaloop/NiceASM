@@ -175,6 +175,24 @@ def load(source: Path, output: Path) -> Any:
         if hasattr(info.parser_output.instructions[0], "iclass"):
             generator.compute_iforms(options, info, agi.operand_storage.get_operands())
             for record in info.parser_output.instructions:
+                if record.category == "VIA_PADLOCK":
+                    # PadLock counts and pointers follow address size, not operand size.
+                    if record.iclass == "XSTORE":
+                        record.operands = [
+                            o for o in record.operands if o.lookupfn_name != "OrCX"
+                        ]
+                    for n, operand in enumerate(record.operands):
+                        binding = {
+                            "OrCX": "ArCX()",
+                            "OrBX": "ArBX()",
+                            "OrDX": "ArDX()",
+                            "OrAX": "XED_REG_EAX",
+                            "FINAL_DSEG1": "FINAL_ESEG1()",
+                        }.get(operand.lookupfn_name)
+                        if binding:
+                            record.operands[n] = generator.mk_opnd(
+                                agi, f"{operand.name}={binding}:{operand.rw}:SUPP"
+                            )
                 if record.iform_enum == "MOV_SEG_GPR16":
                     # 8E /r reads a 16-bit selector from a GPR of the encoded operand size.
                     (slot,) = [

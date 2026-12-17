@@ -217,8 +217,6 @@ def generate(
                 )
                 loc = f"String(R::{reg},R::{seg})"
                 if r.category == "VIA_PADLOCK":
-                    # PadLock's pointers are relative to ES; SHA reads SI and updates the state at DI.
-                    loc = f"String(R::{reg},R::ES)"
                     if op.startswith("REP_XCRYPT"):
                         add(loc, "cr" if reg == "SI" else "cw", "Counted(16)")
                     elif op.startswith("REP_XSHA"):
