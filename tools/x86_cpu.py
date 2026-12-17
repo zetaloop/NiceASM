@@ -158,6 +158,14 @@ def generate(
         records[record.fname] = record.to_serializable()
     alternatives["CET_IBT"] = [("CET_IBT",)]
     alternatives["SEV_ES"] = [("SVM", "SEV_ES")]
+    # VIA PadLock Programming Guide §1: the enable bits reflect MSR state.
+    for group, feature in (
+        ("RNG", "RNG"),
+        ("AES", "AES"),
+        ("SHA", "SHA"),
+        ("MONTMUL", "PMM"),
+    ):
+        alternatives["VIA_PADLOCK_" + group] = [("VIA_PADLOCK_" + feature,)]
     alternatives["CR4_ACCESS"] = [("I386", "CR4")]
     # AMD APM Vol. 2 §§15.4, 15.31: SKINIT and STGI can execute with SVME clear.
     alternatives["SKINIT_ACCESS"] = [("SVM",), ("SKINIT",), ("SVML",)]
