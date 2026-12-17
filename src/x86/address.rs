@@ -138,6 +138,16 @@ pub(super) fn register_size(reg: Register) -> Option<Bitness> {
 }
 
 impl Memory {
+    pub(super) fn default_segment(&self) -> Register {
+        if matches!(self.base, Register::BP | Register::EBP | Register::ESP)
+            || self.index == Register::BP
+        {
+            Register::SS
+        } else {
+            Register::DS
+        }
+    }
+
     pub(super) fn register_size(self) -> Option<Bitness> {
         register_size(self.base).or_else(|| register_size(self.index))
     }
@@ -171,15 +181,7 @@ impl Instruction {
             _ if kind == Kind::Unsegmented => Register::INVALID,
             r @ (Register::FS | Register::GS) => r,
             _ if mode.code == Bitness::Bits64 => Register::INVALID,
-            Register::INVALID => {
-                if matches!(m.base, Register::BP | Register::EBP | Register::ESP)
-                    || (size == Bitness::Bits16 && m.index == Register::BP)
-                {
-                    Register::SS
-                } else {
-                    Register::DS
-                }
-            }
+            Register::INVALID => m.default_segment(),
             r => r,
         };
         Some(Address {

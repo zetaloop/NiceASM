@@ -53,13 +53,20 @@ impl Decoded {
         }
         self.write_values(&mut wanted, &mut bytes)?;
         let mut result = self.reinterpret(&bytes)?;
-        let segment = wanted.segment();
-        while result.instruction.segment() != segment {
-            let prefix = |r| {
-                crate::x86::encoder::segment_byte(r, self.bitness, 3).map_err(EditError::Encode)
+        let prefix = |i: &Instruction| {
+            let segment = if i.notrack() {
+                Register::DS
+            } else {
+                i.segment()
             };
-            let old = prefix(result.instruction.segment())?;
-            let new = prefix(segment)?;
+            crate::x86::encoder::segment_byte(segment, self.bitness, 3).map_err(EditError::Encode)
+        };
+        let new = prefix(&wanted)?;
+        loop {
+            let old = prefix(&result.instruction)?;
+            if old == new {
+                break;
+            }
             let (at, value) = result
                 .encoding()
                 .filter(|f| f.kind == FieldKind::Prefix)
@@ -204,8 +211,17 @@ impl Decoded {
         if relative.is_some() {
             inst.values[0] = 0;
         }
-        if inst.address_size().is_none() {
-            inst.set_address_size(self.instruction.address_size());
+        if mem.is_none() && self.instruction.has_memory() && inst.code() == self.instruction.code()
+        {
+            // A register replacing r/m leaves the original addressing prefixes idle.
+            if !self.instruction.notrack() && !inst.notrack() && inst.segment() == Register::INVALID
+            {
+                inst.set_segment(self.instruction.segment())
+                    .map_err(EditError::Operand)?;
+            }
+            if inst.address_size().is_none() {
+                inst.set_address_size(self.instruction.address_size());
+            }
         }
         let mut buf = [0; 15];
         let len = encode_into(self.bitness, &inst, 0, &mut buf).map_err(EditError::Encode)?;

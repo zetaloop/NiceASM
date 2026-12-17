@@ -103,7 +103,7 @@ fn context_for(
     bits: Bitness,
     inst: &Instruction,
 ) -> Result<(u32, bool, u8), EncodeError> {
-    if inst.has_evex_modifiers() || inst.has_lock() {
+    if inst.has_evex_modifiers() || inst.has_lock() || inst.notrack() {
         return Err(EncodeError::Modifiers);
     }
     // Each mode has two address sizes, each with the three repeat-prefix choices.

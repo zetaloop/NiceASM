@@ -21,6 +21,7 @@ impl Encoding {
     const REQUIRE_REX2: u8 = 16;
     const IMM2: u8 = 32;
     const NO_RIP: u8 = 64;
+    const NOTRACK: u8 = 128;
 }
 
 pub(crate) struct Fields {
@@ -186,7 +187,26 @@ pub(super) fn encode(
     {
         return Err(EncodeError::Address);
     }
-    let segment = super::segment_byte(inst.segment(), bits, form.extra >> 6)?;
+    let segment = if inst.has_segment_prefix() {
+        let segment = inst.segment();
+        let notrack = inst.notrack();
+        let indirect = form.flags & Encoding::NOTRACK != 0;
+        if notrack || (indirect && segment == Register::DS) {
+            // Outside 64-bit mode, 3E also overrides an implicit SS.
+            let ss = bits != Bitness::Bits64
+                && memory.is_some_and(|m| m.default_segment() == Register::SS);
+            match (segment, notrack) {
+                (Register::DS, false) if !ss => None,
+                (Register::DS, true) if indirect => Some(0x3e),
+                (Register::INVALID, true) if indirect && !ss => Some(0x3e),
+                _ => return Err(EncodeError::Modifiers),
+            }
+        } else {
+            super::segment_byte(segment, bits, 0)?
+        }
+    } else {
+        None
+    };
     let mut mr = 0xc0 | (f.b & 7);
     let mut b = f.b | f.op;
     let mut x = 0;

@@ -41,6 +41,7 @@ class Prefix(NamedTuple):
     lock: bool
     no_rip: bool
     hints: tuple[int, ...]
+    notrack: bool
 
 
 class Form(NamedTuple):
@@ -69,6 +70,7 @@ class Reader(NamedTuple):
             or self.tail.displacement
             or self.prefix.no_rip
             or self.prefix.hints
+            or self.prefix.notrack
             or any(
                 field not in ("Fixed", "One", "Op") or (field == "Op" and mask > 7)
                 for field, mask, _ in self.slots
@@ -308,16 +310,20 @@ def generate(
             wrap if any(o.name == "RELBR" for o in args) else 0,
         )
         hints = []
+        notrack = False
         for hint in (1, 2):
             final = context(chain, mode, osz, w, asz, hint)["HINT"]
-            if final != hint:
-                if final not in ({3} if hint == 1 else {4, 5}):
-                    raise ValueError(f"Unexpected hint {final}")
+            if hint == 2 and final == 5:
+                notrack = True
+            elif final == hint + 2:
                 hints.append(hint)
+            elif final != hint:
+                raise ValueError(f"Unexpected hint {final}")
         prefix = Prefix(
             code in lockable,
             "NO_RIP_REL" in (r.attributes or ()),
             tuple(hints),
+            notrack,
         )
         return Form(code, tuple(slots), tail, prefix, trailing_opcode)
 
@@ -573,4 +579,6 @@ def emit_readers(
             text.append(f"instruction.set_memory_operand({roles.index('Rm')},memory);")
         if last_address:
             text.append("if memory {" + address + "}" if "Rm" in roles else address)
+        if prefix.notrack:
+            text.append("if decoder.state.hint==2 {instruction.set_notrack();}")
         text.append("Ok(()) }")

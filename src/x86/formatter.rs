@@ -214,18 +214,12 @@ impl Formatter {
         let op_count = usize::from(inst.header.layout.count);
         let slots = &inst.header.layout.slots[..op_count];
 
-        let mut mem_slot: Option<usize> = None;
-        for (i, &s) in slots.iter().enumerate() {
-            if s == Slot::Memory {
-                mem_slot = Some(i);
-                break;
-            }
-        }
-        let has_mem_op = mem_slot.is_some();
-        let mem_val = has_mem_op.then(|| inst.memory());
+        let mem_val = inst.has_memory().then(|| inst.memory());
 
-        if !has_mem_op && inst.segment() != Register::INVALID {
-            out.write_str(inst.segment().name())?;
+        if mods.notrack {
+            out.write_str("notrack ")?;
+        } else if mods.segment != Register::INVALID {
+            out.write_str(mods.segment.name())?;
             out.write_char(' ')?;
         }
 

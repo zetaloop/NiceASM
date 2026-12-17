@@ -60,6 +60,11 @@ impl Broadcast {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Modifiers {
+    /// Segment and address width for instructions without an explicit memory operand.
+    pub segment: Register,
+    pub address_size: Option<Bitness>,
+    /// Requests the no-track prefix on a near indirect call or jump.
+    pub notrack: bool,
     pub lock: bool,
     pub repeat: Repeat,
     pub mask: Option<Register>,
@@ -74,6 +79,9 @@ impl Modifiers {
     #[inline]
     pub const fn new() -> Self {
         Self {
+            segment: Register::INVALID,
+            address_size: None,
+            notrack: false,
             lock: false,
             repeat: Repeat::None,
             mask: None,
@@ -320,6 +328,7 @@ pub enum Error {
     Scale,
     DisplacementSize,
     Segment,
+    AddressConflict,
     Mask,
     DefaultFlags,
 }
@@ -334,6 +343,7 @@ impl fmt::Display for Error {
             Self::Broadcast => "incorrect memory broadcast",
             Self::Scale => "invalid index scale",
             Self::DisplacementSize => "invalid displacement size",
+            Self::AddressConflict => "explicit memory operand owns the segment and address size",
             Self::Segment => "invalid segment register",
             Self::Mask => "invalid mask register",
             Self::DefaultFlags => "default flags exceed four bits",
@@ -356,6 +366,8 @@ const SCALE: u32 = 18;
 const ADDRESS_SIZE: u32 = 20;
 const DISPLACEMENT_SIZE: u32 = 22;
 const SEGMENT: u32 = 26;
+const NOTRACK: u32 = 1 << 29;
+const ADDRESS_FLAGS: u32 = (7 << SEGMENT) | (3 << ADDRESS_SIZE);
 const MEMORY_FLAGS: u32 = 0x1ffc_0000 | (1 << BROADCAST);
 pub(super) const MEMORY_SLOT: usize = VALUE_SLOTS - 1;
 const SEGMENTS: [Register; 7] = [
@@ -535,7 +547,7 @@ impl Instruction {
     /// Constructs a fixed encoding form from its explicit operands.
     #[inline]
     pub fn new(code: Code, operands: &[Operand]) -> Result<Self, Error> {
-        super::generated::construct(code, operands, 0)
+        super::generated::construct(code, operands)
     }
 
     /// Constructs a fixed encoding form with its operands and modifiers.
@@ -545,7 +557,9 @@ impl Instruction {
         operands: &[Operand],
         modifiers: Modifiers,
     ) -> Result<Self, Error> {
-        super::generated::construct(code, operands, Self::modifier_flags(modifiers)?)
+        let mut inst = Self::new(code, operands)?;
+        inst.set_modifiers(modifiers)?;
+        Ok(inst)
     }
 
     /// Selects a canonical encoding form matching the mnemonic, operands and target.
@@ -664,7 +678,7 @@ impl Instruction {
                     self.base = Register::INVALID;
                     self.index = Register::INVALID;
                     self.values[MEMORY_SLOT] = 0;
-                    self.flags &= !((3 << SCALE) | (15 << DISPLACEMENT_SIZE) | (1 << BROADCAST));
+                    self.flags &= !MEMORY_FLAGS;
                 }
                 Ok(())
             }
@@ -715,7 +729,7 @@ impl Instruction {
     }
 
     pub(super) const fn has_legacy_modifiers(&self) -> bool {
-        self.flags & 7 != 0
+        self.flags & (7 | NOTRACK) != 0
     }
 
     pub(super) const fn has_evex_modifiers(&self) -> bool {
@@ -723,7 +737,7 @@ impl Instruction {
     }
 
     pub(super) const fn has_any_modifiers(&self) -> bool {
-        self.flags & 0x0003_ffff != 0
+        self.flags & (0x0003_ffff | NOTRACK) != 0
     }
 
     pub(super) const fn raw_flags(&self) -> u32 {
@@ -756,7 +770,15 @@ impl Instruction {
             4 => Some(Rounding::Zero),
             _ => None,
         };
+        let memory = self.has_memory();
         Modifiers {
+            segment: if memory {
+                Register::INVALID
+            } else {
+                self.segment()
+            },
+            address_size: if memory { None } else { self.address_size() },
+            notrack: self.notrack(),
             lock: self.has_lock(),
             repeat,
             mask: mask.checked_sub(1).map(|index| MASKS[index]),
@@ -769,7 +791,24 @@ impl Instruction {
     }
 
     pub fn set_modifiers(&mut self, modifiers: Modifiers) -> Result<(), Error> {
-        self.flags = (self.flags & MEMORY_FLAGS) | Self::modifier_flags(modifiers)?;
+        self.apply_modifiers(modifiers, self.has_memory())
+    }
+
+    pub(super) fn apply_modifiers(
+        &mut self,
+        modifiers: Modifiers,
+        memory: bool,
+    ) -> Result<(), Error> {
+        let flags = Self::modifier_flags(modifiers)?;
+        let keep = if memory {
+            if flags & ADDRESS_FLAGS != 0 {
+                return Err(Error::AddressConflict);
+            }
+            MEMORY_FLAGS
+        } else {
+            0
+        };
+        self.flags = (self.flags & keep) | flags;
         Ok(())
     }
 
@@ -792,7 +831,11 @@ impl Instruction {
         };
         let rounding = modifiers.rounding.map_or(0, |rounding| rounding as u32 + 1);
         let sae = modifiers.suppress_exceptions || modifiers.rounding.is_some();
-        Ok(u32::from(modifiers.lock)
+        let segment = Self::segment_number(modifiers.segment)?;
+        Ok((u32::from(segment) << SEGMENT)
+            | (modifiers.address_size.map_or(0, |b| b as u32 + 1) << ADDRESS_SIZE)
+            | if modifiers.notrack { NOTRACK } else { 0 }
+            | u32::from(modifiers.lock)
             | (repeat << REPEAT)
             | (mask << MASK)
             | (u32::from(modifiers.zeroing) << ZEROING)
@@ -819,6 +862,25 @@ impl Instruction {
         self.flags = (self.flags & !(3 << ADDRESS_SIZE)) | (u32::from(value) << ADDRESS_SIZE);
     }
 
+    pub(super) fn has_memory(&self) -> bool {
+        self.header.layout.slots.contains(&Slot::Memory)
+    }
+
+    pub(super) const fn notrack(&self) -> bool {
+        self.flags & NOTRACK != 0
+    }
+
+    pub(super) const fn has_segment_prefix(&self) -> bool {
+        self.flags & ((7 << SEGMENT) | NOTRACK) != 0
+    }
+
+    pub(super) fn set_notrack(&mut self) {
+        self.flags |= NOTRACK;
+        if self.memory_fields().default_segment() == Register::DS {
+            self.set_segment_index(0);
+        }
+    }
+
     pub const fn segment(&self) -> Register {
         SEGMENTS[self.segment_index() as usize]
     }
@@ -831,12 +893,16 @@ impl Instruction {
         self.flags = (self.flags & !(7 << SEGMENT)) | (u32::from(index) << SEGMENT);
     }
 
-    pub fn set_segment(&mut self, segment: Register) -> Result<(), Error> {
-        let value = SEGMENTS
+    fn segment_number(segment: Register) -> Result<u8, Error> {
+        SEGMENTS
             .iter()
-            .position(|&register| register == segment)
-            .ok_or(Error::Segment)?;
-        self.set_segment_index(value as u8);
+            .position(|&r| r == segment)
+            .map(|n| n as u8)
+            .ok_or(Error::Segment)
+    }
+
+    pub fn set_segment(&mut self, segment: Register) -> Result<(), Error> {
+        self.set_segment_index(Self::segment_number(segment)?);
         Ok(())
     }
 

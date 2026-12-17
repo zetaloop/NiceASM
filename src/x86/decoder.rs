@@ -189,9 +189,7 @@ impl<'a> Decoder<'a> {
             easz: self.bitness as u8 + 1,
             ..State::default()
         };
-        let mut instruction = Instruction::default();
-        instruction.set_address_size_bits(self.state.easz);
-        instruction
+        Instruction::default()
     }
 
     #[inline(always)]

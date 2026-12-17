@@ -5,7 +5,6 @@ use super::encoder::{EncodeError, encode_into, encoding_requirements};
 use super::generated::{
     MNEMONIC_OFFSETS, MODES, OPERAND_SLOTS, REG_CLASS_IDS, REG_CLASS_MASKS, SELECT_FLAGS,
 };
-use super::instruction::Header;
 use super::metadata::{OperandLayout, Slot};
 use super::{
     Bitness, Broadcast, Code, Error, Feature, Instruction, Memory, Mnemonic, Modifiers, Operand,
@@ -157,7 +156,6 @@ pub(crate) fn select(
     }
 
     let mut template = Instruction::default();
-    template.set_modifiers(modifiers)?;
     let mut slots = [Slot::Register; OPERAND_SLOTS];
     let mut reg_bits = [0u32; OPERAND_SLOTS];
     let mut literals = 0u8;
@@ -238,6 +236,8 @@ pub(crate) fn select(
         slots,
         count: operands.len() as u8,
     };
+    template.header.layout = input_layout;
+    template.apply_modifiers(modifiers, mem_operand.is_some())?;
     let eval_ip = match ip {
         Some(addr) => addr,
         None => branch_target
@@ -316,10 +316,7 @@ pub(crate) fn select(
             (0, None)
         };
 
-        template.header = Header {
-            code,
-            layout: input_layout,
-        };
+        template.header.code = code;
         match encode_into(bitness, &template, eval_ip, &mut cand_buf) {
             Ok(len) => {
                 if accept.as_mut().is_some_and(|f| !f(code, &cand_buf[..len])) {
@@ -350,10 +347,7 @@ pub(crate) fn select(
     }
 
     if best_code != Code::INVALID {
-        template.header = Header {
-            code: best_code,
-            layout: input_layout,
-        };
+        template.header.code = best_code;
         for (value, literal) in template.values.iter_mut().zip(best_code.literals()) {
             *value = literal.value(*value, bitness);
         }
@@ -386,10 +380,7 @@ pub(crate) fn select(
             {
                 continue;
             }
-            template.header = Header {
-                code,
-                layout: input_layout,
-            };
+            template.header.code = code;
             if let Ok(len) = encode_into(bitness, &template, eval_ip, &mut cand_buf)
                 && accept.as_mut().is_none_or(|f| f(code, &cand_buf[..len]))
             {

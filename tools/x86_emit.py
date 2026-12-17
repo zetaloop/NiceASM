@@ -21,7 +21,7 @@ class Encoding(NamedTuple):
     modrm: bool
     lock: bool
     no_rip: bool
-    hints: int
+    notrack: bool
 
 
 BANK_FIELDS = {"R", "B", "Rm", "MemB", "Op", "OpNonZero", "Fixed"}
@@ -133,7 +133,7 @@ class Emitter:
             p.has_modrm != "XED_ILD_HASMODRM_FALSE",
             form.prefix.lock,
             form.prefix.no_rip,
-            sum(1 << (hint - 1) for hint in form.prefix.hints),
+            form.prefix.notrack,
         )
         if self.forms[form.code].setdefault(mode, desc) != desc:
             raise ValueError(f"Conflicting encoding fields on {form.code}")
@@ -293,9 +293,7 @@ class Emitter:
             regs += ["INVALID"] * (bank_count - len(regs))
             fields = tuple((s.field, s.mask, s.mapping) for s in operands)
             shape = shapes.setdefault(fields, len(shapes))
-            extra = (
-                self.repeats.get(code, 0) | self.addr_mode(code) << 3 | form.hints << 6
-            )
+            extra = self.repeats.get(code, 0) | self.addr_mode(code) << 3
             flags = (
                 int(form.modrm)
                 | int(form.lock) << 1
@@ -304,6 +302,7 @@ class Emitter:
                 | int(rex == {True}) << 4
                 | int(form.second) << 5
                 | int(form.no_rip) << 6
+                | int(form.notrack) << 7
             )
             key = tuple(regs), shape, size, form.immediate, form.group, extra, flags
             if key not in encodings:

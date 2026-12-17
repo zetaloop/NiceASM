@@ -90,6 +90,7 @@ impl Decoder<'_> {
         } else {
             0
         };
+        instruction.set_address_size_bits(state.easz);
         let mut displacement = self.read_displacement(bytes)?;
         if bytes == 1 {
             displacement *= disp8_scale;
@@ -127,6 +128,7 @@ impl Decoder<'_> {
     pub(crate) fn read_moffs(&mut self, instruction: &mut Instruction) -> Result<(), DecodeError> {
         let bytes = 1 << self.state.easz;
         let offset = self.read_displacement(bytes)?;
+        instruction.set_address_size_bits(self.state.easz);
         instruction.decoded_address(Register::INVALID, Register::INVALID, 0, bytes, offset);
         Ok(())
     }
