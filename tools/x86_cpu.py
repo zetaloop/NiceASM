@@ -141,7 +141,14 @@ def generate(
     for field in (
         "CET_IBT.7.0.EDX[20]",
         "SVM.80000001.0.ECX[2]",
+        "XOP.80000001.0.ECX[11]",
         "SKINIT.80000001.0.ECX[12]",
+        "LWP.80000001.0.ECX[15]",
+        "FMA4.80000001.0.ECX[16]",
+        "TBM.80000001.0.ECX[21]",
+        "3DNOWEXT.80000001.0.EDX[30]",
+        "3DNOW.80000001.0.EDX[31]",
+        "LWPVAL.8000001C.0.EDX[1]",
         "SVML.8000000A.0.EDX[2]",
         "CLZERO.80000008.0.EBX[0]",
         "AMD_INVLPGB.80000008.0.EBX[3]",
@@ -180,6 +187,9 @@ def generate(
     alternatives["CR4_ACCESS"] = [("I386", "CR4")]
     # AMD APM Vol. 2 §§15.4, 15.31: SKINIT and STGI can execute with SVME clear.
     alternatives["SKINIT_ACCESS"] = [("SVM",), ("SKINIT",), ("SVML",)]
+    # AMD 22466 Table 1 and APM Vol. 2 Table 13-13 distinguish subsets within XED's sets.
+    alternatives["3DNOWEXT"] = [("3DNOWEXT",)]
+    alternatives["LWPVAL"] = [("LWP", "LWPVAL")]
     opaque = (
         {a for groups in alternatives.values() for g in groups for a in g}
         | {f for _, f in CONTROLS.values()}
@@ -224,11 +234,24 @@ def generate(
         for c, d in codes.items()
         if d.isa_set == "I86" and d.opcode.space == 0 and d.opcode.map == 1
     )
-    sets = [*isa_sets, "CET_IBT", "CR4_ACCESS", "SKINIT_ACCESS"]
+    sets = [*isa_sets, "CET_IBT", "CR4_ACCESS", "SKINIT_ACCESS", "3DNOWEXT", "LWPVAL"]
     overrides = [
         (sets.index("CET_IBT"), IBT),
         (sets.index("I386"), escaped),
         (sets.index("SKINIT_ACCESS"), ("SKINIT_EAX", "STGI")),
+        (
+            sets.index("3DNOWEXT"),
+            sorted(
+                c
+                for c, d in codes.items()
+                if d.isa_set == "3DNOW"
+                and d.opcode.byte in {0x0C, 0x1C, 0x8A, 0x8E, 0xBB}
+            ),
+        ),
+        (
+            sets.index("LWPVAL"),
+            sorted(c for c, d in codes.items() if d.mnemonic == "LWPVAL"),
+        ),
     ]
     register_cases = defaultdict(list)
     for c, d in codes.items():
