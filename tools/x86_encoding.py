@@ -39,6 +39,7 @@ class Form(NamedTuple):
 
 
 type Tests = tuple[tuple[str, tuple[int, ...]], ...]
+type VectorPages = dict[tuple[int, int, int], dict[int, set[tuple[str, Tests]]]]
 
 
 class Target[Op, P](NamedTuple):
@@ -185,6 +186,110 @@ def opcode_pages(
             "BLOCKS[usize::from(page[usize::from(op>>4)])][usize::from(op&15)]}",
         ]
     )
+
+
+def vector_pages(
+    text: list[str], enc: Encodings, pages: VectorPages, codes: list[str], *, evex: bool
+) -> None:
+    fields = {
+        "Mode": (3, "state.mode"),
+        "Reg": (8, "state.reg"),
+        "Memory": (2, "u8::from(state.r#mod != 3)"),
+        "Vl": (4, "state.vl"),
+        "B": (2, "(state.p2 >> 4) & 1"),
+        "Nf": (2, "(state.p2 >> 2) & 1"),
+        "Scc": (16, "state.p2 & 15"),
+        "Rm": (8, "state.rm"),
+        "Reserved": (2, "u8::from(state.vvvv == 0)"),
+        "R": (2, "state.reg_ext >> 3"),
+        "Addr16": (2, "u8::from(state.easz == 1)"),
+    }
+    axes = (
+        ("Mode", "Reg", "Memory", "Vl", "B", "Nf", "Scc")
+        if evex
+        else ("Mode", "Memory", "Reg", "Rm", "Reserved", "R", "Addr16")
+    )
+    # Tag zero selects a leaf. VEX uses the top bit to request ModRM before dispatch.
+    bits = 16 if evex else 15
+    shift = bits - len(axes).bit_length()
+    leaves = {code: i for i, code in enumerate(codes, 1)}
+    nodes: dict[tuple[str, tuple[int, ...]], int] = {}
+    edges: list[int] = []
+
+    @cache
+    def choose(rules: frozenset[tuple[str, Tests]]) -> int:
+        if not rules:
+            return 0
+        keys = {k for _, ts in rules for k, _ in ts}
+        distinct = {code for code, _ in rules}
+        if evex and len(distinct) == 1:
+            keys &= {"Mode", "Reg"}
+        if not keys:
+            (code,) = distinct
+            return leaves[code]
+        axis = next(k for k in axes if k in keys)
+        domain = range(fields[axis][0])
+        branches = tuple(
+            choose(
+                frozenset(
+                    (code, tuple((k, a) for k, a in ts if k != axis))
+                    for code, ts in rules
+                    if n in dict(ts).get(axis, domain)
+                )
+            )
+            for n in domain
+        )
+        if len(set(branches)) == 1:
+            return branches[0]
+        if (axis, branches) not in nodes:
+            if len(edges) % 2:
+                edges.append(0)
+            nodes[axis, branches] = ((axes.index(axis) + 1) << shift) | (
+                len(edges) // 2
+            )
+            edges.extend(branches)
+        return nodes[axis, branches]
+
+    maps = {}
+    for space, mp in sorted({(s, m) for s, m, _ in pages}):
+        rows: list[list[str]] = [[] for _ in range(8 if evex else 16)]
+        kinds = [0] * 256
+        if not evex:
+            group = next(
+                p.map_info
+                for p in enc.patterns
+                if p.vv == space and p.map_info.map_id == mp
+            )
+            kinds = modrm_kinds(enc, group)
+        for op, kind in enumerate(kinds):
+            entries = pages.get((space, mp, op), {})
+            for key, row in enumerate(rows):
+                target = choose(frozenset(entries.get(key, ())))
+                row.append(f"Head({(int(kind == 1) << 15) | target})")
+        maps[space, mp] = rows
+    if len(leaves) >= 1 << shift or len(edges) > 2 << shift:
+        raise ValueError("Vector dispatch index overflow")
+    opcode_pages(text, "Head", maps)
+    text.append(f"static EDGES: [u16;{len(edges)}] = {edges};")
+    arms = [f"{tag} => {fields[axis][1]}," for tag, axis in enumerate(axes, 1)]
+    text.append(f"""
+        impl Head {{
+            #[inline]
+            pub(crate) fn identify(self, state: &crate::x86::decoder::State) -> Result<(Code, &'static Form), DecodeError> {{
+                let mut id = {"self.0" if evex else "self.0 & 0x7fff"};
+                while id >= {1 << shift} {{
+                    let row = usize::from(id & {(1 << shift) - 1});
+                    let value = match id >> {shift} {{
+                        {"".join(arms)}
+                        _ => unreachable!(),
+                    }};
+                    id = EDGES[row * 2 + usize::from(value)];
+                }}
+                let leaf = usize::from(id.checked_sub(1).ok_or(DecodeError::InvalidInstruction)?);
+                Ok((LEAF_CODES[leaf], &FORMS[usize::from(LEAF_FORMS[leaf])]))
+            }}
+        }}
+    """)
 
 
 def register_fields(agi: Any, lookups: set[str]) -> dict[str, str]:

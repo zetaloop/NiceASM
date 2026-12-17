@@ -10,25 +10,14 @@ from .x86_encoding import (
     ADDRESS_INDEX,
     PREFIX,
     Encodings,
-    Target,
-    Tests,
+    VectorPages,
     free_bits,
     ignored_bits,
-    opcode_pages,
     pattern_calls,
+    vector_pages,
 )
 
 type Reader = tuple[tuple[str, ...], x86_layout.Shape, bool]
-
-DOMAINS = {
-    "Mode": 3,
-    "Reg": 8,
-    "Memory": 2,
-    "Vl": 4,
-    "B": 2,
-    "Nf": 2,
-    "Scc": 16,
-}
 
 IMM_TAILS = {
     "UImm8": 1,
@@ -196,9 +185,7 @@ def generate(
         raise ValueError(f"Unknown EVEX register field: {name} -> {role}")
 
     views: dict[str, View] = {}
-    pages: dict[tuple[int, int], dict[int, set[tuple[str, Tests]]]] = defaultdict(
-        lambda: defaultdict(set)
-    )
+    pages: VectorPages = defaultdict(lambda: defaultdict(set))
 
     for p in enc.patterns:
         if p.vv != 2:
@@ -387,14 +374,14 @@ def generate(
                 tests = dict(rest)
                 if len(modes) != 3:
                     tests["Mode"] = tuple(sorted(modes))
-                pages[p.map_info.map_id, int(p.opcode, 0)][(pp << 1) | w].add(
+                pages[p.vv, p.map_info.map_id, int(p.opcode, 0)][(pp << 1) | w].add(
                     (code, tuple(sorted(tests.items())))
                 )
 
     text = [
         "use crate::x86::{Code, Register, DecodeError, Instruction};",
         "use crate::x86::metadata::OperandLayout;",
-        "use crate::x86::evex::{Field, Form, Decision, Axis, Head, no_rsp};",
+        "use crate::x86::evex::{Field, Form, Head, no_rsp};",
         "use crate::x86::vex::low;",
         "use crate::x86::decoder::{Decoder, handler::{Decode, Read}};",
         "struct Layout<const N: usize>;",
@@ -406,7 +393,6 @@ def generate(
     leaf_forms: list[int] = []
     encoder_forms: dict[str, int] = {}
     tuple_sizes: dict[str, tuple[int, int]] = {}
-    targets: dict[str, Target[int, int]] = {}
 
     def scale_code(width: int | None) -> int:
         if width is None:
@@ -416,7 +402,8 @@ def generate(
         return scale.bit_length()
 
     gprs = {r.name for r in agi.regs_info if r.rtype.startswith("GPR")}
-    for code in sorted(views):
+    codes = sorted(views)
+    for code in codes:
         v = views[code]
         props = []
         banks = ["INVALID"] * 4
@@ -435,7 +422,6 @@ def generate(
         shape_id = shapes.setdefault(
             (tuple(props), signatures[code], v.gather or v.distinct), len(shapes)
         )
-        targets[code] = Target(shape_id, len(leaf_codes) + 1)
 
         common_pw = set.intersection(*v.prefixes.values())
         if not common_pw:
@@ -523,7 +509,7 @@ def generate(
         ]
     )
     emit_shapes(text, shapes)
-    emit_dispatch(text, pages, targets)
+    vector_pages(text, enc, pages, codes, evex=True)
     spellings = ignored_bits(
         text,
         {
@@ -620,62 +606,3 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         + "];"
     )
     text.extend(readers)
-
-
-def emit_dispatch(
-    text: list[str],
-    pages: dict[tuple[int, int], dict[int, set[tuple[str, Tests]]]],
-    targets: dict[str, Target[int, int]],
-) -> None:
-    nodes: dict[tuple[str, tuple[int, ...]], int] = {}
-    decisions = []
-    edges = []
-
-    @cache
-    def choose(rules: frozenset[tuple[Target[int, int], Tests]]) -> int:
-        if not rules:
-            return 0
-        distinct = {v for v, _ in rules}
-        keys = {k for _, ts in rules for k, _ in ts}
-        if len(distinct) == 1:
-            keys &= {"Mode", "Reg"}
-        if not keys:
-            (value,) = distinct
-            return value.params
-        name = next(k for k in DOMAINS if k in keys)
-        branches = tuple(
-            choose(
-                frozenset(
-                    (v, tuple((k, a) for k, a in ts if k != name))
-                    for v, ts in rules
-                    if n in dict(ts).get(name, range(DOMAINS[name]))
-                )
-            )
-            for n in range(DOMAINS[name])
-        )
-        if len(set(branches)) == 1:
-            return branches[0]
-        if (name, branches) not in nodes:
-            nodes[name, branches] = len(targets) + 1 + len(decisions)
-            decisions.append((name, len(edges)))
-            edges.extend(branches)
-        return nodes[name, branches]
-
-    maps = {}
-    for mp in sorted({m for m, _ in pages}):
-        rows = [[] for _ in range(8)]
-        for op in range(256):
-            for key, row in enumerate(rows):
-                rules = frozenset(
-                    (targets[c], ts) for c, ts in pages[mp, op].get(key, ())
-                )
-                row.append(f"Head({choose(rules)})")
-        maps[2, mp] = rows
-
-    opcode_pages(text, "Head", maps)
-    text.append(
-        f"pub(crate) static DECISIONS: [Decision; {len(decisions)}] = ["
-        + ",".join(f"Decision {{ axis: Axis::{k}, start: {s} }}" for k, s in decisions)
-        + "];"
-    )
-    text.append(f"pub(crate) static EDGES: [u16; {len(edges)}] = {edges};")

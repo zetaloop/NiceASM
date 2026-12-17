@@ -1,7 +1,7 @@
 use super::decoder::State;
-use super::generated::evex::{BANKS, DECISIONS, EDGES, FORMS, LEAF_CODES, LEAF_FORMS};
+use super::generated::evex::BANKS;
 use super::instruction::{BROADCAST, DEFAULT_FLAGS, MASK, NO_FLAGS, ROUNDING, SAE, ZEROING};
-use super::{Bitness, Code, DecodeError, Instruction, Register};
+use super::{Bitness, DecodeError, Instruction, Register};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Field {
@@ -24,45 +24,8 @@ pub(crate) enum Field {
     ImmOne,
 }
 
-pub(crate) enum Axis {
-    Mode,
-    Reg,
-    Memory,
-    Vl,
-    B,
-    Nf,
-    Scc,
-}
-
-pub(crate) struct Decision {
-    pub axis: Axis,
-    pub start: u16,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct Head(pub u16);
-
-impl Head {
-    #[inline]
-    pub(crate) fn identify(self, state: &State) -> Result<(Code, &'static Form), DecodeError> {
-        let mut id = usize::from(self.0);
-        while id > LEAF_CODES.len() {
-            let test = &DECISIONS[id - LEAF_CODES.len() - 1];
-            let n = match test.axis {
-                Axis::Mode => state.mode,
-                Axis::Reg => state.reg,
-                Axis::Memory => u8::from(state.r#mod != 3),
-                Axis::Vl => state.vl,
-                Axis::B => (state.p2 >> 4) & 1,
-                Axis::Nf => (state.p2 >> 2) & 1,
-                Axis::Scc => state.p2 & 15,
-            };
-            id = usize::from(EDGES[usize::from(test.start) + usize::from(n)]);
-        }
-        let leaf = id.checked_sub(1).ok_or(DecodeError::InvalidInstruction)?;
-        Ok((LEAF_CODES[leaf], &FORMS[usize::from(LEAF_FORMS[leaf])]))
-    }
-}
 
 pub(crate) struct Form {
     pub flags: u16,

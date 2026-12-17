@@ -11,28 +11,16 @@ from .x86_encoding import (
     ADDRESS_INDEX,
     PREFIX,
     Encodings,
-    Target,
-    Tests,
+    VectorPages,
     free_bits,
     ignored_bits,
-    modrm_kinds,
-    opcode_pages,
     pattern_calls,
+    vector_pages,
 )
 
 type Policy = tuple[str, str]
 type Slot = tuple[str, Policy]
 type Reader = tuple[tuple[Slot, ...], x86_layout.Shape, int, str, str]
-
-DOMAINS = {
-    "Mode": 3,
-    "Memory": 2,
-    "Reg": 8,
-    "Rm": 8,
-    "Reserved": 2,
-    "R": 2,
-    "Addr16": 2,
-}
 
 
 @dataclass
@@ -115,9 +103,7 @@ def generate(
         return next(int(o.bits, 0) for o in rule.operands if o.name == "EOSZ")
 
     views: dict[str, View] = {}
-    pages: dict[tuple[int, int, int], dict[int, set[tuple[str, Tests]]]] = defaultdict(
-        lambda: defaultdict(set)
-    )
+    pages: VectorPages = defaultdict(lambda: defaultdict(set))
     for p in enc.patterns:
         if p.vv not in (1, 3):
             continue
@@ -233,7 +219,7 @@ def generate(
     text = [
         "use crate::x86::{Code, Register, DecodeError, Instruction};",
         "use crate::x86::metadata::OperandLayout;",
-        "use crate::x86::vex::{Form, Field, low, Decision, Axis, Head};",
+        "use crate::x86::vex::{Form, Field, low, Head};",
         "use crate::x86::decoder::{Decoder,handler::{Decode,Read}};",
         "struct Layout<const N:usize>;",
     ]
@@ -244,7 +230,6 @@ def generate(
     leaf_forms: list[int] = []
     encoder_forms: dict[str, int] = {}
     codes = sorted(views)
-    targets: dict[str, Target[int, int]] = {}
     for code in codes:
         v = views[code]
         props = []
@@ -268,7 +253,6 @@ def generate(
         shape_id = shapes.setdefault(
             (tuple(props), signatures[code], v.tail, v.index, v.flags), len(shapes)
         )
-        targets[code] = Target(shape_id, len(leaf_codes) + 1)
         prefixes = set.intersection(*v.prefix.values())
         if not prefixes:
             raise ValueError(f"Missing common prefix: {code}")
@@ -298,7 +282,7 @@ def generate(
         ]
     )
     emit_shapes(text, shapes)
-    emit_dispatch(text, enc, pages, targets)
+    vector_pages(text, enc, pages, codes, evex=False)
     spellings = ignored_bits(
         text,
         {
@@ -399,63 +383,3 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         + "];"
     )
     text.extend(readers)
-
-
-def emit_dispatch(
-    text: list[str], enc: Encodings, pages: dict, targets: dict[str, Target[int, int]]
-) -> None:
-    nodes: dict[tuple[str, tuple[int, ...]], int] = {}
-    decisions = []
-    edges = []
-
-    @cache
-    def choose(rules: frozenset[tuple[Target[int, int], Tests]]) -> int:
-        if not rules:
-            return 0
-        keys = {k for _, ts in rules for k, _ in ts}
-        if not keys:
-            (value,) = {v for v, _ in rules}
-            return value.params
-        name = next(k for k in DOMAINS if k in keys)
-        branches = tuple(
-            choose(
-                frozenset(
-                    (v, tuple((k, a) for k, a in ts if k != name))
-                    for v, ts in rules
-                    if n in dict(ts).get(name, range(DOMAINS[name]))
-                )
-            )
-            for n in range(DOMAINS[name])
-        )
-        if len(set(branches)) == 1:
-            return branches[0]
-        if (name, branches) not in nodes:
-            nodes[name, branches] = len(targets) + 1 + len(decisions)
-            decisions.append((name, len(edges)))
-            edges.extend(branches)
-        return nodes[name, branches]
-
-    maps = {}
-    for space, mp in sorted({(s, m) for s, m, _ in pages}):
-        group = next(
-            p.map_info
-            for p in enc.patterns
-            if p.vv == space and p.map_info.map_id == mp
-        )
-        rows: list[list[str]] = [[] for _ in range(16)]
-        for op, kind in enumerate(modrm_kinds(enc, group)):
-            entries = pages.get((space, mp, op), {})
-            for k, row in enumerate(rows):
-                target = choose(
-                    frozenset((targets[c], t) for c, t in entries.get(k, ()))
-                )
-                if target >= 0x8000:
-                    raise ValueError(f"VEX target overflow: {target}")
-                row.append(f"Head({(int(kind == 1) << 15) | target})")
-        maps[space, mp] = rows
-    opcode_pages(text, "Head", maps)
-    text.append(f"pub(crate) static EDGES:[u16;{len(edges)}]={edges};")
-    text.append(f"pub(crate) static DECISIONS:[Decision;{len(nodes)}]=[")
-    for axis, start in decisions:
-        text.append(f"Decision {{axis:Axis::{axis},start:{start}}},")
-    text.append("];")
