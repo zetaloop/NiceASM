@@ -1611,7 +1611,7 @@ def registers(
         "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Mapping,Extension,FieldLayout,Inputs,Permutation,Piece,SavedRegister,Span,Source::{self,*}}};\n"
         "pub(crate) fn selector(e:Effects<'_>)->Option<R>{match e.instruction.code(){"
         "Code::XSTORE if e.instruction.repeat_prefix()==0=>Option::None,"
-        "Code::XSTORE|Code::REP_XRNG2=>Some(crate::x86::memory::bank(R::CX,e.address_size())),"
+        "Code::XSTORE|Code::REP_XRNG2|Code::REP_XMODEXP|Code::REP_MONTMUL2=>Some(crate::x86::memory::bank(R::CX,e.address_size())),"
         + "".join(
             f"{'|'.join(sorted(group))}=>Some(R::{r}),"
             for r, group in registers_by_selector.items()

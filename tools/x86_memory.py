@@ -365,6 +365,11 @@ def generate(
                 hidden(o)
         if op in {"ENQCMD", "ENQCMDS"}:
             add("Destination(0,R::ES)", "cw", 64)
+        elif r.extension == "RSA":
+            for reg in ("AX", "BX", "DX"):
+                add(f"String(R::{reg},R::ES)", "r", "Integer")
+            add("String(R::SI,R::ES)", "rw", "Dynamic")
+            add("String(R::DI,R::ES)", "w", "Integer")
         elif op.startswith("REP_XCRYPT"):
             # VIA PadLock Programming Guide, ACE: saved keys, control word and optional unaligned scratch.
             add("String(R::DX,R::ES)", "cr", "Within(128)")

@@ -138,6 +138,7 @@ pub(crate) enum Extent {
     Digest(u16),
     Random,
     RandomTail,
+    Integer,
     Count(Register),
     EnterStack(u8),
     EnterFrame(u8),
@@ -739,6 +740,11 @@ impl Effects<'_> {
             _ => None,
         };
         let range = match u.2 {
+            // Zhaoxin PadLock §4: rCX gives the width of each integer in bits.
+            Extent::Integer => match values.selector() {
+                Some(n @ 256..=32768) if n % 128 == 0 => MemoryRange::Bytes((n / 8) as u16),
+                _ => MemoryRange::Dynamic,
+            },
             Extent::Random => {
                 let count = values.selector();
                 if count.is_some() {
