@@ -1,4 +1,4 @@
-# Zhaoxin PadLock Instruction Set Reference §3 and GMI Instruction Set Reference §2.
+# Zhaoxin PadLock and GMI instruction set references.
 INSTRUCTIONS()::
 {
 ICLASS    : REP_XSHA384
@@ -27,4 +27,14 @@ CATEGORY  : VIA_PADLOCK
 EXTENSION : CCS
 PATTERN   : 0x0F 0xA6 MOD[0b11] REG[0b101] RM[0b000] f3_refining_prefix
 OPERANDS  : REG0=ArAX():rcw:SUPP REG1=ArBX():r:SUPP REG2=ArCX():rcw:SUPP MEM0:r:SUPP:b BASE0=ArSI():rw:SUPP SEG0=FINAL_ESEG():r:SUPP MEM1:rw:SUPP:b BASE1=ArDI():r:SUPP SEG1=FINAL_ESEG1():r:SUPP
+}
+{
+ICLASS    : REP_XRNG2
+DISASM    : xrng2
+CPL       : 3
+CATEGORY  : VIA_PADLOCK
+EXTENSION : RNG2
+ATTRIBUTES: REP FIXED_BASE0 BYTEOP
+PATTERN   : 0x0F 0xA7 MOD[0b11] REG[0b111] RM[0b000] f3_refining_prefix
+OPERANDS  : REG0=ArAX():r:SUPP REG1=ArCX():rw:SUPP REG2=ArDX():rw:SUPP MEM0:w:SUPP:b BASE0=ArDI():rw:SUPP SEG0=FINAL_ESEG():r:SUPP
 }

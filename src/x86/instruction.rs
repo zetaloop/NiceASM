@@ -476,12 +476,12 @@ impl<'a, V> Effects<'a, V> {
         self,
         read: F,
     ) -> Effects<'a, Snapshot<F>> {
-        let selector = super::generated::effects::selector(self.instruction.code()).and_then(|r| {
+        let selector = super::generated::effects::selector(self.context()).and_then(|r| {
             let v = read(super::AddressInput::Register(r))?;
-            Some(if r == Register::EAX {
-                u64::from(v as u32)
-            } else {
-                v
+            Some(match r {
+                Register::EAX | Register::ECX => u64::from(v as u32),
+                Register::CX => u64::from(v as u16),
+                _ => v,
             })
         });
         Effects {

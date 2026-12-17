@@ -910,7 +910,15 @@ def registers(
                                 add("Reg", "r" if o.rw == "r" else "cw", "XCR0")
                             else:
                                 value = reg or lookup(nt, mode, easz, eosz)
-                                if r.iclass == "SM3" and nt == "ArBX":
+                                if r.iclass == "REP_XRNG2" and nt == "ArAX":
+                                    add("Bits", "r", (value, 9, 11))
+                                elif (
+                                    r.extension in {"VIA_PADLOCK_RNG", "RNG2"}
+                                    and nt == "ArDX"
+                                ):
+                                    add("Bits", "r", (value, 0, 2))
+                                    add("Reg", "w", value)
+                                elif r.iclass == "SM3" and nt == "ArBX":
                                     add("Bits", "r", (value, 5, 6))
                                 elif (
                                     r.extension == "SNP"
@@ -1447,11 +1455,24 @@ def registers(
     by_value = []
     for name, table in resolved.items():
         op = codes[name].mnemonic
-        if x86_leaves.rows(op, 2) or op == "CPUID":
+        if x86_leaves.rows(op, 2) or op in {"CPUID", "XSTORE", "XRNG2"}:
             by_value.append(table)
         for k, n in table.items():
             if x86_leaves.rows(op, k[0]):
                 table[k] = leaf_registers(op, k[0])
+            elif op == "XRNG2" or (op == "XSTORE" and k[3]):
+                assert isinstance(n, int)
+                count = ("CX", "ECX", "RCX")[k[1] - 1]
+                zero = (("Reg", count, "Read"),)
+                unknown = list(zero)
+                for kind, arg, action in existing[n]:
+                    if arg != count and "Read" in action:
+                        unknown.append((kind, arg, "ConditionalRead"))
+                    if "Write" in action:
+                        unknown.append((kind, arg, "ConditionalWrite"))
+                off = plans.setdefault(zero, len(plans))
+                maybe = plans.setdefault(tuple(unknown), len(plans))
+                table[k] = f"match input{{Some(0)=>{off},Some(_)=>{n},None=>{maybe}}}"
             elif op == "CMPXCHG" and not k[2]:
                 assert isinstance(n, int)
                 uses = existing[n]
@@ -1588,7 +1609,9 @@ def registers(
             )
     output.write_text(
         "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Mapping,Extension,FieldLayout,Inputs,Permutation,Piece,SavedRegister,Span,Source::{self,*}}};\n"
-        "pub(crate) fn selector(code:Code)->Option<R>{match code{"
+        "pub(crate) fn selector(e:Effects<'_>)->Option<R>{match e.instruction.code(){"
+        "Code::XSTORE if e.instruction.repeat_prefix()==0=>Option::None,"
+        "Code::XSTORE|Code::REP_XRNG2=>Some(crate::x86::memory::bank(R::CX,e.address_size())),"
         + "".join(
             f"{'|'.join(sorted(group))}=>Some(R::{r}),"
             for r, group in registers_by_selector.items()

@@ -136,6 +136,8 @@ pub(crate) enum Extent {
     Counted(u16),
     Message,
     Digest(u16),
+    Random,
+    RandomTail,
     Count(Register),
     EnterStack(u8),
     EnterFrame(u8),
@@ -258,7 +260,7 @@ impl Extent {
     }
 }
 
-fn bank(base: Register, bits: Bitness) -> Register {
+pub(crate) fn bank(base: Register, bits: Bitness) -> Register {
     use Register as R;
     match bits {
         Bitness::Bits16 => base,
@@ -737,6 +739,51 @@ impl Effects<'_> {
             _ => None,
         };
         let range = match u.2 {
+            Extent::Random => {
+                let count = values.selector();
+                if count.is_some() {
+                    access = certain(access);
+                }
+                MemoryRange::Counted {
+                    count: count.map_or(
+                        ControlValue::Register(bank(R::CX, size)),
+                        ControlValue::Constant,
+                    ),
+                    element_bytes: 1,
+                }
+            }
+            Extent::RandomTail => {
+                // VIA PadLock §2.1: a final store can extend beyond the requested bytes.
+                let count = values.selector();
+                if count == Some(0) {
+                    return None;
+                }
+                let quality = values.read(AddressInput::Register(bank(R::DX, size)));
+                let extra = |q: u64| {
+                    let step = 8 >> q;
+                    step.max(4) - 1 - count.map_or(0, |n| (n - 1) % step)
+                };
+                let bytes = match quality {
+                    Some(q) => extra(q & 3),
+                    None => extra(0).max(3),
+                };
+                if bytes == 0 {
+                    return None;
+                }
+                let start = Address::implicit(
+                    mode,
+                    size,
+                    bank(R::DI, size),
+                    R::ES,
+                    count.unwrap_or_default() as i64,
+                );
+                address = MemoryAddress::Direct(if count.is_some() {
+                    start
+                } else {
+                    start.indexed(bank(R::CX, size), 1)
+                });
+                MemoryRange::Within(bytes as u16)
+            }
             Extent::Message => {
                 let input = self.hash_input(V::PROVIDED.then_some(values));
                 *digest = input.digest;

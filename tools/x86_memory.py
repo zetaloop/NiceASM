@@ -230,8 +230,14 @@ def generate(
                         ctx = add(loc, "r", width)
                         dependent(ctx, "cr", "Dynamic")
                         dependent(ctx, "cw", "Dynamic")
+                    elif op == "XSTORE":
+                        add(loc, "cw", "Within(16)")
+                    elif op in {"REP_XSTORE", "REP_XRNG2"}:
+                        add(loc, "cw", "Random")
+                        if op == "REP_XSTORE":
+                            add(loc, "cw", "RandomTail")
                     else:
-                        add(loc, "cw", "Counted(1)" if repeat else "Within(8)")
+                        raise ValueError(f"Unknown PadLock transfer: {op}")
                 elif "MASKOP" in attrs:
                     predicate = elements("Operand(1)", 1, width, "Lanes")
                     predicates[r.inum, mode, eosz] = predicate, 1

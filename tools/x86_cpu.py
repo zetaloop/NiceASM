@@ -157,7 +157,7 @@ def generate(
         record = reader.cpuid_record_t(field)
         records[record.fname] = record.to_serializable()
     # Zhaoxin PadLock and GMI instruction set references, CPUID flags.
-    for feature, bit in (("CCS", 4), ("PHE2", 25)):
+    for feature, bit in (("CCS", 4), ("RNG2", 22), ("PHE2", 25)):
         for suffix, n in (("", bit), ("_EN", bit + 1)):
             record = reader.cpuid_record_t(f"{feature}{suffix}.C0000001.0.EDX[{n}]")
             records[record.fname] = record.to_serializable()
