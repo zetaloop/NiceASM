@@ -757,6 +757,7 @@ impl Instruction {
         self.flags = (self.flags & !(3 << REPEAT)) | (u32::from(prefix) << REPEAT);
     }
 
+    #[inline]
     pub fn modifiers(&self) -> Modifiers {
         let repeat = match self.repeat_prefix() {
             3 => Repeat::Rep,
@@ -863,6 +864,7 @@ impl Instruction {
         self.flags = (self.flags & !(3 << ADDRESS_SIZE)) | (u32::from(value) << ADDRESS_SIZE);
     }
 
+    #[inline]
     pub(super) fn has_memory(&self) -> bool {
         self.header.layout.slots.contains(&Slot::Memory)
     }
@@ -907,6 +909,7 @@ impl Instruction {
         Ok(())
     }
 
+    #[inline]
     pub(super) fn memory_fields(&self) -> Memory {
         Memory {
             base: self.base,
@@ -921,6 +924,7 @@ impl Instruction {
         }
     }
 
+    #[inline]
     pub(super) fn memory(&self) -> Memory {
         let (size, broadcast) = self.code().memory_shape(self.flags & (1 << BROADCAST) != 0);
         Memory {

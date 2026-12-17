@@ -75,12 +75,6 @@ pub struct Formatter {
     next_ip: Option<u64>,
 }
 
-#[derive(Clone, Copy)]
-enum Item {
-    Op(usize),
-    Sae,
-}
-
 #[inline]
 fn no_symbols(_: u64, _: SymbolKind) -> Option<Symbol<'static>> {
     None
@@ -364,77 +358,65 @@ impl Formatter {
             return Ok(());
         }
 
-        let mut items = [Item::Sae; 6];
-        let mut item_len = 0usize;
-        let first_imm = slots
-            .iter()
-            .position(|&s| matches!(s, Slot::Immediate | Slot::Immediate2))
-            .unwrap_or(op_count);
-        for idx in 0..first_imm {
-            items[item_len] = Item::Op(idx);
-            item_len += 1;
-        }
-        if has_sae {
-            items[item_len] = Item::Sae;
-            item_len += 1;
-        }
-        for idx in first_imm..op_count {
-            items[item_len] = Item::Op(idx);
-            item_len += 1;
-        }
-        if self.syntax == Syntax::Att && fmt_flags & FMT_ATT_KEEP_ORDER == 0 {
-            items[..item_len].reverse();
-        }
+        let len = op_count + usize::from(has_sae);
+        let reverse = self.syntax == Syntax::Att && fmt_flags & FMT_ATT_KEEP_ORDER == 0;
+        let sae = if has_sae {
+            slots
+                .iter()
+                .position(|s| matches!(s, Slot::Immediate | Slot::Immediate2))
+                .unwrap_or(op_count)
+        } else {
+            len
+        };
 
         out.write_char(' ')?;
-        for (pos, &item) in items[..item_len].iter().enumerate() {
+        for pos in 0..len {
             if pos > 0 {
                 out.write_str(", ")?;
             }
-            match item {
-                Item::Sae => {
-                    out.write_str(match mods.rounding {
-                        Some(Rounding::Nearest) => "{rn-sae}",
-                        Some(Rounding::Down) => "{rd-sae}",
-                        Some(Rounding::Up) => "{ru-sae}",
-                        Some(Rounding::Zero) => "{rz-sae}",
-                        None => "{sae}",
+            let n = if reverse { len - 1 - pos } else { pos };
+            if n == sae {
+                out.write_str(match mods.rounding {
+                    Some(Rounding::Nearest) => "{rn-sae}",
+                    Some(Rounding::Down) => "{rd-sae}",
+                    Some(Rounding::Up) => "{ru-sae}",
+                    Some(Rounding::Zero) => "{rz-sae}",
+                    None => "{sae}",
+                })?;
+                continue;
+            }
+            let idx = n - usize::from(n > sae);
+            if self.syntax == Syntax::Att
+                && idx == 0
+                && matches!(
+                    code.flow_control(),
+                    FlowControl::IndirectBranch | FlowControl::IndirectCall
+                )
+            {
+                out.write_char('*')?;
+            }
+            self.write_operand(
+                inst,
+                idx,
+                slots[idx],
+                mem_val,
+                fmt_flags,
+                is_moffs64,
+                out,
+                &mut symbols,
+            )?;
+            if idx == 0 {
+                if let Some(mask) = mods.mask {
+                    out.write_str(if self.syntax == Syntax::Att {
+                        " {%"
+                    } else {
+                        " {"
                     })?;
+                    out.write_str(mask.name())?;
+                    out.write_char('}')?;
                 }
-                Item::Op(idx) => {
-                    if self.syntax == Syntax::Att
-                        && idx == 0
-                        && matches!(
-                            code.flow_control(),
-                            FlowControl::IndirectBranch | FlowControl::IndirectCall
-                        )
-                    {
-                        out.write_char('*')?;
-                    }
-                    self.write_operand(
-                        inst,
-                        idx,
-                        slots[idx],
-                        mem_val,
-                        fmt_flags,
-                        is_moffs64,
-                        out,
-                        &mut symbols,
-                    )?;
-                    if idx == 0 {
-                        if let Some(mask) = mods.mask {
-                            out.write_str(if self.syntax == Syntax::Att {
-                                " {%"
-                            } else {
-                                " {"
-                            })?;
-                            out.write_str(mask.name())?;
-                            out.write_char('}')?;
-                        }
-                        if mods.zeroing {
-                            out.write_str("{z}")?;
-                        }
-                    }
+                if mods.zeroing {
+                    out.write_str("{z}")?;
                 }
             }
         }
