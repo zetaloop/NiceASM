@@ -13,6 +13,12 @@ pub enum StateIndex {
         space: super::MemorySpace,
         bytes: Option<u32>,
     },
+    /// Consecutive 4 KiB guest physical pages, up to the first dirty page or the count.
+    PageScan {
+        address: super::Address,
+        count: Register,
+        limit: Option<core::num::NonZeroU64>,
+    },
     /// The entry number is a little-endian field read from this address.
     Memory {
         address: super::Address,
@@ -111,6 +117,7 @@ pub enum StateResource {
 pub enum StateTable {
     EnclavePages,
     ReverseMap,
+    ReverseMapOptimization,
     MemoryKeys,
     StorageKeys,
     SeamDatabase,
@@ -119,8 +126,13 @@ pub enum StateTable {
 #[derive(Clone, Copy)]
 pub(crate) enum TableKey {
     Page(Register),
-    Physical(Option<u32>),
-    Guest(bool),
+    Physical(u32, Option<u32>),
+    Guest {
+        address_size: bool,
+        size_bit: Option<Register>,
+    },
+    Region,
+    Scan,
     Field(Register),
     FlatField(Register),
     Number(Register),
@@ -223,13 +235,21 @@ impl<V: super::RegisterValues> Effects<'_, V> {
             .chain(
                 super::generated::table_entries(self.context(), self.values.selector())
                     .iter()
-                    .map(|u| self.table_entry(u)),
+                    .filter_map(|u| self.table_entry(u)),
             )
     }
 
-    fn table_entry(&self, u: &TableUse) -> StateAccess {
-        use super::{Address, AddressInput::Register as Reg, Bitness, MemorySpace, Register as R};
+    fn table_entry(&self, u: &TableUse) -> Option<StateAccess> {
+        use super::{
+            Address, AddressInput::Register as Reg, Bitness, MemorySpace, Register as R,
+            address::Expression,
+        };
         let mode = self.mode;
+        let page = |size, alignment, offset| {
+            let base = [R::AX, R::EAX, R::RAX][size as usize];
+            Address::implicit(mode, size, base, R::INVALID, offset)
+                .with_kind(Expression::Aligned(alignment))
+        };
         let index = match u.1 {
             TableKey::Page(r) | TableKey::Field(r) | TableKey::FlatField(r) => {
                 let seg = if matches!(u.1, TableKey::FlatField(_)) {
@@ -249,31 +269,53 @@ impl<V: super::RegisterValues> Effects<'_, V> {
                     StateIndex::Memory { address, bytes: 2 }
                 }
             }
-            TableKey::Physical(bytes) => StateIndex::Page {
-                address: Address::implicit(mode, Bitness::Bits64, R::RAX, R::INVALID, 0),
+            TableKey::Physical(alignment, bytes) => StateIndex::Page {
+                address: page(Bitness::Bits64, alignment, 0),
                 space: MemorySpace::Physical,
                 bytes,
             },
-            TableKey::Guest(sized) => {
-                let size = if sized {
+            TableKey::Region => {
+                // The first entry checks its peers. A smaller update also checks the parent.
+                let first = self.values.read(Reg(R::RAX)).map(|v| v & 0x1ff000 == 0);
+                if first == Some(false) && self.instruction.code() == super::Code::RMPREAD {
+                    return None;
+                }
+                let (offset, bytes) = match first {
+                    Some(true) => (4096, 0x1ff000),
+                    Some(false) => (0, 4096),
+                    None => (0, 0x200000),
+                };
+                StateIndex::Page {
+                    address: page(Bitness::Bits64, 0x200000, offset),
+                    space: MemorySpace::Physical,
+                    bytes: Some(bytes),
+                }
+            }
+            TableKey::Guest {
+                address_size,
+                size_bit,
+            } => {
+                let size = if address_size {
                     self.context().address_size()
                 } else {
                     Bitness::Bits64
                 };
-                let r = [R::AX, R::EAX, R::RAX][size as usize];
-                let seg = match self.instruction.segment() {
-                    R::INVALID => R::DS,
-                    s => s,
-                };
                 StateIndex::Page {
-                    address: Address::implicit(mode, size, r, seg, 0),
+                    address: page(size, 4096, 0),
                     space: MemorySpace::Linear,
-                    bytes: self
-                        .values
-                        .read(Reg(R::ECX))
+                    bytes: size_bit
+                        .and_then(|r| self.values.read(Reg(r)))
                         .map(|v| if v & 1 == 0 { 4096 } else { 0x200000 }),
                 }
             }
+            TableKey::Scan => StateIndex::PageScan {
+                address: page(Bitness::Bits64, 4096, 0),
+                count: R::RCX,
+                limit: match self.values.read(Reg(R::RCX)) {
+                    Some(count) => Some(core::num::NonZeroU64::new(count)?),
+                    None => None,
+                },
+            },
             TableKey::Number(r) => self
                 .values
                 .read(Reg(r))
@@ -282,10 +324,10 @@ impl<V: super::RegisterValues> Effects<'_, V> {
                 }),
             TableKey::Table => StateIndex::Table,
         };
-        StateAccess {
+        Some(StateAccess {
             resource: StateResource::Table(u.0, index),
             access: u.2,
-        }
+        })
     }
 
     fn transitions(&self) -> impl Iterator<Item = StateAccess> {

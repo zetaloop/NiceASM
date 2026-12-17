@@ -12,7 +12,7 @@ from .x86_encoding import Encodings, Rule, Switch, select
 if TYPE_CHECKING:
     from .x86 import Definition, Operand
 
-type Parameter = str | int | tuple[int, str] | None
+type Parameter = str | int | tuple[int, str] | tuple[str, int, int] | None
 type Use = tuple[str, Parameter, str]
 type Span = str | tuple[str, int]
 
@@ -266,6 +266,19 @@ def shadow_path(record: Any, mode: int, eosz: int) -> tuple[str, ...]:
     return ("Shadow",)
 
 
+def snp_bits(op: str, reg: str, width: int) -> tuple[int, int] | None:
+    # AMD APM Vol. 3, page addresses, VMPL and page controls.
+    if reg in {"AX", "EAX", "RAX"}:
+        return {"PSMASH": 21, "RMPOPT": 30}.get(op, 12), width
+    if op == "PVALIDATE":
+        return 0, 1
+    if op == "RMPADJUST":
+        return 0, 1 if reg == "RCX" else 18
+    if op == "RMPQUERY" and reg == "RDX":
+        return 8, 64
+    return None
+
+
 def entry_checks(enc: Encodings, variants: dict) -> dict[str, str]:
     checks = {}
     for p in enc.patterns:
@@ -287,7 +300,7 @@ def entry_checks(enc: Encodings, variants: dict) -> dict[str, str]:
             tests = ("Fred(true)", "Kernel")
         elif op in {"SYSRET", "SYSRET64", "SYSEXIT"}:
             tests = ("Fred(false)", "Kernel")
-        elif op in {
+        elif p.ii.extension == "SNP" or op in {
             "WRUSSD",
             "WRUSSQ",
             "SYSRET_AMD",
@@ -295,10 +308,6 @@ def entry_checks(enc: Encodings, variants: dict) -> dict[str, str]:
             "ENCLV",
             "PCONFIG",
             "SEAMOPS",
-            "PSMASH",
-            "PVALIDATE",
-            "RMPADJUST",
-            "RMPUPDATE",
             "RDMSR",
             "RDMSRLIST",
             "WRMSR",
@@ -855,7 +864,7 @@ def registers(
                             add("Mask", "w")
                     elif o.name.startswith("SEG") and o.name[-1].isdigit():
                         if nt in {"FINAL_DSEG", "FINAL_DSEG1"}:
-                            add("DataSegment", "r")
+                            add("DataSegment", o.rw)
                         elif mode != 2:
                             if nt in {"FINAL_ESEG", "FINAL_ESEG1"}:
                                 reg = "ES"
@@ -899,7 +908,17 @@ def registers(
                                 add("Reg", "r" if o.rw == "r" else "cw", "XCR0")
                             else:
                                 value = reg or lookup(nt, mode, easz, eosz)
-                                if d.flow == "ConditionalBranch" and value in {
+                                if (
+                                    r.extension == "SNP"
+                                    and o.rw in {"r", "cw"}
+                                    and (
+                                        interval := snp_bits(
+                                            r.iclass, value, widths[value][mode]
+                                        )
+                                    )
+                                ):
+                                    add("Bits", o.rw, (value, *interval))
+                                elif d.flow == "ConditionalBranch" and value in {
                                     "IP",
                                     "EIP",
                                     "RIP",
@@ -918,7 +937,7 @@ def registers(
                     (o.lookupfn_name or "").startswith("MMX_") for o in args
                 ):
                     # AMD APM vol. 1, 5.12: entering and leaving MMX state both clear TOP.
-                    add("X87Top", "w")
+                    add("Bits", "w", ("X87STATUS", 11, 14))
                     add("Reg", "w", "X87TAG")
                 if any(o.oc2 == "tv" for o in args) or r.iclass == "STTILECFG":
                     add("Reg", "r", "TILECONFIG")
@@ -1298,7 +1317,7 @@ def registers(
             kind, arg, access = term
             span: Span = "Whole"
             if kind == "Field":
-                assert isinstance(arg, tuple)
+                assert isinstance(arg, tuple) and len(arg) == 2
                 f = field_rows[arg[0]]
                 if arg[1] != "Read" or not access.startswith("Read") or f.member:
                     continue
@@ -1504,6 +1523,8 @@ def registers(
 
     def render(kind: str, arg: Parameter) -> str:
         match arg:
+            case (reg, first, end):
+                src = f"{kind}(R::{reg},{first},{end})"
             case (row, piece):
                 source = "MaskedPart" if kind == "Masked" else "Piece"
                 src = f"{kind}({row},{source}::{piece})"
@@ -1542,6 +1563,7 @@ def registers(
             "CPUID",
             "GETSEC",
             "SEAMOPS",
+            "RMPOPT",
         }:
             registers_by_selector[x86_leaves.selector(d.mnemonic)].append(
                 "Code::" + name

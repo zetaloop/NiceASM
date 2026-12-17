@@ -448,7 +448,7 @@ def emit(choices: dict[str, int]) -> str:
 
 
 def selector(name: str) -> str:
-    return "RAX" if name == "SEAMOPS" else "EAX"
+    return {"SEAMOPS": "RAX", "RMPOPT": "RCX"}.get(name, "EAX")
 
 
 def cpuid(unknown: int, ignored: int, read: int) -> str:
@@ -501,6 +501,23 @@ def table_rules(codes: dict, checks: dict, access: dict) -> str:
     cases = defaultdict(list)
     contexts: dict[tuple[tuple[str, str], ...], int] = {(): 0}
     transfers = defaultdict(list)
+    # AMD APM Vol. 3, RMP operations, and Vol. 2 §15.36.24, RMPOPT invalidation.
+    region = "K::Physical(1<<30,Some(1<<30))"
+    reverse_map = {
+        "PSMASH": ("Physical(1<<21,Some(1<<21))", "ReadConditionalWrite"),
+        "RMPUPDATE": ("Physical(4096,None)", "ReadConditionalWrite"),
+        "RMPREAD": ("Physical(4096,Some(4096))", "Read"),
+        "RMPQUERY": ("Guest{address_size:false,size_bit:None}", "Read"),
+        "RMPADJUST": (
+            "Guest{address_size:false,size_bit:Some(R::RCX)}",
+            "ReadConditionalWrite",
+        ),
+        "PVALIDATE": (
+            "Guest{address_size:true,size_bit:Some(R::ECX)}",
+            "ReadConditionalWrite",
+        ),
+        "RMPCHKD": ("Scan", "Read"),
+    }
     for name, d in sorted(codes.items()):
         family_rows = forms(d.mnemonic)
         if any(f.transfer for f in family_rows):
@@ -561,17 +578,27 @@ def table_rules(codes: dict, checks: dict, access: dict) -> str:
                     + f"_=>{first}}}"
                 )
             )
-        elif d.mnemonic in {"PSMASH", "PVALIDATE", "RMPADJUST", "RMPUPDATE"}:
-            key = {
-                "PSMASH": "Physical(Some(0x200000))",
-                "RMPUPDATE": "Physical(None)",
-                "PVALIDATE": "Guest(true)",
-                "RMPADJUST": "Guest(false)",
-            }[d.mnemonic]
-            expr = str(
-                plans.setdefault(
-                    (("ReverseMap", "K::" + key, "ReadConditionalWrite"),), len(plans)
-                )
+        elif d.mnemonic in reverse_map:
+            key, action = reverse_map[d.mnemonic]
+            plan = [("ReverseMap", "K::" + key, action)]
+            if d.mnemonic in {"RMPREAD", "RMPUPDATE"}:
+                plan.append(("ReverseMap", "K::Region", "ConditionalRead"))
+            if d.mnemonic == "RMPUPDATE":
+                plan.append(("ReverseMapOptimization", region, "ConditionalWrite"))
+            expr = str(plans.setdefault(tuple(plan), len(plans)))
+        elif d.mnemonic == "RMPOPT":
+            check = (
+                ("ReverseMap", region, "Read"),
+                ("ReverseMapOptimization", region, "Write"),
+            )
+            query = (("ReverseMapOptimization", region, "Read"),)
+            both = tuple((t, k, "Conditional" + a) for t, k, a in check + query)
+            expr = selection(
+                {
+                    n: plans.setdefault(plan, len(plans))
+                    for n, plan in enumerate((check, query))
+                },
+                plans.setdefault(both, len(plans)),
             )
         else:
             continue

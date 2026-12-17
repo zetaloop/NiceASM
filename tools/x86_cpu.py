@@ -147,6 +147,10 @@ def generate(
         "AMD_INVLPGB.80000008.0.EBX[3]",
         "SEV_ES.8000001F.0.EAX[3]",
         "VMGEXIT_PARAMETER.8000001F.0.EAX[17]",
+        "RMPQUERY.8000001F.0.EAX[6]",
+        "RMPREAD.8000001F.0.EAX[21]",
+        "RMPOPT.80000025.0.EDX[0]",
+        "RMPCHKD.80000025.0.EDX[2]",
     ):
         record = reader.cpuid_record_t(field)
         records[record.fname] = record.to_serializable()

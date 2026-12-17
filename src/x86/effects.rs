@@ -338,7 +338,7 @@ pub(crate) enum Source {
     Mask,
     Mxcsr,
     Flags,
-    X87Top,
+    Bits(Register, u8, u8),
     Far,
 }
 
@@ -896,12 +896,9 @@ impl Effects<'_> {
                 *entries = current;
                 return Some(access);
             }
-            Source::X87Top => {
-                return Some(RegisterAccess {
-                    register: Register::X87STATUS,
-                    access: a,
-                    bits: Some(RegisterBits::range(11..14)),
-                });
+            Source::Bits(r, first, end) => {
+                bits = Some(RegisterBits::range(first.into()..end.into()));
+                r
             }
             Source::Status(mask) => {
                 return Some(RegisterAccess {

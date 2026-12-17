@@ -207,7 +207,7 @@ def generate(
                     width,
                 )
             else:
-                reg = {"ArSI": "SI", "ArDI": "DI"}[base]
+                reg = {"ArSI": "SI", "ArDI": "DI", "ArCX": "CX"}[base]
                 seg = next(x for x in r.operands if x.name == "SEG" + o.name[-1])
                 seg = (
                     "ES"
@@ -398,8 +398,6 @@ def generate(
             target = add("InterruptTarget(0)", "r", 16)
             dependent(target, "cr", 16)
             dependent(target, "cw", 16)
-        elif op == "RMPUPDATE":
-            add("String(R::CX,R::DS)", "r", 16)
         elif op == "CLZERO":
             add("String(R::AX,R::DS)", "w", "CacheLine")
         elif op == "SAVEPREVSSP":

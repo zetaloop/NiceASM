@@ -95,7 +95,7 @@ pub(crate) enum Expression {
     Direct,
     BoundsDirectory,
     BitString(Register, u8),
-    Aligned(u8),
+    Aligned(u32),
     Table,
     Msr(u32, u8),
     Descriptor,

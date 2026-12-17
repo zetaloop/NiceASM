@@ -531,7 +531,7 @@ impl Effects<'_> {
                     .with_kind(Expression::BitString(i.registers[usize::from(r)], b)),
                 Location::AlignedStack(align, off) => {
                     implicit(R::RSP, R::INVALID, off.into(), Bitness::Bits64)
-                        .with_kind(Expression::Aligned(align))
+                        .with_kind(Expression::Aligned(align.into()))
                 }
                 Location::Frame(off) => {
                     implicit(bank(R::BP, mode.stack), R::SS, off.into(), mode.stack)
