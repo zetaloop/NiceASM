@@ -967,6 +967,8 @@ impl Instruction {
 impl fmt::Display for Instruction {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        super::Formatter::intel(Bitness::Bits64).write(self, f)
+        super::Formatter::intel(Bitness::Bits64)
+            .display(self)
+            .fmt(f)
     }
 }

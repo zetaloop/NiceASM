@@ -227,6 +227,7 @@ def identifiers(name: str, names: list[str], displays: list[str]) -> str:
 pub struct {name}(pub(crate) u{bits});
 impl {name} {{
     {constants}
+    #[inline]
     pub fn name(self) -> &'static str {{
         const TEXT: &str = {json.dumps(joined)};
         static OFFSETS: [u{offset_bits}; {len(offsets)}] = [{offset_list}];

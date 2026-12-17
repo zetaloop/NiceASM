@@ -66,7 +66,8 @@ impl fmt::Debug for Formatted<'_> {
 impl fmt::Display for Formatted<'_> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.formatter.write(self.instruction, f)
+        self.formatter
+            .render::<false>(self.instruction, f, no_symbols)
     }
 }
 
@@ -117,6 +118,18 @@ fn write_hex(out: &mut impl fmt::Write, val: u64) -> fmt::Result {
         shift -= 4;
     }
     out.write_char(HEX[(val & 15) as usize] as char)
+}
+
+// Fixed copy sizes help concrete writers, but add branches to fmt::Formatter.
+#[inline(always)]
+fn write_name<const SHORT: bool>(out: &mut impl fmt::Write, name: &str) -> fmt::Result {
+    match name.len() {
+        2 if SHORT => out.write_str(&name[..2]),
+        3 if SHORT => out.write_str(&name[..3]),
+        4 if SHORT => out.write_str(&name[..4]),
+        5 if SHORT => out.write_str(&name[..5]),
+        _ => out.write_str(name),
+    }
 }
 
 fn write_sym(out: &mut impl fmt::Write, sym: Symbol<'_>, spaced: bool) -> fmt::Result {
@@ -189,15 +202,25 @@ impl Formatter {
         self.write_with(instruction, output, no_symbols)
     }
 
+    #[inline]
     pub fn write_with<'s, F>(
         &self,
         inst: &Instruction,
         out: &mut impl fmt::Write,
-        mut symbols: F,
+        symbols: F,
     ) -> fmt::Result
     where
         F: FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
     {
+        self.render::<true>(inst, out, symbols)
+    }
+
+    fn render<'s, const SHORT: bool>(
+        &self,
+        inst: &Instruction,
+        out: &mut impl fmt::Write,
+        mut symbols: impl FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
+    ) -> fmt::Result {
         let code = inst.code();
         let raw_id = code.0 as usize;
         if code == Code::INVALID || raw_id >= FMT_FLAGS.len() {
@@ -262,7 +285,7 @@ impl Formatter {
                         _ => mnem.name(),
                     }
                 };
-                out.write_str(name)?;
+                write_name::<SHORT>(out, name)?;
                 if sized_name {
                     out.write_char(if self.bitness == Bitness::Bits16 {
                         'd'
@@ -282,7 +305,7 @@ impl Formatter {
         {
             for idx in 0..op_count {
                 out.write_str(if idx == 0 { " " } else { ", " })?;
-                self.write_operand(inst, idx, fmt_flags, is_moffs64, out, &mut symbols)?;
+                self.write_operand::<SHORT>(inst, idx, fmt_flags, is_moffs64, out, &mut symbols)?;
             }
             return Ok(());
         }
@@ -345,7 +368,7 @@ impl Formatter {
             {
                 out.write_char('*')?;
             }
-            self.write_operand(inst, idx, fmt_flags, is_moffs64, out, &mut symbols)?;
+            self.write_operand::<SHORT>(inst, idx, fmt_flags, is_moffs64, out, &mut symbols)?;
             if idx == 0 {
                 if let Some(mask) = mods.mask {
                     out.write_str(if self.syntax == Syntax::Att {
@@ -353,7 +376,7 @@ impl Formatter {
                     } else {
                         " {"
                     })?;
-                    out.write_str(mask.name())?;
+                    write_name::<SHORT>(out, mask.name())?;
                     out.write_char('}')?;
                 }
                 if mods.zeroing {
@@ -634,18 +657,15 @@ impl Formatter {
     }
 
     #[inline(always)]
-    fn write_operand<'s, F>(
+    fn write_operand<'s, const SHORT: bool>(
         &self,
         inst: &Instruction,
         idx: usize,
         fmt_flags: u8,
         is_moffs64: bool,
         out: &mut impl fmt::Write,
-        symbols: &mut F,
-    ) -> fmt::Result
-    where
-        F: FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
-    {
+        symbols: &mut impl FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
+    ) -> fmt::Result {
         let slot = inst.header.layout.slots[idx];
         match slot {
             Slot::Register => {
@@ -653,7 +673,7 @@ impl Formatter {
                 if self.syntax == Syntax::Att {
                     out.write_char('%')?;
                 }
-                out.write_str(reg.name())
+                write_name::<SHORT>(out, reg.name())
             }
             Slot::Immediate | Slot::Immediate2 => {
                 let index = usize::from(slot == Slot::Immediate2);
@@ -695,7 +715,7 @@ impl Formatter {
             }
             Slot::Memory => {
                 let mem = inst.memory();
-                self.write_memory(mem, fmt_flags, is_moffs64, out, symbols)?;
+                self.write_memory::<SHORT>(mem, fmt_flags, is_moffs64, out, symbols)?;
                 if let Some(n) = mem.broadcast.and_then(Broadcast::count) {
                     write!(out, "{{1to{n}}}")?;
                 }
@@ -704,17 +724,14 @@ impl Formatter {
         }
     }
 
-    fn write_memory<'s, F>(
+    fn write_memory<'s, const SHORT: bool>(
         &self,
         mem: Memory,
         fmt_flags: u8,
         is_moffs64: bool,
         out: &mut impl fmt::Write,
-        symbols: &mut F,
-    ) -> fmt::Result
-    where
-        F: FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
-    {
+        symbols: &mut impl FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
+    ) -> fmt::Result {
         let eff_asz = mem.address_size.unwrap_or(self.bitness);
         match self.syntax {
             Syntax::Intel => {
@@ -724,12 +741,12 @@ impl Formatter {
                     out.write_str(kw)?;
                 }
                 if mem.segment != Register::INVALID {
-                    out.write_str(mem.segment.name())?;
+                    write_name::<SHORT>(out, mem.segment.name())?;
                     out.write_char(':')?;
                 }
                 out.write_char('[')?;
                 if matches!(mem.base, Register::RIP | Register::EIP) {
-                    self.write_ip_relative(mem, out, symbols)?;
+                    self.write_ip_relative::<SHORT>(mem, out, symbols)?;
                 } else if mem.base == Register::INVALID && mem.index == Register::INVALID {
                     let raw = mem.displacement as u64;
                     let addr = match eff_asz {
@@ -750,14 +767,14 @@ impl Formatter {
                 } else {
                     let mut started = false;
                     if mem.base != Register::INVALID {
-                        out.write_str(mem.base.name())?;
+                        write_name::<SHORT>(out, mem.base.name())?;
                         started = true;
                     }
                     if mem.index != Register::INVALID {
                         if started {
                             out.write_str(" + ")?;
                         }
-                        out.write_str(mem.index.name())?;
+                        write_name::<SHORT>(out, mem.index.name())?;
                         match mem.scale {
                             2 => out.write_str("*2")?,
                             4 => out.write_str("*4")?,
@@ -778,11 +795,11 @@ impl Formatter {
             Syntax::Att => {
                 if mem.segment != Register::INVALID {
                     out.write_char('%')?;
-                    out.write_str(mem.segment.name())?;
+                    write_name::<SHORT>(out, mem.segment.name())?;
                     out.write_char(':')?;
                 }
                 if matches!(mem.base, Register::RIP | Register::EIP) {
-                    self.write_ip_relative(mem, out, symbols)
+                    self.write_ip_relative::<SHORT>(mem, out, symbols)
                 } else if mem.base == Register::INVALID && mem.index == Register::INVALID {
                     let raw = mem.displacement as u64;
                     let addr = match eff_asz {
@@ -810,11 +827,11 @@ impl Formatter {
                     out.write_char('(')?;
                     if mem.base != Register::INVALID {
                         out.write_char('%')?;
-                        out.write_str(mem.base.name())?;
+                        write_name::<SHORT>(out, mem.base.name())?;
                     }
                     if mem.index != Register::INVALID {
                         out.write_str(",%")?;
-                        out.write_str(mem.index.name())?;
+                        write_name::<SHORT>(out, mem.index.name())?;
                         match mem.scale {
                             2 => out.write_str(",2")?,
                             4 => out.write_str(",4")?,
@@ -828,7 +845,7 @@ impl Formatter {
         }
     }
 
-    fn write_ip_relative<'s>(
+    fn write_ip_relative<'s, const SHORT: bool>(
         &self,
         mem: Memory,
         out: &mut impl fmt::Write,
@@ -846,7 +863,7 @@ impl Formatter {
         }
         let intel = self.syntax == Syntax::Intel;
         if intel {
-            out.write_str(mem.base.name())?;
+            write_name::<SHORT>(out, mem.base.name())?;
         }
         if let Some(sym) = symbol {
             if intel {
@@ -871,7 +888,7 @@ impl Formatter {
         }
         if !intel {
             out.write_str("(%")?;
-            out.write_str(mem.base.name())?;
+            write_name::<SHORT>(out, mem.base.name())?;
             out.write_char(')')?;
         }
         Ok(())
