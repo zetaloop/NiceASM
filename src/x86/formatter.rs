@@ -107,23 +107,16 @@ const fn width_char(bits: u16) -> char {
     }
 }
 
-#[inline]
-fn write_hex(out: &mut impl fmt::Write, mut val: u64) -> fmt::Result {
+#[inline(never)]
+fn write_hex(out: &mut impl fmt::Write, val: u64) -> fmt::Result {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut buf = [0u8; 18];
-    let mut i = 18usize;
-    loop {
-        i -= 1;
-        buf[i] = HEX[(val & 15) as usize];
-        val >>= 4;
-        if val == 0 {
-            break;
-        }
+    out.write_str("0x")?;
+    let mut shift = (val | 1).ilog2() & !3;
+    while shift != 0 {
+        out.write_char(HEX[((val >> shift) & 15) as usize] as char)?;
+        shift -= 4;
     }
-    buf[i - 1] = b'x';
-    buf[i - 2] = b'0';
-    let s = core::str::from_utf8(&buf[i - 2..]).unwrap_or("");
-    out.write_str(s)
+    out.write_char(HEX[(val & 15) as usize] as char)
 }
 
 fn write_sym(out: &mut impl fmt::Write, sym: Symbol<'_>, spaced: bool) -> fmt::Result {
