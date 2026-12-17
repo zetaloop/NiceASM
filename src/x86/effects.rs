@@ -339,6 +339,7 @@ pub(crate) enum Source {
     Mxcsr,
     Flags,
     Bits(Register, u8, u8),
+    TlbSync,
     Far,
 }
 
@@ -899,6 +900,16 @@ impl Effects<'_> {
             Source::Bits(r, first, end) => {
                 bits = Some(RegisterBits::range(first.into()..end.into()));
                 r
+            }
+            Source::TlbSync => {
+                // AMD APM Vol. 2 §3.1.7: EFER.EnhancedTlbi enables the IOMMU operand.
+                match values.and_then(|v| v.read(AddressInput::Msr(0xc000_0080))) {
+                    Some(efer) if efer & (1 << 24) == 0 => return None,
+                    None => a = Access::ConditionalRead,
+                    _ => {}
+                }
+                bits = Some(RegisterBits::range(0..1));
+                Register::AL
             }
             Source::Status(mask) => {
                 return Some(RegisterAccess {

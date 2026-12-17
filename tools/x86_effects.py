@@ -300,6 +300,8 @@ def entry_checks(enc: Encodings, variants: dict) -> dict[str, str]:
             tests = ("Fred(true)", "Kernel")
         elif op in {"SYSRET", "SYSRET64", "SYSEXIT"}:
             tests = ("Fred(false)", "Kernel")
+        elif p.ii.extension == "AMD_INVLPGB":
+            tests = ("RealSegments(false)", "Kernel")
         elif p.ii.extension == "SNP" or op in {
             "WRUSSD",
             "WRUSSQ",
@@ -949,6 +951,8 @@ def registers(
                     add("Reg", "w", "UIF")
                 if r.iclass == "VMGEXIT":
                     add("When", "r", guarded("RAX", "VmgexitParameter"))
+                if r.iclass == "TLBSYNC":
+                    add("TlbSync", "r")
                 # Intel SDM vol. 1, E.5.4: BOUND clears BNDSTATUS on #BR with MPX active.
                 if r.iclass == "BOUND":
                     add("When", "cw", guarded("BNDSTATUS", "Mpx"))
