@@ -291,6 +291,7 @@ impl Decoded {
             return Err(EditError::Layout);
         }
         let mut ignore_mr = 0;
+        let mut ignore_rex = 0;
         let mut legacy_w = None;
         if encoding == Encoding::Legacy {
             let rex = slots.extension.map(|p| self.bytes[p]);
@@ -303,7 +304,11 @@ impl Decoded {
                 mr.unwrap_or(0),
                 &self.options,
             );
-            ignore_mr = ignored;
+            if mr.is_some() {
+                ignore_mr = ignored;
+            } else {
+                ignore_rex = ignored;
+            }
             if choices != 0 {
                 let rep = slots.repeat.map_or(0, |p| self.bytes[p] & 3);
                 let w = slots
@@ -372,6 +377,7 @@ impl Decoded {
                     image.used[pos] = (if rex2 { 0xcc } else { 0x0c })
                         | (if b { 0x11 } else { 0 })
                         | (if x { 0x22 } else { 0 });
+                    image.used[pos] &= !ignore_rex;
                     if !rex2 {
                         image.used[pos] &= 15
                     }

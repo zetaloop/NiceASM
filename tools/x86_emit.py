@@ -108,11 +108,16 @@ class Emitter:
             roles = {s.field for s in slots}
         has_r = bool(roles & {"R", "AddrR"})
         has_rm = bool(roles & {"B", "Rm", "MemB", "AddrB", "Memory"})
-        unused = (0 if has_r or "REG" in pred else 0x38) | (
-            0 if has_rm or "RM" in pred else 7
-        )
-        if p.has_modrm == "XED_ILD_HASMODRM_IGNORE_MOD" and "MOD" not in pred:
-            unused |= 0xC0
+        modrm = p.has_modrm != "XED_ILD_HASMODRM_FALSE"
+        if modrm:
+            unused = (0 if has_r or "REG" in pred else 0x38) | (
+                0 if has_rm or "RM" in pred else 7
+            )
+            if p.has_modrm == "XED_ILD_HASMODRM_IGNORE_MOD" and "MOD" not in pred:
+                unused |= 0xC0
+        else:
+            # Without ModRM only opcode registers and opcode selection can consume REX.B.
+            unused = 0x44 if "Op" in roles or {"REXB", "REXB4"} & pred.keys() else 0x55
         self.unused[form.code, mode] = self.unused.get((form.code, mode), 0xFF) & unused
         reg = 0 if has_r else next(iter(pred.get("REG", (0,))))
         rm = 0 if has_rm else next(iter(pred.get("RM", (0,))))
@@ -130,7 +135,7 @@ class Emitter:
             imm,
             form.tail.second,
             reg << 3 | rm,
-            p.has_modrm != "XED_ILD_HASMODRM_FALSE",
+            modrm,
             form.prefix.lock,
             form.prefix.no_rip,
             form.prefix.notrack,
