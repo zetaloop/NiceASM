@@ -112,7 +112,7 @@ pub(super) fn encode(
         }
     }
 
-    if !form.distinct(inst, bits) || (form.flags & Form::R_EXT_ZERO != 0 && r >= 8) {
+    if !form.distinct(inst) || (form.flags & Form::R_EXT_ZERO != 0 && r >= 8) {
         return Err(EncodeError::Operands);
     }
 

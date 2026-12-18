@@ -1,5 +1,5 @@
 use super::{DecodeError, Decoder, Instruction, Register};
-use crate::x86::{Bitness, generated::vex, vex::Head};
+use crate::x86::{generated::vex, vex::Head};
 
 impl Decoder<'_> {
     #[inline]
@@ -141,10 +141,6 @@ impl Decoder<'_> {
         self.read_modrm((head.0 >> 15) as u8)?;
         let (code, form) = head.identify(&self.state)?;
         vex::READERS[usize::from(form.shape)](form, self, code, instruction)
-    }
-
-    pub(crate) fn bitness(&self) -> Bitness {
-        self.bitness
     }
 
     #[inline]

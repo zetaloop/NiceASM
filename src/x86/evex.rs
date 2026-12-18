@@ -1,7 +1,7 @@
 use super::decoder::State;
 use super::generated::evex::BANKS;
 use super::instruction::{BROADCAST, DEFAULT_FLAGS, MASK, NO_FLAGS, ROUNDING, SAE, ZEROING};
-use super::{Bitness, DecodeError, Instruction, Register};
+use super::{DecodeError, Instruction, Register};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Field {
@@ -162,10 +162,10 @@ impl Form {
     }
 
     #[inline]
-    pub(crate) fn distinct(&self, instruction: &Instruction, bits: Bitness) -> bool {
+    pub(crate) fn distinct(&self, instruction: &Instruction) -> bool {
         if self.flags & Self::GATHER != 0 {
             let r0 = instruction.registers[0];
-            if r0 != Register::INVALID && r0.enclosing(bits) == instruction.index.enclosing(bits) {
+            if r0 != Register::INVALID && r0.vector_root() == instruction.index.vector_root() {
                 return false;
             }
         }

@@ -354,8 +354,12 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         )
         body.append(f"instruction.decoded(code,{layout},0);")
         if "Form::DISTINCT" in flags:
+            assert signature in {
+                ("Register", "Memory", "Register"),
+                ("Register", "Register", "Register"),
+            }
             body.append(
-                "if !form.distinct(instruction,d.bitness()){return Err(DecodeError::InvalidInstruction);}"
+                "if !form.distinct(instruction){return Err(DecodeError::InvalidInstruction);}"
             )
         decoder = (
             "d"

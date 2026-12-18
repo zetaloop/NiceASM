@@ -1,5 +1,5 @@
-use super::generated::{OPERAND_SLOTS, vex::BANKS};
-use super::{Bitness, DecodeError, Instruction, Operand, Register};
+use super::generated::vex::BANKS;
+use super::{DecodeError, Instruction, Register};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Field {
@@ -42,24 +42,18 @@ impl Form {
         BANKS[usize::from(self.index & 7)]
     }
 
-    pub(crate) fn distinct(&self, instruction: &Instruction, bits: Bitness) -> bool {
+    pub(crate) fn distinct(&self, instruction: &Instruction) -> bool {
         if self.flags & Self::DISTINCT == 0 {
             return true;
         }
-        let mut used = [Register::INVALID; OPERAND_SLOTS];
-        for (i, operand) in instruction.operands().enumerate() {
-            let reg = match operand {
-                Operand::Register(reg) => reg,
-                Operand::Memory(m) => m.index,
-                _ => continue,
-            }
-            .enclosing(bits);
-            if used[..i].contains(&reg) {
-                return false;
-            }
-            used[i] = reg;
-        }
-        true
+        let [a, b, c, ..] = instruction.registers;
+        let b = if instruction.memory_operand(1) {
+            instruction.index
+        } else {
+            b
+        };
+        let [a, b, c] = [a, b, c].map(Register::vector_root);
+        a != b && a != c && b != c
     }
 }
 

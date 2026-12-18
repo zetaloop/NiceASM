@@ -364,4 +364,14 @@ impl Register {
     pub fn enclosing(self, bitness: Bitness) -> Self {
         generated::REGISTER_ENCLOSING[self.0 as usize][usize::from(bitness == Bitness::Bits64)]
     }
+
+    pub(super) fn vector_root(self) -> Self {
+        for bank in [Self::XMM0, Self::YMM0] {
+            let n = self.0.wrapping_sub(bank.0);
+            if n < 32 {
+                return Self(Self::ZMM0.0 + n);
+            }
+        }
+        self
+    }
 }

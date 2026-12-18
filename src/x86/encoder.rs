@@ -404,7 +404,7 @@ pub(crate) fn encode_into(
             }
         }
     }
-    if !form.distinct(instruction, bits) {
+    if !form.distinct(instruction) {
         return Err(EncodeError::Operands);
     }
     let size = instruction

@@ -589,7 +589,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         body.append(f"instruction.decoded(code, {layout}, mods);")
         if check_distinct:
             body.append(
-                "if !form.distinct(instruction, d.bitness()) { return Err(DecodeError::InvalidInstruction); }"
+                "if !form.distinct(instruction) { return Err(DecodeError::InvalidInstruction); }"
             )
         readers.append(
             f"impl Decode<Code> for Layout<{s}> {{ type Params = Form; #[inline(always)] "
