@@ -1,15 +1,17 @@
 mod generated;
+mod immediate;
 mod it;
 mod operand;
 mod record;
 mod relative;
 
 use core::fmt;
+use immediate::Expansion;
 pub use it::{Condition, ItSlot, ItState};
 use operand::Slot;
 pub use operand::{Operand, Register};
 pub use record::{Decoded, Decoder, Encoded, encode};
-use relative::Relative;
+use relative::{OffsetKind, Relative};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Isa {
@@ -171,7 +173,11 @@ impl Instruction {
     }
 
     pub fn mnemonic(&self) -> Mnemonic {
-        self.code.mnemonic()
+        if self.slot == ItSlot::Outside {
+            self.code.outside()
+        } else {
+            self.code.mnemonic()
+        }
     }
 
     pub fn condition(&self) -> Option<Condition> {
@@ -183,7 +189,10 @@ impl Instruction {
     }
 
     pub fn branch_target(&self) -> Option<u32> {
-        self.code.relative().map(|_| self.target)
+        self.code
+            .relative()
+            .filter(|r| r.is_branch())
+            .map(|_| self.target)
     }
 
     pub fn unpredictable(&self) -> bool {
@@ -229,7 +238,7 @@ pub fn assemble(
             continue;
         }
         match Instruction::new(code, slot, condition, operands).and_then(|i| {
-            if i.unpredictable() {
+            if i.mnemonic() != mnemonic || i.unpredictable() {
                 return Err(Error::Condition);
             }
             encode(&i, ip)
@@ -265,6 +274,12 @@ impl fmt::Display for Instruction {
             match op {
                 Operand::Register(r) => write!(f, "{r}")?,
                 Operand::Immediate(v) => write!(f, "#{v}")?,
+                Operand::RotatedImmediate(_) => write!(
+                    f,
+                    "#{}, #{}",
+                    self.fields & 255,
+                    (self.fields >> 8 & 15) * 2
+                )?,
                 Operand::Address(a) => write!(f, "{a:#x}")?,
                 Operand::List(mask) => {
                     f.write_str("{")?;

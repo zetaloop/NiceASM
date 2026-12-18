@@ -9,6 +9,17 @@ from .aarch64_decode import diagram, node_dispatch, pattern, remaining
 
 type Fields = dict[str, tuple[int, int]]
 
+MODIFIED = {"intdp2reg_imm", "intdp1reg_imm", "log2reg_imm", "dpint_immm"}
+IMMEDIATES = MODIFIED | {
+    "dpint_imms",
+    "movw",
+    "addsub16_1l_imm",
+    "addsub16_2l_imm",
+    "adjsp16",
+    "addpcsp16",
+    "ldlit16",
+}
+
 
 @dataclass
 class Form:
@@ -28,7 +39,65 @@ class Form:
     def wire(self, *keys: str) -> str:
         return "&" + str([self.fields[key] for key in keys])
 
+    def expansion(self) -> str:
+        if self.group not in MODIFIED or self.mnemonic == "ADR":
+            return "None"
+        if self.encoding == "Wide":
+            return "Some(Expansion::Thumb)"
+        return "Some(Expansion::Arm)"
+
+    def uses_carry(self) -> str:
+        if "PSTATE.C = carry" not in self.operation:
+            return "false"
+        if "setflags : boolean = !InITBlock()" in self.decode:
+            return "inst.slot == ItSlot::Outside"
+        if "setflags : boolean" in self.decode and not self.setflags():
+            return "false"
+        if self.encoding == "Arm" and "ALUExceptionReturn" in self.operation:
+            return "inst.fields & 0xf000 != 0xf000"
+        return "true"
+
+    def setflags(self) -> bool:
+        return "S" in self.fields and bool(self.value & (1 << self.fields["S"][0]))
+
+    def spelling(self) -> str:
+        return (
+            self.mnemonic + "S"
+            if "setflags : boolean = !InITBlock()" in self.decode
+            else self.mnemonic
+        )
+
+    def data(self) -> list[str]:
+        slots = []
+        for k in ("Rd", "Rdn", "Rt", "Rn"):
+            if k in self.fields:
+                pos, n = self.fields[k]
+                bits = ((1 << n) - 1) << pos
+                if not bits & (self.mask | self.should):
+                    slots.append(f"Slot::Reg({self.wire(k)})")
+        if self.mnemonic == "ADR" or self.group == "ldlit16":
+            return [*slots, "Slot::Address"]
+        if self.group in ("adjsp16", "addpcsp16") or (
+            "Rn" in self.fields
+            and (self.mask >> 16) & 15 == 15
+            and (self.value >> 16) & 15 == 13
+        ):
+            slots.append("Slot::Sp")
+        if self.group in MODIFIED:
+            slots.append("Slot::Modified")
+        else:
+            keys = [
+                k
+                for k in ("imm4", "i", "imm3", "imm8", "imm12", "imm7")
+                if k in self.fields
+            ]
+            shift = 2 if "::'00'" in self.decode else 0
+            slots.append(f"Slot::Imm({self.wire(*keys)},{shift})")
+        return slots
+
     def slots(self) -> list[str]:
+        if self.group in IMMEDIATES:
+            return self.data()
         match self.group:
             case "it16":
                 return ["Slot::It"]
@@ -49,6 +118,16 @@ class Form:
                 raise ValueError(self.name)
 
     def relative(self) -> str:
+        if self.group in IMMEDIATES:
+            direction = "Sub" if "add : boolean = FALSE" in self.decode else "Add"
+            if self.encoding == "Arm":
+                direction += "Rotated"
+                keys = ["imm12"]
+            elif self.encoding == "Narrow":
+                keys = ["imm8"]
+            else:
+                keys = ["i", "imm3", "imm8"]
+            return f"Some(Relative{{wire:{self.wire(*keys)},shift:{2 if self.encoding == 'Narrow' else 0},kind:OffsetKind::{direction},invert:0,align:true}})"
         match = re.search(r"(Sign|Zero)Extend\{\}\(([\w:]+)::'(0+)'\)", self.decode)
         assert match, self.name
         signed, bits, zeros = match.groups()
@@ -59,7 +138,8 @@ class Form:
                 keys[i] = eq[1]
                 invert |= 1 << self.fields[eq[1]][0]
         align = "targetInstrSet : InstrSet = InstrSet_A32" in self.decode
-        return f"Some(Relative{{wire:{self.wire(*keys)},shift:{len(zeros)},signed:{str(signed == 'Sign').lower()},invert:{invert},align:{str(align).lower()}}})"
+        kind = "Signed" if signed == "Sign" else "Unsigned"
+        return f"Some(Relative{{wire:{self.wire(*keys)},shift:{len(zeros)},kind:OffsetKind::{kind},invert:{invert},align:{str(align).lower()}}})"
 
     def predicate(self) -> str:
         if "ConditionPassed()" not in self.operation:
@@ -71,7 +151,20 @@ class Form:
         return "It" if self.encoding != "Arm" else "Always"
 
     def constraints(self) -> str:
+        rd = (
+            "inst.fields & 0xf000 == 0xf000"
+            if self.encoding == "Arm"
+            else "inst.fields & 0xf00 == 0xf00"
+        )
+        rn = "inst.fields & 0xf0000 == 0xf0000"
         rules = {
+            "d == 15": rd,
+            "n == 15": rn,
+            "d == 15 || n == 15": f"{rd} || {rn}",
+            "d == 15 && !setflags": "false" if self.setflags() else rd,
+            "(d == 15 && !setflags) || n == 15": rn
+            if self.setflags()
+            else f"{rd} || {rn}",
             "InITBlock()": "inst.slot != ItSlot::Outside",
             "InITBlock() && !LastInITBlock()": "matches!(inst.slot, ItSlot::Inside(_))",
             "registers[15] == '1' && InITBlock() && !LastInITBlock()": "inst.fields & 256 != 0 && matches!(inst.slot, ItSlot::Inside(_))",
@@ -92,26 +185,31 @@ def forms(source: Path):
             group = section.attrib["id"]
             for row in section.findall("instructiontable/tbody/tr[@iformfile]"):
                 file = row.attrib["iformfile"]
-                if group not in {
-                    "it16",
-                    "hints16",
-                    "pushpop16",
-                    "b_imm",
-                    "b",
-                    "b16",
-                    "bcond",
-                    "bcond16",
-                    "bl",
-                    "blx",
-                    "cbznz16",
-                    "bx16",
-                    "bx_reg",
-                    "blx_reg",
-                    "bkpt16",
-                    "except16",
-                    "svc",
-                    "udf",
-                } and file not in {"bkpt.xml", "udf.xml"}:
+                if (
+                    group not in IMMEDIATES
+                    and group
+                    not in {
+                        "it16",
+                        "hints16",
+                        "pushpop16",
+                        "b_imm",
+                        "b",
+                        "b16",
+                        "bcond",
+                        "bcond16",
+                        "bl",
+                        "blx",
+                        "cbznz16",
+                        "bx16",
+                        "bx_reg",
+                        "blx_reg",
+                        "bkpt16",
+                        "except16",
+                        "svc",
+                        "udf",
+                    }
+                    and file not in {"bkpt.xml", "udf.xml"}
+                ):
                     continue
                 name = row.attrib["encname"]
                 root = ET.parse(source / file)
@@ -130,6 +228,17 @@ def forms(source: Path):
                     if q := box.get("constraint"):
                         assert q.startswith("!= ")
                         excluded.append(pattern(q[3:], fields[box.attrib["name"]][0]))
+                if group in MODIFIED:
+                    for header, cell in zip(
+                        section.findall(".//th[@class='bitfields']"),
+                        row.findall("td[@class='bitfield']"),
+                        strict=True,
+                    ):
+                        if cell.text and cell.text.startswith("!= "):
+                            assert header.text
+                            key = pattern(cell.text[3:], fields[header.text][0])
+                            if key not in excluded:
+                                excluded.append(key)
                 body = cls.find("ps_section")
                 op = root.find("ps_section/ps[@secttype='Operation']/pstext")
                 template = entry.find("asmtemplate")
@@ -162,7 +271,7 @@ def generate(source: Path, output: Path) -> None:
     rows = list(forms(source))
     lines = ["use super::*;"]
     codes = [f.name for f in rows]
-    mnemonics = sorted({f.mnemonic for f in rows})
+    mnemonics = sorted({n for f in rows for n in (f.mnemonic, f.spelling())})
     for ty, labels in (("Code", codes), ("Mnemonic", mnemonics)):
         lines.append(f"impl {ty}{{")
         lines.extend(f"pub const {n}: Self = Self({i});" for i, n in enumerate(labels))
@@ -189,6 +298,22 @@ def generate(source: Path, output: Path) -> None:
             "None",
         ),
         ("reserved(self)->u32", [str(f.should) for f in rows], "0"),
+        ("expansion(self)->Option<Expansion>", [f.expansion() for f in rows], "None"),
+        (
+            "uses_carry(self,inst:&Instruction)->bool",
+            [f.uses_carry() for f in rows],
+            "false",
+        ),
+        (
+            "outside(self)->Mnemonic",
+            [
+                "Mnemonic::" + f.spelling()
+                if f.mnemonic != f.spelling()
+                else "self.mnemonic()"
+                for f in rows
+            ],
+            "self.mnemonic()",
+        ),
         (
             "constrained(self,inst:&Instruction)->bool",
             [f.constraints() or "false" for f in rows],
@@ -207,7 +332,7 @@ def generate(source: Path, output: Path) -> None:
         "impl Mnemonic { pub(super) fn candidates(self)->&'static [Code]{match self {"
     )
     for m in mnemonics:
-        candidates = [f for f in rows if f.mnemonic == m]
+        candidates = [f for f in rows if m in (f.mnemonic, f.spelling())]
         candidates.sort(key=lambda f: f.encoding == "Wide")
         lines.append(
             f"Self::{m}=>&[" + ",".join("Code::" + f.name for f in candidates) + "],"

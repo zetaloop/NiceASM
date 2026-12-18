@@ -91,10 +91,23 @@ impl Decoded {
 
     fn rebuild(&self, updated: &Instruction, ip: u32) -> Result<Encoded, Error> {
         let code = updated.code;
-        let keep = code.reserved()
+        let mut keep = code.reserved()
             & self.inst.code.reserved()
             & !(code.form().value ^ self.inst.code.form().value);
-        let fields = updated.fields & !keep | self.raw.word(self.inst.code) & keep;
+        let raw = self.raw.word(self.inst.code);
+        if code == self.inst.code
+            && ip == self.ip
+            && updated.target == self.inst.target
+            && code.relative().is_some()
+        {
+            return Ok(Encoded::new(code, raw ^ self.inst.fields ^ updated.fields));
+        }
+        if let Some(expansion) = code.expansion()
+            && self.inst.code.expansion() == Some(expansion)
+        {
+            keep |= expansion.inherit(updated, raw);
+        }
+        let fields = updated.fields & !keep | raw & keep;
         encode_word(updated, ip, fields)
     }
 
@@ -183,15 +196,16 @@ impl<'a> Decoder<'a> {
             None => (canonical, 0),
             Some(rule) => rule.extract(canonical, pc),
         };
-        Ok((
-            Instruction {
-                code,
-                fields,
-                target,
-                slot,
-            },
-            word,
-        ))
+        let mut inst = Instruction {
+            code,
+            fields,
+            target,
+            slot,
+        };
+        if let Some(expansion) = code.expansion() {
+            expansion.normalize(&mut inst)
+        }
+        Ok((inst, word))
     }
 
     pub fn decode(&mut self) -> Result<Instruction, Error> {

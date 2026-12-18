@@ -59,6 +59,8 @@ pub enum Operand {
     Register(Register),
     List(u16),
     Immediate(u32),
+    /// Expanded value with nonzero rotation, clearing C instead of preserving it.
+    RotatedImmediate(u8),
     Address(u32),
     It(ItState),
 }
@@ -98,6 +100,8 @@ pub(super) fn write(wire: Wire, mut value: u32) -> Result<u32, Error> {
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
     Reg(Wire),
+    Sp,
+    Modified,
     List(u8),
     Imm(Wire, u8),
     Address,
@@ -109,6 +113,8 @@ impl Slot {
         let w = inst.fields;
         match self {
             Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
+            Self::Sp => Register::SP.into(),
+            Self::Modified => inst.code.expansion().unwrap().read(inst, w),
             Self::List(extra) => Operand::List((w as u16 & 255) | ((w as u16 >> 8) & 1) << extra),
             Self::Imm(wire, shift) => Operand::Immediate(read(wire, w) << shift),
             Self::Address => Operand::Address(inst.target),
@@ -117,8 +123,16 @@ impl Slot {
     }
 
     pub(super) fn put(self, inst: &mut Instruction, op: Operand) -> Result<(), Error> {
+        let op = match op {
+            Operand::RotatedImmediate(v) if !inst.code.uses_carry(inst) => {
+                Operand::Immediate(v.into())
+            }
+            _ => op,
+        };
         inst.fields |= match (self, op) {
             (Self::Reg(wire), Operand::Register(r)) => write(wire, r as u32)?,
+            (Self::Sp, Operand::Register(Register::SP)) => 0,
+            (Self::Modified, op) => inst.code.expansion().unwrap().encode(inst, op)?,
             (Self::List(extra), Operand::List(bits)) if bits & !(255 | (1 << extra)) == 0 => {
                 u32::from(bits & 255) | u32::from(bits >> extra) << 8
             }

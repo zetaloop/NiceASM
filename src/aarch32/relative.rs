@@ -1,17 +1,30 @@
 use super::{
-    Error,
+    Error, immediate,
     operand::{self, Wire},
 };
+
+#[derive(PartialEq, Eq)]
+pub(super) enum OffsetKind {
+    Signed,
+    Unsigned,
+    Add,
+    Sub,
+    AddRotated,
+    SubRotated,
+}
 
 pub(super) struct Relative {
     pub wire: Wire,
     pub shift: u8,
-    pub signed: bool,
+    pub kind: OffsetKind,
     pub invert: u32,
     pub align: bool,
 }
 
 impl Relative {
+    pub fn is_branch(&self) -> bool {
+        matches!(self.kind, OffsetKind::Signed | OffsetKind::Unsigned)
+    }
     fn base(&self, pc: u32) -> u32 {
         if self.align { pc & !3 } else { pc }
     }
@@ -33,10 +46,12 @@ impl Relative {
             mask |= ((1 << n) - 1) << pos;
             width += n;
         }
-        let delta = if self.signed {
-            (((bits << (32 - width)) as i32) >> (32 - width)) as u32
-        } else {
-            bits
+        let delta = match self.kind {
+            OffsetKind::Signed => (((bits << (32 - width)) as i32) >> (32 - width)) as u32,
+            OffsetKind::AddRotated => immediate::expand(bits),
+            OffsetKind::SubRotated => immediate::expand(bits).wrapping_neg(),
+            OffsetKind::Sub => bits.wrapping_neg(),
+            _ => bits,
         };
         (
             word & !mask,
@@ -45,13 +60,23 @@ impl Relative {
     }
 
     pub fn encode(&self, pc: u32, target: u32) -> Result<u32, Error> {
-        let delta = target.wrapping_sub(self.base(pc));
+        let mut delta = target.wrapping_sub(self.base(pc));
+        if matches!(self.kind, OffsetKind::Sub | OffsetKind::SubRotated) {
+            delta = delta.wrapping_neg();
+        }
+        if matches!(self.kind, OffsetKind::AddRotated | OffsetKind::SubRotated) {
+            return immediate::rotate(delta, false).map_err(|_| Error::Displacement);
+        }
         if delta & ((1 << self.shift) - 1) != 0 {
             return Err(Error::Alignment);
         }
         let width: u8 = self.wire.iter().map(|&(_, n)| n).sum();
         let scale = 1u32 << (width + self.shift);
-        let bias = if self.signed { scale / 2 } else { 0 };
+        let bias = if self.kind == OffsetKind::Signed {
+            scale / 2
+        } else {
+            0
+        };
         if delta.wrapping_add(bias) >= scale {
             return Err(Error::Displacement);
         }
