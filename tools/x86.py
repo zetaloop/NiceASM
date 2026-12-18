@@ -1151,6 +1151,16 @@ def emit(
             ),
         ),
     ]
+    targets = {
+        c.mnemonic
+        for c in codes.values()
+        if any(o.kind == "Branch" for o in c.operands)
+    }
+    assert all(
+        len(c.operands) == 1 and c.operands[0].kind != "Immediate"
+        for c in codes.values()
+        if c.mnemonic in targets
+    )
     mnemonic_counts = [0] * len(mnemonics)
     for name in names[1:]:
         mnemonic_counts[mnemonic_ids[codes[name].mnemonic]] += 1
@@ -1310,6 +1320,9 @@ def emit(
         ),
         identifiers("RegisterClass", classes, classes),
         identifiers("Mnemonic", mnemonics, [name.lower() for name in mnemonics]),
+        "impl Mnemonic {pub const fn takes_target(self)->bool {matches!(self,"
+        + "|".join(f"Self::{op}" for op in sorted(targets))
+        + ")}}",
         "impl Mnemonic { pub const fn condition(self) -> Option<Condition> { match self { "
         + " ".join(cond_arms)
         + " _ => None } } }",
@@ -1359,14 +1372,23 @@ def emit(
     ]
     sizes = assembly_sizes(encodings, variants, codes)
     size_groups = defaultdict(list)
+    sized_names = defaultdict(set)
     for (name, mode), width in sizes.items():
         size_groups[width].append(f"(Code::{name},Bits{16 << mode})")
+        sized_names[width].add(codes[name].mnemonic)
     text.append(
         "pub(crate) fn assembly_size(code:Code, bits:super::Bitness)->Option<super::Bitness>{use super::Bitness::*; match (code,bits){"
     )
     for width, group in sorted(size_groups.items()):
         text.append(f"{'|'.join(sorted(group))}=>Some(Bits{8 << width}),")
     text.append("_=>None}}")
+    text.append(
+        "impl Mnemonic {pub(super) const fn accepts_size(self,size:super::Bitness)->bool{match size{"
+    )
+    for width, group in sorted(sized_names.items()):
+        choices = "|".join(f"Self::{op}" for op in sorted(group))
+        text.append(f"super::Bitness::Bits{8 << width}=>matches!(self,{choices}),")
+    text.append("}}}")
     mode_rows = ["0"]
     select_rows = ["1"]
     encoder_rows = ["0"]

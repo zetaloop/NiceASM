@@ -12,6 +12,7 @@ mod flags;
 mod formatter;
 mod generated;
 mod instruction;
+mod macros;
 mod memory;
 mod metadata;
 mod stack;
@@ -21,6 +22,8 @@ mod vex;
 pub use crate::Runs;
 pub use address::{Address, AddressInput, ExecutionMode, Mode, ShadowStacks};
 pub use assembler::{AssembleError, Assembly, AssemblyTarget, assemble, assemble_with};
+#[doc(hidden)]
+pub use block::Binding;
 pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, FarBranch,
     Label, Target, encode_blocks, relocate, relocate_blocks, relocate_into,

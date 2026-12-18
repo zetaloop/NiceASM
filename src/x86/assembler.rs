@@ -21,6 +21,28 @@ pub struct Assembly {
     pub size: Option<Bitness>,
 }
 
+impl Assembly {
+    /// Looks up a mnemonic or a width-qualified spelling such as `pushw` or `retfq`.
+    pub const fn from_name(name: &str) -> Option<Self> {
+        if let Some(mnemonic) = Mnemonic::from_name(name) {
+            return Some(Self {
+                mnemonic,
+                size: None,
+            });
+        }
+        let size = match name.as_bytes().last() {
+            Some(b'w' | b'W') => Bitness::Bits16,
+            Some(b'd' | b'D') => Bitness::Bits32,
+            Some(b'q' | b'Q') => Bitness::Bits64,
+            _ => return None,
+        };
+        match Mnemonic::from_name(name.split_at(name.len() - 1).0) {
+            Some(op) if op.accepts_size(size) => Some(op.with_size(size)),
+            _ => None,
+        }
+    }
+}
+
 impl From<Mnemonic> for Assembly {
     fn from(mnemonic: Mnemonic) -> Self {
         Self {

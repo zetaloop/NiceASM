@@ -12,7 +12,16 @@ use super::encoder::{
 };
 use super::generated::legacy::{self, HeadMask};
 use super::instruction::MEMORY_SLOT;
-use super::{Bitness, Code, Condition, Decoded, FlowControl, Instruction, Modifiers, Operand};
+use super::{
+    Bitness, Code, Condition, Decoded, FlowControl, Instruction, Modifiers, Operand, Register,
+};
+
+#[doc(hidden)]
+pub enum Binding {
+    Operand,
+    Target(Target),
+    Displacement(i64),
+}
 
 const NOPS_16: [&[u8]; 6] = [
     &[0x90],
@@ -939,7 +948,12 @@ impl Block {
     /// Appends an instruction assembled from `(mnemonic, operands)`.
     #[inline]
     pub fn emit(&mut self, mnemonic: impl Into<Assembly>, operands: &[Operand]) -> &mut Self {
-        self.add_assembled(mnemonic.into(), operands, Modifiers::default(), None)
+        self.add_assembled(
+            mnemonic.into(),
+            operands,
+            Modifiers::default(),
+            Binding::Operand,
+        )
     }
 
     /// Appends an instruction assembled from `(mnemonic, operands, modifiers)`.
@@ -950,7 +964,7 @@ impl Block {
         operands: &[Operand],
         modifiers: Modifiers,
     ) -> &mut Self {
-        self.add_assembled(mnemonic.into(), operands, modifiers, None)
+        self.add_assembled(mnemonic.into(), operands, modifiers, Binding::Operand)
     }
 
     /// Appends an instruction assembled from `(mnemonic, operands)` bound to an explicit branch or IP-relative memory `target`.
@@ -965,7 +979,7 @@ impl Block {
             mnemonic.into(),
             operands,
             Modifiers::default(),
-            Some(target.into()),
+            Binding::Target(target.into()),
         )
     }
 
@@ -978,7 +992,12 @@ impl Block {
         modifiers: Modifiers,
         target: impl Into<Target>,
     ) -> &mut Self {
-        self.add_assembled(mnemonic.into(), operands, modifiers, Some(target.into()))
+        self.add_assembled(
+            mnemonic.into(),
+            operands,
+            modifiers,
+            Binding::Target(target.into()),
+        )
     }
 
     /// Appends a direct branch or call mnemonic targeting `target`, starting from its shortest form.
@@ -1007,7 +1026,7 @@ impl Block {
             mnemonic.into(),
             &[Operand::Branch(probe_addr)],
             modifiers,
-            Some(target),
+            Binding::Target(target),
         )
     }
 
@@ -1134,13 +1153,18 @@ impl Block {
         self
     }
 
-    fn add_assembled(
+    #[doc(hidden)]
+    pub fn add_assembled(
         &mut self,
         mnemonic: Assembly,
         operands: &[Operand],
         modifiers: Modifiers,
-        explicit_target: Option<Target>,
+        binding: Binding,
     ) -> &mut Self {
+        let explicit_target = match binding {
+            Binding::Target(t) => Some(t),
+            _ => None,
+        };
         let item = self.next_item();
         let mut buf = [0u8; 15];
         let deferred = matches!(operands, [Operand::Branch(_)]);
@@ -1188,6 +1212,17 @@ impl Block {
         }
 
         if let Some(dest) = instruction.ip_relative_memory_address() {
+            if let Binding::Displacement(disp) = binding {
+                // Resolve a position-independent displacement at IP zero after selecting the length.
+                let mut fixed = instruction;
+                let address = (len as u64).wrapping_add_signed(disp);
+                fixed.values[MEMORY_SLOT] = if fixed.base == Register::EIP {
+                    u64::from(address as u32)
+                } else {
+                    address
+                };
+                return self.encode_fixed(item, fixed);
+            }
             let target = explicit_target.unwrap_or(Target::Address(dest));
             self.nodes.push(Node::RipMem {
                 item,
@@ -1274,6 +1309,10 @@ impl Block {
             self.last_terminator_end = None;
             return self;
         }
+        self.encode_fixed(item, instruction)
+    }
+
+    fn encode_fixed(&mut self, item: u32, instruction: Instruction) -> &mut Self {
         let start = self.bytes.len() as u32;
         match encoder::encode(self.bitness, &instruction, 0, &mut self.bytes) {
             Ok(len) => self.append_fixed(start, len as u32),

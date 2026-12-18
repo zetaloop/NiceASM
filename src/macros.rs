@@ -1,0 +1,84 @@
+// Collect the local names before emitting any instructions so forward references and
+// trailing labels work without one recursive macro expansion per instruction.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __niceasm {
+    ($arch:ident $emit:ident $block:expr; $(
+        $(@ $($local:ident)? $({$external:expr})? :)*
+        $(
+            $(.)? $op:ident $(.$suffix:ident)?
+            $(
+                $(:$rel:ident:)? $(#)? $($name:ident)? $($value:literal)? $({$expr:expr})?
+                $([$($addr:tt)*])? $(@$target:tt $(+ $add:literal)? $(- $sub:literal)?)?
+            ),+
+            $(=> $config:expr)?
+        )? ;
+    )*) => {
+        $crate::__niceasm!(@lines $arch $emit $block; [$($($(stringify!($local),)?)*)*]
+        $(
+            $(@($($local)? $({$external})?))*
+            $([$op $(.$suffix)?
+                $(( $(:$rel:)? $($name)? $($value)? $({$expr})? $([$($addr)*])? $(@$target $(+ $add)? $(- $sub)?)? ))+
+                $(=> $config)?
+            ])?;
+        )*)
+    };
+    (@lines $arch:ident $emit:ident $block:expr; $names:tt $(
+        $(@($label:tt))* $([$($row:tt)+])?;
+    )*) => {{
+        let block: &mut $crate::$arch::Block = {
+            use ::core::borrow::BorrowMut as _;
+            ($block).borrow_mut()
+        };
+        let labels = $names.map(|_: &str| block.label());
+        let _ = &labels;
+        $(
+            $(block.place($crate::__niceasm!(@get ($names labels) $label));)*
+            $($crate::__niceasm!(@row $arch $emit block ($names labels) $($row)+);)?
+        )*
+    }};
+    (@get $labels:tt {$value:expr}) => { $value };
+    (@get ($names:tt $labels:ident) $name:ident) => {
+        $labels[const {
+            let names: &[&str] = &$names;
+            let key = stringify!($name).as_bytes();
+            let mut found = None;
+            let mut i = 0;
+            while i < names.len() {
+                let s = names[i].as_bytes();
+                let mut j = 0;
+                while j < s.len() && j < key.len() && s[j] == key[j] { j += 1; }
+                if j == s.len() && j == key.len() {
+                    assert!(found.is_none(), concat!("duplicate label @", stringify!($name)));
+                    found = Some(i);
+                }
+                i += 1;
+            }
+            found.expect(concat!("undefined label @", stringify!($name)))
+        }]
+    };
+    (@target $arch:ident $labels:tt $name:tt $($offset:tt)*) => {
+        $crate::$arch::Target::from($crate::__niceasm!(@get $labels $name)) $($offset)*
+    };
+    (@row $arch:ident $emit:ident $b:ident $labels:tt align ($n:tt)) => {
+        $b.align($n)
+    };
+    (@row $arch:ident $emit:ident $b:ident $labels:tt byte $(($v:tt))+) => {
+        $b.bytes(&[$($v),+])
+    };
+    (@row $arch:ident $emit:ident $b:ident $labels:tt $($row:tt)*) => {
+        $crate::$emit!(@row $b $labels $($row)*)
+    };
+    (@reg $arch:ident {$reg:expr}) => { $reg };
+    (@reg $arch:ident $reg:ident) => {
+        const { $crate::$arch::Register::from_name(stringify!($reg))
+            .expect(concat!("unknown register ", stringify!($reg))) }
+    };
+    (@integer $v:literal) => {
+        const {
+            let n: i128 = $v;
+            assert!(n >= i64::MIN as i128 && n <= u64::MAX as i128);
+            n as u64
+        }
+    };
+}
