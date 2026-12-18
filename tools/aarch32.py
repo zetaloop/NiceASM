@@ -35,6 +35,7 @@ class Form:
     decode: str
     operation: str
     group: str
+    template: str
 
     def wire(self, *keys: str) -> str:
         return "&" + str([self.fields[key] for key in keys])
@@ -66,6 +67,55 @@ class Form:
             if "setflags : boolean = !InITBlock()" in self.decode
             else self.mnemonic
         )
+
+    def binding(self) -> str:
+        if (
+            "Rdn" in self.fields
+            or self.group == "adjsp16"
+            or (self.template.endswith("SP, <Rm>")
+            and "{SP, }" in self.template)
+        ):
+            if "Rm" in self.fields and self.mnemonic in {
+                "ADD",
+                "AND",
+                "ADC",
+                "EOR",
+                "ORR",
+            }:
+                return "Commutative"
+            return "First"
+        if "Rdm" in self.fields:
+            return (
+                "First"
+                if "Rs" in self.fields and "DM" not in self.fields
+                else "Commutative"
+            )
+        if "{<Rd>, }" in self.template:
+            return "Optional"
+        return "Direct"
+
+    def registers(self) -> list[str]:
+        slots = []
+        for key in dict.fromkeys(re.findall(r"<(R\w+)>|\b(SP)\b", self.template)):
+            k, sp = key
+            if sp:
+                slots.append("Slot::Sp")
+            elif k == "Rs":
+                kind = re.search(r"(\w+) <Rs>", self.template)
+                assert kind
+                slots.append(f"Slot::RegShift(ShiftKind::{kind[1].title()})")
+            else:
+                prefix = [
+                    part
+                    for part in ("D", "DM", "DN", "N")
+                    if part in self.fields and k != "Rm"
+                ]
+                slots.append(f"Slot::Reg({self.wire(*prefix, k)})")
+        if "#0" in self.template:
+            slots.append("Slot::Imm(&[],0)")
+        if self.group == "shift16_imm":
+            slots.append("Slot::Shift")
+        return slots
 
     def data(self) -> list[str]:
         slots = []
@@ -120,6 +170,15 @@ class Form:
                 return [f"Slot::Imm({self.wire(key)},0)"]
             case "cps16":
                 return ["Slot::Endian" if "E" in self.fields else "Slot::Interrupts"]
+            case (
+                "dpint16_2l"
+                | "addsub16_2h"
+                | "addsub16_3l"
+                | "shift16_imm"
+                | "ext16"
+                | "rev16"
+            ):
+                return self.registers()
             case "b_imm" | "b" | "b16" | "bcond" | "bcond16" | "bl" | "blx" | "cbznz16":
                 slots = [f"Slot::Reg({self.wire('Rn')})"] if "Rn" in self.fields else []
                 return [*slots, "Slot::Address"]
@@ -188,6 +247,11 @@ class Form:
             if self.group == "ldstm16"
             else "inst.fields & 511 == 0",
             "A::I::F == '000'": "inst.fields & 7 == 0",
+            "op == '00' && imm5 == '00000' && InITBlock()": "inst.fields & 0x1fc0 == 0 && inst.slot != ItSlot::Outside",
+            "d == 15 && InITBlock() && !LastInITBlock()": "inst.fields & 0x87 == 0x87 && matches!(inst.slot, ItSlot::Inside(_))",
+            "n == 15 && m == 15": "inst.fields & 255 == 255",
+            "n < 8 && m < 8": "inst.fields & 0xc0 == 0",
+            "n == 15 || m == 15": "inst.fields & 0x87 == 0x87 || inst.fields & 0x78 == 0x78",
             "firstcond == '1111' || (firstcond == '1110' && BitCount(mask) != 1)": "!ItState(inst.fields as u8).valid()",
             "m == 15": "inst.fields & 15 == 15"
             if self.encoding == "Arm"
@@ -202,36 +266,23 @@ def forms(source: Path):
         index = ET.parse(source / f"{isa}_encindex.xml")
         for section in index.findall("iclass_sect"):
             group = section.attrib["id"]
+            layout = section.find("regdiagram")
+            assert layout is not None
+            narrow = layout.get("form") == "16"
             for row in section.findall("instructiontable/tbody/tr[@iformfile]"):
                 file = row.attrib["iformfile"]
                 if (
-                    group not in IMMEDIATES
+                    not narrow
+                    and group not in IMMEDIATES
                     and group
                     not in {
-                        "it16",
-                        "hints16",
-                        "pushpop16",
-                        "ldst16_sp",
-                        "ldst16_reg",
-                        "ldst16_imm",
-                        "ldsth16_imm",
-                        "ldstm16",
-                        "setpan16",
-                        "cps16",
-                        "hlt16",
                         "b_imm",
                         "b",
-                        "b16",
                         "bcond",
-                        "bcond16",
                         "bl",
                         "blx",
-                        "cbznz16",
-                        "bx16",
                         "bx_reg",
                         "blx_reg",
-                        "bkpt16",
-                        "except16",
                         "svc",
                         "udf",
                     }
@@ -266,6 +317,8 @@ def forms(source: Path):
                             key = pattern(cell.text[3:], fields[header.text][0])
                             if key not in excluded:
                                 excluded.append(key)
+                if group == "addsub16_2h" and "DN" in fields:
+                    excluded.append((0x87, 0x85))
                 body = cls.find("ps_section")
                 op = root.find("ps_section/ps[@secttype='Operation']/pstext")
                 template = entry.find("asmtemplate")
@@ -276,7 +329,8 @@ def forms(source: Path):
                 if "if cond != '1110' then UnpredictableProcedure()" in decode:
                     should |= 15 << 28
                     default |= 14 << 28
-                mnemonic = re.match(r"\w+", "".join(template.itertext()))
+                text = " ".join("".join(template.itertext()).split())
+                mnemonic = re.match(r"\w+", text)
                 assert mnemonic
                 yield Form(
                     name.upper(),
@@ -291,6 +345,7 @@ def forms(source: Path):
                     decode,
                     "".join(op.itertext()),
                     group,
+                    text,
                 )
 
 
@@ -299,6 +354,7 @@ def generate(source: Path, output: Path) -> None:
     lines = ["use super::*;"]
     codes = [f.name for f in rows]
     mnemonics = sorted({n for f in rows for n in (f.mnemonic, f.spelling())})
+    mnemonics.extend(n + s for n in ("LSL", "LSR", "ASR", "ROR") for s in ("", "S"))
     for ty, labels in (("Code", codes), ("Mnemonic", mnemonics)):
         lines.append(f"impl {ty}{{")
         lines.extend(f"pub const {n}: Self = Self({i});" for i, n in enumerate(labels))
@@ -325,6 +381,11 @@ def generate(source: Path, output: Path) -> None:
             "None",
         ),
         ("reserved(self)->u32", [str(f.should) for f in rows], "0"),
+        (
+            "binding(self)->Binding",
+            ["Binding::" + f.binding() for f in rows],
+            "Binding::Direct",
+        ),
         ("expansion(self)->Option<Expansion>", [f.expansion() for f in rows], "None"),
         (
             "uses_carry(self,inst:&Instruction)->bool",

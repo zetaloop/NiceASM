@@ -1,3 +1,4 @@
+mod alias;
 mod generated;
 mod immediate;
 mod it;
@@ -6,13 +7,15 @@ mod operand;
 mod record;
 mod relative;
 
+use alias::Binding;
+pub use alias::{Preferred, assemble};
 use core::fmt;
 use immediate::Expansion;
 pub use it::{Condition, ItSlot, ItState};
 use memory::AddressForm;
 pub use memory::{Memory, Offset};
 use operand::Slot;
-pub use operand::{Operand, Register};
+pub use operand::{Operand, Register, Shift, ShiftKind};
 pub use record::{Decoded, Decoder, Encoded, encode};
 use relative::{OffsetKind, Relative};
 
@@ -226,38 +229,10 @@ impl Instruction {
     }
 }
 
-/// Selects the shortest applicable encoding at `ip` in the supplied execution slot.
-pub fn assemble(
-    isa: Isa,
-    slot: ItSlot,
-    condition: Option<Condition>,
-    mnemonic: Mnemonic,
-    operands: &[Operand],
-    ip: u32,
-) -> Result<Encoded, Error> {
-    let mut error = Error::OperandCount;
-    for &code in mnemonic.candidates() {
-        if code.isa() != isa {
-            continue;
-        }
-        match Instruction::new(code, slot, condition, operands).and_then(|i| {
-            if i.mnemonic() != mnemonic || i.unpredictable() {
-                return Err(Error::Condition);
-            }
-            encode(&i, ip)
-        }) {
-            Ok(encoded) => return Ok(encoded),
-            Err(Error::OperandCount) => {}
-            Err(e) if !matches!(error, Error::Alignment | Error::Displacement) => error = e,
-            _ => {}
-        }
-    }
-    Err(error)
-}
-
 impl fmt::Display for Instruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.mnemonic().name())?;
+        let preferred = self.preferred();
+        f.write_str(preferred.mnemonic().name())?;
         if let Some(Operand::It(state)) = self.operand(0) {
             let c = state.slot().condition().unwrap();
             let mut tail = state.advance();
@@ -272,7 +247,7 @@ impl fmt::Display for Instruction {
         {
             write!(f, "{c}")?;
         }
-        for (i, op) in self.operands().enumerate() {
+        for (i, op) in preferred.operands().enumerate() {
             f.write_str(if i == 0 { " " } else { ", " })?;
             match op {
                 Operand::Register(r) => {
@@ -282,6 +257,7 @@ impl fmt::Display for Instruction {
                     }
                 }
                 Operand::Memory(m) => write!(f, "{m}")?,
+                Operand::Shift(s) => write!(f, "{s}")?,
                 Operand::BigEndian(big) => f.write_str(if big { "be" } else { "le" })?,
                 Operand::Interrupts(mask) => {
                     for (flag, ch) in [(4, "a"), (2, "i"), (1, "f")] {

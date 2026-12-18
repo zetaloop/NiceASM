@@ -55,8 +55,44 @@ impl fmt::Display for Register {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShiftKind {
+    Lsl,
+    Lsr,
+    Asr,
+    Ror,
+}
+
+impl ShiftKind {
+    pub(super) const ALL: [Self; 4] = [Self::Lsl, Self::Lsr, Self::Asr, Self::Ror];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Shift {
+    Immediate(ShiftKind, u8),
+    Register(ShiftKind, Register),
+}
+
+impl fmt::Display for Shift {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Self::Immediate(kind, _) | Self::Register(kind, _)) = self;
+        f.write_str(["lsl ", "lsr ", "asr ", "ror "][*kind as usize])?;
+        match self {
+            Self::Register(_, r) => write!(f, "{r}"),
+            Self::Immediate(_, n) => write!(f, "#{n}"),
+        }
+    }
+}
+
+impl From<Shift> for Operand {
+    fn from(s: Shift) -> Self {
+        Self::Shift(s)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
     Register(Register),
+    Shift(Shift),
     Memory(Memory),
     BigEndian(bool),
     Interrupts(u8),
@@ -109,6 +145,8 @@ pub(super) fn write(wire: Wire, mut value: u32) -> Result<u32, Error> {
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
     Reg(Wire),
+    RegShift(ShiftKind),
+    Shift,
     Sp,
     Modified,
     List(Option<u8>),
@@ -125,6 +163,22 @@ impl Slot {
         let w = inst.fields;
         match self {
             Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
+            Self::RegShift(kind) => {
+                Shift::Register(kind, Register::ALL[(w >> 3 & 7) as usize]).into()
+            }
+            Self::Shift => {
+                let kind = ShiftKind::ALL[(w >> 11 & 3) as usize];
+                let n = (w >> 6 & 31) as u8;
+                Shift::Immediate(
+                    kind,
+                    if n == 0 && kind != ShiftKind::Lsl {
+                        32
+                    } else {
+                        n
+                    },
+                )
+                .into()
+            }
             Self::Sp => Register::SP.into(),
             Self::Modified => inst.code.expansion().unwrap().read(inst, w),
             Self::List(extra) => {
@@ -148,6 +202,20 @@ impl Slot {
         };
         inst.fields |= match (self, op) {
             (Self::Reg(wire), Operand::Register(r)) => write(wire, r as u32)?,
+            (Self::RegShift(k), Operand::Shift(Shift::Register(kind, r)))
+                if k == kind && (r as u32) < 8 =>
+            {
+                (r as u32) << 3
+            }
+            (Self::Shift, Operand::Shift(Shift::Immediate(k, n)))
+                if match k {
+                    ShiftKind::Lsl => n < 32,
+                    ShiftKind::Lsr | ShiftKind::Asr => (1..=32).contains(&n),
+                    ShiftKind::Ror => false,
+                } =>
+            {
+                (k as u32) << 11 | u32::from(n & 31) << 6
+            }
             (Self::Sp, Operand::Register(Register::SP)) => 0,
             (Self::Modified, op) => inst.code.expansion().unwrap().encode(inst, op)?,
             (Self::List(extra), Operand::List(bits))
