@@ -163,7 +163,7 @@ def load(source: Path, output: Path) -> Any:
         "all-dec-instructions.txt",
     ):
         lines.extend((inputs / filename).read_text().splitlines())
-    for filename in ("x86_amd.xed.txt", "x86_padlock.xed.txt"):
+    for filename in ("x86_base.xed.txt", "x86_amd.xed.txt", "x86_padlock.xed.txt"):
         lines.extend(Path(__file__).with_name(filename).read_text().splitlines())
     lines = generator.process_continuations(lines)
     lines = [line for line in lines if generator.no_comments(line).strip()]
@@ -679,6 +679,8 @@ def definitions(
         optional = mnemonic != record.iclass or i in encodings.repeated
         if mnemonic.startswith(("REP_", "REPE_", "REPNE_")):
             mnemonic = mnemonic.split("_", 1)[1]
+        elif record.iform_enum in {"SYSEXIT64", "SYSRET64"}:
+            mnemonic = record.iform_enum.removesuffix("64") + "Q"
         elif record.iform_enum.endswith("_ZU") and (
             disasm := getattr(record, "disasm_intel", None)
         ):

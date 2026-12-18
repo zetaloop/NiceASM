@@ -518,7 +518,10 @@ impl Formatter {
             Mnemonic::POPF => return out.write_str("popfw"),
             Mnemonic::POPFD => return out.write_str("popfl"),
             Mnemonic::POPFQ => return out.write_str("popfq"),
-            Mnemonic::SYSRET64 => return out.write_str("sysretq"),
+            Mnemonic::SYSRET | Mnemonic::SYSEXIT if self.bitness == Bitness::Bits64 => {
+                out.write_str(mnem.name())?;
+                return out.write_char('l');
+            }
             Mnemonic::MOVSD if op_count == 0 => return out.write_str("movsl"),
             Mnemonic::CMPSD if op_count == 0 => return out.write_str("cmpsl"),
             Mnemonic::STOSD => return out.write_str("stosl"),
