@@ -494,11 +494,9 @@ pub(crate) fn encode_into(
             output[n] = sib;
             n += 1;
         }
-        let disp_len = usize::from(a.width);
-        output[n..n + disp_len].copy_from_slice(&disp.to_le_bytes()[..disp_len]);
-        n += disp_len;
+        output[n..n + 4].copy_from_slice(&disp.to_le_bytes());
+        n += usize::from(a.width);
     }
-    let tail_len = usize::from(form.tail);
-    output[n..n + tail_len].copy_from_slice(&suffix.to_le_bytes()[..tail_len]);
+    output[n..n + 4].copy_from_slice(&suffix.to_le_bytes());
     Ok(len)
 }

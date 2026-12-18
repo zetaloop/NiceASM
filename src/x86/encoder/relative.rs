@@ -83,12 +83,10 @@ impl Plan {
         }
         let mut bytes = self.head.bytes;
         bytes[usize::from(self.head.opcode)] = opcode;
-        let head_len = usize::from(self.head.len);
-        out[n..n + head_len].copy_from_slice(&bytes[..head_len]);
-        n += head_len;
-        let disp_len = usize::from(self.reach.width());
-        out[n..n + disp_len].copy_from_slice(&self.delta.to_le_bytes()[..disp_len]);
-        n + disp_len
+        out[n..n + bytes.len()].copy_from_slice(&bytes);
+        n += usize::from(self.head.len);
+        out[n..n + 8].copy_from_slice(&self.delta.to_le_bytes());
+        usize::from(self.len())
     }
 
     pub(crate) fn write(&self, opcode: u8, out: &mut Vec<u8>) {
