@@ -3,7 +3,7 @@ use core::{fmt, iter::StepBy, mem, ops::Range};
 
 pub use crate::label::{DecodedMap, Label, Target};
 
-use super::assembler::{self, AssembleError, AssemblyTarget};
+use super::assembler::{self, AssembleError, Assembly, AssemblyTarget};
 use super::cpu::Features;
 use super::decoder::AddressField;
 use super::encoder::{
@@ -12,9 +12,7 @@ use super::encoder::{
 };
 use super::generated::legacy::{self, HeadMask};
 use super::instruction::MEMORY_SLOT;
-use super::{
-    Bitness, Code, Condition, Decoded, FlowControl, Instruction, Mnemonic, Modifiers, Operand,
-};
+use super::{Bitness, Code, Condition, Decoded, FlowControl, Instruction, Modifiers, Operand};
 
 const NOPS_16: [&[u8]; 6] = [
     &[0x90],
@@ -940,31 +938,31 @@ impl Block {
 
     /// Appends an instruction assembled from `(mnemonic, operands)`.
     #[inline]
-    pub fn emit(&mut self, mnemonic: Mnemonic, operands: &[Operand]) -> &mut Self {
-        self.add_assembled(mnemonic, operands, Modifiers::default(), None)
+    pub fn emit(&mut self, mnemonic: impl Into<Assembly>, operands: &[Operand]) -> &mut Self {
+        self.add_assembled(mnemonic.into(), operands, Modifiers::default(), None)
     }
 
     /// Appends an instruction assembled from `(mnemonic, operands, modifiers)`.
     #[inline]
     pub fn emit_with(
         &mut self,
-        mnemonic: Mnemonic,
+        mnemonic: impl Into<Assembly>,
         operands: &[Operand],
         modifiers: Modifiers,
     ) -> &mut Self {
-        self.add_assembled(mnemonic, operands, modifiers, None)
+        self.add_assembled(mnemonic.into(), operands, modifiers, None)
     }
 
     /// Appends an instruction assembled from `(mnemonic, operands)` bound to an explicit branch or IP-relative memory `target`.
     #[inline]
     pub fn emit_target(
         &mut self,
-        mnemonic: Mnemonic,
+        mnemonic: impl Into<Assembly>,
         operands: &[Operand],
         target: impl Into<Target>,
     ) -> &mut Self {
         self.add_assembled(
-            mnemonic,
+            mnemonic.into(),
             operands,
             Modifiers::default(),
             Some(target.into()),
@@ -975,24 +973,28 @@ impl Block {
     #[inline]
     pub fn emit_with_target(
         &mut self,
-        mnemonic: Mnemonic,
+        mnemonic: impl Into<Assembly>,
         operands: &[Operand],
         modifiers: Modifiers,
         target: impl Into<Target>,
     ) -> &mut Self {
-        self.add_assembled(mnemonic, operands, modifiers, Some(target.into()))
+        self.add_assembled(mnemonic.into(), operands, modifiers, Some(target.into()))
     }
 
     /// Appends a direct branch or call mnemonic targeting `target`, starting from its shortest form.
     #[inline]
-    pub fn branch(&mut self, mnemonic: Mnemonic, target: impl Into<Target>) -> &mut Self {
+    pub fn branch(
+        &mut self,
+        mnemonic: impl Into<Assembly>,
+        target: impl Into<Target>,
+    ) -> &mut Self {
         self.branch_with(mnemonic, Modifiers::default(), target)
     }
 
     /// Appends a direct branch or call mnemonic with `modifiers` targeting `target`, starting from its shortest form.
     pub fn branch_with(
         &mut self,
-        mnemonic: Mnemonic,
+        mnemonic: impl Into<Assembly>,
         modifiers: Modifiers,
         target: impl Into<Target>,
     ) -> &mut Self {
@@ -1002,7 +1004,7 @@ impl Block {
             Target::Label(..) | Target::Block(..) => 0,
         };
         self.add_assembled(
-            mnemonic,
+            mnemonic.into(),
             &[Operand::Branch(probe_addr)],
             modifiers,
             Some(target),
@@ -1134,7 +1136,7 @@ impl Block {
 
     fn add_assembled(
         &mut self,
-        mnemonic: Mnemonic,
+        mnemonic: Assembly,
         operands: &[Operand],
         modifiers: Modifiers,
         explicit_target: Option<Target>,

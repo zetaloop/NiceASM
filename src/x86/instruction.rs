@@ -1,10 +1,10 @@
 use core::fmt;
 
-use super::assembler::{self, AssembleError, AssemblyTarget};
+use super::assembler::{self, AssembleError, Assembly, AssemblyTarget};
 use super::far::Transfer;
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
-use super::{Access, Bitness, Code, Condition, Mnemonic, Mode, OperandKind, Register};
+use super::{Access, Bitness, Code, Condition, Mode, OperandKind, Register};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Repeat {
@@ -567,7 +567,7 @@ impl Instruction {
     #[inline]
     pub fn assemble(
         target: impl AssemblyTarget,
-        mnemonic: Mnemonic,
+        mnemonic: impl Into<Assembly>,
         operands: &[Operand],
     ) -> Result<Self, AssembleError> {
         Self::assemble_with(target, mnemonic, operands, Modifiers::default())
@@ -577,12 +577,12 @@ impl Instruction {
     #[inline]
     pub fn assemble_with(
         target: impl AssemblyTarget,
-        mnemonic: Mnemonic,
+        mnemonic: impl Into<Assembly>,
         operands: &[Operand],
         modifiers: Modifiers,
     ) -> Result<Self, AssembleError> {
         let mut buf = [0u8; 15];
-        assembler::select_into(target, mnemonic, operands, modifiers, None, &mut buf)
+        assembler::select_into(target, mnemonic.into(), operands, modifiers, None, &mut buf)
             .map(|(inst, _)| inst)
     }
 

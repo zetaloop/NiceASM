@@ -4,6 +4,7 @@ use core::fmt;
 use super::encoder::{Buffer, EncodeError, encode_into, encoding_requirements};
 use super::generated::{
     MNEMONIC_OFFSETS, MODES, OPERAND_SLOTS, REG_CLASS_IDS, REG_CLASS_MASKS, SELECT_FLAGS,
+    assembly_size,
 };
 use super::metadata::{OperandLayout, Slot};
 use super::{
@@ -12,6 +13,42 @@ use super::{
 };
 
 const _: () = assert!(OPERAND_SLOTS == 5);
+
+/// A mnemonic with an optional stack operand width for encoding selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Assembly {
+    pub mnemonic: Mnemonic,
+    pub size: Option<Bitness>,
+}
+
+impl From<Mnemonic> for Assembly {
+    fn from(mnemonic: Mnemonic) -> Self {
+        Self {
+            mnemonic,
+            size: None,
+        }
+    }
+}
+
+impl Mnemonic {
+    /// Selects the stack operand width independently of the immediate or displacement width.
+    pub const fn with_size(self, size: Bitness) -> Assembly {
+        Assembly {
+            mnemonic: self,
+            size: Some(size),
+        }
+    }
+}
+
+impl Code {
+    /// Recovers the assembly request, including the stack width when the mnemonic has several.
+    pub fn assembly(self, bits: Bitness) -> Assembly {
+        Assembly {
+            mnemonic: self.mnemonic(),
+            size: assembly_size(self, bits),
+        }
+    }
+}
 
 /// The code width, optionally paired with a caller-supplied CPU feature query.
 pub trait AssemblyTarget {
@@ -107,7 +144,7 @@ fn classes_fit(raw_id: u16, reg_bits: &[u32; OPERAND_SLOTS]) -> bool {
 #[inline]
 pub(crate) fn select_into(
     mut target: impl AssemblyTarget,
-    mnemonic: Mnemonic,
+    mnemonic: Assembly,
     operands: &[Operand],
     modifiers: Modifiers,
     ip: Option<u64>,
@@ -134,14 +171,14 @@ pub(crate) type Candidate<'a> = dyn FnMut(Code, &[u8]) -> bool + 'a;
 
 pub(crate) fn select(
     bitness: Bitness,
-    mnemonic: Mnemonic,
+    request: Assembly,
     operands: &[Operand],
     modifiers: Modifiers,
     ip: Option<u64>,
     out: &mut [u8; 15],
     mut accept: Option<&mut Candidate<'_>>,
 ) -> Result<(Instruction, usize), AssembleError> {
-    let m_idx = mnemonic.0 as usize;
+    let m_idx = request.mnemonic.0 as usize;
     let Some(&start) = MNEMONIC_OFFSETS.get(m_idx) else {
         return Err(AssembleError::InvalidMnemonic);
     };
@@ -265,6 +302,16 @@ pub(crate) fn select(
     let mut best_len = 0usize;
     let mut first_size_sig = None;
     let mut cand_buf = Buffer::default();
+    // A segment selector's own width says nothing about the size of its stack slot.
+    let explicit = request.size.is_some()
+        || mem_operand.is_some_and(|m| m.size != 0)
+        || reg_bits[0] & !(1 << super::RegisterClass::SR.0) != 0;
+    let eligible = if explicit { mode_bit } else { mode_bit << 3 };
+    let fits_size = |code| {
+        request
+            .size
+            .is_none_or(|size| assembly_size(code, bitness) == Some(size))
+    };
 
     for raw_id in start..end {
         let flags = SELECT_FLAGS[raw_id as usize];
@@ -275,7 +322,7 @@ pub(crate) fn select(
         if tier > best_tier {
             break;
         }
-        if MODES[raw_id as usize] & mode_bit == 0 {
+        if MODES[raw_id as usize] & eligible == 0 {
             continue;
         }
         mode_matched = true;
@@ -291,7 +338,7 @@ pub(crate) fn select(
         }
         layout_matched = true;
 
-        if !classes_fit(raw_id, &reg_bits) {
+        if !classes_fit(raw_id, &reg_bits) || !fits_size(code) {
             record_error(&mut best_err, EncodeError::Operands);
             continue;
         }
@@ -369,12 +416,13 @@ pub(crate) fn select(
     if size_rejected {
         for raw_id in start..end {
             let flags = SELECT_FLAGS[raw_id as usize];
-            if flags & 1 != 0 || MODES[raw_id as usize] & mode_bit == 0 {
+            if flags & 1 != 0 || MODES[raw_id as usize] & eligible == 0 {
                 continue;
             }
             let code = Code(raw_id);
             let forms = code.forms();
             if (forms[0] != input_layout && forms[1] != input_layout)
+                || !fits_size(code)
                 || !classes_fit(raw_id, &reg_bits)
                 || !mem_operand.is_some_and(|m| m.shape(code) == Err(Error::MemorySize))
             {
@@ -397,7 +445,7 @@ pub(crate) fn select(
 #[inline]
 pub fn assemble(
     target: impl AssemblyTarget,
-    mnemonic: Mnemonic,
+    mnemonic: impl Into<Assembly>,
     operands: &[Operand],
     ip: u64,
     output: &mut Vec<u8>,
@@ -408,14 +456,21 @@ pub fn assemble(
 /// Selects and appends the shortest canonical encoding of `(mnemonic, operands, modifiers)` at `ip`.
 pub fn assemble_with(
     target: impl AssemblyTarget,
-    mnemonic: Mnemonic,
+    mnemonic: impl Into<Assembly>,
     operands: &[Operand],
     modifiers: Modifiers,
     ip: u64,
     output: &mut Vec<u8>,
 ) -> Result<usize, AssembleError> {
     let mut buf = [0u8; 15];
-    let (_, len) = select_into(target, mnemonic, operands, modifiers, Some(ip), &mut buf)?;
+    let (_, len) = select_into(
+        target,
+        mnemonic.into(),
+        operands,
+        modifiers,
+        Some(ip),
+        &mut buf,
+    )?;
     output.extend_from_slice(&buf[..len]);
     Ok(len)
 }

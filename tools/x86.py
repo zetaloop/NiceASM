@@ -1000,6 +1000,30 @@ def address_rules(
     )
 
 
+def assembly_sizes(
+    encodings: Encodings, variants: dict, codes: dict[str, Definition]
+) -> dict[tuple[str, int], int]:
+    # Count the width of a stack item, independently of the immediate or displacement.
+    widths: dict[tuple[str, int], int] = {}
+    choices: dict[tuple[str, int], set[int]] = defaultdict(set)
+    for pattern in encodings.patterns:
+        r = pattern.ii
+        if r.iclass != "LEAVE" and not any(
+            a.startswith(("STACKPUSH", "STACKPOP")) for a in r.attributes or ()
+        ):
+            continue
+        for (mode, eosz), name in variants[r.inum].items():
+            if widths.setdefault((name, mode), eosz) != eosz:
+                raise ValueError(f"Conflicting operand sizes: {name} {mode}")
+            choices[codes[name].mnemonic, mode].add(eosz)
+    variable = {op for (op, _), sizes in choices.items() if len(sizes) > 1}
+    return {
+        key: width
+        for key, width in widths.items()
+        if codes[key[0]].mnemonic in variable
+    }
+
+
 def stack_rules(
     agi: Any, encodings: Encodings, variants: dict, checks: dict[str, str]
 ) -> str:
@@ -1324,6 +1348,16 @@ def emit(
     opcode_rows = [
         "Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }"
     ]
+    sizes = assembly_sizes(encodings, variants, codes)
+    size_groups = defaultdict(list)
+    for (name, mode), width in sizes.items():
+        size_groups[width].append(f"(Code::{name},Bits{16 << mode})")
+    text.append(
+        "pub(crate) fn assembly_size(code:Code, bits:super::Bitness)->Option<super::Bitness>{use super::Bitness::*; match (code,bits){"
+    )
+    for width, group in sorted(size_groups.items()):
+        text.append(f"{'|'.join(sorted(group))}=>Some(Bits{8 << width}),")
+    text.append("_=>None}}")
     mode_rows = ["0"]
     select_rows = ["1"]
     encoder_rows = ["0"]
@@ -1412,7 +1446,10 @@ def emit(
             f"Opcode {{ encoding: Encoding::{encoding}, map: {code.opcode.map}, "
             f"byte: {code.opcode.byte}, variable_bits: {code.opcode.variable_bits} }}"
         )
-        mode_rows.append(str(code.modes))
+        # The upper mode bits exclude alternatives that change an implicit stack width.
+        implicit = sum(1 << mode for mode in range(3) if (name, mode) in sizes)
+        defaults = code.modes & (~implicit | code.default_modes)
+        mode_rows.append(str(code.modes | (defaults << 3)))
         non_default = (code.modes & ~code.default_modes) & 7
         select_rows.append(
             str(int(skip_code(code)) | (non_default << 1) | (code_tier(code) << 4))
