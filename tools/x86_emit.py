@@ -323,8 +323,8 @@ class Emitter:
                 f"pub(crate) const BANK_COUNT:usize={bank_count};",
                 f"pub(crate) static ENCODINGS:[Encoding;{len(data)}]=[{','.join(data)}];",
                 f"pub(crate) static SIZES:[[u8;3];{len(sizes)}]={[list(s) for s in sizes]};",
-                "pub(crate) fn fields(form:&Encoding,bits:Bitness,inst:&Instruction)->Result<Fields,EncodeError>{",
-                "let mut f=Fields::new(form);match form.shape {",
+                "pub(crate) fn fields(form:&Encoding,bits:Bitness,inst:&Instruction,f:&mut Fields)->Result<(),EncodeError>{",
+                "match form.shape {",
             ]
         )
         for fields, index in shapes.items():
@@ -391,7 +391,7 @@ class Emitter:
                         f"if !f.memory {{ {write} }}" if field == "Rm" else write
                     )
             text.append("},")
-        text.append('_=>unreachable!("invalid operand layout"), } Ok(f) }')
+        text.append('_=>unreachable!("invalid operand layout"), } Ok(()) }')
         body, ids = spelling_rules(spellings)
         text.append(
             "pub(crate) fn spelling(code:Code,bits:Bitness,memory:bool,rex2:bool,mr:u8,options:&crate::x86::DecoderOptions)->(u16,u8){"

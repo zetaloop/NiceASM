@@ -53,6 +53,7 @@ impl Fields {
         }
     }
 
+    #[inline]
     pub(crate) fn number(
         &mut self,
         r: Register,
@@ -60,23 +61,24 @@ impl Fields {
         count: u8,
         bits: Bitness,
     ) -> Result<u8, EncodeError> {
-        if bank == Register::AL
-            && let Some(n) = number(r, Register::AH, 4)
-        {
+        let count = if bits == Bitness::Bits64 {
+            count
+        } else {
+            count.min(8)
+        };
+        if bank == Register::AL {
+            return self.byte_number(r, count, bits);
+        }
+        number(r, bank, count).ok_or(EncodeError::Operands)
+    }
+
+    fn byte_number(&mut self, r: Register, count: u8, bits: Bitness) -> Result<u8, EncodeError> {
+        if let Some(n) = number(r, Register::AH, 4) {
             self.high_byte = true;
             return Ok(4 + n);
         }
-        let n = number(
-            r,
-            bank,
-            if bits == Bitness::Bits64 {
-                count
-            } else {
-                count.min(8)
-            },
-        )
-        .ok_or(EncodeError::Operands)?;
-        if bank == Register::AL && (4..8).contains(&n) {
+        let n = number(r, Register::AL, count).ok_or(EncodeError::Operands)?;
+        if (4..8).contains(&n) {
             if bits != Bitness::Bits64 {
                 return Err(EncodeError::Operands);
             }
@@ -152,7 +154,8 @@ pub(super) fn encode(
     ip: u64,
     buf: &mut super::Buffer,
 ) -> Result<usize, EncodeError> {
-    let f = legacy::fields(form, bits, inst)?;
+    let mut f = Fields::new(form);
+    legacy::fields(form, bits, inst, &mut f)?;
     let lock = inst.has_lock();
     let rep = inst.repeat_prefix();
     if inst.has_evex_modifiers()
