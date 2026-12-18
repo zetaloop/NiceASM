@@ -260,7 +260,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 }
             }
             Operation::GroupShift(signed) => {
-                let data = ops.next().unwrap().group();
+                let data = dest;
                 let counts = ops.next().unwrap().group();
                 let width = shape(data.first).0;
                 let common = vl.unwrap_or(MIN_PL);
@@ -346,7 +346,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             && p.predication().is_some()
         {
             guard = Some(p.register);
-            data = ops.next().unwrap();
+            data = dst.into();
         }
         let mut amount = ops.next().unwrap();
         if reverse {
@@ -541,7 +541,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 }
             }
             Operation::Key => {
-                let Some(Operand::Register(key)) = ops.nth(1) else {
+                let Some(Operand::Register(key)) = ops.next() else {
                     unreachable!()
                 };
                 for r in dest.registers() {
@@ -569,7 +569,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                     Operand::Register(r) => r.register,
                     _ => unreachable!(),
                 };
-                let (a, b, mask) = (next(), next(), next());
+                let (a, b, mask) = (dest.first.register, next(), next());
                 role(mask, Access::Read, None, lengths);
                 if a == b {
                     if a != mask {

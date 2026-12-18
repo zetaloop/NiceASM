@@ -85,6 +85,7 @@ class Form:
     transfer: tuple[str, str] | None = None
     barrier: str = ""
     state: str = ""
+    tied: int | None = None
 
 
 def text(element: ET.Element) -> str:
@@ -938,6 +939,19 @@ def forms(
                         tables,
                     )
                 operation = mnemonic.attrib["value"]
+                # Readers follow the spelling. A repeated register field has one editable value.
+                tied = None
+                if (
+                    slots
+                    and slots[0].startswith(
+                        ("Slot::Vector(", "Slot::List(", "Slot::Scalar(")
+                    )
+                    and slots[0] in slots[1:]
+                ):
+                    tied = slots.index(slots[0], 1)
+                    slots = slots[:tied] + slots[tied + 1 :]
+                    first = 0 if first == tied else first - (first > tied)
+                    assert len(set(slots)) == len(slots)
                 identities = [(name.upper(), operation, mask, value)]
                 if text(template).split()[0] == operation + "<bt>":
                     suffix = definitions["<bt>"]
@@ -1075,6 +1089,7 @@ def forms(
                         ),
                         aarch64_effects.barrier(operation_asl, fields),
                         aarch64_effects.state(operation_asl),
+                        tied,
                     )
                     for ident, spelling, fixed, bits in identities
                 )

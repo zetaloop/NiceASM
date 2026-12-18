@@ -903,7 +903,6 @@ impl Floating {
                     emit(role(d, Read, None, lengths));
                     seen = 1u32 << d.number();
                 } else {
-                    ops.next();
                     emit(role(
                         d,
                         Read,
@@ -943,7 +942,11 @@ impl Floating {
                     let p = ops.next().unwrap().group().first.register;
                     emit(role(p, Read, Predicate::governing(vl, self.step), lengths));
                 }
-                let n = ops.next().unwrap().group().first.register.root().unwrap();
+                let n = if multiply {
+                    ops.next().unwrap().group().first.register.root().unwrap()
+                } else {
+                    d
+                };
                 let rhs = ops.next().unwrap().group().first;
                 let m = rhs.register.root().unwrap();
                 let Some(Operand::Immediate(angle)) = ops.next() else {
@@ -1271,7 +1274,11 @@ impl Floating {
             Inputs::Merge | Inputs::Pairs | Inputs::Reduction => {
                 let p = ops.next().unwrap().group().first.register;
                 emit(role(p, Read, Predicate::governing(vl, self.step), lengths));
-                let left = ops.next().unwrap().group().first.register;
+                let left = if matches!(self.inputs, Inputs::Reduction) {
+                    ops.next().unwrap().group().first.register
+                } else {
+                    dest.first.register
+                };
                 let right = match ops.next() {
                     Some(Operand::Register(r)) => Some(r.register),
                     _ => None,

@@ -523,10 +523,26 @@ def emit(
         tuple[str, str, int], list[tuple[tuple[str, ...], tuple[str, ...]]]
     ] = defaultdict(list)
     for f in ordered:
+        check = ()
+        if f.tied is not None:
+            count = len(f.readers)
+            values = tuple(f"ops[{i}]" for i in range(count) if i != f.tied)
+            check = (f"if ops[0] != ops[{f.tied}] {{return Err(Error::Operand);}}",)
+            recipes[f.mnemonic, f.name, count].append((values, check))
         for a in f.aliases:
             if a.mnemonic != f.mnemonic:
                 if a.code not in choices[a.mnemonic]:
                     choices[a.mnemonic].append(a.code)
+            if f.tied is not None:
+                assert len(a.read) == len(f.readers) and not a.setup and not a.preferred
+                full = a.write[: f.tied] + a.write[f.tied + 1 :]
+                recipes[a.mnemonic, a.code, len(a.read)].append((full, check))
+                args = [f"ops[{i}]" for i in range(len(a.read) - 1)]
+                args.insert(f.tied, args[0])
+                recipes[a.mnemonic, a.code, len(a.read) - 1].append(
+                    (full, (f"let ops=[{','.join(args)}];",))
+                )
+                continue
             recipe = a.write, a.setup
             variants = recipes[a.mnemonic, a.code, len(a.read)]
             if recipe not in variants:

@@ -85,11 +85,7 @@ def emit(
         if not form.choice:
             continue
         if form.choice in {"Copy", "Constant", "Accumulate"}:
-            if form.choice == "Accumulate":
-                dest, control, first, source = form.operands
-                assert first == dest
-            else:
-                dest, control, source = form.operands
+            dest, control, source = form.operands
             source_expr = (
                 f"Some(const {{{source}}}.read(inst))"
                 if form.choice != "Constant"
@@ -528,7 +524,7 @@ def segment(group: str, op: str, decode: str) -> str:
         return ""
     names = declarations(decode)
     inputs = [
-        "All" if re.search(r"Z\{\}\(d(?:a(?:\+0)?)?\)", body) else "None",
+        "All" if re.search(r"Z\{\}\(d(?:n|a(?:\+0)?)?\)", body) else "None",
         "All",
         "All",
     ]
@@ -572,8 +568,8 @@ def simd(group: str, op: str, decode: str, fields: Spans, mask: int, word: int) 
         if ">> shift" in op:
             assert "1 << (shift-1)" in op and "Sat{esize}" in op
             return "GroupNarrow"
-        clamp = "= Z{VL}(d+r);" in op
-        return f"Group{{retain:{str(clamp).lower()},zip:{str('VL < esize *' in op).lower()}}}"
+        retain = "Zdn" in fields or "= Z{VL}(d+r);" in op
+        return f"Group{{retain:{str(retain).lower()},zip:{str('VL < esize *' in op).lower()}}}"
     if group.startswith("sve_"):
         return segment(group, op, decode)
     if not group.startswith("crypto") and not re.fullmatch(
@@ -721,7 +717,7 @@ def predicate(group: str, op: str, decode: str) -> str:
         assert "LastActiveElement{PL}(mask, esize)" in op
         before = declarations(decode)["isBefore"]
         assert before in {"TRUE", "FALSE"}
-        return f"Last{{after:{str(before == 'FALSE').lower()}}}"
+        return f"Last{{after:{str(before == 'FALSE').lower()},conditional:{str(group.startswith('sve_int_perm_clast_')).lower()}}}"
     if group == "sve_int_brkn":
         assert "LastActive{PL}(mask, operand1, 8)" in op and "result = operand2;" in op
         return "Propagate"

@@ -25,7 +25,7 @@ pub(in crate::aarch64) enum Action {
     Test,
     First,
     Next,
-    Last { after: bool },
+    Last { after: bool, conditional: bool },
     Propagate,
     Break { after: bool },
     Search(bool),
@@ -73,6 +73,9 @@ impl<V: RegisterValues> Effects<'_, V> {
         let dest = ops.next().unwrap().group();
         let pair = |ops: &mut dyn Iterator<Item = Operand>| match ops.next().unwrap() {
             Operand::List(g) => [g.first.register, g.registers().nth(1).unwrap().register],
+            Operand::Register(b) if matches!(action, Action::Extract { .. } | Action::Splice) => {
+                [dest.first.register, b.register]
+            }
             Operand::Register(a) => [a.register, reg(ops.next().unwrap()).register],
             _ => unreachable!(),
         };
@@ -338,7 +341,11 @@ impl<V: RegisterValues> Effects<'_, V> {
             | Action::Expand => {
                 let p = reg(ops.next().unwrap());
                 let guard = p.register;
-                let a = reg(ops.next().unwrap());
+                let a = if matches!(action, Action::Pairs) {
+                    dest.first
+                } else {
+                    reg(ops.next().unwrap())
+                };
                 let source = a.register;
                 let second = match ops.next() {
                     Some(Operand::Register(r)) => Some(r.register),
@@ -590,9 +597,8 @@ impl<V: RegisterValues> Effects<'_, V> {
                     }
                 }
             }
-            Action::Last { after } => {
+            Action::Last { after, conditional } => {
                 let guard = reg(ops.next().unwrap()).register;
-                let conditional = ops.len() == 2;
                 let src = reg(ops.last().unwrap());
                 let mut search = Search::new(guard, src.register, vl);
                 let select = Last {
@@ -612,7 +618,11 @@ impl<V: RegisterValues> Effects<'_, V> {
                 } else {
                     reg(ops.next().unwrap()).register
                 };
-                let src = reg(ops.next().unwrap());
+                let src = if matches!(action, Action::First | Action::Next) {
+                    dest.first
+                } else {
+                    reg(ops.next().unwrap())
+                };
                 let step = u32::from(src.arrangement().unwrap().element_bytes());
                 let mut search = Search::new(guard, src.register, vl);
                 for size in lengths.iter() {
