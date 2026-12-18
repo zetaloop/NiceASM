@@ -1,0 +1,219 @@
+use super::{Code, Encoding, Error, Instruction, Isa, ItState, generated};
+
+/// One instruction in instruction-fetch byte order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Encoded {
+    bytes: [u8; 4],
+    len: u8,
+}
+
+impl Encoded {
+    fn new(code: Code, word: u32) -> Self {
+        let bits = if code.form().encoding == Encoding::Wide {
+            word.rotate_left(16)
+        } else {
+            word
+        };
+        Self {
+            bytes: bits.to_le_bytes(),
+            len: code.byte_len() as u8,
+        }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len as usize]
+    }
+
+    fn word(&self, code: Code) -> u32 {
+        let word = u32::from_le_bytes(self.bytes);
+        if code.form().encoding == Encoding::Wide {
+            word.rotate_left(16)
+        } else {
+            word
+        }
+    }
+}
+
+impl AsRef<[u8]> for Encoded {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
+/// Emits just this instruction, including a single slot of a Thumb IT block.
+pub fn encode(inst: &Instruction, ip: u32) -> Result<Encoded, Error> {
+    encode_word(inst, ip, inst.fields)
+}
+
+fn encode_word(inst: &Instruction, ip: u32, mut fields: u32) -> Result<Encoded, Error> {
+    if let Some(rule) = inst.code.relative() {
+        fields |= rule.encode(inst.code.isa().pc(ip), inst.target)?;
+    }
+    Ok(Encoded::new(inst.code, fields))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Decoded {
+    inst: Instruction,
+    ip: u32,
+    state: ItState,
+    raw: Encoded,
+}
+
+impl Decoded {
+    pub const fn instruction(&self) -> &Instruction {
+        &self.inst
+    }
+
+    pub const fn ip(&self) -> u32 {
+        self.ip
+    }
+
+    pub const fn it_state(&self) -> ItState {
+        self.state
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.raw.bytes()
+    }
+
+    pub fn unpredictable(&self) -> bool {
+        let code = self.inst.code;
+        self.inst.unpredictable() || (self.raw.word(code) ^ self.inst.fields) & code.reserved() != 0
+    }
+
+    pub fn encode(&self, ip: u32) -> Result<Encoded, Error> {
+        if ip == self.ip || self.inst.code.relative().is_none() {
+            return Ok(self.raw);
+        }
+        self.rebuild(&self.inst, ip)
+    }
+
+    fn rebuild(&self, updated: &Instruction, ip: u32) -> Result<Encoded, Error> {
+        let code = updated.code;
+        let keep = code.reserved()
+            & self.inst.code.reserved()
+            & !(code.form().value ^ self.inst.code.form().value);
+        let fields = updated.fields & !keep | self.raw.word(self.inst.code) & keep;
+        encode_word(updated, ip, fields)
+    }
+
+    pub fn edit(
+        &mut self,
+        edit: impl FnOnce(&mut Instruction) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut updated = self.inst;
+        edit(&mut updated)?;
+        let code = updated.code;
+        if code.form().encoding != self.inst.code.form().encoding || updated.slot != self.inst.slot
+        {
+            return Err(Error::Layout);
+        }
+        self.raw = self.rebuild(&updated, self.ip)?;
+        self.inst = updated;
+        Ok(())
+    }
+}
+
+pub struct Decoder<'a> {
+    isa: Isa,
+    data: &'a [u8],
+    start: u32,
+    position: usize,
+    state: ItState,
+}
+
+impl<'a> Decoder<'a> {
+    pub const fn new(isa: Isa, data: &'a [u8], ip: u32) -> Self {
+        Self {
+            isa,
+            data,
+            start: ip,
+            position: 0,
+            state: ItState(0),
+        }
+    }
+
+    pub const fn thumb(data: &'a [u8], ip: u32, state: ItState) -> Self {
+        Self {
+            state,
+            ..Self::new(Isa::T32, data, ip)
+        }
+    }
+
+    pub const fn position(&self) -> usize {
+        self.position
+    }
+
+    pub const fn ip(&self) -> u32 {
+        self.start.wrapping_add(self.position as u32)
+    }
+
+    pub const fn it_state(&self) -> ItState {
+        self.state
+    }
+
+    fn half(&mut self) -> Result<u32, Error> {
+        let Some(b) = self.data[self.position..].first_chunk() else {
+            self.position = self.data.len();
+            return Err(Error::NoMoreBytes);
+        };
+        self.position += 2;
+        Ok(u16::from_le_bytes(*b) as u32)
+    }
+
+    fn read(&mut self) -> Result<(Instruction, u32), Error> {
+        let pc = self.isa.pc(self.ip());
+        let first = self.half()?;
+        let (encoding, word) = match self.isa {
+            Isa::A32 => (Encoding::Arm, first | self.half()? << 16),
+            Isa::T32 if first >= 0xe800 => (Encoding::Wide, first << 16 | self.half()?),
+            Isa::T32 => (Encoding::Narrow, first),
+        };
+        let slot = self.state.slot();
+        let code = generated::identify(encoding, word);
+        self.state = if code == Some(Code::IT_T1) {
+            ItState(word as u8)
+        } else {
+            self.state.advance()
+        };
+        let code = code.ok_or(Error::UnknownInstruction)?;
+        let canonical = word & !code.reserved() | code.form().value;
+        let (fields, target) = match code.relative() {
+            None => (canonical, 0),
+            Some(rule) => rule.extract(canonical, pc),
+        };
+        Ok((
+            Instruction {
+                code,
+                fields,
+                target,
+                slot,
+            },
+            word,
+        ))
+    }
+
+    pub fn decode(&mut self) -> Result<Instruction, Error> {
+        self.read().map(|(i, _)| i)
+    }
+
+    pub fn decode_record(&mut self) -> Result<Decoded, Error> {
+        let ip = self.ip();
+        let state = self.state;
+        let (inst, word) = self.read()?;
+        Ok(Decoded {
+            inst,
+            ip,
+            state,
+            raw: Encoded::new(inst.code, word),
+        })
+    }
+}
+
+impl Iterator for Decoder<'_> {
+    type Item = Result<Instruction, Error>;
+    fn next(&mut self) -> Option<Self::Item> {
+        (self.position < self.data.len()).then(|| self.decode())
+    }
+}

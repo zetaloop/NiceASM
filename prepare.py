@@ -13,7 +13,7 @@ import urllib.request
 from http.client import HTTPResponse
 from pathlib import Path
 
-from tools import aarch64, aarch64_cpu
+from tools import aarch32, aarch64, aarch64_cpu
 from tools.x86 import generate
 
 ROOT = Path(__file__).parent
@@ -31,13 +31,6 @@ def fetch(url: str) -> HTTPResponse:
 def download(url: str) -> bytes:
     with fetch(url) as response:
         return response.read()
-
-
-def arm_release() -> str:
-    page = download("https://support.arm.com/architectures/a-profile-architecture")
-    return max(
-        re.findall(rb"ISA_A64_xml_A_profile_FAT-(\d{4}-\d\d)\.tar\.gz", page)
-    ).decode()
 
 
 def arm_source(
@@ -87,7 +80,13 @@ if args.update:
         )["sha"]
         for name in ("xed", "mbuild")
     }
-    revisions["arm"] = arm_release()
+    page = download("https://support.arm.com/architectures/a-profile-architecture")
+    revisions["arm"] = max(
+        re.findall(rb"ISA_A64_xml_A_profile_FAT-(\d{4}-\d\d)\.tar\.gz", page)
+    ).decode()
+    revisions["aarch32"] = max(
+        re.findall(rb"ISA_AArch32_xml_A_profile-(\d{4}-\d\d)\.tar\.gz", page)
+    ).decode()
     SOURCES.write_text(json.dumps(revisions, indent=2) + "\n")
 
 revisions = json.loads(SOURCES.read_text())
@@ -147,4 +146,7 @@ aarch64_cpu.generate(descriptions / "Features.json", destination / "features.rs"
 (destination / "NOTICE.html").write_bytes(
     (descriptions / "docs/notice.html").read_bytes()
 )
+isa = f"ISA_AArch32_xml_A_profile-{revisions['aarch32']}"
+source = arm_source(cache, isa, "Exploration-Tools-AArch32-ISA/ISA_AArch32", Path(isa))
+aarch32.generate(source, ROOT / "src/aarch32/generated")
 subprocess.run(["cargo", "fmt"], cwd=ROOT, check=True)

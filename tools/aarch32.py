@@ -1,0 +1,230 @@
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from . import names
+from .aarch64_decode import diagram, node_dispatch, pattern, remaining
+
+type Fields = dict[str, tuple[int, int]]
+
+
+@dataclass
+class Form:
+    name: str
+    mnemonic: str
+    encoding: str
+    mask: int
+    value: int
+    excluded: list[tuple[int, int]]
+    should: int
+    default: int
+    fields: Fields
+    decode: str
+    operation: str
+    group: str
+
+    def wire(self, *keys: str) -> str:
+        return "&" + str([self.fields[key] for key in keys])
+
+    def slots(self) -> list[str]:
+        match self.group:
+            case "it16":
+                return ["Slot::It"]
+            case "pushpop16":
+                extra = 15 if "P" in self.fields else 14
+                return [f"Slot::List({extra})"]
+            case "b_imm" | "b" | "b16" | "bcond" | "bcond16" | "bl" | "blx" | "cbznz16":
+                slots = [f"Slot::Reg({self.wire('Rn')})"] if "Rn" in self.fields else []
+                return [*slots, "Slot::Address"]
+            case "bx16" | "bx_reg" | "blx_reg":
+                return [f"Slot::Reg({self.wire('Rm')})"]
+            case "hints16":
+                return []
+            case "bkpt16" | "except16" | "except" | "svc" | "udf":
+                fields = [k for k in self.fields if k.startswith("imm")]
+                return [f"Slot::Imm({self.wire(*fields)},0)"]
+            case _:
+                raise ValueError(self.name)
+
+    def relative(self) -> str:
+        match = re.search(r"(Sign|Zero)Extend\{\}\(([\w:]+)::'(0+)'\)", self.decode)
+        assert match, self.name
+        signed, bits, zeros = match.groups()
+        keys = bits.split("::")
+        invert = 0
+        for i, key in enumerate(keys):
+            if eq := re.search(rf"{key} : bit = NOT\((\w+) XOR S\)", self.decode):
+                keys[i] = eq[1]
+                invert |= 1 << self.fields[eq[1]][0]
+        align = "targetInstrSet : InstrSet = InstrSet_A32" in self.decode
+        return f"Some(Relative{{wire:{self.wire(*keys)},shift:{len(zeros)},signed:{str(signed == 'Sign').lower()},invert:{invert},align:{str(align).lower()}}})"
+
+    def predicate(self) -> str:
+        if "ConditionPassed()" not in self.operation:
+            return "Always"
+        if "cond" in self.fields and self.encoding == "Arm" and self.mask >> 28 == 15:
+            return "Always"
+        if "cond" in self.fields:
+            return f"Field({self.fields['cond'][0]})"
+        return "It" if self.encoding != "Arm" else "Always"
+
+    def constraints(self) -> str:
+        rules = {
+            "InITBlock()": "inst.slot != ItSlot::Outside",
+            "InITBlock() && !LastInITBlock()": "matches!(inst.slot, ItSlot::Inside(_))",
+            "registers[15] == '1' && InITBlock() && !LastInITBlock()": "inst.fields & 256 != 0 && matches!(inst.slot, ItSlot::Inside(_))",
+            "BitCount(registers) < 1": "inst.fields & 511 == 0",
+            "firstcond == '1111' || (firstcond == '1110' && BitCount(mask) != 1)": "!ItState(inst.fields as u8).valid()",
+            "m == 15": "inst.fields & 15 == 15"
+            if self.encoding == "Arm"
+            else "(inst.fields >> 3) & 15 == 15",
+        }
+        checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
+        return " || ".join(rules[q] for q in checks if q != "cond != '1110'")
+
+
+def forms(source: Path):
+    for isa in ("a32", "t32"):
+        index = ET.parse(source / f"{isa}_encindex.xml")
+        for section in index.findall("iclass_sect"):
+            group = section.attrib["id"]
+            for row in section.findall("instructiontable/tbody/tr[@iformfile]"):
+                file = row.attrib["iformfile"]
+                if group not in {
+                    "it16",
+                    "hints16",
+                    "pushpop16",
+                    "b_imm",
+                    "b",
+                    "b16",
+                    "bcond",
+                    "bcond16",
+                    "bl",
+                    "blx",
+                    "cbznz16",
+                    "bx16",
+                    "bx_reg",
+                    "blx_reg",
+                    "bkpt16",
+                    "except16",
+                    "svc",
+                    "udf",
+                } and file not in {"bkpt.xml", "udf.xml"}:
+                    continue
+                name = row.attrib["encname"]
+                root = ET.parse(source / file)
+                cls = root.find(f"classes/iclass/encoding[@name='{name}']/..")
+                assert cls is not None
+                entry = cls.find(f"encoding[@name='{name}']")
+                layout = cls.find("regdiagram")
+                assert entry is not None and layout is not None
+                encoding = {"16": "Narrow", "16x2": "Wide", "32": "Arm"}[
+                    layout.attrib["form"]
+                ]
+                boxes = layout.findall("box") + entry.findall("box")
+                mask, value, fields, (should, default) = diagram(boxes)
+                excluded = []
+                for box in boxes:
+                    if q := box.get("constraint"):
+                        assert q.startswith("!= ")
+                        excluded.append(pattern(q[3:], fields[box.attrib["name"]][0]))
+                body = cls.find("ps_section")
+                op = root.find("ps_section/ps[@secttype='Operation']/pstext")
+                template = entry.find("asmtemplate")
+                assert body is not None and op is not None and template is not None
+                decode = " ".join("".join(body.itertext()).split())
+                if "if H == '1' then Undefined()" in decode:
+                    mask |= 1 << fields["H"][0]
+                if "if cond != '1110' then UnpredictableProcedure()" in decode:
+                    should |= 15 << 28
+                    default |= 14 << 28
+                mnemonic = re.match(r"\w+", "".join(template.itertext()))
+                assert mnemonic
+                yield Form(
+                    name.upper(),
+                    mnemonic[0],
+                    encoding,
+                    mask,
+                    value,
+                    excluded,
+                    should,
+                    default,
+                    fields,
+                    decode,
+                    "".join(op.itertext()),
+                    group,
+                )
+
+
+def generate(source: Path, output: Path) -> None:
+    rows = list(forms(source))
+    lines = ["use super::*;"]
+    codes = [f.name for f in rows]
+    mnemonics = sorted({f.mnemonic for f in rows})
+    for ty, labels in (("Code", codes), ("Mnemonic", mnemonics)):
+        lines.append(f"impl {ty}{{")
+        lines.extend(f"pub const {n}: Self = Self({i});" for i, n in enumerate(labels))
+        lines.append(names.lookup(labels, "Self(i)"))
+        lines.append(
+            "pub fn name(self)->&'static str {Self::NAMES.get(self.0 as usize)} }"
+        )
+    lines.append(f"pub(super) const FORMS: [Form;{len(rows)}] = [")
+    for f in rows:
+        lines.append(
+            f"Form{{encoding:Encoding::{f.encoding},value:{f.value | f.default:#x},mnemonic:Mnemonic::{f.mnemonic},predicate:Predicate::{f.predicate()}}},"
+        )
+    lines.append("];")
+    lines.append("impl Code {")
+    for sig, values, default in [
+        (
+            "slots(self)->&'static [Slot]",
+            ["&[" + ",".join(f.slots()) + "]" for f in rows],
+            "&[]",
+        ),
+        (
+            "relative(self)->Option<Relative>",
+            [f.relative() if "Slot::Address" in f.slots() else "None" for f in rows],
+            "None",
+        ),
+        ("reserved(self)->u32", [str(f.should) for f in rows], "0"),
+        (
+            "constrained(self,inst:&Instruction)->bool",
+            [f.constraints() or "false" for f in rows],
+            "false",
+        ),
+    ]:
+        groups = defaultdict(list)
+        for f, expr in zip(rows, values, strict=True):
+            if expr != default:
+                groups[expr].append(f"Self::{f.name}")
+        lines.append(f"pub(super) fn {sig}{{match self{{")
+        lines.extend("|".join(keys) + f"=>{value}," for value, keys in groups.items())
+        lines.append("_=>" + default + "}}")
+    lines.append("}")
+    lines.append(
+        "impl Mnemonic { pub(super) fn candidates(self)->&'static [Code]{match self {"
+    )
+    for m in mnemonics:
+        candidates = [f for f in rows if f.mnemonic == m]
+        candidates.sort(key=lambda f: f.encoding == "Wide")
+        lines.append(
+            f"Self::{m}=>&[" + ",".join("Code::" + f.name for f in candidates) + "],"
+        )
+    lines.append("_=>unreachable!()}}}")
+    lines.append(
+        "pub(super) fn identify(encoding:Encoding,word:u32)->Option<Code>{match encoding{"
+    )
+    for kind in ("Arm", "Narrow", "Wide"):
+        matches = defaultdict(list)
+        for f in rows:
+            if f.encoding == kind:
+                for mask, value in remaining(f.mask, f.value, f.excluded):
+                    matches[mask].append((value, f"Some(Code::{f.name})"))
+        lines.append(f"Encoding::{kind}=>{{")
+        lines.extend(node_dispatch(matches, ["None"]))
+        lines.append("}")
+    lines.append("}}")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "mod.rs").write_text("\n".join(lines) + "\n")

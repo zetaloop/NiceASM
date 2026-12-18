@@ -1,0 +1,285 @@
+mod generated;
+mod it;
+mod operand;
+mod record;
+mod relative;
+
+use core::fmt;
+pub use it::{Condition, ItSlot, ItState};
+use operand::Slot;
+pub use operand::{Operand, Register};
+pub use record::{Decoded, Decoder, Encoded, encode};
+use relative::Relative;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Isa {
+    A32,
+    T32,
+}
+
+impl Isa {
+    fn pc(self, ip: u32) -> u32 {
+        ip.wrapping_add(match self {
+            Self::A32 => 8,
+            Self::T32 => 4,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    NoMoreBytes,
+    UnknownInstruction,
+    OperandCount,
+    Operand,
+    Condition,
+    Alignment,
+    Displacement,
+    Layout,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoMoreBytes => "incomplete instruction",
+            Self::UnknownInstruction => "unrecognized instruction",
+            Self::OperandCount => "incorrect operand count",
+            Self::Operand => "invalid operand",
+            Self::Condition => "incompatible condition or IT slot",
+            Self::Alignment => "misaligned target",
+            Self::Displacement => "target out of range",
+            Self::Layout => "incompatible instruction layout",
+        })
+    }
+}
+
+impl core::error::Error for Error {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Code(u16);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Mnemonic(u16);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Arm,
+    Narrow,
+    Wide,
+}
+enum Predicate {
+    Always,
+    It,
+    Field(u8),
+}
+struct Form {
+    encoding: Encoding,
+    value: u32,
+    mnemonic: Mnemonic,
+    predicate: Predicate,
+}
+
+impl Code {
+    fn form(self) -> &'static Form {
+        &generated::FORMS[self.0 as usize]
+    }
+
+    pub fn isa(self) -> Isa {
+        match self.form().encoding {
+            Encoding::Arm => Isa::A32,
+            _ => Isa::T32,
+        }
+    }
+
+    pub fn byte_len(self) -> usize {
+        if self.form().encoding == Encoding::Narrow {
+            2
+        } else {
+            4
+        }
+    }
+
+    pub fn mnemonic(self) -> Mnemonic {
+        self.form().mnemonic
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Instruction {
+    fields: u32,
+    target: u32,
+    code: Code,
+    slot: ItSlot,
+}
+
+impl Instruction {
+    /// Constructs a fixed encoding. An omitted condition inherits the current IT slot.
+    pub fn new(
+        code: Code,
+        slot: ItSlot,
+        condition: Option<Condition>,
+        operands: &[Operand],
+    ) -> Result<Self, Error> {
+        if operands.len() != code.slots().len() {
+            return Err(Error::OperandCount);
+        }
+        Self::build(code, slot, condition, |i| operands[i])
+    }
+
+    fn build(
+        code: Code,
+        slot: ItSlot,
+        condition: Option<Condition>,
+        operand: impl Fn(usize) -> Operand,
+    ) -> Result<Self, Error> {
+        let mut inst = Self {
+            code,
+            slot,
+            fields: code.form().value,
+            target: 0,
+        };
+        if code.isa() == Isa::A32 && slot != ItSlot::Outside {
+            return Err(Error::Condition);
+        }
+        match code.form().predicate {
+            Predicate::Field(pos) => {
+                let c = condition.unwrap_or(Condition::Al);
+                if c == Condition::Nv || (c == Condition::Al && code.isa() == Isa::T32) {
+                    return Err(Error::Condition);
+                }
+                inst.fields |= (c as u32) << pos;
+            }
+            _ if condition.is_some_and(|c| c != inst.condition().unwrap_or(Condition::Al)) => {
+                return Err(Error::Condition);
+            }
+            _ => {}
+        }
+        for (i, s) in code.slots().iter().enumerate() {
+            s.put(&mut inst, operand(i))?;
+        }
+        if generated::identify(code.form().encoding, inst.fields) != Some(code) {
+            return Err(Error::Operand);
+        }
+        Ok(inst)
+    }
+
+    pub const fn code(&self) -> Code {
+        self.code
+    }
+
+    pub const fn it_slot(&self) -> ItSlot {
+        self.slot
+    }
+
+    pub fn mnemonic(&self) -> Mnemonic {
+        self.code.mnemonic()
+    }
+
+    pub fn condition(&self) -> Option<Condition> {
+        match self.code.form().predicate {
+            Predicate::Always => None,
+            Predicate::It => self.slot.condition(),
+            Predicate::Field(pos) => Some(Condition::ALL[(self.fields >> pos & 15) as usize]),
+        }
+    }
+
+    pub fn branch_target(&self) -> Option<u32> {
+        self.code.relative().map(|_| self.target)
+    }
+
+    pub fn unpredictable(&self) -> bool {
+        self.code.constrained(self)
+    }
+
+    pub fn operand(&self, index: usize) -> Option<Operand> {
+        self.code.slots().get(index).map(|s| s.read(self))
+    }
+
+    pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + DoubleEndedIterator + '_ {
+        self.code.slots().iter().map(|s| s.read(self))
+    }
+
+    pub fn set_operand(&mut self, index: usize, value: Operand) -> Result<(), Error> {
+        let slots = self.code.slots();
+        if index >= slots.len() {
+            return Err(Error::OperandCount);
+        }
+        *self = Self::build(self.code, self.slot, self.condition(), |i| {
+            if i == index {
+                value
+            } else {
+                slots[i].read(self)
+            }
+        })?;
+        Ok(())
+    }
+}
+
+/// Selects the shortest applicable encoding at `ip` in the supplied execution slot.
+pub fn assemble(
+    isa: Isa,
+    slot: ItSlot,
+    condition: Option<Condition>,
+    mnemonic: Mnemonic,
+    operands: &[Operand],
+    ip: u32,
+) -> Result<Encoded, Error> {
+    let mut error = Error::OperandCount;
+    for &code in mnemonic.candidates() {
+        if code.isa() != isa {
+            continue;
+        }
+        match Instruction::new(code, slot, condition, operands).and_then(|i| {
+            if i.unpredictable() {
+                return Err(Error::Condition);
+            }
+            encode(&i, ip)
+        }) {
+            Ok(encoded) => return Ok(encoded),
+            Err(Error::OperandCount) => {}
+            Err(e) if !matches!(error, Error::Alignment | Error::Displacement) => error = e,
+            _ => {}
+        }
+    }
+    Err(error)
+}
+
+impl fmt::Display for Instruction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.mnemonic().name())?;
+        if let Some(Operand::It(state)) = self.operand(0) {
+            let c = state.slot().condition().unwrap();
+            let mut tail = state.advance();
+            while let Some(next) = tail.slot().condition() {
+                f.write_str(if next == c { "t" } else { "e" })?;
+                tail = tail.advance();
+            }
+            return write!(f, " {c}");
+        }
+        if let Some(c) = self.condition()
+            && c != Condition::Al
+        {
+            write!(f, "{c}")?;
+        }
+        for (i, op) in self.operands().enumerate() {
+            f.write_str(if i == 0 { " " } else { ", " })?;
+            match op {
+                Operand::Register(r) => write!(f, "{r}")?,
+                Operand::Immediate(v) => write!(f, "#{v}")?,
+                Operand::Address(a) => write!(f, "{a:#x}")?,
+                Operand::List(mask) => {
+                    f.write_str("{")?;
+                    let mut sep = "";
+                    for r in Register::ALL {
+                        if mask & (1 << r as u8) != 0 {
+                            write!(f, "{sep}{r}")?;
+                            sep = ", ";
+                        }
+                    }
+                    f.write_str("}")?;
+                }
+                Operand::It(_) => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+}

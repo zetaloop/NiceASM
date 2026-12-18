@@ -1,0 +1,137 @@
+use super::{Error, Instruction, ItState};
+use core::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Register {
+    R0,
+    R1,
+    R2,
+    R3,
+    R4,
+    R5,
+    R6,
+    R7,
+    R8,
+    R9,
+    R10,
+    R11,
+    R12,
+    SP,
+    LR,
+    PC,
+}
+
+impl Register {
+    pub const ALL: [Self; 16] = [
+        Self::R0,
+        Self::R1,
+        Self::R2,
+        Self::R3,
+        Self::R4,
+        Self::R5,
+        Self::R6,
+        Self::R7,
+        Self::R8,
+        Self::R9,
+        Self::R10,
+        Self::R11,
+        Self::R12,
+        Self::SP,
+        Self::LR,
+        Self::PC,
+    ];
+}
+
+impl fmt::Display for Register {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SP => f.write_str("sp"),
+            Self::LR => f.write_str("lr"),
+            Self::PC => f.write_str("pc"),
+            _ => write!(f, "r{}", *self as u8),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Operand {
+    Register(Register),
+    List(u16),
+    Immediate(u32),
+    Address(u32),
+    It(ItState),
+}
+
+impl From<Register> for Operand {
+    fn from(r: Register) -> Self {
+        Self::Register(r)
+    }
+}
+
+impl From<u32> for Operand {
+    fn from(value: u32) -> Self {
+        Self::Immediate(value)
+    }
+}
+
+pub(super) type Wire = &'static [(u8, u8)];
+
+pub(super) fn read(wire: Wire, word: u32) -> u32 {
+    wire.iter()
+        .fold(0, |v, &(pos, n)| (v << n) | (word >> pos & ((1 << n) - 1)))
+}
+
+pub(super) fn write(wire: Wire, mut value: u32) -> Result<u32, Error> {
+    let mut bits = 0;
+    for &(pos, n) in wire.iter().rev() {
+        bits |= (value & ((1 << n) - 1)) << pos;
+        value >>= n;
+    }
+    if value != 0 {
+        Err(Error::Operand)
+    } else {
+        Ok(bits)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Slot {
+    Reg(Wire),
+    List(u8),
+    Imm(Wire, u8),
+    Address,
+    It,
+}
+
+impl Slot {
+    pub(super) fn read(self, inst: &Instruction) -> Operand {
+        let w = inst.fields;
+        match self {
+            Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
+            Self::List(extra) => Operand::List((w as u16 & 255) | ((w as u16 >> 8) & 1) << extra),
+            Self::Imm(wire, shift) => Operand::Immediate(read(wire, w) << shift),
+            Self::Address => Operand::Address(inst.target),
+            Self::It => Operand::It(ItState(w as u8)),
+        }
+    }
+
+    pub(super) fn put(self, inst: &mut Instruction, op: Operand) -> Result<(), Error> {
+        inst.fields |= match (self, op) {
+            (Self::Reg(wire), Operand::Register(r)) => write(wire, r as u32)?,
+            (Self::List(extra), Operand::List(bits)) if bits & !(255 | (1 << extra)) == 0 => {
+                u32::from(bits & 255) | u32::from(bits >> extra) << 8
+            }
+            (Self::Imm(wire, shift), Operand::Immediate(v)) if v & ((1 << shift) - 1) == 0 => {
+                write(wire, v >> shift)?
+            }
+            (Self::Address, Operand::Address(v)) => {
+                inst.target = v;
+                0
+            }
+            (Self::It, Operand::It(state)) => u32::from(state.bits()),
+            _ => return Err(Error::Operand),
+        };
+        Ok(())
+    }
+}

@@ -6,11 +6,13 @@ extern crate alloc;
 mod label;
 #[cfg(any(feature = "aarch64", feature = "x86"))]
 mod macros;
-#[cfg(any(feature = "aarch64", feature = "x86"))]
+#[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 mod names;
 mod runs;
 pub use runs::Runs;
 
+#[cfg(feature = "aarch32")]
+pub mod aarch32;
 #[cfg(feature = "aarch64")]
 pub mod aarch64;
 #[cfg(feature = "x86")]
