@@ -16,7 +16,6 @@ pub(crate) struct State {
     pub mode: u8,
     pub easz: u8,
     pub osz: u8,
-    pub asz: u8,
     pub rex: u8,
     pub rep: u8,
     pub hint: u8,

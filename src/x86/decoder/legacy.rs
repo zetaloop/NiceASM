@@ -70,7 +70,6 @@ pub(crate) fn prefix(
     match op {
         0x66 => d.state.osz = 1,
         0x67 => {
-            d.state.asz = 1;
             d.state.easz = if d.bitness == Bitness::Bits32 { 1 } else { 2 };
             inst.set_address_size_bits(d.state.easz);
         }

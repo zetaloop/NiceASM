@@ -16,7 +16,7 @@ DOMAINS = {
     "Rm": 8,
     "Repeat": 4,
     "Lock": 2,
-    "AddressOverride": 2,
+    "Address32": 2,
     "B": 2,
     "B4": 2,
 }
@@ -376,7 +376,7 @@ def generate(
                     emitter.add(p, form, mode, osz, w, easz, asz, rex)
                     by_form[refs.setdefault(form, len(refs) + 1)].append(rex)
                 for idx, available in by_form.items():
-                    tests = dict(rest, AddressOverride=(asz,))
+                    tests = dict(rest, Address32=(int(easz == 2),))
                     if len(available) != (3 - int(w != 0) if mode == 2 else 1):
                         tests["Rex"] = tuple(available)
                     pages[p.map_info.map_id, op][lane].add(
@@ -407,7 +407,7 @@ def generate(
         "Rm": "d.state.rm",
         "Repeat": "d.state.rep",
         "Lock": "u8::from(inst.has_lock())",
-        "AddressOverride": "d.state.asz",
+        "Address32": "u8::from(d.state.easz==2)",
         "B": "(d.state.base_ext >> 3) & 1",
         "B4": "d.state.base_ext >> 4",
         **{names[k]: f"u8::from(d.options.{v})" for k, v in options.items()},
