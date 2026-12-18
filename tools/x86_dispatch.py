@@ -14,12 +14,17 @@ class Params(NamedTuple):
     layout: str
     banks: tuple[str, ...]
 
-    def fields(self, banks: int) -> tuple[str, ...]:
+    def fields(self, banks: int, shared_layout: bool) -> tuple[str, ...]:
+        code = f"Code::{self.code}"
         return (
-            f"Header{{code:Code::{self.code},layout:OperandLayout::{self.layout}}}",
+            code if shared_layout else header(code, self.layout),
             *(f"Register::{b}" for b in self.banks),
             *("Register::INVALID",) * (banks - len(self.banks)),
         )
+
+
+def header(code: str, layout: str) -> str:
+    return f"Header{{code:{code},layout:OperandLayout::{layout}}}"
 
 
 class Family(NamedTuple):
@@ -105,9 +110,11 @@ def emit_family(
     name = f"Family{number}"
     variants = rows[0]
     banks = max(len(p.banks) for p in variants)
-    names = ["headers", *(f"bank{i}" for i in range(banks))]
-    types = ["Header", *["Register"] * banks]
-    values = [[p.fields(banks) for p in row] for row in rows]
+    layout = variants[0].layout
+    shared = all(p.layout == layout for row in rows for p in row)
+    names = ["codes" if shared else "headers", *(f"bank{i}" for i in range(banks))]
+    types = ["Code" if shared else "Header", *["Register"] * banks]
+    values = [[p.fields(banks, shared) for p in row] for row in rows]
     fields, access, local_consts = [], [], []
     objects: list[list[str]] = [[] for _ in rows]
     indexed = False
@@ -137,6 +144,8 @@ def emit_family(
         params = ",".join(f"{name}{{{','.join(obj)}}}" for obj in objects)
         text.append(f"static PARAMS_{number}:[{name};{len(rows)}]=[{params}];")
 
+    if shared:
+        access[0] = header(access[0], layout)
     calls = {}
     for idx, p in zip(family.readers, variants, strict=True):
         reader = readers[idx]
