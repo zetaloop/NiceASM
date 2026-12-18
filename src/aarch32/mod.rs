@@ -1,6 +1,7 @@
 mod generated;
 mod immediate;
 mod it;
+mod memory;
 mod operand;
 mod record;
 mod relative;
@@ -8,6 +9,8 @@ mod relative;
 use core::fmt;
 use immediate::Expansion;
 pub use it::{Condition, ItSlot, ItState};
+use memory::AddressForm;
+pub use memory::{Memory, Offset};
 use operand::Slot;
 pub use operand::{Operand, Register};
 pub use record::{Decoded, Decoder, Encoded, encode};
@@ -272,7 +275,21 @@ impl fmt::Display for Instruction {
         for (i, op) in self.operands().enumerate() {
             f.write_str(if i == 0 { " " } else { ", " })?;
             match op {
-                Operand::Register(r) => write!(f, "{r}")?,
+                Operand::Register(r) => {
+                    write!(f, "{r}")?;
+                    if i == 0 && self.writeback() == Some(r) {
+                        f.write_str("!")?;
+                    }
+                }
+                Operand::Memory(m) => write!(f, "{m}")?,
+                Operand::BigEndian(big) => f.write_str(if big { "be" } else { "le" })?,
+                Operand::Interrupts(mask) => {
+                    for (flag, ch) in [(4, "a"), (2, "i"), (1, "f")] {
+                        if mask & flag != 0 {
+                            f.write_str(ch)?;
+                        }
+                    }
+                }
                 Operand::Immediate(v) => write!(f, "#{v}")?,
                 Operand::RotatedImmediate(_) => write!(
                     f,

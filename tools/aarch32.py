@@ -103,7 +103,23 @@ class Form:
                 return ["Slot::It"]
             case "pushpop16":
                 extra = 15 if "P" in self.fields else 14
-                return [f"Slot::List({extra})"]
+                return [f"Slot::List(Some({extra}))"]
+            case "ldstm16":
+                return [f"Slot::Reg({self.wire('Rn')})", "Slot::List(None)"]
+            case "ldst16_sp" | "ldst16_reg" | "ldst16_imm" | "ldsth16_imm":
+                if "Rm" in self.fields:
+                    offset = "AddressForm::Indexed"
+                elif "Rn" not in self.fields:
+                    offset = "AddressForm::Stack"
+                else:
+                    suffix = re.search(r"imm5::'(0+)'", self.decode)
+                    offset = f"AddressForm::Scaled({len(suffix[1]) if suffix else 0})"
+                return [f"Slot::Reg({self.wire('Rt')})", f"Slot::Memory({offset})"]
+            case "setpan16" | "hlt16":
+                key = next(k for k in self.fields if k.startswith("imm"))
+                return [f"Slot::Imm({self.wire(key)},0)"]
+            case "cps16":
+                return ["Slot::Endian" if "E" in self.fields else "Slot::Interrupts"]
             case "b_imm" | "b" | "b16" | "bcond" | "bcond16" | "bl" | "blx" | "cbznz16":
                 slots = [f"Slot::Reg({self.wire('Rn')})"] if "Rn" in self.fields else []
                 return [*slots, "Slot::Address"]
@@ -168,7 +184,10 @@ class Form:
             "InITBlock()": "inst.slot != ItSlot::Outside",
             "InITBlock() && !LastInITBlock()": "matches!(inst.slot, ItSlot::Inside(_))",
             "registers[15] == '1' && InITBlock() && !LastInITBlock()": "inst.fields & 256 != 0 && matches!(inst.slot, ItSlot::Inside(_))",
-            "BitCount(registers) < 1": "inst.fields & 511 == 0",
+            "BitCount(registers) < 1": "inst.fields & 255 == 0"
+            if self.group == "ldstm16"
+            else "inst.fields & 511 == 0",
+            "A::I::F == '000'": "inst.fields & 7 == 0",
             "firstcond == '1111' || (firstcond == '1110' && BitCount(mask) != 1)": "!ItState(inst.fields as u8).valid()",
             "m == 15": "inst.fields & 15 == 15"
             if self.encoding == "Arm"
@@ -192,6 +211,14 @@ def forms(source: Path):
                         "it16",
                         "hints16",
                         "pushpop16",
+                        "ldst16_sp",
+                        "ldst16_reg",
+                        "ldst16_imm",
+                        "ldsth16_imm",
+                        "ldstm16",
+                        "setpan16",
+                        "cps16",
+                        "hlt16",
                         "b_imm",
                         "b",
                         "b16",

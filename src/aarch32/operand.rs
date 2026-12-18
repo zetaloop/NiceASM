@@ -1,4 +1,4 @@
-use super::{Error, Instruction, ItState};
+use super::{AddressForm, Error, Instruction, ItState, Memory};
 use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,12 +57,21 @@ impl fmt::Display for Register {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
     Register(Register),
+    Memory(Memory),
+    BigEndian(bool),
+    Interrupts(u8),
     List(u16),
     Immediate(u32),
     /// Expanded value with nonzero rotation, clearing C instead of preserving it.
     RotatedImmediate(u8),
     Address(u32),
     It(ItState),
+}
+
+impl From<Memory> for Operand {
+    fn from(m: Memory) -> Self {
+        Self::Memory(m)
+    }
 }
 
 impl From<Register> for Operand {
@@ -102,7 +111,10 @@ pub(super) enum Slot {
     Reg(Wire),
     Sp,
     Modified,
-    List(u8),
+    List(Option<u8>),
+    Memory(AddressForm),
+    Endian,
+    Interrupts,
     Imm(Wire, u8),
     Address,
     It,
@@ -115,7 +127,12 @@ impl Slot {
             Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
             Self::Sp => Register::SP.into(),
             Self::Modified => inst.code.expansion().unwrap().read(inst, w),
-            Self::List(extra) => Operand::List((w as u16 & 255) | ((w as u16 >> 8) & 1) << extra),
+            Self::List(extra) => {
+                Operand::List((w as u16 & 255) | extra.map_or(0, |n| ((w as u16 >> 8) & 1) << n))
+            }
+            Self::Memory(form) => form.read(w).into(),
+            Self::Endian => Operand::BigEndian(w & 8 != 0),
+            Self::Interrupts => Operand::Interrupts((w & 7) as u8),
             Self::Imm(wire, shift) => Operand::Immediate(read(wire, w) << shift),
             Self::Address => Operand::Address(inst.target),
             Self::It => Operand::It(ItState(w as u8)),
@@ -133,9 +150,14 @@ impl Slot {
             (Self::Reg(wire), Operand::Register(r)) => write(wire, r as u32)?,
             (Self::Sp, Operand::Register(Register::SP)) => 0,
             (Self::Modified, op) => inst.code.expansion().unwrap().encode(inst, op)?,
-            (Self::List(extra), Operand::List(bits)) if bits & !(255 | (1 << extra)) == 0 => {
-                u32::from(bits & 255) | u32::from(bits >> extra) << 8
+            (Self::List(extra), Operand::List(bits))
+                if bits & !(255 | extra.map_or(0, |n| 1 << n)) == 0 =>
+            {
+                u32::from(bits & 255) | extra.map_or(0, |n| u32::from(bits >> n) << 8)
             }
+            (Self::Memory(form), Operand::Memory(m)) => form.encode(m)?,
+            (Self::Endian, Operand::BigEndian(big)) => u32::from(big) << 3,
+            (Self::Interrupts, Operand::Interrupts(mask)) if mask < 8 => u32::from(mask),
             (Self::Imm(wire, shift), Operand::Immediate(v)) if v & ((1 << shift) - 1) == 0 => {
                 write(wire, v >> shift)?
             }
