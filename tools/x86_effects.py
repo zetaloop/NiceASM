@@ -298,14 +298,17 @@ def entry_checks(enc: Encodings, variants: dict) -> dict[str, str]:
             tests = ("Fred(false)", "SupervisorShadow", "Kernel")
         elif op in {"ERETS", "ERETU"}:
             tests = ("Fred(true)", "Kernel")
-        elif op in {"SYSRET", "SYSRET64", "SYSEXIT"}:
-            tests = ("Fred(false)", "Kernel")
+        elif op in {"SYSRET", "SYSRET64", "SYSRET_AMD", "SYSEXIT"}:
+            tests = ("Fred(false)", "Kernel", "RealSegments(false)")
+        elif op == "SYSCALL_AMD":
+            tests = ("Fred(false)",)
+        elif op == "SYSENTER":
+            tests = ("Descriptors",)
         elif p.ii.extension == "AMD_INVLPGB":
             tests = ("RealSegments(false)", "Kernel")
         elif p.ii.extension == "SNP" or op in {
             "WRUSSD",
             "WRUSSQ",
-            "SYSRET_AMD",
             "ENCLS",
             "ENCLV",
             "PCONFIG",
@@ -989,7 +992,20 @@ def registers(
                     add("When", write, guarded("CS", "LoadSegments"))
                     add("When", read, guarded("SS", "Ia32e(true)"))
                     add("When", write, guarded("SS", "Fred(true)", "User(true)"))
-                if r.iclass in {"SYSCALL", "SYSENTER"}:
+                if r.iclass == "SYSCALL_AMD":
+                    # AMD APM vol. 3: compatibility mode enters 64-bit code via CSTAR.
+                    terms.pop(("Reg", lookup("rIP", mode, easz, eosz), "Write"))
+                    for reg in ("CS", "SS"):
+                        add("Reg", "w", reg)
+                    for action in ("r", "w"):
+                        add("When", action, guarded("EIP", "Ia32e(false)"))
+                        add("When", action, guarded("RIP", "Ia32e(true)"))
+                    add("When", "w", guarded("ECX", "Ia32e(false)"))
+                    for reg in ("RCX", "R11"):
+                        add("When", "w", guarded(reg, "Ia32e(true)"))
+                    add("When", "r", guarded("SSP", "Ia32e(true)", "Shadow"))
+                    add("When", "w", guarded("SSP", "Ia32e(true)", "SupervisorShadow"))
+                elif r.iclass in {"SYSCALL", "SYSENTER"}:
                     for reg in ("RCX", "R11"):
                         if ("Reg", reg, "Write") in terms:
                             terms.pop(("Reg", reg, "Write"))
@@ -1042,6 +1058,21 @@ def registers(
                     for action in ("cr", "cw"):
                         add("When", action, guarded("SSP", *tests))
                 elif r.category == "SYSRET" and r.iclass != "RSM":
+                    for reg in ("CS", "SS"):
+                        add("Reg", "w", reg)
+                    if r.iclass == "SYSEXIT" and mode != 2:
+                        for narrow, wide in (("ESP", "RSP"), ("EIP", "RIP")):
+                            terms.pop(("Reg", narrow, "Write"))
+                            add("When", "w", guarded(narrow, "Ia32e(false)"))
+                            add("When", "w", guarded(wide, "Ia32e(true)"))
+                    if r.iclass == "SYSRET_AMD":
+                        add("Reg", "r", "ECX")
+                    elif r.iclass in {"SYSRET", "SYSRET64"}:
+                        # Both forms replace RIP and take the same flag bits from R11.
+                        terms.pop(("Reg", "EIP", "Write"), None)
+                        terms.pop(("Reg", "R11", "Read"), None)
+                        add("Reg", "w", "RIP")
+                        add("RestoreFlags", "r", "R11")
                     add("When", "w", guarded("SSP", "UserShadow", "Fred(false)"))
                 elif r.category == "SYSCALL":
                     add("When", "cr", guarded("SSP", "Shadow"))
@@ -1111,8 +1142,12 @@ def registers(
                             add("Reg", "cw", value)
                 status = flags[code, mode]
                 if status is None:
-                    for action in ("r", "w", "cw"):
-                        add("Flags", action)
+                    if r.iclass == "SYSCALL_AMD":
+                        add("When", "r", bind("Flags", None, ("Ia32e(true)",)))
+                    else:
+                        add("Flags", "r")
+                    add("Flags", "w")
+                    add("Flags", "cw")
                 else:
                     for mask, action in zip(status, ("r", "w", "cw"), strict=True):
                         if mask:

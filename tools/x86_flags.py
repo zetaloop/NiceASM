@@ -88,6 +88,8 @@ def flag_rules(
                 if any(corrected[1:]):
                     raise ValueError(f"Unexpected NF flag write: {r.iform_enum}")
                 rule = ("Plain", action)
+            elif r.iclass == "SYSCALL_AMD":
+                rule = ("AmdCall", action)
             elif r.iclass in SHIFTS:
                 ops = codes[code].operands
                 if (

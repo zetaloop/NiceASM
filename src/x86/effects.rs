@@ -327,6 +327,7 @@ pub(crate) enum Source {
     Reg(Register),
     Upper(Register),
     Status(u8),
+    RestoreFlags(Register),
     Saved(u8),
     When(u8),
     Stack,
@@ -979,6 +980,13 @@ impl Effects<'_> {
                 bits = Some(RegisterBits::range(0..1));
                 Register::AL
             }
+            Source::RestoreFlags(r) => {
+                bits = Some(RegisterBits::masked(
+                    1,
+                    self.flag_effects(values).written.into(),
+                )?);
+                r
+            }
             Source::Status(mask) => {
                 return Some(RegisterAccess {
                     register: self.status_register(),
@@ -1143,6 +1151,13 @@ impl Effects<'_> {
             }
             Source::Reg(r) => r,
             Source::Stack => self.stack_register(),
+            Source::Flags => {
+                return Some(RegisterAccess {
+                    register: self.status_register(),
+                    access,
+                    bits: Some(RegisterBits::masked(1, self.flags().read.into())?),
+                });
+            }
             _ => unreachable!(),
         };
         (r != Register::INVALID).then(|| RegisterAccess::whole(r, access))

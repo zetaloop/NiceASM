@@ -68,6 +68,7 @@ pub(crate) enum FlagRule {
     Repeat(u8, u8),
     Shift(Count, u8, Option<u8>),
     Compare(u8, u8),
+    AmdCall(u8),
     Entry([u8; 3], u8, EntryKind),
     Checked(u8, u8),
     Leaves([u8; 3]),
@@ -137,6 +138,17 @@ impl Effects<'_> {
             FlagRule::Mode(ids) => action(ids[self.mode.code as usize]),
             FlagRule::Suppress(a, b) => action(if i.modifiers().no_flags { b } else { a }),
             FlagRule::Repeat(a, b) => action(if i.repeat_prefix() == 0 { a } else { b }),
+            FlagRule::AmdCall(id) => {
+                let legacy = F {
+                    cleared: F::IF | F::VM | F::RF,
+                    ..F::default()
+                };
+                match self.mode.ia32e() {
+                    Some(false) => legacy,
+                    Some(true) => action(id),
+                    None => legacy.either(action(id)),
+                }
+            }
             FlagRule::Entry(ids, fred, kind) => {
                 let fred = action(fred);
                 let classic = if !matches!(kind, EntryKind::System)

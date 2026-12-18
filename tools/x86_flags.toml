@@ -32,8 +32,11 @@ STI = { "if vif" = "set conditional" }
 "INT INT1 INT3 INTO" = { all = "read cleared conditional" }
 # Intel SDM vol. 2, SYSCALL: saved RFLAGS and the IA32_FMASK mask.
 SYSCALL = { all = "read cleared conditional" }
-# AMD APM vol. 3, SYSCALL: legacy clears IF/VM/RF; compatibility mode also saves flags and applies SFMASK.
+# AMD APM vol. 3, SYSCALL in compatibility mode: save flags and apply SFMASK.
 SYSCALL_AMD = { all = "read cleared conditional", "vm rf" = "cleared" }
+# AMD APM vol. 3, SYSRET: only execution in 64-bit code restores R11.
+SYSRET_AMD = { all = "", if = "set" }
+"SYSRET SYSRET64" = { "vm rf" = "cleared" }
 # Intel SDM vol. 2, UIRET: RFLAGS restore mask 00254DD5H; UIF is a separate register.
 UIRET = { "tf df nt rf ac id" = "written" }
 # Intel SDM vol. 3C, VMPTRST, VMXOFF and VM-instruction result conventions.

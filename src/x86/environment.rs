@@ -56,11 +56,12 @@ impl Mode {
             .then_some(first)
     }
 
+    pub(super) fn ia32e(self) -> Option<bool> {
+        self.execution_is(|v| matches!(v, ExecutionMode::Long | ExecutionMode::Compatibility))
+    }
+
     pub(crate) fn fred_enabled(self) -> Option<bool> {
-        and(
-            self.fred,
-            self.execution_is(|v| matches!(v, ExecutionMode::Long | ExecutionMode::Compatibility)),
-        )
+        and(self.fred, self.ia32e())
     }
 
     pub(crate) fn real_segments(self) -> Option<bool> {
@@ -138,13 +139,8 @@ impl Effects<'_> {
             When::Legacy => m.execution_is(|v| {
                 matches!(v, ExecutionMode::Protected | ExecutionMode::Virtual8086)
             }),
-            When::Ia32e(want) => m.execution_is(|v| {
-                matches!(v, ExecutionMode::Long | ExecutionMode::Compatibility) == want
-            }),
-            When::LongIdt => and(
-                m.fred_enabled().map(|v| !v),
-                m.execution_is(|v| matches!(v, ExecutionMode::Compatibility | ExecutionMode::Long)),
-            ),
+            When::Ia32e(want) => m.ia32e().map(|v| v == want),
+            When::LongIdt => and(m.fred_enabled().map(|v| !v), m.ia32e()),
             When::Descriptors => m.execution_is(|v| v != ExecutionMode::Real),
             When::Shadow => m.shadow(),
             When::TransferShadow => and(
