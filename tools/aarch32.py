@@ -5,9 +5,28 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from . import names
-from .aarch64_decode import diagram, node_dispatch, pattern, remaining
+from .aarch64_decode import diagram, node_dispatch, pattern
 
 type Fields = dict[str, tuple[int, int]]
+
+SHIFTED = {"dpint_shiftr", "shiftr"} | {
+    f"{family}_{kind}"
+    for family in ("intdp3reg", "intdp2reg", "logic3reg")
+    for kind in ("immsh", "regsh")
+}
+
+
+def split_pattern(bits: str, keys: str, fields: Fields) -> tuple[int, int]:
+    mask = value = 0
+    for name in keys.split(":"):
+        pos, n = fields[name]
+        fixed, ones = pattern(bits[:n], pos)
+        mask |= fixed
+        value |= ones
+        bits = bits[n:]
+    assert not bits
+    return mask, value
+
 
 MODIFIED = {"intdp2reg_imm", "intdp1reg_imm", "log2reg_imm", "dpint_immm"}
 IMMEDIATES = MODIFIED | {
@@ -36,6 +55,7 @@ class Form:
     operation: str
     group: str
     template: str
+    optional: bool
 
     def wire(self, *keys: str) -> str:
         return "&" + str([self.fields[key] for key in keys])
@@ -48,7 +68,7 @@ class Form:
         return "Some(Expansion::Arm)"
 
     def uses_carry(self) -> str:
-        if "PSTATE.C = carry" not in self.operation:
+        if self.group not in IMMEDIATES or "PSTATE.C = carry" not in self.operation:
             return "false"
         if "setflags : boolean = !InITBlock()" in self.decode:
             return "inst.slot == ItSlot::Outside"
@@ -69,12 +89,7 @@ class Form:
         )
 
     def binding(self) -> str:
-        if (
-            "Rdn" in self.fields
-            or self.group == "adjsp16"
-            or (self.template.endswith("SP, <Rm>")
-            and "{SP, }" in self.template)
-        ):
+        if "Rdn" in self.fields or "{SP, }SP" in self.template:
             if "Rm" in self.fields and self.mnemonic in {
                 "ADD",
                 "AND",
@@ -90,17 +105,21 @@ class Form:
                 if "Rs" in self.fields and "DM" not in self.fields
                 else "Commutative"
             )
-        if "{<Rd>, }" in self.template:
+        if self.optional:
             return "Optional"
         return "Direct"
 
     def registers(self) -> list[str]:
         slots = []
-        for key in dict.fromkeys(re.findall(r"<(R\w+)>|\b(SP)\b", self.template)):
-            k, sp = key
+        for k, sp in dict.fromkeys(re.findall(r"<(R\w+)>|\b(SP)\b", self.template)):
             if sp:
                 slots.append("Slot::Sp")
             elif k == "Rs":
+                if "stype" in self.fields:
+                    slots.append(
+                        f"Slot::Variable({self.fields['stype'][0]},{self.fields[k][0]})"
+                    )
+                    continue
                 kind = re.search(r"(\w+) <Rs>", self.template)
                 assert kind
                 slots.append(f"Slot::RegShift(ShiftKind::{kind[1].title()})")
@@ -114,7 +133,14 @@ class Form:
         if "#0" in self.template:
             slots.append("Slot::Imm(&[],0)")
         if self.group == "shift16_imm":
-            slots.append("Slot::Shift")
+            slots.append(f"Slot::Shift(11,{self.wire('imm5')})")
+        elif "DecodeImmShift(" in self.decode:
+            amount = (
+                self.wire("imm5")
+                if "imm5" in self.fields
+                else self.wire("imm3", "imm2")
+            )
+            slots.append(f"Slot::Shift({self.fields.get('stype', (4, 2))[0]},{amount})")
         return slots
 
     def data(self) -> list[str]:
@@ -146,6 +172,8 @@ class Form:
         return slots
 
     def slots(self) -> list[str]:
+        if self.group in SHIFTED or self.group == "mul_abd":
+            return self.registers()
         if self.group in IMMEDIATES:
             return self.data()
         match self.group:
@@ -258,6 +286,19 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
+        if self.group in SHIFTED or self.group == "mul_abd":
+            tests = []
+            for q in checks:
+                for part in q.split(" || "):
+                    expr = part.strip("()")
+                    if expr.endswith(" && !setflags") and self.setflags():
+                        continue
+                    assert re.fullmatch(r"[dnms] == 15(?: && !setflags)?", expr)
+                    pos, width = self.fields["R" + expr[0]]
+                    assert width == 4
+                    mask = 15 << pos
+                    tests.append(f"inst.fields & {mask:#x} == {mask:#x}")
+            return " || ".join(tests)
         return " || ".join(rules[q] for q in checks if q != "cond != '1110'")
 
 
@@ -268,12 +309,19 @@ def forms(source: Path):
             group = section.attrib["id"]
             layout = section.find("regdiagram")
             assert layout is not None
+            index_fields = (
+                diagram(layout.findall("box"))[2]
+                if group in SHIFTED | MODIFIED | {"addsub16_2h"}
+                else {}
+            )
             narrow = layout.get("form") == "16"
             for row in section.findall("instructiontable/tbody/tr[@iformfile]"):
                 file = row.attrib["iformfile"]
                 if (
                     not narrow
                     and group not in IMMEDIATES
+                    and group not in SHIFTED
+                    and not (isa == "t32" and file == "mul.xml")
                     and group
                     not in {
                         "b_imm",
@@ -306,7 +354,7 @@ def forms(source: Path):
                     if q := box.get("constraint"):
                         assert q.startswith("!= ")
                         excluded.append(pattern(q[3:], fields[box.attrib["name"]][0]))
-                if group in MODIFIED:
+                if index_fields:
                     for header, cell in zip(
                         section.findall(".//th[@class='bitfields']"),
                         row.findall("td[@class='bitfield']"),
@@ -314,22 +362,23 @@ def forms(source: Path):
                     ):
                         if cell.text and cell.text.startswith("!= "):
                             assert header.text
-                            key = pattern(cell.text[3:], fields[header.text][0])
+                            key = split_pattern(
+                                cell.text[3:], header.text, index_fields
+                            )
                             if key not in excluded:
                                 excluded.append(key)
-                if group == "addsub16_2h" and "DN" in fields:
-                    excluded.append((0x87, 0x85))
                 body = cls.find("ps_section")
                 op = root.find("ps_section/ps[@secttype='Operation']/pstext")
-                template = entry.find("asmtemplate")
-                assert body is not None and op is not None and template is not None
+                templates = entry.findall("asmtemplate")
+                assert body is not None and op is not None and templates
                 decode = " ".join("".join(body.itertext()).split())
                 if "if H == '1' then Undefined()" in decode:
                     mask |= 1 << fields["H"][0]
                 if "if cond != '1110' then UnpredictableProcedure()" in decode:
                     should |= 15 << 28
                     default |= 14 << 28
-                text = " ".join("".join(template.itertext()).split())
+                spellings = [" ".join("".join(t.itertext()).split()) for t in templates]
+                text = spellings[0]
                 mnemonic = re.match(r"\w+", text)
                 assert mnemonic
                 yield Form(
@@ -346,6 +395,7 @@ def forms(source: Path):
                     "".join(op.itertext()),
                     group,
                     text,
+                    any("{<Rd>, }" in t or "{, <Rm>}" in t for t in spellings),
                 )
 
 
@@ -354,7 +404,9 @@ def generate(source: Path, output: Path) -> None:
     lines = ["use super::*;"]
     codes = [f.name for f in rows]
     mnemonics = sorted({n for f in rows for n in (f.mnemonic, f.spelling())})
-    mnemonics.extend(n + s for n in ("LSL", "LSR", "ASR", "ROR") for s in ("", "S"))
+    mnemonics.extend(
+        n + s for n in ("LSL", "LSR", "ASR", "ROR", "RRX") for s in ("", "S")
+    )
     for ty, labels in (("Code", codes), ("Mnemonic", mnemonics)):
         lines.append(f"impl {ty}{{")
         lines.extend(f"pub const {n}: Self = Self({i});" for i, n in enumerate(labels))
@@ -430,14 +482,30 @@ def generate(source: Path, output: Path) -> None:
         "pub(super) fn identify(encoding:Encoding,word:u32)->Option<Code>{match encoding{"
     )
     for kind in ("Arm", "Narrow", "Wide"):
-        matches = defaultdict(list)
+        by_guard = defaultdict(list)
         for f in rows:
             if f.encoding == kind:
-                for mask, value in remaining(f.mask, f.value, f.excluded):
-                    matches[mask].append((value, f"Some(Code::{f.name})"))
+                by_guard[tuple(f.excluded)].append(f)
         lines.append(f"Encoding::{kind}=>{{")
-        lines.extend(node_dispatch(matches, ["None"]))
-        lines.append("}")
+        for excluded, forms_with_guard in by_guard.items():
+            if excluded:
+                test = " && ".join(
+                    f"word & {mask:#x} != {value:#x}" for mask, value in excluded
+                )
+                if len(forms_with_guard) == 1:
+                    f = forms_with_guard[0]
+                    lines.append(
+                        f"if word & {f.mask:#x} == {f.value:#x} && {test} {{return Some(Code::{f.name});}}"
+                    )
+                    continue
+                lines.append(f"if {test}{{")
+            matches = defaultdict(list)
+            for f in forms_with_guard:
+                matches[f.mask].append((f.value, f"Some(Code::{f.name})"))
+            lines.extend(node_dispatch(matches, []))
+            if excluded:
+                lines.append("}")
+        lines.append("None}")
     lines.append("}}")
     output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(lines) + "\n")

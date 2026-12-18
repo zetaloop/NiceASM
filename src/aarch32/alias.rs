@@ -1,6 +1,6 @@
 use super::{
     Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, Mnemonic, Operand, Shift, ShiftKind,
-    encode,
+    Slot, encode,
 };
 
 pub(super) enum Binding {
@@ -33,10 +33,16 @@ impl Instruction {
     pub fn preferred(&self) -> Preferred<'_> {
         let mut name = self.mnemonic();
         let mut count = self.code.slots().len();
-        if name == Mnemonic::MOV || name == Mnemonic::MOVS {
+        let last = self.operands().next_back();
+        if let Some(Operand::Shift(Shift::Immediate(ShiftKind::Lsl, 0))) = last {
+            count -= 1;
+        } else if name == Mnemonic::MOV || name == Mnemonic::MOVS {
             let flags = name == Mnemonic::MOVS;
-            match self.operands().next_back() {
-                Some(Operand::Shift(Shift::Immediate(ShiftKind::Lsl, 0))) => count -= 1,
+            match last {
+                Some(Operand::Shift(Shift::Rrx)) => {
+                    name = if flags { Mnemonic::RRXS } else { Mnemonic::RRX };
+                    count -= 1;
+                }
                 Some(Operand::Shift(Shift::Immediate(k, _) | Shift::Register(k, _))) => {
                     name = k.mnemonic(flags)
                 }
@@ -90,6 +96,22 @@ impl Code {
     ) -> Result<Instruction, Error> {
         let build = |args: &[Operand]| Instruction::new(self, slot, cond, args);
         let slots = self.slots();
+        if matches!(slots.last(), Some(Slot::Shift(..)))
+            && !matches!(ops.last(), Some(Operand::Shift(_)))
+        {
+            let shift = Operand::Shift(Shift::Immediate(ShiftKind::Lsl, 0));
+            if ops.len() + 1 == slots.len() {
+                return Instruction::build(self, slot, cond, |i| {
+                    ops.get(i).copied().unwrap_or(shift)
+                });
+            }
+            if let (Binding::Optional, [n, m]) = (self.binding(), ops)
+                && slots.len() == 4
+            {
+                return build(&[*n, *n, *m, shift]);
+            }
+            return Err(Error::OperandCount);
+        }
         if ops.len() == slots.len() {
             return build(ops);
         }
@@ -98,9 +120,6 @@ impl Code {
             (Binding::Commutative, [d, n, m]) if d == m => build(&[*d, *n]),
             (Binding::Optional, [n, rest @ ..]) if slots.len() == ops.len() + 1 => {
                 Instruction::build(self, slot, cond, |i| if i < 2 { *n } else { rest[i - 2] })
-            }
-            (_, [d, m]) if self == Self::MOV_R_T2 => {
-                build(&[*d, *m, Shift::Immediate(ShiftKind::Lsl, 0).into()])
             }
             _ => Err(Error::OperandCount),
         }
@@ -120,7 +139,18 @@ pub fn assemble(
     let spelling;
     let mut ops = operands;
     let mut base = mnemonic;
-    if mnemonic.candidates().is_empty() {
+    if matches!(mnemonic, Mnemonic::RRX | Mnemonic::RRXS) {
+        let [d, m] = operands else {
+            return Err(Error::OperandCount);
+        };
+        spelling = [*d, *m, Shift::Rrx.into()];
+        ops = &spelling;
+        base = if mnemonic == Mnemonic::RRX {
+            Mnemonic::MOV
+        } else {
+            Mnemonic::MOVS
+        };
+    } else if mnemonic.candidates().is_empty() {
         let flags = ShiftKind::ALL.iter().any(|k| k.mnemonic(true) == mnemonic);
         let k = ShiftKind::ALL
             .into_iter()

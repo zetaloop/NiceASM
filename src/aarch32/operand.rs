@@ -70,15 +70,19 @@ impl ShiftKind {
 pub enum Shift {
     Immediate(ShiftKind, u8),
     Register(ShiftKind, Register),
+    Rrx,
 }
 
 impl fmt::Display for Shift {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Self::Immediate(kind, _) | Self::Register(kind, _)) = self;
+        let (Self::Immediate(kind, _) | Self::Register(kind, _)) = self else {
+            return f.write_str("rrx");
+        };
         f.write_str(["lsl ", "lsr ", "asr ", "ror "][*kind as usize])?;
         match self {
             Self::Register(_, r) => write!(f, "{r}"),
             Self::Immediate(_, n) => write!(f, "#{n}"),
+            Self::Rrx => unreachable!(),
         }
     }
 }
@@ -146,7 +150,8 @@ pub(super) fn write(wire: Wire, mut value: u32) -> Result<u32, Error> {
 pub(super) enum Slot {
     Reg(Wire),
     RegShift(ShiftKind),
-    Shift,
+    Shift(u8, Wire),
+    Variable(u8, u8),
     Sp,
     Modified,
     List(Option<u8>),
@@ -166,9 +171,17 @@ impl Slot {
             Self::RegShift(kind) => {
                 Shift::Register(kind, Register::ALL[(w >> 3 & 7) as usize]).into()
             }
-            Self::Shift => {
-                let kind = ShiftKind::ALL[(w >> 11 & 3) as usize];
-                let n = (w >> 6 & 31) as u8;
+            Self::Variable(kind, rs) => Shift::Register(
+                ShiftKind::ALL[(w >> kind & 3) as usize],
+                Register::ALL[(w >> rs & 15) as usize],
+            )
+            .into(),
+            Self::Shift(pos, wire) => {
+                let kind = ShiftKind::ALL[(w >> pos & 3) as usize];
+                let n = read(wire, w) as u8;
+                if kind == ShiftKind::Ror && n == 0 {
+                    return Shift::Rrx.into();
+                }
                 Shift::Immediate(
                     kind,
                     if n == 0 && kind != ShiftKind::Lsl {
@@ -207,14 +220,28 @@ impl Slot {
             {
                 (r as u32) << 3
             }
-            (Self::Shift, Operand::Shift(Shift::Immediate(k, n)))
-                if match k {
-                    ShiftKind::Lsl => n < 32,
-                    ShiftKind::Lsr | ShiftKind::Asr => (1..=32).contains(&n),
-                    ShiftKind::Ror => false,
-                } =>
-            {
-                (k as u32) << 11 | u32::from(n & 31) << 6
+            (Self::Variable(pos, rs), Operand::Shift(Shift::Register(kind, r))) => {
+                (kind as u32) << pos | (r as u32) << rs
+            }
+            (Self::Shift(pos, wire), Operand::Shift(shift)) => {
+                let (kind, n) = match shift {
+                    Shift::Rrx => (ShiftKind::Ror, 0),
+                    Shift::Immediate(k, n)
+                        if match k {
+                            ShiftKind::Lsl => n < 32,
+                            ShiftKind::Lsr | ShiftKind::Asr => (1..=32).contains(&n),
+                            ShiftKind::Ror => (1..32).contains(&n),
+                        } =>
+                    {
+                        (k, n)
+                    }
+                    _ => return Err(Error::Operand),
+                };
+                let bits = (kind as u32) << pos | write(wire, u32::from(n & 31))?;
+                if inst.fields & (3 << pos) & !bits != 0 {
+                    return Err(Error::Operand);
+                }
+                bits
             }
             (Self::Sp, Operand::Register(Register::SP)) => 0,
             (Self::Modified, op) => inst.code.expansion().unwrap().encode(inst, op)?,
