@@ -12,6 +12,9 @@ use super::{
     vex::{Field, Form},
 };
 
+// Displacements and immediates are stored as full words before the encoded length is known.
+pub(super) type Buffer = [u8; 32];
+
 pub(crate) struct Literal {
     pub field: u8,
     pub widths: [i8; 3],
@@ -313,7 +316,7 @@ pub fn encode(
     ip: u64,
     output: &mut Vec<u8>,
 ) -> Result<usize, EncodeError> {
-    let mut buf = [0u8; 15];
+    let mut buf = Buffer::default();
     let len = encode_into(bits, instruction, ip, &mut buf)?;
     output.extend_from_slice(&buf[..len]);
     Ok(len)
@@ -322,7 +325,7 @@ pub fn encode(
 impl Instruction {
     /// CPU requirements of the canonical encoding that `encode` would append at `ip`.
     pub fn requirements(&self, bits: Bitness, ip: u64) -> Result<super::Requirements, EncodeError> {
-        let mut bytes = [0; 15];
+        let mut bytes = Buffer::default();
         let n = encode_into(bits, self, ip, &mut bytes)?;
         Ok(encoding_requirements(bits, self.code(), &bytes[..n]))
     }
@@ -341,7 +344,7 @@ pub(crate) fn encode_into(
     bits: Bitness,
     instruction: &Instruction,
     ip: u64,
-    output: &mut [u8; 15],
+    output: &mut Buffer,
 ) -> Result<usize, EncodeError> {
     let code = instruction.code();
     let id = code.encoder_index().ok_or(EncodeError::InvalidCode)?;

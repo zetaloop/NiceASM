@@ -63,7 +63,7 @@ impl Plan {
         self.reach.len()
     }
 
-    pub(crate) fn write_into(&self, opcode: u8, out: &mut [u8; 15]) -> usize {
+    pub(crate) fn write_into(&self, opcode: u8, out: &mut super::Buffer) -> usize {
         let mut n = 0;
         if let Some(seg) = self.segment {
             out[n] = seg;
@@ -92,7 +92,7 @@ impl Plan {
     }
 
     pub(crate) fn write(&self, opcode: u8, out: &mut Vec<u8>) {
-        let mut buf = [0u8; 15];
+        let mut buf = super::Buffer::default();
         let n = self.write_into(opcode, &mut buf);
         out.extend_from_slice(&buf[..n]);
     }
@@ -271,7 +271,7 @@ pub(super) fn encode(
     bits: Bitness,
     inst: &Instruction,
     ip: u64,
-    out: &mut [u8; 15],
+    out: &mut super::Buffer,
 ) -> Result<usize, EncodeError> {
     let code = inst.code();
     let chosen = plan(form, bits, code, inst, ip, |_| Some(inst.values[0]))?;

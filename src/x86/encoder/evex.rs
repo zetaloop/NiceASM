@@ -20,7 +20,7 @@ pub(super) fn encode(
     bits: Bitness,
     inst: &Instruction,
     ip: u64,
-    out: &mut [u8; 15],
+    buf: &mut super::Buffer,
 ) -> Result<usize, EncodeError> {
     if inst.has_legacy_modifiers() {
         return Err(EncodeError::Modifiers);
@@ -282,7 +282,6 @@ pub(super) fn encode(
     let p1 = (form.prefix & 0x83) | p1_vvvv | (ubit << 2);
 
     let segment = segment_byte(inst.segment(), bits, 0)?;
-    let mut buf = [0u8; 32];
     let mut pos = 0;
     if let Some(seg) = segment {
         buf[pos] = seg;
@@ -314,6 +313,5 @@ pub(super) fn encode(
         let rel = displacement(a.relative, a.disp, ip.wrapping_add(pos as u64))? as u32;
         buf[disp_pos..disp_pos + 4].copy_from_slice(&rel.to_le_bytes());
     }
-    out[..pos].copy_from_slice(&buf[..pos]);
     Ok(pos)
 }

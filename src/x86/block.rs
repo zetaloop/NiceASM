@@ -703,7 +703,7 @@ impl Block {
             code,
             inst,
             self.features.active().then_some(|plan: relative::Plan| {
-                let mut bytes = [0; 15];
+                let mut bytes = encoder::Buffer::default();
                 let n = plan.write_into(code.opcode().byte, &mut bytes);
                 self.supports(code, &bytes[..n])
             }),
@@ -1226,7 +1226,7 @@ impl Block {
             } else {
                 let mut probe = instruction;
                 probe.values[0] = 0;
-                let mut buf = [0u8; 15];
+                let mut buf = encoder::Buffer::default();
                 match encoder::encode_into(self.bitness, &probe, 0, &mut buf) {
                     Ok(len) => self.nodes.push(Node::AbsBranch {
                         item,
@@ -1247,7 +1247,7 @@ impl Block {
             let target = explicit_target.unwrap_or(Target::Address(dest));
             let mut probe = instruction;
             probe.values[MEMORY_SLOT] = 0;
-            let mut buf = [0u8; 15];
+            let mut buf = encoder::Buffer::default();
             match encoder::encode_into(self.bitness, &probe, 0, &mut buf) {
                 Ok(len) => self.nodes.push(Node::RipMem {
                     item,

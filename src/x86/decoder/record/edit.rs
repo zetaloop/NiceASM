@@ -1,7 +1,7 @@
 use super::{Bitness, Decoded, Decoder, EditError, FieldKind};
 use crate::x86::{
     EncodeError, Encoding, Error, Instruction, Memory, Operand, Register,
-    encoder::{branch_form, disp8, encode_into},
+    encoder::{Buffer, branch_form, disp8, encode_into},
     generated::{evex, legacy, vex},
     instruction::MEMORY_SLOT,
     metadata::Slot,
@@ -223,7 +223,7 @@ impl Decoded {
                 inst.set_address_size(self.instruction.address_size());
             }
         }
-        let mut buf = [0; 15];
+        let mut buf = Buffer::default();
         let len = encode_into(self.bitness, &inst, 0, &mut buf).map_err(EditError::Encode)?;
         let mut d = Decoder::new(self.bitness, &buf[..len], 0);
         d.options = self.options;

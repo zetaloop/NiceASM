@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::encoder::{EncodeError, encode_into, encoding_requirements};
+use super::encoder::{Buffer, EncodeError, encode_into, encoding_requirements};
 use super::generated::{
     MNEMONIC_OFFSETS, MODES, OPERAND_SLOTS, REG_CLASS_IDS, REG_CLASS_MASKS, SELECT_FLAGS,
 };
@@ -264,7 +264,7 @@ pub(crate) fn select(
     let mut best_code = Code::INVALID;
     let mut best_len = 0usize;
     let mut first_size_sig = None;
-    let mut cand_buf = [0u8; 15];
+    let mut cand_buf = Buffer::default();
 
     for raw_id in start..end {
         let flags = SELECT_FLAGS[raw_id as usize];

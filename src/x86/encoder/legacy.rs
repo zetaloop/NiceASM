@@ -150,7 +150,7 @@ pub(super) fn encode(
     bits: Bitness,
     inst: &Instruction,
     ip: u64,
-    out: &mut [u8; 15],
+    buf: &mut super::Buffer,
 ) -> Result<usize, EncodeError> {
     let f = legacy::fields(form, bits, inst)?;
     let lock = inst.has_lock();
@@ -271,7 +271,6 @@ pub(super) fn encode(
     }
     let opcode = inst.code().opcode();
     let op = opcode.byte | (f.op & 7);
-    let mut buf = [0u8; 32];
     let mut n = 0;
     if let Some(seg) = segment {
         buf[n] = seg;
@@ -344,6 +343,5 @@ pub(super) fn encode(
         let rel = super::displacement(relative, displacement, ip.wrapping_add(n as u64))? as u32;
         buf[disp_pos..disp_pos + 4].copy_from_slice(&rel.to_le_bytes());
     }
-    out[..n].copy_from_slice(&buf[..n]);
     Ok(n)
 }
