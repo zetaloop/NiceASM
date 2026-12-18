@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from itertools import product
+from itertools import batched, product
 from math import prod
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -68,7 +68,7 @@ def select(
     rows = [valid.get(point, -1) for point in product(*used)]
     sizes = list(map(len, used))
     guards, fields = [], set()
-    index = ""
+    terms = []
     for i, (k, values) in enumerate(zip(axes, used, strict=True)):
         if invalid := sorted(set(domains[k]) - set(values)):
             guards.append(f"matches!({expr[k]},{alternatives(invalid)})")
@@ -92,9 +92,26 @@ def select(
         ]
         sizes[i] = len(groups)
         if len(groups) > 1:
-            term = column(expr[k], mapping, columns)
-            index = f"({index})*{len(groups)}+{term}" if index else term
+            terms.append((column(expr[k], mapping, columns), len(groups)))
             fields.add(k)
+
+    index = ""
+    stride = len(rows)
+    for term, size in terms:
+        if index and stride == 8:
+            # Share whole rows so the trailing fields can be evaluated during the lookup.
+            blocks = {}
+            ids = [
+                blocks.setdefault(row, len(blocks))
+                for row in batched(rows, stride, strict=True)
+            ]
+            # Account for the directory load and bounds checks in the generated handler.
+            if len(blocks) <= 256 and len(ids) + stride * len(blocks) + 128 < len(rows):
+                directory = columns.setdefault(bytes(ids), len(columns))
+                index = f"usize::from(COLUMN_{directory}[{index}])"
+                rows = [v for block in blocks for v in block]
+        index = f"({index})*{size}+{term}" if index else term
+        stride //= size
     return " || ".join(guards), index, rows, fields
 
 
