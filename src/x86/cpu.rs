@@ -58,14 +58,37 @@ pub fn exact(features: &[Feature]) -> impl Fn(Feature) -> Option<bool> + Copy + 
     declared(features, Some(false))
 }
 
+fn amd(read: &mut impl FnMut(u32, u32, Register) -> Option<u32>) -> Option<bool> {
+    let vendor = [
+        read(0, 0, Register::EBX)?.to_le_bytes(),
+        read(0, 0, Register::EDX)?.to_le_bytes(),
+        read(0, 0, Register::ECX)?.to_le_bytes(),
+    ];
+    match vendor.as_flattened() {
+        b"AuthenticAMD" => Some(true),
+        b"GenuineIntel" => Some(false),
+        _ => None,
+    }
+}
+
+fn test(f: Feature, read: &mut impl FnMut(u32, u32, Register) -> Option<u32>) -> Option<bool> {
+    let c = f.cpuid()?;
+    let word = read(c.leaf, c.subleaf, c.register)?;
+    Some(c.values.contains(&(word & c.mask)))
+}
+
 /// Resolves hardware features using the supplied CPUID register values.
 pub fn cpuid(
     mut read: impl FnMut(u32, u32, Register) -> Option<u32>,
 ) -> impl FnMut(Feature) -> Option<bool> {
-    move |f| {
-        let c = f.cpuid()?;
-        let word = read(c.leaf, c.subleaf, c.register)?;
-        Some(c.values.contains(&(word & c.mask)))
+    move |f| match f {
+        Feature::SYSCALL_LEGACY => Some(amd(&mut read)? && test(Feature::SYSCALL, &mut read)?),
+        Feature::SEP_LONG if amd(&mut read)? => Some(false),
+        Feature::SEP_LONG => super::environment::and(
+            test(Feature::SEP, &mut read),
+            test(Feature::INTEL64, &mut read),
+        ),
+        _ => test(f, &mut read),
     }
 }
 

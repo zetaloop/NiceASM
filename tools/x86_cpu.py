@@ -146,6 +146,7 @@ def generate(
         "LWP.80000001.0.ECX[15]",
         "FMA4.80000001.0.ECX[16]",
         "TBM.80000001.0.ECX[21]",
+        "SYSCALL.80000001.0.EDX[11]",
         "3DNOWEXT.80000001.0.EDX[30]",
         "3DNOW.80000001.0.EDX[31]",
         "LWPVAL.8000001C.0.EDX[1]",
@@ -190,6 +191,8 @@ def generate(
     # AMD 22466 Table 1 and APM Vol. 2 Table 13-13 distinguish subsets within XED's sets.
     alternatives["3DNOWEXT"] = [("3DNOWEXT",)]
     alternatives["LWPVAL"] = [("LWP", "LWPVAL")]
+    alternatives["AMD"] = [("SYSCALL_LEGACY",)]
+    alternatives["SEP_LONG"] = [("SEP_LONG",)]
     opaque = (
         {a for groups in alternatives.values() for g in groups for a in g}
         | {f for _, f in CONTROLS.values()}
@@ -234,7 +237,15 @@ def generate(
         for c, d in codes.items()
         if d.isa_set == "I86" and d.opcode.space == 0 and d.opcode.map == 1
     )
-    sets = [*isa_sets, "CET_IBT", "CR4_ACCESS", "SKINIT_ACCESS", "3DNOWEXT", "LWPVAL"]
+    sets = [
+        *isa_sets,
+        "CET_IBT",
+        "CR4_ACCESS",
+        "SKINIT_ACCESS",
+        "3DNOWEXT",
+        "LWPVAL",
+        "SEP_LONG",
+    ]
     overrides = [
         (sets.index("CET_IBT"), IBT),
         (sets.index("I386"), escaped),
@@ -253,19 +264,21 @@ def generate(
             sorted(c for c, d in codes.items() if d.mnemonic == "LWPVAL"),
         ),
     ]
-    register_cases = defaultdict(list)
+    conditional = defaultdict(list)
     for c, d in codes.items():
+        if d.isa_set == "SEP":
+            conditional[("bits==Bitness::Bits64", sets.index("SEP_LONG"))].append(c)
         for op in d.operands:
             # Intel 386 PRM §14.2; SDM Vol. 3B, Architecture Compatibility: CR4 came after CR0..CR3.
             if "CR4" in op.registers:
-                register_cases[
+                conditional[
                     (
                         "bits!=Bitness::Bits64 && (modrm >> 3 & 7) == 4",
                         sets.index("CR4_ACCESS"),
                     )
                 ].append(c)
             if d.isa_set == "I86" and d.opcode.map == 0 and op.registers & {"FS", "GS"}:
-                register_cases[
+                conditional[
                     (
                         "bits==Bitness::Bits16 && matches!(modrm >> 3 & 7,4|5)",
                         isa_sets.index("I386"),
@@ -273,7 +286,7 @@ def generate(
                 ].append(c)
     special = "".join(
         "|".join(f"Code::{c}" for c in sorted(cs)) + f" if {cond}=>{idx},"
-        for (cond, idx), cs in sorted(register_cases.items())
+        for (cond, idx), cs in sorted(conditional.items())
     )
     arms = "".join(
         "|".join(f"crate::x86::Code::{c}" for c in names) + f"=>{i},"
