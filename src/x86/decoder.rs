@@ -59,6 +59,8 @@ pub struct DecoderOptions {
     pub mpx: bool,
     pub cet: bool,
     pub cldemote: bool,
+    /// Reserved 0F 0D memory forms alias PREFETCH; register forms are invalid (AMD APM Table A-7).
+    pub prefetch_aliases: bool,
     pub prefetchit: bool,
     pub prefetchrst: bool,
     pub wbnoinvd: bool,
@@ -81,6 +83,7 @@ impl Default for DecoderOptions {
             mpx: true,
             cet: true,
             cldemote: true,
+            prefetch_aliases: false,
             prefetchit: true,
             prefetchrst: true,
             wbnoinvd: true,

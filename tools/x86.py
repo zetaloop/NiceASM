@@ -532,6 +532,9 @@ def definitions(
             else:
                 if operand.name.startswith("MEM"):
                     kind = "Memory"
+                    # XED's mprefetch width models a cache line; the encoded operand is m8.
+                    if code == "mprefetch":
+                        size = element_size = 8
                 elif operand.name == "AGEN":
                     kind = "Address"
                 elif operand.name.startswith("IMM"):
@@ -689,6 +692,7 @@ def definitions(
                 "MOV_CR": "MOV",
                 "MOV_DR": "MOV",
                 "PEXTRW_SSE4": "PEXTRW",
+                "PREFETCH_EXCLUSIVE": "PREFETCH",
                 "RET_FAR": "RETF",
                 "RET_NEAR": "RET",
                 "SYSCALL_AMD": "SYSCALL",

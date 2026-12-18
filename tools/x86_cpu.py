@@ -88,11 +88,16 @@ def recognition(text: list[str], pages: dict, specs: list, domains: dict) -> Non
                         (*s[:j], 1 - s[j], *s[j + 1 :]) not in choices for s in choices
                     )
                 ]
-                selected = ",".join(f"Feature::{selectors[j]}" for j in axes)
                 accepted = {sum(s[j] << k for k, j in enumerate(axes)) for s in choices}
                 mask = sum(1 << s for s in accepted)
-                values[point] = f"(&[{selected}],{mask})"
-                widest = max(widest, len(axes))
+                selected = [selectors[j] for j in axes]
+                if selected == ["ICACHE_PREFETCH"]:
+                    # The instruction's ISA set accepts either flag; a NOP needs both absent.
+                    selected = [] if mask == 2 else ["ICACHE_PREFETCH", "PREFETCHI"]
+                    mask = 1
+                terms = ",".join(f"Feature::{f}" for f in selected)
+                values[point] = f"(&[{terms}],{mask})"
+                widest = max(widest, len(selected))
             used = set()
             body = select(
                 values, tuple(expr.get(k, k) for k in ("Lane", *fields)), used
@@ -125,7 +130,7 @@ def generate(
     cpuid = reader.read_file(str(source))
     records = {}
     alternatives = {}
-    for name in isa_sets[1:]:
+    for name in [*isa_sets[1:], "PREFETCHW"]:
         groups = []
         for group in cpuid.get("XED_ISA_SET_" + name.upper(), ()):
             terms = []
@@ -147,6 +152,7 @@ def generate(
         "FMA4.80000001.0.ECX[16]",
         "TBM.80000001.0.ECX[21]",
         "SYSCALL.80000001.0.EDX[11]",
+        "MMXEXT.80000001.0.EDX[22]",
         "3DNOWEXT.80000001.0.EDX[30]",
         "3DNOW.80000001.0.EDX[31]",
         "LWPVAL.8000001C.0.EDX[1]",
@@ -159,6 +165,7 @@ def generate(
         "VMGEXIT_PARAMETER.8000001F.0.EAX[17]",
         "RMPQUERY.8000001F.0.EAX[6]",
         "RMPREAD.8000001F.0.EAX[21]",
+        "PREFETCHI.80000021.0.EAX[20]",
         "RMPOPT.80000025.0.EDX[0]",
         "RMPCHKD.80000025.0.EDX[2]",
     ):
@@ -193,6 +200,10 @@ def generate(
     alternatives["LWPVAL"] = [("LWP", "LWPVAL")]
     alternatives["AMD"] = [("SYSCALL_LEGACY",)]
     alternatives["SEP_LONG"] = [("SEP_LONG",)]
+    alternatives["SSE_PREFETCH"] = [("SSE",), ("MMXEXT",)]
+    alternatives["PREFETCH"] = [("PREFETCH",)]
+    alternatives["PREFETCHW"].append(("PREFETCH",))
+    alternatives["ICACHE_PREFETCH"].append(("PREFETCHI",))
     opaque = (
         {a for groups in alternatives.values() for g in groups for a in g}
         | {f for _, f in CONTROLS.values()}
@@ -229,6 +240,8 @@ def generate(
     )
     for k, (name, feature) in CONTROLS.items():
         test = f"Feature::{feature}" + ("|Feature::CET_IBT" if k == "CET" else "")
+        if k == "PREFETCHIT":
+            test += "|Feature::PREFETCHI"
         text.append(f"{test}=>o.{name}=v,")
     text.append('_=>unreachable!("invalid decode control"),}}')
     # XED groups the escaped near Jcc, MOV CR/DR, FS/GS stack and two-operand IMUL with I86.
@@ -245,11 +258,15 @@ def generate(
         "3DNOWEXT",
         "LWPVAL",
         "SEP_LONG",
+        "PREFETCH",
+        "PREFETCHW",
     ]
     overrides = [
         (sets.index("CET_IBT"), IBT),
         (sets.index("I386"), escaped),
         (sets.index("SKINIT_ACCESS"), ("SKINIT_EAX", "STGI")),
+        (sets.index("PREFETCH"), ("PREFETCH_EXCLUSIVE_MEMMPREFETCH",)),
+        (sets.index("PREFETCHW"), ("PREFETCHW_0F0DR1", "PREFETCHW_0F0DR3")),
         (
             sets.index("3DNOWEXT"),
             sorted(

@@ -418,6 +418,20 @@ def generate(
     kinds = [modrm_kinds(enc, maps[i]) for i in range(len(maps))]
     targets, banks_by_reader = operand_targets(refs, signatures)
     recognition(text, pages, targets, domains)
+    # AMD APM Table A-7: /2 and /4..7 alias /0, while /1 and /3 both prefetch for write.
+    domains["PrefetchAliases"] = (0, 1)
+    expr["PrefetchAliases"] = "u8::from(d.options.prefetch_aliases)"
+    for rules in pages[1, 0x0D].values():
+        for row in tuple(rules):
+            idx, tests = row
+            conditions = dict(tests)
+            reg = conditions.get("Reg")
+            if reg == (0,):
+                conditions.update(Reg=(2, 4, 5, 6, 7), PrefetchAliases=(1,))
+                rules.add((idx, tuple(sorted(conditions.items()))))
+            elif reg not in {(1,), (3,)}:
+                rules.remove(row)
+                rules.add((idx, (*tests, ("PrefetchAliases", (0,)))))
     shapes = x86_dispatch.emit(text, pages, targets, kinds, domains, expr)
     emit_readers(text, shapes, banks_by_reader)
     numbers = emitter.emit(text)

@@ -82,6 +82,21 @@ pub fn cpuid(
     mut read: impl FnMut(u32, u32, Register) -> Option<u32>,
 ) -> impl FnMut(Feature) -> Option<bool> {
     move |f| match f {
+        Feature::PREFETCH => {
+            if !amd(&mut read)? {
+                return Some(false);
+            }
+            let w = test(Feature::PREFETCHW, &mut read);
+            if w == Some(true) {
+                return w;
+            }
+            match read(0x8000_0001, 0, Register::EDX) {
+                Some(bits) if bits & ((1 << 29) | (1 << 31)) != 0 => Some(true),
+                Some(_) => w,
+                None => None,
+            }
+        }
+        Feature::PREFETCH_NOP if amd(&mut read)? => Some(false),
         Feature::SYSCALL_LEGACY => Some(amd(&mut read)? && test(Feature::SYSCALL, &mut read)?),
         Feature::SEP_LONG if amd(&mut read)? => Some(false),
         Feature::SEP_LONG => super::environment::and(
