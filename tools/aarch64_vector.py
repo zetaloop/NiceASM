@@ -15,17 +15,15 @@ class Tables:
         self.elements: dict[tuple[str, ...], int] = {}
         self.forms: dict[str, int] = {}
         self.readers: dict[str, str] = {}
-        self.vectors: dict[str, int] = {}
 
     def register(self, cls: str, start: int, *, stack: bool = False) -> str:
         kind = "StackRegister" if stack else "Register"
-        slot = f"{kind}(RegisterClass::{cls}, {start})"
-        return self.direct(slot, slot)
+        slot = f"Slot::{kind}(RegisterClass::{cls}, {start})"
+        return self.direct(slot, f"{slot}.read(inst)")
 
     def direct(self, slot: str, reader: str) -> str:
-        slot = f"Slot::{slot}"
         for method in ("preferred", "read"):
-            self.readers[f"{slot}.{method}(inst)"] = f"Reader::{reader}"
+            self.readers[f"{slot}.{method}(inst)"] = reader
         return slot
 
     def emit(self) -> list[str]:
@@ -283,8 +281,9 @@ def vector(
     )
     if count:
         return f"Slot::List(&{form}, {count},{stride})", exclusions
-    index = tables.vectors.setdefault(form, len(tables.vectors))
-    return tables.direct(f"Vector(&{form})", f"Vector({index})"), exclusions
+    return tables.direct(
+        f"Slot::Vector(&{form})", f"{form}.read(inst.fields).into()"
+    ), exclusions
 
 
 def vector_form(

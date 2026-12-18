@@ -552,39 +552,32 @@ def emit(
                 "_=>Spelling(inst.code.0),},",
             ]
         )
-    readers = tables.readers.copy()
-    computed = []
-    for expr in dict.fromkeys(s for _, ops in spellings for s in ops):
-        if expr in readers:
-            continue
-        i = len(computed)
-        computed.append(f"arg_{i}")
-        readers[expr] = f"Reader::Computed({i})"
+    readers: dict[str, int] = {}
+    operands = [
+        [readers.setdefault(tables.readers.get(e, e), len(readers)) for e in ops]
+        for _, ops in spellings
+    ]
+    width = max(map(len, operands))
+    for expr, i in readers.items():
         lines.append(f"fn arg_{i}(inst: &Instruction) -> Operand {{ {expr} }}")
+    names = ",".join(f"arg_{i}" for i in readers.values())
     lines.append(
-        "pub(super) fn read_vector(n:u16,word:u32)->super::RegOperand{match n{"
-    )
-    lines.extend(f"{i}=>{form}.read(word)," for form, i in tables.vectors.items())
-    lines.append("_=>unreachable!(),}}")
-    lines.append(
-        f"pub(super) static COMPUTED:[fn(&Instruction)->Operand;{len(computed)}]=[{','.join(computed)}];"
+        f"pub(super) static READERS:[fn(&Instruction)->Operand;{len(readers)}]=[{names}];"
     )
     lines.append(f"pub(super) static MNEMONICS: [Mnemonic; {len(spellings)}] = [")
     lines.extend(f"Mnemonic::{name}," for name, _ in spellings)
     lines.extend(
         [
             "];",
-            "use super::alias::Reader;",
-            "impl Spelling { pub(super) fn operands(self) -> &'static [Reader] {",
-            f"static OPERANDS: [&[Reader]; {len(spellings)}] = [",
+            "impl Spelling { #[inline] pub(super) fn operands(self) -> &'static [u16] {",
+            f"static OPERANDS: [(u8,[u16;{width}]); {len(spellings)}] = [",
         ]
     )
-    lines.extend(
-        "&[" + ",".join(readers[e] for e in ops) + "]," for _, ops in spellings
-    )
+    for row in operands:
+        lines.append(f"({len(row)},{row + [0] * (width - len(row))}),")
     lines.extend(
         [
-            "]; OPERANDS[self.0 as usize] } }",
+            "]; let (n,row)=&OPERANDS[self.0 as usize]; &row[..*n as usize] } }",
             "pub(super) fn preferred(inst: &Instruction) -> Spelling {",
             "let bits = inst.fields; match inst.code {",
             *preferred,
