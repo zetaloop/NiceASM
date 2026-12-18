@@ -18,6 +18,7 @@ from . import (
     x86_memory,
     x86_vex,
 )
+from .names import lookup
 from .x86_encoding import Encodings, Form, Opcode, pattern_calls, register_fields
 from .x86_flags import flag_rules
 
@@ -216,23 +217,31 @@ def identifiers(name: str, names: list[str], displays: list[str]) -> str:
         f"pub const {identifier(value)}: Self = Self({index});"
         for index, value in enumerate(names)
     )
-    joined = "".join(displays)
-    offset_bits = 16 if len(joined.encode()) < (1 << 16) else 32
-    offsets = [0]
-    for value in displays:
-        offsets.append(offsets[-1] + len(value.encode()))
-    offset_list = ", ".join(map(str, offsets))
+    if name in {"Mnemonic", "Register"}:
+        storage = lookup(displays, "Self(i)", 1)
+        get = "Self::NAMES.get(self.0 as usize)"
+    else:
+        joined = "".join(displays)
+        offset_bits = 16 if len(joined.encode()) < (1 << 16) else 32
+        offsets = [0]
+        for value in displays:
+            offsets.append(offsets[-1] + len(value.encode()))
+        storage = ""
+        get = f"""
+        const TEXT: &str = {json.dumps(joined)};
+        static OFFSETS: [u{offset_bits}; {len(offsets)}] = {offsets};
+        let index = self.0 as usize;
+        &TEXT[OFFSETS[index] as usize..OFFSETS[index + 1] as usize]
+    """
     return f"""
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct {name}(pub(crate) u{bits});
 impl {name} {{
     {constants}
+    {storage}
     #[inline]
     pub fn name(self) -> &'static str {{
-        const TEXT: &str = {json.dumps(joined)};
-        static OFFSETS: [u{offset_bits}; {len(offsets)}] = [{offset_list}];
-        let index = self.0 as usize;
-        &TEXT[OFFSETS[index] as usize..OFFSETS[index + 1] as usize]
+        {get}
     }}
     pub fn all() -> impl ExactSizeIterator<Item = Self> {{
         (0..{len(names)}).map(|index| Self(index as u{bits}))

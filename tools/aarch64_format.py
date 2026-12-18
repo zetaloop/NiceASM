@@ -1,6 +1,8 @@
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from .names import lookup
+
 if TYPE_CHECKING:
     from .aarch64 import Form
 
@@ -57,21 +59,10 @@ def generate(rows: list[Form]) -> list[str]:
 
 
 def spellings(mnemonics: list[str], registers: dict[str, list[str]]) -> list[str]:
-    def lookup(names: list[str], index: str) -> str:
-        offsets = [0]
-        for name in names:
-            offsets.append(offsets[-1] + len(name))
-        assert offsets[-1] <= 0xFFFF
-        return (
-            f"static OFFSETS:[u16;{len(offsets)}]={offsets};"
-            f'const TEXT:&str="{"".join(names).lower()}";'
-            f"let i={index}; &TEXT[usize::from(OFFSETS[i])..usize::from(OFFSETS[i+1])]"
-        )
-
     lines = [
-        "impl Mnemonic { pub(super) fn spelling(self)->&'static str {",
-        lookup(mnemonics, "usize::from(self.0)"),
-        "} }",
+        "impl Mnemonic {",
+        lookup(mnemonics, "Self(i)"),
+        "pub(super) fn spelling(self)->&'static str {Self::NAMES.get(usize::from(self.0))} }",
         "impl Register { pub(super) fn spelling(self)->&'static str {",
         "let start:usize=match self.class {",
     ]
@@ -79,5 +70,13 @@ def spellings(mnemonics: list[str], registers: dict[str, list[str]]) -> list[str
     for cls, group in registers.items():
         lines.append(f"RegisterClass::{cls}=>{len(names)},")
         names.extend(group)
-    lines.extend(["};", lookup(names, "start+usize::from(self.number)"), "} }"])
+    values = ",".join(f"Self::{n}" for n in names)
+    lines.extend(
+        [
+            "}; Self::NAMES.get(start+usize::from(self.number)) }",
+            f"const VALUES: [Self;{len(names)}]=[{values}];",
+            lookup(names, "Self::VALUES[i as usize]"),
+            "}",
+        ]
+    )
     return lines
