@@ -45,6 +45,22 @@ pub enum Condition {
 }
 
 impl Condition {
+    pub(super) const NAMES: [&str; 16] = [
+        "eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al",
+        "nv",
+    ];
+
+    pub const fn from_name(name: &str) -> Option<Self> {
+        let mut i = 0;
+        while i < Self::NAMES.len() {
+            if Self::NAMES[i].eq_ignore_ascii_case(name) {
+                return Some(Self::ALL[i]);
+            }
+            i += 1;
+        }
+        None
+    }
+
     /// Mask of the architectural NZCV register bits used by this condition.
     pub const fn flags_read(self) -> u32 {
         use Flag::*;
@@ -178,6 +194,14 @@ pub enum Operand {
     Memory(Memory),
     /// Resolved address, or target page for ADRP.
     Address(u64),
+}
+
+crate::macros::immediates!(u8, u16, u32, u64, i8, i16, i32, i64);
+
+impl From<Condition> for Operand {
+    fn from(value: Condition) -> Self {
+        Self::Condition(value)
+    }
 }
 
 impl From<Register> for Operand {

@@ -1153,6 +1153,14 @@ def generate(source: Path, registers: Path, output: Path) -> None:
             + "];"
         )
         lines.append("NAMES[self.0 as usize] } }")
+    addressed = {f.mnemonic for f in rows if f.relative is not None}
+    addressed.update(a.mnemonic for f in rows if f.relative for a in f.aliases)
+    assert all(f.operands[-1] == "Slot::Address" for f in rows if f.relative)
+    lines.append(
+        "impl Mnemonic {pub const fn takes_target(self)->bool {matches!(self,"
+        + "|".join(f"Self::{n}" for n in sorted(addressed))
+        + ")}}"
+    )
     lines.append("impl Register {")
     register_names = {}
     for cls in (*"WXBHSDQVZP", "PN"):

@@ -306,17 +306,7 @@ impl From<Memory> for Operand {
     }
 }
 
-macro_rules! immediates {
-    ($($kind:ty),*) => {
-        $(impl From<$kind> for Operand {
-            fn from(value: $kind) -> Self {
-                Self::Immediate(value as u64)
-            }
-        })*
-    };
-}
-
-immediates!(u8, u16, u32, u64, i8, i16, i32, i64);
+crate::macros::immediates!(u8, u16, u32, u64, i8, i16, i32, i64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {

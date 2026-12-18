@@ -224,24 +224,7 @@ impl fmt::Display for Arrangement {
 
 impl fmt::Display for Condition {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(match self {
-            Self::Eq => "eq",
-            Self::Ne => "ne",
-            Self::Cs => "cs",
-            Self::Cc => "cc",
-            Self::Mi => "mi",
-            Self::Pl => "pl",
-            Self::Vs => "vs",
-            Self::Vc => "vc",
-            Self::Hi => "hi",
-            Self::Ls => "ls",
-            Self::Ge => "ge",
-            Self::Lt => "lt",
-            Self::Gt => "gt",
-            Self::Le => "le",
-            Self::Al => "al",
-            Self::Nv => "nv",
-        })
+        out.write_str(Self::NAMES[*self as usize])
     }
 }
 

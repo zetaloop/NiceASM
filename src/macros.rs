@@ -1,3 +1,14 @@
+macro_rules! immediates {
+    ($($kind:ty),*) => {
+        $(impl From<$kind> for Operand {
+            fn from(value: $kind) -> Self {
+                Self::Immediate(value as u64)
+            }
+        })*
+    };
+}
+pub(crate) use immediates;
+
 // Collect the local names before emitting any instructions so forward references and
 // trailing labels work without one recursive macro expansion per instruction.
 #[doc(hidden)]
