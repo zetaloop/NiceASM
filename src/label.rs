@@ -82,12 +82,12 @@ impl Sub<i64> for Label {
 }
 
 /// Pre-allocated entry labels and original-address index for splicing or instrumenting a decoded sequence.
-pub struct DecodedMap {
+pub struct DecodedMap<K = u64> {
     labels: Vec<Label>,
-    entries: Vec<(u64, Target)>,
+    entries: Vec<(K, Target)>,
 }
 
-impl DecodedMap {
+impl<K: Copy + Ord> DecodedMap<K> {
     pub(crate) fn with_capacity(n: usize) -> Self {
         Self {
             labels: Vec::with_capacity(n),
@@ -97,7 +97,7 @@ impl DecodedMap {
 
     pub(crate) fn extend(
         &mut self,
-        entries: impl IntoIterator<Item = (u64, Label)>,
+        entries: impl IntoIterator<Item = (K, Label)>,
         target: impl Fn(Label) -> Target,
     ) {
         for (ip, label) in entries {
@@ -113,7 +113,7 @@ impl DecodedMap {
     }
 
     /// The mapped instruction targets at an original instruction address.
-    pub fn targets(&self, ip: u64) -> impl Iterator<Item = Target> + '_ {
+    pub fn targets(&self, ip: K) -> impl Iterator<Item = Target> + '_ {
         let start = self.entries.partition_point(|&(entry, _)| entry < ip);
         self.entries[start..]
             .iter()

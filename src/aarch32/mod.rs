@@ -1,4 +1,5 @@
 mod alias;
+mod block;
 mod generated;
 mod immediate;
 mod it;
@@ -11,6 +12,10 @@ mod system;
 pub use crate::arm::FloatImm;
 use alias::Binding;
 pub use alias::{Preferred, assemble};
+pub use block::{
+    Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, Label,
+    Target, encode_blocks, relocate, relocate_blocks, relocate_into,
+};
 use core::fmt;
 use immediate::Expansion;
 pub use immediate::Imm;
@@ -25,7 +30,7 @@ pub use record::{Decoded, Decoder, Encoded, encode};
 use relative::{OffsetKind, Relative};
 pub use system::SysReg;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Isa {
     A32,
     T32,

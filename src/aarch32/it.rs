@@ -76,6 +76,31 @@ impl ItSlot {
 pub struct ItState(pub(super) u8);
 
 impl ItState {
+    pub(super) fn after(self, code: Option<super::Code>, word: u32) -> Self {
+        if code == Some(super::Code::IT_T1) {
+            Self(word as u8)
+        } else {
+            self.advance()
+        }
+    }
+
+    // After the initial condition, each slot contributes its polarity bit.
+    pub(super) fn recover(slots: impl Iterator<Item = ItSlot>) -> Option<Self> {
+        let mut bits = 0;
+        for (i, slot) in slots.take(4).enumerate() {
+            let c = slot.condition()? as u8;
+            if i == 0 {
+                bits = c << 4;
+            } else {
+                bits |= (c & 1) << (4 - i);
+            }
+            if matches!(slot, ItSlot::Last(_)) {
+                return Some(Self(bits | (8 >> i)));
+            }
+        }
+        None
+    }
+
     pub const fn from_bits(bits: u8) -> Self {
         Self(bits)
     }

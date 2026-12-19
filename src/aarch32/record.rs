@@ -98,7 +98,7 @@ impl Decoded {
         self.rebuild(&self.inst, ip)
     }
 
-    fn rebuild(&self, updated: &Instruction, ip: u32) -> Result<Encoded, Error> {
+    pub(super) fn rebuild(&self, updated: &Instruction, ip: u32) -> Result<Encoded, Error> {
         let code = updated.code;
         let mut keep = code.reserved()
             & self.inst.code.reserved()
@@ -114,9 +114,12 @@ impl Decoded {
             keep |= 0xf0000;
         }
         if code == self.inst.code
-            && updated.target == self.inst.target
             && let Some(rule) = code.relative()
-            && rule.base(code.isa().pc(ip)) == rule.base(code.isa().pc(self.ip))
+            && updated.target.wrapping_sub(rule.base(code.isa().pc(ip)))
+                == self
+                    .inst
+                    .target
+                    .wrapping_sub(rule.base(code.isa().pc(self.ip)))
         {
             return Ok(Encoded::new(code, raw ^ self.inst.fields ^ updated.fields));
         }
@@ -203,11 +206,7 @@ impl<'a> Decoder<'a> {
         };
         let slot = self.state.slot();
         let code = generated::identify(encoding, word);
-        self.state = if code == Some(Code::IT_T1) {
-            ItState(word as u8)
-        } else {
-            self.state.advance()
-        };
+        self.state = self.state.after(code, word);
         let code = code.ok_or(Error::UnknownInstruction)?;
         let canonical = code.canonical(word) | code.zero_sign(word);
         let (fields, target) = match code.relative() {
