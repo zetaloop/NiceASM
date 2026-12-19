@@ -1,5 +1,5 @@
 use super::{
-    BitRange, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, Mnemonic, Operand,
+    BitRange, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, Memory, Mnemonic, Operand,
     Register, Shift, ShiftKind, Slot, encode,
 };
 
@@ -29,16 +29,35 @@ pub struct Preferred<'a> {
     inst: &'a Instruction,
     name: Mnemonic,
     count: usize,
+    stack: Option<u16>,
     pub(super) bits: Option<BitRange>,
 }
 
 impl Instruction {
     pub fn preferred(&self) -> Preferred<'_> {
         let mut name = self.mnemonic();
+        use Mnemonic as M;
         let mut count = self.code.slots().len();
         let last = self.operands().next_back();
         let mut bits = None;
-        if let Some(Operand::Bits(range)) = last {
+        let mut stack = None;
+        if let Some(Operand::List(list)) = last
+            && matches!(name, M::LDM | M::STMDB)
+            && self.operand(0) == Some(Register::SP.writeback())
+            && list.count_ones() > 1
+        {
+            name = if name == M::LDM { M::POP } else { M::PUSH };
+            count = 1;
+            stack = Some(list);
+        } else if let Some(Operand::Memory(mem)) = last
+            && ((name == M::LDR && mem == Memory::post(Register::SP, 4))
+                || (name == M::STR && mem == Memory::pre(Register::SP, -4)))
+            && let Some(Operand::Register(rt)) = self.operand(0)
+        {
+            name = if name == M::LDR { M::POP } else { M::PUSH };
+            count = 1;
+            stack = Some(1 << rt as u8);
+        } else if let Some(Operand::Bits(range)) = last {
             bits = Some(range);
             count += usize::from(range.valid());
         } else if let Some(Operand::Shift(Shift::Immediate(ShiftKind::Lsl | ShiftKind::Ror, 0))) =
@@ -68,6 +87,7 @@ impl Instruction {
             inst: self,
             name,
             count,
+            stack,
             bits,
         }
     }
@@ -80,6 +100,9 @@ impl Preferred<'_> {
     pub fn operand(&self, i: usize) -> Option<Operand> {
         if i >= self.count {
             return None;
+        }
+        if let Some(list) = self.stack {
+            return Some(Operand::List(list));
         }
         if self.inst.code == Code::MUL_T1 && i == 2 {
             return self.inst.operand(0);
@@ -215,7 +238,6 @@ pub fn assemble(
     operands: &[Operand],
     ip: u32,
 ) -> Result<Encoded, Error> {
-    let mut error = Error::OperandCount;
     let spelling;
     let mut ops = operands;
     let mut base = mnemonic;
@@ -261,6 +283,55 @@ pub fn assemble(
         ops = &spelling;
         base = if flags { Mnemonic::MOVS } else { Mnemonic::MOV };
     }
+    let select = |op, args: &[Operand]| select(isa, slot, condition, op, args, ip);
+    let result = select(base, ops);
+    if result.is_ok() {
+        return result;
+    }
+    use Mnemonic as M;
+    let (multiple, rn, mask) = match (mnemonic, operands) {
+        (M::PUSH, [Operand::List(m)]) => (M::STMDB, Register::SP.writeback(), *m),
+        (M::POP, [Operand::List(m)]) => (M::LDM, Register::SP.writeback(), *m),
+        (M::LDM | M::LDMDB | M::STM | M::STMDB, [rn, Operand::List(m)])
+            if isa == Isa::T32 && m.is_power_of_two() =>
+        {
+            (mnemonic, *rn, *m)
+        }
+        _ => return result,
+    };
+    if !mask.is_power_of_two() {
+        return select(multiple, &[rn, Operand::List(mask)]);
+    }
+    // A wide Thumb multiple transfer requires at least two registers.
+    let db = matches!(multiple, M::LDMDB | M::STMDB);
+    let base = match rn {
+        Operand::Register(r) | Operand::Writeback(r) if r != Register::PC => r,
+        _ => return Err(Error::Operand),
+    };
+    let mem = match (db, rn == base.writeback()) {
+        (false, false) => Memory::new(base, 0),
+        (false, true) => Memory::post(base, 4),
+        (true, false) => Memory::new(base, -4),
+        (true, true) => Memory::pre(base, -4),
+    };
+    let op = if matches!(multiple, M::LDM | M::LDMDB) {
+        M::LDR
+    } else {
+        M::STR
+    };
+    let reg = Register::ALL[mask.trailing_zeros() as usize];
+    select(op, &[reg.into(), mem.into()])
+}
+
+fn select(
+    isa: Isa,
+    slot: ItSlot,
+    condition: Option<Condition>,
+    base: Mnemonic,
+    ops: &[Operand],
+    ip: u32,
+) -> Result<Encoded, Error> {
+    let mut error = Error::OperandCount;
     for &code in base.candidates() {
         if code.isa() != isa {
             continue;
