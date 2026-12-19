@@ -150,11 +150,7 @@ impl From<Register> for Operand {
     }
 }
 
-impl From<u32> for Operand {
-    fn from(value: u32) -> Self {
-        Self::Immediate(value)
-    }
-}
+crate::macros::immediates!(u8, u16, u32, i8, i16, i32);
 
 pub(super) type Wire = &'static [(u8, u8)];
 
