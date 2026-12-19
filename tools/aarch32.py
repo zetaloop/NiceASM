@@ -11,6 +11,18 @@ type Fields = dict[str, tuple[int, int]]
 
 EXCLUSIVE = {"ldst_excl", "ldstex", "ldstex_bhd", "ldastl"}
 MULTIPLE = {"ldstm", "ldstexcept"}
+CONTROL = {
+    "barriers",
+    "system",
+    "hints",
+    "movsr_hint_imm",
+    "except",
+    "bxj_reg",
+    "bx_jaz",
+    "dcps",
+    "eret",
+    "setpan",
+}
 TRANSFERS = {
     "lddlit",
     "ldlit_unsigned",
@@ -103,6 +115,7 @@ class Form:
     group: str
     template: str
     optional: bool
+    wide_suffix: bool
 
     def wire(self, *keys: str) -> str:
         return "&" + str([self.fields[key] for key in keys])
@@ -164,7 +177,7 @@ class Form:
         slots = []
         for k, sp in dict.fromkeys(re.findall(r"<(R\w+)>|\b(SP)\b", self.template)):
             if sp:
-                slots.append("Slot::Sp")
+                slots.append("Slot::Fixed(Register::SP)")
             elif k == "Rs":
                 if "stype" in self.fields:
                     slots.append(
@@ -228,7 +241,7 @@ class Form:
             and (self.mask >> 16) & 15 == 15
             and (self.value >> 16) & 15 == 13
         ):
-            slots.append("Slot::Sp")
+            slots.append("Slot::Fixed(Register::SP)")
         if self.group in MODIFIED:
             slots.append("Slot::Modified")
         else:
@@ -333,6 +346,25 @@ class Form:
         if self.group in IMMEDIATES:
             return self.data()
         match self.group:
+            case "barriers" | "system":
+                if "<option>" in self.template:
+                    assert self.fields["option"] == (0, 4)
+                    return [f"Slot::Barrier({str(self.mnemonic == 'ISB').lower()})"]
+                return []
+            case "hints" | "movsr_hint_imm" | "dcps":
+                return (
+                    [f"Slot::Imm({self.wire('option')},0)"]
+                    if "<option>" in self.template
+                    else []
+                )
+            case "eret":
+                if "PC, LR" in self.template:
+                    return [
+                        "Slot::Fixed(Register::PC)",
+                        f"Slot::Reg({self.wire('Rn')})",
+                        f"Slot::Imm({self.wire('imm8')},0)",
+                    ]
+                return []
             case "it16":
                 return ["Slot::It"]
             case "pushpop16":
@@ -358,7 +390,7 @@ class Form:
                     f"Slot::Reg({self.wire('Rt')})",
                     f"Slot::Memory({offset},Writeback::None)",
                 ]
-            case "setpan16" | "hlt16":
+            case "setpan" | "setpan16" | "hlt16":
                 key = next(k for k in self.fields if k.startswith("imm"))
                 return [f"Slot::Imm({self.wire(key)},0)"]
             case "cps16":
@@ -375,12 +407,16 @@ class Form:
             case "b_imm" | "b" | "b16" | "bcond" | "bcond16" | "bl" | "blx" | "cbznz16":
                 slots = [f"Slot::Reg({self.wire('Rn')})"] if "Rn" in self.fields else []
                 return [*slots, "Slot::Address"]
-            case "bx16" | "bx_reg" | "blx_reg":
+            case "bx16" | "bx_reg" | "blx_reg" | "bxj_reg" | "bx_jaz":
                 return [f"Slot::Reg({self.wire('Rm')})"]
             case "hints16":
                 return []
             case "bkpt16" | "except16" | "except" | "svc" | "udf":
-                fields = [k for k in self.fields if k.startswith("imm")]
+                fields = [
+                    k
+                    for k, (pos, _) in self.fields.items()
+                    if k.startswith("imm") and not (self.should >> pos & 1)
+                ]
                 return [f"Slot::Imm({self.wire(*fields)},0)"]
             case _:
                 raise ValueError(self.name)
@@ -457,6 +493,15 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
+        if self.group in CONTROL:
+            rules["cond != '1110'"] = (
+                "inst.fields >> 28 != 14" if self.predicate() != "Always" else "false"
+            )
+            if "Rm" in self.fields:
+                rules["m == 15"] = f"{self.register_value('m')} == 15"
+            if "Rn" in self.fields:
+                rules["n != 14"] = f"{self.register_value('n')} != 14"
+            return " || ".join(rules[q] for q in checks if rules[q] != "false")
         if self.group in MULTIPLE:
             rules.update(
                 {
@@ -571,7 +616,8 @@ def forms(source: Path):
             assert layout is not None
             index_fields = (
                 diagram(layout.findall("box"))[2]
-                if group in SHIFTED | MODIFIED | REGISTERS | TRANSFERS | {"addsub16_2h"}
+                if group
+                in SHIFTED | MODIFIED | REGISTERS | TRANSFERS | {"addsub16_2h", "eret"}
                 else {}
             )
             narrow = layout.get("form") == "16"
@@ -581,7 +627,8 @@ def forms(source: Path):
                     not narrow
                     and group not in IMMEDIATES
                     and group not in SHIFTED
-                    and group not in REGISTERS | EXCLUSIVE | TRANSFERS | MULTIPLE
+                    and group
+                    not in REGISTERS | EXCLUSIVE | TRANSFERS | MULTIPLE | CONTROL
                     and group
                     not in {
                         "tblbr",
@@ -595,7 +642,6 @@ def forms(source: Path):
                         "svc",
                         "udf",
                     }
-                    and file not in {"bkpt.xml", "udf.xml"}
                 ):
                     continue
                 name = row.attrib["encname"]
@@ -609,6 +655,8 @@ def forms(source: Path):
                 assert templates
                 spellings = [" ".join("".join(t.itertext()).split()) for t in templates]
                 text = spellings[0]
+                if "<spec_reg>" in text:
+                    continue
                 if group in MULTIPLE and text.endswith("^"):
                     continue
                 boxes = layout.findall("box") + entry.findall("box")
@@ -675,6 +723,7 @@ def forms(source: Path):
                     group,
                     text,
                     any("{<Rd>, }" in t or "{, <Rm>}" in t for t in spellings),
+                    all(".W" in t for t in spellings),
                 )
                 if group in TRANSFERS and "<Rn>" in text:
                     for literal in spellings:
@@ -696,6 +745,23 @@ def forms(source: Path):
 def generate(source: Path, output: Path) -> None:
     rows = list(forms(source))
     lines = ["use super::*;"]
+    options = []
+    for page in ("dmb", "dsb"):
+        table = ET.parse(source / f"{page}.xml")
+        values = [
+            (int(bits, 2), name)
+            for row in table.findall('.//table[@class="valuetable"]//tbody/row')
+            if (name := row.findtext('entry[@class="symbol"]'))
+            and name != "RESERVED"
+            and (bits := row.findtext("entry"))
+        ]
+        assert not options or options == values
+        options = values
+    lines.append("impl Barrier {")
+    lines.extend(f"pub const {name}:Self=Self({bits});" for bits, name in options)
+    lines.append("pub fn name(self)->Option<&'static str> {match self.0 {")
+    lines.extend(f'{bits}=>Some("{name.lower()}"),' for bits, name in options)
+    lines.append("_ => None }}}")
     codes = [f.name for f in rows]
     mnemonics = sorted({n for f in rows for n in (f.mnemonic, f.spelling())})
     mnemonics.extend(
@@ -715,8 +781,12 @@ def generate(source: Path, output: Path) -> None:
         )
     lines.append("];")
     lines.append("impl Code {")
-    copies = "|".join(f"Self::{f.name}" for f in rows if f.copied())
-    lines.append(f"pub(super) fn copied_source(self)->bool{{matches!(self,{copies})}}")
+    for method, selected in (
+        ("copied_source", (f for f in rows if f.copied())),
+        ("wide_suffix", (f for f in rows if f.wide_suffix)),
+    ):
+        variants = "|".join(f"Self::{f.name}" for f in selected)
+        lines.append(f"pub(super) fn {method}(self)->bool{{matches!(self,{variants})}}")
     for sig, values, default in [
         (
             "slots(self)->&'static [Slot]",

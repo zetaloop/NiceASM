@@ -1,6 +1,6 @@
 use super::{
-    BitRange, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, Memory, Mnemonic, Operand,
-    Register, Shift, ShiftKind, Slot, encode,
+    Barrier, BitRange, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, Memory, Mnemonic,
+    Operand, Register, Shift, ShiftKind, Slot, encode,
 };
 
 pub(super) enum Binding {
@@ -241,7 +241,31 @@ pub fn assemble(
     let spelling;
     let mut ops = operands;
     let mut base = mnemonic;
-    if mnemonic == Mnemonic::PKHTB
+    if operands.is_empty() && matches!(mnemonic, Mnemonic::DSB | Mnemonic::DMB | Mnemonic::ISB) {
+        ops = &[Operand::Barrier(Barrier::SY)];
+    } else if mnemonic == Mnemonic::DSB
+        && let [Operand::Immediate(n @ (0 | 4))] = operands
+    {
+        base = if *n == 0 {
+            Mnemonic::SSBB
+        } else {
+            Mnemonic::PSSBB
+        };
+        ops = &[];
+    } else if isa == Isa::T32
+        && mnemonic == Mnemonic::SUBS
+        && matches!(
+            operands,
+            [
+                Operand::Register(Register::PC),
+                Operand::Register(Register::LR),
+                Operand::Immediate(0)
+            ]
+        )
+    {
+        base = Mnemonic::ERET;
+        ops = &[];
+    } else if mnemonic == Mnemonic::PKHTB
         && let [.., Operand::Register(_)] = operands
     {
         let (d, n, m) = match operands {

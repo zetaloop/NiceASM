@@ -135,10 +135,27 @@ impl From<BitRange> for Operand {
     }
 }
 
+/// Scope and access types selected by a data barrier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Barrier(pub(super) u8);
+
+impl Barrier {
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+}
+
+impl From<Barrier> for Operand {
+    fn from(value: Barrier) -> Self {
+        Self::Barrier(value)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
     Register(Register),
     Writeback(Register),
+    Barrier(Barrier),
     Bits(BitRange),
     Shift(Shift),
     Memory(Memory),
@@ -241,7 +258,8 @@ pub(super) enum Slot {
     Saturation(Wire, u8),
     Bits { lsb: Wire, end: u8, width: bool },
     Variable(u8, u8),
-    Sp,
+    Fixed(Register),
+    Barrier(bool),
     Modified,
     StackList(u8),
     Memory(AddressForm, Writeback),
@@ -282,7 +300,15 @@ impl Slot {
                 Shift::decode(ShiftKind::ALL[(w >> pos & 3) as usize], read(wire, w) as u8).into()
             }
             Self::FixedShift(kind, wire) => Shift::decode(kind, read(wire, w) as u8).into(),
-            Self::Sp => Register::SP.into(),
+            Self::Fixed(reg) => reg.into(),
+            Self::Barrier(isb) => {
+                let option = Barrier((w & 15) as u8);
+                if option == Barrier::SY || !isb && option.name().is_some() {
+                    option.into()
+                } else {
+                    Operand::Immediate(w & 15)
+                }
+            }
             Self::Modified => inst.code.expansion().unwrap().read(inst, w),
             Self::StackList(extra) => {
                 Operand::List((w as u16 & 255) | ((w as u16 >> 8) & 1) << extra)
@@ -349,7 +375,11 @@ impl Slot {
                     _ => return Err(Error::Operand),
                 }
             }
-            (Self::Sp, Operand::Register(Register::SP)) => 0,
+            (Self::Fixed(reg), Operand::Register(r)) if r == reg => 0,
+            (Self::Barrier(isb), Operand::Barrier(opt)) if !isb || opt == Barrier::SY => {
+                u32::from(opt.bits())
+            }
+            (Self::Barrier(_), Operand::Immediate(n)) if n < 16 => n,
             (Self::Modified, op) => inst.code.expansion().unwrap().encode(inst, op)?,
             (Self::StackList(extra), Operand::List(bits)) if bits & !(255 | 1 << extra) == 0 => {
                 u32::from(bits & 255) | u32::from(bits >> extra) << 8

@@ -14,8 +14,8 @@ use immediate::Expansion;
 pub use it::{Condition, ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};
 pub use memory::{Memory, Offset, Writeback};
+pub use operand::{Barrier, BitRange, Operand, Register, Shift, ShiftKind};
 use operand::{Base, Slot};
-pub use operand::{BitRange, Operand, Register, Shift, ShiftKind};
 pub use record::{Decoded, Decoder, Encoded, encode};
 use relative::{OffsetKind, Relative};
 
@@ -278,11 +278,18 @@ impl fmt::Display for Instruction {
         {
             write!(f, "{c}")?;
         }
+        if self.code.wide_suffix() {
+            f.write_str(".w")?;
+        }
+        if preferred.mnemonic() == Mnemonic::TSB {
+            return f.write_str(" csync");
+        }
         for (i, op) in preferred.operands().enumerate() {
             f.write_str(if i == 0 { " " } else { ", " })?;
             match op {
                 Operand::Register(r) => write!(f, "{r}")?,
                 Operand::Writeback(r) => write!(f, "{r}!")?,
+                Operand::Barrier(option) => f.write_str(option.name().unwrap())?,
                 Operand::Memory(m) => write!(f, "{m}")?,
                 Operand::Shift(s) => write!(f, "{s}")?,
                 Operand::BigEndian(big) => f.write_str(if big { "be" } else { "le" })?,
