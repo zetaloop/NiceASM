@@ -14,6 +14,8 @@ MULTIPLE = {"ldstm", "ldstexcept"}
 COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CP_MEMORY = {"ldstcp", "cp_ldst"}
 VECTOR = {
+    "simd2reg_shift",
+    "simd_2r_shift",
     "simd2reg_misc",
     "simd_2r_misc",
     "fpdp2reg",
@@ -191,6 +193,12 @@ class Form:
         )
 
     def binding(self) -> str:
+        if (
+            "<dt1>.<dt2>" in self.template
+            and "to_integer" in self.decode
+            and "frac_bits" not in self.decode
+        ):
+            return "IntegerConversion"
         if re.search(r"<([SD]dm)>, <\1>", self.template):
             return "Repeated"
         if "<Sm1>" in self.template:
@@ -381,9 +389,13 @@ class Form:
                 slots.append(f"Slot::Angle({self.wire('rot')})")
             if self.template.endswith(("#0.0", "#0")):
                 slots.append("Slot::Constant(0)")
-            if "shift_amount : integer = esize;" in self.decode:
-                slots.append(f"Slot::Constant({self.mnemonic.split('_I')[-1]})")
-            if "<fbits>" in self.template:
+            if "imm6" in self.fields:
+                slots.append(aarch32_vector.amount(self))
+            elif "shift_amount : integer = esize;" in self.decode:
+                pos, width = self.fields["size"]
+                size = self.value >> pos & ((1 << width) - 1)
+                slots.append(f"Slot::Constant({8 << size})")
+            elif "<fbits>" in self.template:
                 assert "size - UInt(imm4::i)" in self.decode
                 width = 32 if aarch32_vector.enabled(self, "sx == '1'") else 16
                 slots.append(f"Slot::Fraction({self.wire('imm4', 'i')},{width})")
@@ -811,6 +823,7 @@ def forms(source: Path):
                 else {}
             )
             narrow = layout.get("form") == "16"
+            selected: set[str] = set()
             for row in section.findall("instructiontable/tbody/tr[@iformfile]"):
                 file = row.attrib["iformfile"]
                 if (
@@ -842,6 +855,11 @@ def forms(source: Path):
                 ):
                     continue
                 name = row.attrib["encname"]
+                if group in VECTOR:
+                    # The encoding index can list multiple subranges of one immediate field.
+                    if name in selected:
+                        continue
+                    selected.add(name)
                 root = ET.parse(source / file)
                 cls = root.find(f"classes/iclass/encoding[@name='{name}']/..")
                 assert cls is not None
@@ -1135,9 +1153,9 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         f"Self::{alias} => Some(Self::{base}),"
         for alias, base in sorted(reversed_ops.items())
     )
-    lines.append(
-        "_=>None}} pub(super) fn candidates(self)->&'static [Code]{match self {"
-    )
+    lines.append("_=>None}}")
+    lines.extend(aarch32_vector.shift_aliases(mnemonics))
+    lines.append("pub(super) fn candidates(self)->&'static [Code]{match self {")
     for m in mnemonics:
         candidates = [f for f in rows if m in (f.mnemonic, f.spelling())]
         candidates.sort(key=lambda f: (f.encoding == "Wide", f.group.endswith("_nimm")))

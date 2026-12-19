@@ -50,6 +50,30 @@ def enabled(form: Form, test: str) -> bool:
     return form.value >> pos & mask == int(bits.strip("'"), 2)
 
 
+def amount(form: Form) -> str:
+    pos, width = form.fields["imm6"]
+    variable = ~(form.mask >> pos) & ((1 << width) - 1)
+    assert variable and variable & (variable + 1) == 0
+    wire = f"&[({pos},{variable.bit_length()})]"
+    if " - esize;" in form.decode:
+        return f"Slot::Imm({wire},0)"
+    assert " - UInt(" in form.decode
+    return f"Slot::Fraction({wire},{variable + 1})"
+
+
+def shift_aliases(mnemonics: list[str]) -> list[str]:
+    lines = [
+        "pub(super) fn shift_alias(self, amount:u32)->Option<Self>{match (self,amount) {"
+    ]
+    for name in mnemonics:
+        if m := re.fullmatch(r"VSHLL_[SU](\d+)", name):
+            lines.append(f"(Self::{name},{m[1]})=>Some(Self::VSHLL_I{m[1]}),")
+        if re.fullmatch(r"VR?SHR_[SU]\d+", name):
+            lines.append(f"(Self::{name},0)=>Some(Self::VORR),")
+    lines.append("_=>None}}")
+    return lines
+
+
 def constraints(form: Form, checks: list[str]) -> str:
     tests = []
     for q in checks:
@@ -148,6 +172,30 @@ def project(form: Form, root: ET.Element):
             )
         return
     variants = [(name, form.mask, form.value)]
+    if 'See("VMOVL")' in form.decode:
+        pos, width = form.fields["imm6"]
+        sign = form.fields["U"][0]
+        for length in range(3, width):
+            size = 1 << length
+            low = (size - 1) << pos
+            fixed = (((1 << width) - 1) << pos) & ~low
+            for u, ty in enumerate("SU"):
+                suffix = f"_{ty}{size}"
+                yield replace(
+                    form,
+                    name=form.name + suffix,
+                    mnemonic=form.mnemonic + suffix,
+                    mask=form.mask | fixed | 1 << sign,
+                    value=form.value | size << pos | u << sign,
+                    excluded=[*form.excluded, (low, 0)],
+                )
+        return
+    if "src_unsigned : boolean = (U == '1' && op == '1')" in form.decode and enabled(
+        form, "op == '0'"
+    ):
+        assert enabled(form, "U == '1'")
+        name = name.replace("<type>", "S")
+        variants = [(name, form.mask, form.value)]
     for token in re.findall(r"<\w+>", name):
         choices = []
         for fields, label in table(root, form.name, token):
@@ -166,6 +214,12 @@ def project(form: Form, root: ET.Element):
         assert choices, form.name
         variants = choices
     for spelling, mask, value in variants:
+        if "64 - UInt(imm6)" in form.decode:
+            pos, _ = form.fields["imm6"]
+            # Half precision excludes imm6=10xxxx, leaving just four fraction bits.
+            prefix = 0b110000 if value >> form.fields["op"][0] & 2 == 0 else 0b100000
+            mask |= prefix << pos
+            value |= prefix << pos
         mnemonic = spelling.replace(".", "_")
         suffix = (
             "_" + mnemonic[len(form.mnemonic) :].lstrip("_")

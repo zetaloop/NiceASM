@@ -12,6 +12,7 @@ pub(super) enum Binding {
     Pair,
     OptionalPair,
     Singles,
+    IntegerConversion,
 }
 
 impl ShiftKind {
@@ -294,6 +295,7 @@ impl Code {
             }
         }
         match (self.binding(), ops) {
+            (Binding::IntegerConversion, [d, m, Operand::Immediate(0)]) => build(&[*d, *m]),
             (Binding::Singles, [Operand::Vector(a), Operand::Vector(b), t, u])
                 if a.next_single() == Some(*b) =>
             {
@@ -351,7 +353,15 @@ pub fn assemble(
     let spelling;
     let mut ops = operands;
     let mut base = mnemonic;
-    if let Some(reverse) = mnemonic.reversed_comparison()
+    if let [d, m, Operand::Immediate(n)] = operands
+        && let Some(alias) = mnemonic.shift_alias(*n)
+    {
+        base = alias;
+        if alias == Mnemonic::VORR {
+            spelling = [*d, *m, *m];
+            ops = &spelling;
+        }
+    } else if let Some(reverse) = mnemonic.reversed_comparison()
         && matches!(operands.last(), Some(Operand::Vector(_)))
     {
         spelling = match operands {
