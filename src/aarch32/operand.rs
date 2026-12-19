@@ -360,6 +360,7 @@ pub(super) enum Slot {
     Reg(Wire),
     Vector(VReg, Wire),
     Angle(Wire),
+    Fraction(Wire, u8),
     RegShift(ShiftKind),
     Shift(u8, Wire),
     FixedShift(ShiftKind, Wire),
@@ -393,6 +394,9 @@ impl Slot {
             Self::ExceptionReturn => Operand::ExceptionReturn(w as u16),
             Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
             Self::Vector(base, wire) => VReg(base.0 + read(wire, w) as u8).into(),
+            Self::Fraction(wire, width) => {
+                Operand::Immediate(u32::from(width).wrapping_sub(read(wire, w)))
+            }
             Self::Angle(wire) => {
                 let n = read(wire, w);
                 Operand::Immediate(90 * if wire[0].1 == 1 { 2 * n + 1 } else { n })
@@ -476,6 +480,9 @@ impl Slot {
             (Self::Reg(wire), Operand::Register(r)) => write(wire, r as u32)?,
             (Self::Vector(base, wire), Operand::Vector(r)) if r.bits() == base.bits() => {
                 write(wire, r.number().into())?
+            }
+            (Self::Fraction(wire, width), Operand::Immediate(v)) => {
+                write(wire, u32::from(width).wrapping_sub(v))?
             }
             (Self::Angle(wire), Operand::Immediate(v)) if v.is_multiple_of(90) => {
                 let n = v / 90;

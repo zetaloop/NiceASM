@@ -6,6 +6,7 @@ use super::{
 pub(super) enum Binding {
     Direct,
     First,
+    Repeated,
     Commutative,
     Optional,
     Pair,
@@ -94,7 +95,7 @@ impl Instruction {
         } else if name == M::VORR && self.operand(1) == last {
             name = M::VMOV;
             count = 2;
-        } else if self.code == Code::MUL_T1 {
+        } else if self.code == Code::MUL_T1 || matches!(self.code.binding(), Binding::Repeated) {
             count = 3;
         } else if matches!(self.code.binding(), Binding::Singles) {
             if !self
@@ -144,6 +145,9 @@ impl Preferred<'_> {
         }
         if self.inst.code == Code::MUL_T1 && i == 2 {
             return self.inst.operand(0);
+        }
+        if matches!(self.inst.code.binding(), Binding::Repeated) {
+            return self.inst.operand(i.saturating_sub(1));
         }
         if matches!(self.inst.code.binding(), Binding::Singles) && self.count == 4 {
             let first = if matches!(self.inst.operand(0), Some(Operand::Vector(_))) {
@@ -323,7 +327,9 @@ impl Code {
                     if i == slots.len() - 1 { *mem } else { ops[i] }
                 })
             }
-            (Binding::First | Binding::Commutative, [d, n, m]) if d == n => build(&[*d, *m]),
+            (Binding::First | Binding::Commutative | Binding::Repeated, [d, n, m]) if d == n => {
+                build(&[*d, *m])
+            }
             (Binding::Commutative, [d, n, m]) if d == m => build(&[*d, *n]),
             (Binding::Optional, [n, rest @ ..]) if slots.len() == ops.len() + 1 => {
                 Instruction::build(self, slot, cond, |i| if i < 2 { *n } else { rest[i - 2] })
@@ -346,6 +352,10 @@ pub fn assemble(
     let mut ops = operands;
     let mut base = mnemonic;
     if mnemonic == Mnemonic::VMOV
+        && matches!(operands, [Operand::Vector(d), Operand::Vector(_)] if d.bits() == 32)
+    {
+        base = Mnemonic::VMOV_F32;
+    } else if mnemonic == Mnemonic::VMOV
         && let [d @ Operand::Vector(_), m @ Operand::Vector(_)] = operands
     {
         spelling = [*d, *m, *m];

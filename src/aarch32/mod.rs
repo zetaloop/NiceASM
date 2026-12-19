@@ -272,6 +272,8 @@ impl fmt::Display for Instruction {
         });
         if unnamed
             || preferred.bits.is_some_and(|bits| !bits.valid())
+            || matches!(self.code.binding(), Binding::Repeated)
+                && matches!(self.operand(1),Some(Operand::Immediate(n)) if (n as i32)<0)
             || matches!(self.code.binding(), Binding::Singles) && preferred.operands().len() == 3
         {
             let suffix = if self.code.isa() == Isa::T32 {

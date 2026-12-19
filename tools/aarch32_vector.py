@@ -61,6 +61,11 @@ def constraints(form: Form, checks: list[str]) -> str:
                 tests.append("inst.fields >> 28 != 14")
             elif part == "InITBlock()":
                 tests.append("inst.slot != ItSlot::Outside")
+            elif part == "frac_bits < 0":
+                if enabled(form, "sx == '0'"):
+                    tests.append(
+                        f"operand::read({form.wire('imm4', 'i')},inst.fields) > 16"
+                    )
             elif part == "m == 31":
                 assert form.fields["Vm"] == (0, 4) and form.fields["M"] == (5, 1)
                 tests.append("inst.fields & 0x2f == 0x2f")

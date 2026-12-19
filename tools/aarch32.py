@@ -14,6 +14,12 @@ MULTIPLE = {"ldstm", "ldstexcept"}
 COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CP_MEMORY = {"ldstcp", "cp_ldst"}
 VECTOR = {
+    "fpdp2reg",
+    "fp_2r",
+    "fpcvtrnd",
+    "fp_toint",
+    "fpextins",
+    "fp_extins",
     "simd3reg_same",
     "simd_3same",
     "simd3reg_diff",
@@ -183,6 +189,8 @@ class Form:
         )
 
     def binding(self) -> str:
+        if re.search(r"<([SD]dm)>, <\1>", self.template):
+            return "Repeated"
         if "<Sm1>" in self.template:
             return "Singles"
         if "t2 : integer = t + 1" in self.decode:
@@ -359,14 +367,22 @@ class Form:
     def slots(self) -> list[str]:
         if self.group in VECTOR:
             slots = []
-            for kind, field in re.findall(r"<([RSDQ])(t2?|[dnm])>", self.template):
+            for kind, field in dict.fromkeys(
+                re.findall(r"<([RSDQ])(t2?|dm|[dnm])>", self.template)
+            ):
                 if kind == "R":
                     slots.append(f"Slot::Reg({self.wire('R' + field)})")
                 else:
-                    wire = aarch32_vector.wire(self, kind, field)
+                    wire = aarch32_vector.wire(self, kind, field[0])
                     slots.append(f"Slot::Vector(VReg::{kind}0,{wire})")
             if "<rotate>" in self.template:
                 slots.append(f"Slot::Angle({self.wire('rot')})")
+            if self.template.endswith("#0.0"):
+                slots.append("Slot::Imm(&[],0)")
+            if "<fbits>" in self.template:
+                assert "size - UInt(imm4::i)" in self.decode
+                width = 32 if aarch32_vector.enabled(self, "sx == '1'") else 16
+                slots.append(f"Slot::Fraction({self.wire('imm4', 'i')},{width})")
             return slots
         if self.group in ("movfpsr", "fp_msr"):
             assert self.fields["reg"] == (16, 4) and self.fields["Rt"] == (12, 4)
