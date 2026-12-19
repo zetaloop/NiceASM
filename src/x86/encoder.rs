@@ -146,6 +146,14 @@ pub(super) fn disp8(value: i64, scale: i64) -> Option<i8> {
         .flatten()
 }
 
+pub(super) fn address_delta(value: i64, size: Bitness) -> i64 {
+    match size {
+        Bitness::Bits16 if u16::try_from(value).is_ok() => value as i16 as i64,
+        Bitness::Bits32 if u32::try_from(value).is_ok() => value as i32 as i64,
+        _ => value,
+    }
+}
+
 impl Address {
     fn new(
         bits: Bitness,
@@ -227,13 +235,12 @@ impl Address {
             )
         };
         let full = if size == Bitness::Bits16 { 2 } else { 4 };
-        let d = m.displacement;
-        let address_delta = match size {
-            Bitness::Bits16 => d as i16 as i64,
-            Bitness::Bits32 => d as i32 as i64,
-            Bitness::Bits64 => d,
+        let d = if relative == none {
+            address_delta(m.displacement, size)
+        } else {
+            m.displacement
         };
-        let scaled = disp8(address_delta, disp_scale);
+        let scaled = disp8(d, disp_scale);
         let width = match m.displacement_size {
             0 if absolute => full,
             0 if d == 0 && !need_disp => 0,
@@ -245,9 +252,8 @@ impl Address {
         };
         if relative == none && width == full {
             let fits = match size {
-                Bitness::Bits16 => i16::try_from(d).is_ok() || u16::try_from(d).is_ok(),
-                Bitness::Bits32 => i32::try_from(d).is_ok() || u32::try_from(d).is_ok(),
-                Bitness::Bits64 => i32::try_from(d).is_ok(),
+                Bitness::Bits16 => i16::try_from(d).is_ok(),
+                Bitness::Bits32 | Bitness::Bits64 => i32::try_from(d).is_ok(),
             };
             if !fits {
                 return Err(EncodeError::Displacement);
@@ -256,7 +262,7 @@ impl Address {
         let disp = if width == 1 {
             scaled.expect("validated disp8") as u8 as u64
         } else {
-            address_delta as u64
+            d as u64
         };
         let mode = if absolute || width == 0 {
             0
@@ -299,7 +305,9 @@ fn displacement(base: Register, target: u64, next_ip: u64) -> Result<u64, Encode
         Register::RIP => i32::try_from(target.wrapping_sub(next_ip) as i64)
             .map_err(|_| EncodeError::Displacement)? as u32 as u64,
         Register::EIP => u64::from(
-            (target as u32).wrapping_sub(next_ip as u32),
+            u32::try_from(target)
+                .map_err(|_| EncodeError::Displacement)?
+                .wrapping_sub(next_ip as u32),
         ),
         _ => target,
     })

@@ -1,7 +1,7 @@
-use super::{Bitness, Decoded, Decoder, EditError, FieldKind};
+use super::{Decoded, Decoder, EditError, FieldKind};
 use crate::x86::{
     EncodeError, Encoding, Error, Instruction, Memory, Operand, Register,
-    encoder::{Buffer, branch_form, disp8, encode_into},
+    encoder::{Buffer, address_delta, branch_form, disp8, encode_into},
     generated::{evex, legacy, vex},
     instruction::MEMORY_SLOT,
     metadata::Slot,
@@ -148,20 +148,17 @@ impl Decoded {
                     target.wrapping_sub(self.ip.wrapping_add(u64::from(self.len)))
                 }
                 Displacement => {
-                    let v = inst.values[MEMORY_SLOT];
-                    match (width, inst.address_size()) {
-                        (1, _) => disp8(v as i64, i64::from(inst.disp8_scale()))
+                    let v = address_delta(
+                        inst.values[MEMORY_SLOT] as i64,
+                        inst.address_size().unwrap_or(self.bitness),
+                    );
+                    inst.values[MEMORY_SLOT] = v as u64;
+                    if width == 1 {
+                        disp8(v, i64::from(inst.disp8_scale()))
                             .ok_or(EditError::Encode(EncodeError::Displacement))?
-                            as u64,
-                        (2, Some(Bitness::Bits16)) if let Ok(n) = u16::try_from(v) => {
-                            inst.values[MEMORY_SLOT] = n as i16 as u64;
-                            v
-                        }
-                        (4, Some(Bitness::Bits32)) if let Ok(n) = u32::try_from(v) => {
-                            inst.values[MEMORY_SLOT] = n as i32 as u64;
-                            v
-                        }
-                        _ => v,
+                            as u64
+                    } else {
+                        v as u64
                     }
                 }
                 Immediate if far => inst.values[0] >> 32,
