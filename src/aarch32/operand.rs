@@ -359,6 +359,7 @@ pub(super) enum Slot {
     ExceptionReturn,
     Reg(Wire),
     Vector(VReg, Wire),
+    Angle(Wire),
     RegShift(ShiftKind),
     Shift(u8, Wire),
     FixedShift(ShiftKind, Wire),
@@ -392,6 +393,10 @@ impl Slot {
             Self::ExceptionReturn => Operand::ExceptionReturn(w as u16),
             Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
             Self::Vector(base, wire) => VReg(base.0 + read(wire, w) as u8).into(),
+            Self::Angle(wire) => {
+                let n = read(wire, w);
+                Operand::Immediate(90 * if wire[0].1 == 1 { 2 * n + 1 } else { n })
+            }
             Self::RegShift(kind) => {
                 Shift::Register(kind, Register::ALL[(w >> 3 & 7) as usize]).into()
             }
@@ -471,6 +476,13 @@ impl Slot {
             (Self::Reg(wire), Operand::Register(r)) => write(wire, r as u32)?,
             (Self::Vector(base, wire), Operand::Vector(r)) if r.bits() == base.bits() => {
                 write(wire, r.number().into())?
+            }
+            (Self::Angle(wire), Operand::Immediate(v)) if v.is_multiple_of(90) => {
+                let n = v / 90;
+                if wire[0].1 == 1 && n & 1 == 0 {
+                    return Err(Error::Operand);
+                }
+                write(wire, if wire[0].1 == 1 { n >> 1 } else { n })?
             }
             (Self::RegShift(k), Operand::Shift(Shift::Register(kind, r)))
                 if k == kind && (r as u32) < 8 =>

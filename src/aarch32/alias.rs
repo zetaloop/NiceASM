@@ -91,6 +91,9 @@ impl Instruction {
                 }
                 _ => {}
             }
+        } else if name == M::VORR && self.operand(1) == last {
+            name = M::VMOV;
+            count = 2;
         } else if self.code == Code::MUL_T1 {
             count = 3;
         } else if matches!(self.code.binding(), Binding::Singles) {
@@ -342,7 +345,13 @@ pub fn assemble(
     let spelling;
     let mut ops = operands;
     let mut base = mnemonic;
-    if matches!(mnemonic, Mnemonic::LDC | Mnemonic::STC) {
+    if mnemonic == Mnemonic::VMOV
+        && let [d @ Operand::Vector(_), m @ Operand::Vector(_)] = operands
+    {
+        spelling = [*d, *m, *m];
+        ops = &spelling;
+        base = Mnemonic::VORR;
+    } else if matches!(mnemonic, Mnemonic::LDC | Mnemonic::STC) {
         if let [Operand::Coprocessor(14), Operand::CpRegister(5), rest @ ..] = ops {
             ops = rest;
         }

@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import aarch32_system, names
+from . import aarch32_system, aarch32_vector, names
 from .aarch64_decode import diagram, node_dispatch, pattern
 
 type Fields = dict[str, tuple[int, int]]
@@ -14,6 +14,12 @@ MULTIPLE = {"ldstm", "ldstexcept"}
 COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CP_MEMORY = {"ldstcp", "cp_ldst"}
 VECTOR = {
+    "simd3reg_same",
+    "simd_3same",
+    "simd3reg_diff",
+    "simd_3diff",
+    "simd3reg_sameext",
+    "simd_3sameext",
     "movfpgp16",
     "movfpgp32",
     "movsimdfpgp64",
@@ -357,9 +363,10 @@ class Form:
                 if kind == "R":
                     slots.append(f"Slot::Reg({self.wire('R' + field)})")
                 else:
-                    keys = ("V" + field, field.upper())
-                    wire = self.wire(*(keys if kind == "S" else keys[::-1]))
+                    wire = aarch32_vector.wire(self, kind, field)
                     slots.append(f"Slot::Vector(VReg::{kind}0,{wire})")
+            if "<rotate>" in self.template:
+                slots.append(f"Slot::Angle({self.wire('rot')})")
             return slots
         if self.group in ("movfpsr", "fp_msr"):
             assert self.fields["reg"] == (16, 4) and self.fields["Rt"] == (12, 4)
@@ -609,37 +616,7 @@ class Form:
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
         if self.group in VECTOR:
-            tests = []
-            for q in checks:
-                if " && " in q:
-                    gate, q = q.split(" && ")
-                    if gate == "to_arm_registers":
-                        if not self.value >> self.fields["op"][0] & 1:
-                            continue
-                    else:
-                        field, bits = gate.split(" == ")
-                        pos, width = self.fields[field]
-                        mask = (1 << width) - 1
-                        assert self.mask >> pos & mask == mask
-                        if self.value >> pos & mask != int(bits.strip("'"), 2):
-                            continue
-                for part in q.split(" || "):
-                    if part == "cond != '1110'":
-                        tests.append("inst.fields >> 28 != 14")
-                    elif part == "m == 31":
-                        assert self.fields["Vm"] == (0, 4) and self.fields["M"] == (
-                            5,
-                            1,
-                        )
-                        tests.append("inst.fields & 0x2f == 0x2f")
-                    elif part in rules:
-                        tests.append(rules[part])
-                    else:
-                        left, right = part.split(" == ")
-                        tests.append(
-                            f"{self.register_value(left)} == {self.register_value(right)}"
-                        )
-            return " || ".join(tests)
+            return aarch32_vector.constraints(self, checks)
         if self.group in CP_MEMORY:
             if self.literal():
                 return (
@@ -936,15 +913,8 @@ def forms(source: Path):
                     yield from coprocessor_memory(form)
                     continue
                 if group in VECTOR:
-                    form.mnemonic = (
-                        text.split()[0]
-                        .replace("{<c>}", "")
-                        .replace("{<q>}", "")
-                        .replace(".", "_")
-                    )
-                    form.optional = bool(re.search(r"\{<[SDQ]d>, \}", text))
-                    if "<Sm1>" in text:
-                        assert "m2 : integer = m + 1" in decode
+                    yield from aarch32_vector.project(form, root.getroot())
+                    continue
                 if group in MULTIPLE and "<amode>" in text:
                     # The ordinary transfers name each P:U combination in the same index.
                     assert fields["P"] == (24, 1) and fields["U"] == (23, 1)
@@ -1074,7 +1044,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         lines.append(
             "pub fn name(self)->&'static str {Self::NAMES.get(self.0 as usize)} }"
         )
-    lines.append(f"pub(super) const FORMS: [Form;{len(rows)}] = [")
+    lines.append(f"pub(super) static FORMS: [Form;{len(rows)}] = [")
     for f in rows:
         lines.append(
             f"Form{{encoding:Encoding::{f.encoding},value:{f.value | f.default:#x},mnemonic:Mnemonic::{f.mnemonic},predicate:Predicate::{f.predicate()}}},"
