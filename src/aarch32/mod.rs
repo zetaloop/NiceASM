@@ -15,7 +15,7 @@ pub use it::{Condition, ItSlot, ItState};
 use memory::AddressForm;
 pub use memory::{Memory, Offset};
 use operand::Slot;
-pub use operand::{Operand, Register, Shift, ShiftKind};
+pub use operand::{BitRange, Operand, Register, Shift, ShiftKind};
 pub use record::{Decoded, Decoder, Encoded, encode};
 use relative::{OffsetKind, Relative};
 
@@ -242,6 +242,14 @@ impl Instruction {
 impl fmt::Display for Instruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let preferred = self.preferred();
+        if preferred.bits.is_some_and(|bits| !bits.valid()) {
+            let suffix = if self.code.isa() == Isa::T32 {
+                ".w"
+            } else {
+                ""
+            };
+            return write!(f, ".inst{suffix} {:#010x}", self.fields);
+        }
         f.write_str(preferred.mnemonic().name())?;
         if let Some(Operand::It(state)) = self.operand(0) {
             let c = state.slot().condition().unwrap();
@@ -295,7 +303,7 @@ impl fmt::Display for Instruction {
                     }
                     f.write_str("}")?;
                 }
-                Operand::It(_) => unreachable!(),
+                Operand::It(_) | Operand::Bits(_) => unreachable!(),
             }
         }
         Ok(())

@@ -73,6 +73,16 @@ pub enum Shift {
     Rrx,
 }
 
+impl Shift {
+    fn decode(kind: ShiftKind, amount: u8) -> Self {
+        match (kind, amount) {
+            (ShiftKind::Ror, 0) => Self::Rrx,
+            (ShiftKind::Lsr | ShiftKind::Asr, 0) => Self::Immediate(kind, 32),
+            _ => Self::Immediate(kind, amount),
+        }
+    }
+}
+
 impl fmt::Display for Shift {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (Self::Immediate(kind, _) | Self::Register(kind, _)) = self else {
@@ -93,9 +103,29 @@ impl From<Shift> for Operand {
     }
 }
 
+/// Inclusive endpoints of a bit field in a general-purpose register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BitRange {
+    pub lsb: u8,
+    pub msb: u8,
+}
+
+impl BitRange {
+    pub const fn valid(self) -> bool {
+        self.lsb <= self.msb && self.msb < 32
+    }
+}
+
+impl From<BitRange> for Operand {
+    fn from(bits: BitRange) -> Self {
+        Self::Bits(bits)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
     Register(Register),
+    Bits(BitRange),
     Shift(Shift),
     Memory(Memory),
     BigEndian(bool),
@@ -151,6 +181,10 @@ pub(super) enum Slot {
     Reg(Wire),
     RegShift(ShiftKind),
     Shift(u8, Wire),
+    FixedShift(ShiftKind, Wire),
+    Rotate(u8),
+    Saturation(Wire, u8),
+    Bits { lsb: Wire, end: u8, width: bool },
     Variable(u8, u8),
     Sp,
     Modified,
@@ -176,22 +210,21 @@ impl Slot {
                 Register::ALL[(w >> rs & 15) as usize],
             )
             .into(),
-            Self::Shift(pos, wire) => {
-                let kind = ShiftKind::ALL[(w >> pos & 3) as usize];
-                let n = read(wire, w) as u8;
-                if kind == ShiftKind::Ror && n == 0 {
-                    return Shift::Rrx.into();
+            Self::Bits { lsb, end, width } => {
+                let lsb = read(lsb, w) as u8;
+                let last = (w >> end & 31) as u8;
+                BitRange {
+                    lsb,
+                    msb: if width { lsb + last } else { last },
                 }
-                Shift::Immediate(
-                    kind,
-                    if n == 0 && kind != ShiftKind::Lsl {
-                        32
-                    } else {
-                        n
-                    },
-                )
                 .into()
             }
+            Self::Saturation(wire, bias) => Operand::Immediate(read(wire, w) + u32::from(bias)),
+            Self::Rotate(pos) => Shift::Immediate(ShiftKind::Ror, (w >> pos & 3) as u8 * 8).into(),
+            Self::Shift(pos, wire) => {
+                Shift::decode(ShiftKind::ALL[(w >> pos & 3) as usize], read(wire, w) as u8).into()
+            }
+            Self::FixedShift(kind, wire) => Shift::decode(kind, read(wire, w) as u8).into(),
             Self::Sp => Register::SP.into(),
             Self::Modified => inst.code.expansion().unwrap().read(inst, w),
             Self::List(extra) => {
@@ -223,25 +256,39 @@ impl Slot {
             (Self::Variable(pos, rs), Operand::Shift(Shift::Register(kind, r))) => {
                 (kind as u32) << pos | (r as u32) << rs
             }
-            (Self::Shift(pos, wire), Operand::Shift(shift)) => {
-                let (kind, n) = match shift {
-                    Shift::Rrx => (ShiftKind::Ror, 0),
-                    Shift::Immediate(k, n)
-                        if match k {
-                            ShiftKind::Lsl => n < 32,
-                            ShiftKind::Lsr | ShiftKind::Asr => (1..=32).contains(&n),
-                            ShiftKind::Ror => (1..32).contains(&n),
-                        } =>
-                    {
-                        (k, n)
-                    }
-                    _ => return Err(Error::Operand),
+            (Self::Bits { lsb, end, width }, Operand::Bits(b)) => {
+                let last = if width {
+                    b.msb.checked_sub(b.lsb).ok_or(Error::Operand)?
+                } else {
+                    b.msb
                 };
-                let bits = (kind as u32) << pos | write(wire, u32::from(n & 31))?;
-                if inst.fields & (3 << pos) & !bits != 0 {
+                if last > 31 {
                     return Err(Error::Operand);
                 }
-                bits
+                write(lsb, u32::from(b.lsb))? | u32::from(last) << end
+            }
+            (Self::Saturation(wire, bias), Operand::Immediate(n)) => {
+                write(wire, n.checked_sub(bias.into()).ok_or(Error::Operand)?)?
+            }
+            (Self::Rotate(pos), Operand::Shift(Shift::Immediate(ShiftKind::Ror, n)))
+                if n < 32 && n % 8 == 0 =>
+            {
+                u32::from(n / 8) << pos
+            }
+            (Self::Shift(_, wire) | Self::FixedShift(_, wire), Operand::Shift(shift)) => {
+                let (kind, n) = match shift {
+                    Shift::Rrx => (ShiftKind::Ror, 0),
+                    Shift::Immediate(k, n) if Shift::decode(k, n & 31) == shift => (k, n & 31),
+                    _ => return Err(Error::Operand),
+                };
+                let bits = write(wire, u32::from(n))?;
+                match self {
+                    Self::FixedShift(k, _) if k == kind => bits,
+                    Self::Shift(pos, _) if (inst.fields >> pos & 3) & !(kind as u32) == 0 => {
+                        bits | (kind as u32) << pos
+                    }
+                    _ => return Err(Error::Operand),
+                }
             }
             (Self::Sp, Operand::Register(Register::SP)) => 0,
             (Self::Modified, op) => inst.code.expansion().unwrap().encode(inst, op)?,

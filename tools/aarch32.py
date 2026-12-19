@@ -10,6 +10,14 @@ from .aarch64_decode import diagram, node_dispatch, pattern
 type Fields = dict[str, tuple[int, int]]
 
 REGISTERS = {
+    "bfx",
+    "bfi",
+    "extend",
+    "extendr",
+    "pack",
+    "sat16",
+    "sat32",
+    "sat_bit",
     "mul_half",
     "clz",
     "crc32",
@@ -147,6 +155,22 @@ class Form:
                 slots.append(f"Slot::Reg({self.wire(*source[1].split('::'))})")
         if "#0" in self.template:
             slots.append("Slot::Imm(&[],0)")
+        if "sat_imm" in self.fields:
+            bias = int("UInt(sat_imm)+1" in self.decode)
+            slots.insert(1, f"Slot::Saturation({self.wire('sat_imm')},{bias})")
+        if "#<width>" in self.template:
+            start = re.search(r"lsbit : integer\{\} = UInt\(([\w:]+)\)", self.decode)
+            assert start
+            lsb = self.wire(*start[1].split("::"))
+            width = "widthm1" in self.fields
+            pos, size = self.fields["widthm1" if width else "msb"]
+            assert size == 5
+            slots.append(
+                f"Slot::Bits{{lsb:{lsb},end:{pos},width:{str(width).lower()}}}"
+            )
+        if "rotate" in self.fields:
+            assert "UInt(rotate::'000')" in self.decode
+            slots.append(f"Slot::Rotate({self.fields['rotate'][0]})")
         if self.group == "shift16_imm":
             slots.append(f"Slot::Shift(11,{self.wire('imm5')})")
         elif "DecodeImmShift(" in self.decode:
@@ -155,7 +179,13 @@ class Form:
                 if "imm5" in self.fields
                 else self.wire("imm3", "imm2")
             )
-            slots.append(f"Slot::Shift({self.fields.get('stype', (4, 2))[0]},{amount})")
+            if fixed := re.search(r"DecodeImmShift\((\w+)::'0',", self.decode):
+                kind = "Asr" if self.value & (1 << self.fields[fixed[1]][0]) else "Lsl"
+                slots.append(f"Slot::FixedShift(ShiftKind::{kind},{amount})")
+            else:
+                slots.append(
+                    f"Slot::Shift({self.fields.get('stype', (4, 2))[0]},{amount})"
+                )
         return slots
 
     def data(self) -> list[str]:
@@ -304,6 +334,12 @@ class Form:
         if self.group in SHIFTED | REGISTERS:
             tests = []
             for q in checks:
+                if q in ("msbit < lsbit", "msbit > 31"):
+                    assert "#<width>" in self.template
+                    tests.append(
+                        "matches!(inst.operands().next_back(),Some(Operand::Bits(b)) if !b.valid())"
+                    )
+                    continue
                 if q == "size == 64":
                     pos, width = self.fields["sz"]
                     assert width == 2 and (self.value >> pos) & 3 != 3
