@@ -51,6 +51,20 @@ impl Memory {
             writeback: Writeback::None,
         }
     }
+
+    pub fn pre(base: impl Into<RegOperand>, offset: impl Into<Offset>) -> Self {
+        Self {
+            writeback: Writeback::Pre,
+            ..Self::new(base, offset)
+        }
+    }
+
+    pub fn post(base: impl Into<RegOperand>, offset: impl Into<Offset>) -> Self {
+        Self {
+            writeback: Writeback::Post,
+            ..Self::new(base, offset)
+        }
+    }
 }
 
 impl From<Register> for Memory {

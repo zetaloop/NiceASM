@@ -144,7 +144,7 @@ pub enum ImmShift {
 }
 
 impl ImmShift {
-    const fn operand(self, value: u64, amount: u8) -> Operand {
+    pub const fn operand(self, value: u64, amount: u8) -> Operand {
         match NonZeroU8::new(amount) {
             Some(shift) => Operand::ShiftedImmediate(ShiftedImm {
                 value,

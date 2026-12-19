@@ -72,22 +72,39 @@ impl Register {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum ModifierKind {
-    Lsl,
-    Lsr,
-    Asr,
-    Ror,
-    Uxtb,
-    Uxth,
-    Uxtw,
-    Uxtx,
-    Sxtb,
-    Sxth,
-    Sxtw,
-    Sxtx,
+macro_rules! spellings {
+    ($name:ident { $($variant:ident: $text:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[repr(u8)]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            pub const fn from_name(name: &str) -> Option<Self> {
+                $(if name.eq_ignore_ascii_case($text) { return Some(Self::$variant); })+
+                None
+            }
+
+            pub(super) const fn spelling(self) -> &'static str {
+                match self { $(Self::$variant => $text),+ }
+            }
+        }
+    };
 }
+
+spellings!(ModifierKind {
+    Lsl: "lsl",
+    Lsr: "lsr",
+    Asr: "asr",
+    Ror: "ror",
+    Uxtb: "uxtb",
+    Uxth: "uxth",
+    Uxtw: "uxtw",
+    Uxtx: "uxtx",
+    Sxtb: "sxtb",
+    Sxth: "sxth",
+    Sxtw: "sxtw",
+    Sxtx: "sxtx",
+});
 
 impl ModifierKind {
     const SHIFTS: [Self; 4] = [Self::Lsl, Self::Lsr, Self::Asr, Self::Ror];
@@ -109,26 +126,25 @@ pub struct Modifier {
     pub amount: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Arrangement {
-    B,
-    H,
-    S,
-    D,
-    Q,
-    B2,
-    B4,
-    B8,
-    B16,
-    H2,
-    H4,
-    H8,
-    S2,
-    S4,
-    D1,
-    D2,
-    Q1,
-}
+spellings!(Arrangement {
+    B: "b",
+    H: "h",
+    S: "s",
+    D: "d",
+    Q: "q",
+    B2: "2b",
+    B4: "4b",
+    B8: "8b",
+    B16: "16b",
+    H2: "2h",
+    H4: "4h",
+    H8: "8h",
+    S2: "2s",
+    S4: "4s",
+    D1: "1d",
+    D2: "2d",
+    Q1: "1q",
+});
 
 impl Arrangement {
     pub const fn element_bytes(self) -> u8 {

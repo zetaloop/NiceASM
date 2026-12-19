@@ -19,8 +19,11 @@ macro_rules! __niceasm {
         $(
             $(.)? $op:ident $(.$suffix:ident)?
             $(
-                $(:$rel:ident:)? $(#)? $($name:ident)? $($value:literal)? $({$expr:expr})?
-                $([$($addr:tt)*])? $(@$target:tt $(+ $add:literal)? $(- $sub:literal)?)?
+                $(
+                    $(:$rel:ident:)? $($name:ident $(.$arr:tt)? $(/ $pred:ident)?)?
+                    $(#)? $($value:literal)? $({$expr:expr})? $([$($addr:tt)*])?
+                    $(@$target:tt $(+ $add:literal)? $(- $sub:literal)?)?
+                )!+
             ),+
             $(=> $config:expr)?
         )? ;
@@ -29,7 +32,10 @@ macro_rules! __niceasm {
         $(
             $(@($($local)? $({$external})?))*
             $([$op $(.$suffix)?
-                $(( $(:$rel:)? $($name)? $($value)? $({$expr})? $([$($addr)*])? $(@$target $(+ $add)? $(- $sub)?)? ))+
+                $(( $(
+                    $(:$rel:)? $($name $(.$arr)? $(/ $pred)?)? $($value)? $({$expr})? $([$($addr)*])?
+                    $(@$target $(+ $add)? $(- $sub)?)?
+                )!+ ))+
                 $(=> $config)?
             ])?;
         )*)

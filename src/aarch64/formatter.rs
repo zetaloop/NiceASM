@@ -181,22 +181,8 @@ fn lane(out: &mut impl fmt::Write, index: u8) -> fmt::Result {
 }
 
 fn modifier(out: &mut impl fmt::Write, kind: ModifierKind, amount: u8) -> fmt::Result {
-    let name = match kind {
-        ModifierKind::Lsl => "lsl",
-        ModifierKind::Lsr => "lsr",
-        ModifierKind::Asr => "asr",
-        ModifierKind::Ror => "ror",
-        ModifierKind::Uxtb => "uxtb",
-        ModifierKind::Uxth => "uxth",
-        ModifierKind::Uxtw => "uxtw",
-        ModifierKind::Uxtx => "uxtx",
-        ModifierKind::Sxtb => "sxtb",
-        ModifierKind::Sxth => "sxth",
-        ModifierKind::Sxtw => "sxtw",
-        ModifierKind::Sxtx => "sxtx",
-    };
     out.write_str(", ")?;
-    out.write_str(name)?;
+    out.write_str(kind.spelling())?;
     out.write_str(" #")?;
     write_decimal(out, amount)
 }
@@ -204,30 +190,6 @@ fn modifier(out: &mut impl fmt::Write, kind: ModifierKind, amount: u8) -> fmt::R
 impl fmt::Display for Register {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(self.spelling())
-    }
-}
-
-impl Arrangement {
-    const fn spelling(self) -> &'static str {
-        match self {
-            Self::B => "b",
-            Self::H => "h",
-            Self::S => "s",
-            Self::D => "d",
-            Self::Q => "q",
-            Self::B2 => "2b",
-            Self::B4 => "4b",
-            Self::B8 => "8b",
-            Self::B16 => "16b",
-            Self::H2 => "2h",
-            Self::H4 => "4h",
-            Self::H8 => "8h",
-            Self::S2 => "2s",
-            Self::S4 => "4s",
-            Self::D1 => "1d",
-            Self::D2 => "2d",
-            Self::Q1 => "1q",
-        }
     }
 }
 
