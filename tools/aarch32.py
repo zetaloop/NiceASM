@@ -1249,8 +1249,8 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         ),
         ("expansion(self)->Option<Expansion>", [f.expansion() for f in rows], "None"),
         (
-            "exception_return(self,inst:&Instruction)->Option<effects::Return>",
-            [aarch32_effects.exception_return(f) for f in rows],
+            "transfer(self,inst:&Instruction)->Option<effects::Transfer>",
+            [aarch32_effects.transfer(f) for f in rows],
             "None",
         ),
         (

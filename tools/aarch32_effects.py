@@ -5,20 +5,24 @@ if TYPE_CHECKING:
     from .aarch32 import Form
 
 
-def exception_return(f: Form) -> str:
+def transfer(f: Form) -> str:
+    if "AArch32_CallHypervisor(" in f.operation:
+        return "Some(effects::Transfer::Hypervisor)"
+    if "AArch32_TakeSMCException(" in f.operation:
+        return "Some(effects::Transfer::Monitor)"
     if "AArch32_ExceptionReturn(" in f.operation:
         if "ELR_hyp()" in f.operation:
-            return "Some(effects::Return::Eret)"
+            return "Some(effects::Transfer::Eret)"
         if "SPSR_curr()" in f.operation:
-            return "Some(effects::Return::Saved)"
+            return "Some(effects::Transfer::Saved)"
         assert "MemA{32}" in f.operation
-        return "Some(effects::Return::Memory)"
+        return "Some(effects::Transfer::Memory)"
     if "ALUExceptionReturn" in f.operation and f.setflags():
         if "let d : integer = 15;" in f.decode:
-            return "Some(effects::Return::Saved)"
+            return "Some(effects::Transfer::Saved)"
         if f.encoding == "Arm":
             assert f.fields["Rd"] == (12, 4)
-            return "(inst.fields & 0xf000==0xf000).then_some(effects::Return::Saved)"
+            return "(inst.fields & 0xf000==0xf000).then_some(effects::Transfer::Saved)"
     return "None"
 
 

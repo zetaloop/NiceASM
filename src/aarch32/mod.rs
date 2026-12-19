@@ -18,7 +18,9 @@ pub use block::{
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
 };
 use core::fmt;
-pub use effects::{Effects, FlagEffects, Mode, RegisterInput, RegisterValues, Snapshot, Storage};
+pub use effects::{
+    Effects, Environment, FlagEffects, Mode, RegisterInput, RegisterValues, Snapshot, Storage,
+};
 use immediate::Expansion;
 pub use immediate::Imm;
 pub use it::{ItSlot, ItState};

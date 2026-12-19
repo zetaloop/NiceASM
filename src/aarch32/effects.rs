@@ -1,6 +1,6 @@
 mod storage;
-pub(super) use storage::Return;
-pub use storage::{Mode, Storage};
+pub(super) use storage::Transfer;
+pub use storage::{Environment, Mode, Storage};
 
 use super::{Flag, Instruction, Operand, Psr, Register, Shift, ShiftKind};
 
@@ -34,7 +34,7 @@ impl<F: Fn(RegisterInput) -> Option<u32>> RegisterValues for Snapshot<F> {
 #[derive(Debug, Clone, Copy)]
 pub struct Effects<'a, V = ()> {
     instruction: &'a Instruction,
-    mode: Option<Mode>,
+    env: Environment,
     values: V,
 }
 
@@ -42,7 +42,7 @@ impl Instruction {
     pub fn effects(&self) -> Effects<'_> {
         Effects {
             instruction: self,
-            mode: None,
+            env: Environment::default(),
             values: (),
         }
     }
@@ -62,8 +62,8 @@ pub struct FlagEffects {
 }
 
 impl<'a, V: RegisterValues> Effects<'a, V> {
-    pub fn with_mode(mut self, mode: Mode) -> Self {
-        self.mode = Some(mode);
+    pub fn with_mode(mut self, env: impl Into<Environment>) -> Self {
+        self.env = env.into();
         self
     }
 
@@ -73,7 +73,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
     ) -> Effects<'a, Snapshot<F>> {
         Effects {
             instruction: self.instruction,
-            mode: self.mode,
+            env: self.env,
             values: Snapshot(read),
         }
     }
@@ -81,10 +81,10 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
     pub fn flags(&self) -> FlagEffects {
         let inst = self.instruction;
         let mut flags = inst.code.flag_effects(inst);
-        if flags.written == FlagEffects::APSR
-            && let Some(returning) = inst.code.exception_return(inst)
+        if (flags.written == FlagEffects::APSR || flags.read == FlagEffects::APSR)
+            && let Some(transfer) = inst.code.transfer(inst)
         {
-            flags.guard(returning.permitted(self.mode));
+            flags.guard(transfer.permitted(self.env));
         }
         if let Some(c) = inst.condition() {
             let required = c.flags_read();

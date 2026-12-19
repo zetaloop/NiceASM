@@ -15,6 +15,24 @@ pub enum Mode {
     System = 0x1f,
 }
 
+/// Execution state before the instruction. An omitted field is unknown.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Environment {
+    pub mode: Option<Mode>,
+    pub secure: Option<bool>,
+    /// Whether EL3 is using AArch32 (`false` means AArch64).
+    pub el3_aarch32: Option<bool>,
+}
+
+impl From<Mode> for Environment {
+    fn from(mode: Mode) -> Self {
+        Self {
+            mode: Some(mode),
+            ..Self::default()
+        }
+    }
+}
+
 /// An active register can alias a named bank until the processor mode is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Storage {
@@ -104,19 +122,29 @@ impl VReg {
     }
 }
 
-pub(in crate::aarch32) enum Return {
+pub(in crate::aarch32) enum Transfer {
     Saved,
     Memory,
     Eret,
+    Hypervisor,
+    Monitor,
 }
 
-impl Return {
-    pub(super) fn permitted(self, mode: Option<Mode>) -> Option<bool> {
-        Some(match mode? {
-            Mode::User => false,
-            Mode::System => matches!(self, Self::Memory),
-            Mode::Hyp => matches!(self, Self::Eret),
-            _ => true,
+impl Transfer {
+    pub(super) fn permitted(self, env: Environment) -> Option<bool> {
+        Some(match self {
+            Self::Hypervisor => {
+                // Secure privileged modes run at EL3 when EL3 uses AArch32.
+                !matches!(env.mode, Some(Mode::User | Mode::Monitor))
+                    && !(env.secure == Some(true) && env.el3_aarch32 == Some(true))
+            }
+            Self::Monitor => env.mode != Some(Mode::User),
+            _ => match env.mode? {
+                Mode::User => false,
+                Mode::System => matches!(self, Self::Memory),
+                Mode::Hyp => matches!(self, Self::Eret),
+                _ => true,
+            },
         })
     }
 }
