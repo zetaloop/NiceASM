@@ -9,7 +9,7 @@ mod record;
 mod relative;
 mod system;
 
-pub use crate::arm::FloatImm;
+pub use crate::arm::{Condition, Flag, FloatImm};
 use alias::Binding;
 pub use alias::{Assembly, Preferred, assemble};
 pub use block::{
@@ -19,7 +19,7 @@ pub use block::{
 use core::fmt;
 use immediate::Expansion;
 pub use immediate::Imm;
-pub use it::{Condition, ItSlot, ItState};
+pub use it::{ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};
 pub use memory::{Memory, Offset, Writeback};
 pub use operand::{

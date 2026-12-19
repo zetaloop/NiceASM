@@ -19,7 +19,7 @@ mod vector;
 use core::fmt;
 
 pub use crate::Runs;
-pub use crate::arm::FloatImm;
+pub use crate::arm::{Condition, Flag, FloatImm};
 use alias::Spelling;
 pub use alias::{AssemblyTarget, Preferred, assemble};
 pub use block::{
@@ -41,7 +41,7 @@ pub use generated::system::PstateField;
 pub use matrix::{ArraySlice, SliceDirection, Tile, TileMask, TileSlice, Zt0};
 use memory::AddressForm;
 pub use memory::{Memory, Offset, Writeback};
-pub use operand::{Condition, Flag, ImmShift, Operand, ShiftedImm};
+pub use operand::{ImmShift, Operand, ShiftedImm};
 use operand::{Slot, extract};
 pub use record::{Decoded, decode_record};
 use register::RegisterForm;

@@ -199,12 +199,6 @@ impl fmt::Display for Arrangement {
     }
 }
 
-impl fmt::Display for Condition {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(Self::NAMES[*self as usize])
-    }
-}
-
 impl RegOperand {
     fn write(self, out: &mut impl fmt::Write) -> fmt::Result {
         out.write_str(self.register.spelling())?;
