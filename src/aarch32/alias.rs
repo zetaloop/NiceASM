@@ -181,17 +181,17 @@ impl Preferred<'_> {
             && bits.valid()
             && i + 2 >= self.count
         {
-            return Some(Operand::Immediate(u32::from(if i + 1 == self.count {
+            return Some(Operand::from(if i + 1 == self.count {
                 bits.msb - bits.lsb + 1
             } else {
                 bits.lsb
-            })));
+            }));
         }
         let op = self.inst.operand(i)?;
         if self.name != self.inst.mnemonic() {
             match op {
                 Operand::Shift(Shift::Immediate(_, v)) => {
-                    return Some(Operand::Immediate(v.into()));
+                    return Some(v.into());
                 }
                 Operand::Shift(Shift::Register(_, r)) => return Some(r.into()),
                 _ => {}
@@ -222,7 +222,7 @@ impl Code {
         {
             use Operand::{CpRegister, Immediate};
             let opcode = |v| u8::try_from(v).map_err(|_| Error::Operand);
-            let opc1 = opcode(*opc1)?;
+            let opc1 = opcode(opc1.value())?;
             match (self.mnemonic(), rest) {
                 (
                     m @ (Mnemonic::MRC | Mnemonic::MCR),
@@ -230,7 +230,7 @@ impl Code {
                 ) => {
                     let opc2 = match tail {
                         [] => 0,
-                        [Immediate(v)] => opcode(*v)?,
+                        [Immediate(v)] => opcode(v.value())?,
                         _ => return Err(Error::Operand),
                     };
                     let sys = super::SysReg::new(*cp, opc1, *n, *r, opc2)
@@ -263,11 +263,12 @@ impl Code {
             ] = ops
             && regs.len() + 1 == slots.len()
         {
-            if *lsb >= 32 || !(1..=32 - lsb).contains(width) {
+            let (lsb, width) = (lsb.value(), width.value());
+            if lsb >= 32 || !(1..=32 - lsb).contains(&width) {
                 return Err(Error::Operand);
             }
             let bits = BitRange {
-                lsb: *lsb as u8,
+                lsb: lsb as u8,
                 msb: (lsb + width - 1) as u8,
             }
             .into();
@@ -295,7 +296,9 @@ impl Code {
             }
         }
         match (self.binding(), ops) {
-            (Binding::IntegerConversion, [d, m, Operand::Immediate(0)]) => build(&[*d, *m]),
+            (Binding::IntegerConversion, [d, m, Operand::Immediate(n)]) if n.value() == 0 => {
+                build(&[*d, *m])
+            }
             (Binding::Singles, [Operand::Vector(a), Operand::Vector(b), t, u])
                 if a.next_single() == Some(*b) =>
             {
@@ -354,7 +357,7 @@ pub fn assemble(
     let mut ops = operands;
     let mut base = mnemonic;
     if let [d, m, Operand::Immediate(n)] = operands
-        && let Some(alias) = mnemonic.shift_alias(*n)
+        && let Some(alias) = mnemonic.shift_alias(n.value())
     {
         base = alias;
         if alias == Mnemonic::VORR {
@@ -412,9 +415,10 @@ pub fn assemble(
     {
         ops = &[Operand::Barrier(Barrier::SY)];
     } else if mnemonic == Mnemonic::DSB
-        && let [Operand::Immediate(n @ (0 | 4))] = operands
+        && let [Operand::Immediate(n)] = operands
+        && matches!(n.value(), 0 | 4)
     {
-        base = if *n == 0 {
+        base = if n.value() == 0 {
             Mnemonic::SSBB
         } else {
             Mnemonic::PSSBB
@@ -427,8 +431,8 @@ pub fn assemble(
             [
                 Operand::Register(Register::PC),
                 Operand::Register(Register::LR),
-                Operand::Immediate(0)
-            ]
+                Operand::Immediate(n)
+            ] if n.value()==0
         )
     {
         base = Mnemonic::ERET;
@@ -468,7 +472,9 @@ pub fn assemble(
         };
         let shift = match amount {
             Operand::Register(r) => Shift::Register(k, r),
-            Operand::Immediate(n) => Shift::Immediate(k, n.try_into().map_err(|_| Error::Operand)?),
+            Operand::Immediate(n) => {
+                Shift::Immediate(k, n.value().try_into().map_err(|_| Error::Operand)?)
+            }
             _ => return Err(Error::Operand),
         };
         spelling = [d, m, shift.into()];

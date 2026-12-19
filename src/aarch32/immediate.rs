@@ -1,5 +1,41 @@
 use super::{Error, Instruction, Operand};
 
+/// An integer operand before the encoding selects its element width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Imm([u8; 8]);
+
+impl Imm {
+    pub const fn new(value: u64) -> Self {
+        Self(value.to_le_bytes())
+    }
+
+    pub const fn value(self) -> u64 {
+        u64::from_le_bytes(self.0)
+    }
+
+    pub(super) fn sized(self, bits: u32) -> Result<u64, Error> {
+        let mask = u64::MAX >> (64 - bits);
+        let value = self.value();
+        if value <= mask || value >= !(mask >> 1) {
+            Ok(value & mask)
+        } else {
+            Err(Error::Operand)
+        }
+    }
+}
+
+impl From<u64> for Imm {
+    fn from(value: u64) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<Imm> for Operand {
+    fn from(value: Imm) -> Self {
+        Self::Immediate(value)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Expansion {
     Arm,
@@ -48,12 +84,12 @@ impl Expansion {
                 }
             }
         };
-        Operand::Immediate(value)
+        value.into()
     }
 
     pub fn encode(self, inst: &Instruction, op: Operand) -> Result<u32, Error> {
         let (value, rotated) = match op {
-            Operand::Immediate(v) => (v, false),
+            Operand::Immediate(v) => (v.sized(32)? as u32, false),
             Operand::RotatedImmediate(v) => (u32::from(v), inst.code.uses_carry(inst)),
             _ => return Err(Error::Operand),
         };

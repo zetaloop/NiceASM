@@ -100,22 +100,22 @@ impl From<SysReg> for Operand {
 
 impl Instruction {
     pub(super) fn coprocessor_operand(&self, index: usize) -> Operand {
-        use Operand::{Coprocessor, CpRegister, Immediate};
+        use Operand::{Coprocessor, CpRegister};
         let w = self.fields;
         match index {
             0 => Coprocessor((w >> 8 & 15) as u8),
             2 if self.mnemonic() == Mnemonic::MRC && w >> 12 & 15 == 15 => Operand::ApsrNzcv,
             2 => Register::ALL[(w >> 12 & 15) as usize].into(),
             4 => CpRegister((w & 15) as u8),
-            5 => Immediate(w >> 5 & 7),
+            5 => (w >> 5 & 7).into(),
             _ if matches!(self.mnemonic(), Mnemonic::MRRC | Mnemonic::MCRR) => {
                 if index == 1 {
-                    Immediate(w >> 4 & 15)
+                    (w >> 4 & 15).into()
                 } else {
                     Register::ALL[(w >> 16 & 15) as usize].into()
                 }
             }
-            1 => Immediate(w >> 21 & 7),
+            1 => (w >> 21 & 7).into(),
             _ => CpRegister((w >> 16 & 15) as u8),
         }
     }

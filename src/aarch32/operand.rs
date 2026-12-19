@@ -1,4 +1,4 @@
-use super::{AddressForm, Error, Instruction, ItState, Memory, SysReg, Writeback};
+use super::{AddressForm, Error, Imm, Instruction, ItState, Memory, SysReg, Writeback};
 use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -267,7 +267,7 @@ pub enum Operand {
     UserList(u16),
     /// Restore the current register bank and CPSR. Bit 15 includes the PC.
     ExceptionReturn(u16),
-    Immediate(u32),
+    Immediate(Imm),
     /// Expanded value with nonzero rotation, clearing C instead of preserving it.
     RotatedImmediate(u8),
     Address(u32),
@@ -286,7 +286,7 @@ impl From<Register> for Operand {
     }
 }
 
-crate::macros::immediates!(u8, u16, u32, i8, i16, i32);
+crate::macros::immediates!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
 
 pub(super) type Wire = &'static [(u8, u8)];
 
@@ -396,12 +396,10 @@ impl Slot {
             Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
             Self::Vector(base, wire) => VReg(base.0 + read(wire, w) as u8).into(),
             Self::Constant(n) => n.into(),
-            Self::Fraction(wire, width) => {
-                Operand::Immediate(u32::from(width).wrapping_sub(read(wire, w)))
-            }
+            Self::Fraction(wire, width) => (i32::from(width) - read(wire, w) as i32).into(),
             Self::Angle(wire) => {
                 let n = read(wire, w);
-                Operand::Immediate(90 * if wire[0].1 == 1 { 2 * n + 1 } else { n })
+                (90 * if wire[0].1 == 1 { 2 * n + 1 } else { n }).into()
             }
             Self::RegShift(kind) => {
                 Shift::Register(kind, Register::ALL[(w >> 3 & 7) as usize]).into()
@@ -420,7 +418,7 @@ impl Slot {
                 }
                 .into()
             }
-            Self::Saturation(wire, bias) => Operand::Immediate(read(wire, w) + u32::from(bias)),
+            Self::Saturation(wire, bias) => (read(wire, w) + u32::from(bias)).into(),
             Self::Rotate(pos) => Shift::Immediate(ShiftKind::Ror, (w >> pos & 3) as u8 * 8).into(),
             Self::Shift(pos, wire) => {
                 Shift::decode(ShiftKind::ALL[(w >> pos & 3) as usize], read(wire, w) as u8).into()
@@ -445,7 +443,7 @@ impl Slot {
                 if option == Barrier::SY || !isb && option.name().is_some() {
                     option.into()
                 } else {
-                    Operand::Immediate(w & 15)
+                    (w & 15).into()
                 }
             }
             Self::Modified => inst.code.expansion().unwrap().read(inst, w),
@@ -459,7 +457,7 @@ impl Slot {
             .into(),
             Self::Endian(pos) => Operand::BigEndian(w >> pos & 1 != 0),
             Self::Interrupts(pos) => Operand::Interrupts((w >> pos & 7) as u8),
-            Self::Imm(wire, shift) => Operand::Immediate(read(wire, w) << shift),
+            Self::Imm(wire, shift) => (read(wire, w) << shift).into(),
             Self::Address => Operand::Address(inst.target),
             Self::It => Operand::It(ItState(w as u8)),
         }
@@ -467,9 +465,7 @@ impl Slot {
 
     pub(super) fn put(self, inst: &mut Instruction, op: Operand) -> Result<(), Error> {
         let op = match op {
-            Operand::RotatedImmediate(v) if !inst.code.uses_carry(inst) => {
-                Operand::Immediate(v.into())
-            }
+            Operand::RotatedImmediate(v) if !inst.code.uses_carry(inst) => v.into(),
             _ => op,
         };
         inst.fields |= match (self, op) {
@@ -480,15 +476,18 @@ impl Slot {
                 u32::from(bits)
             }
             (Self::Reg(wire), Operand::Register(r)) => write(wire, r as u32)?,
-            (Self::Constant(n), Operand::Immediate(v)) if v == n => 0,
+            (Self::Constant(n), Operand::Immediate(v)) if v.value() == u64::from(n) => 0,
             (Self::Vector(base, wire), Operand::Vector(r)) if r.bits() == base.bits() => {
                 write(wire, r.number().into())?
             }
             (Self::Fraction(wire, width), Operand::Immediate(v)) => {
-                write(wire, u32::from(width).wrapping_sub(v))?
+                let raw = u64::from(width).wrapping_sub(v.value());
+                write(wire, raw.try_into().map_err(|_| Error::Operand)?)?
             }
-            (Self::Angle(wire), Operand::Immediate(v)) if v.is_multiple_of(90) => {
-                let n = v / 90;
+            (Self::Angle(wire), Operand::Immediate(v))
+                if v.value() < 360 && v.value().is_multiple_of(90) =>
+            {
+                let n = v.value() as u32 / 90;
                 if wire[0].1 == 1 && n & 1 == 0 {
                     return Err(Error::Operand);
                 }
@@ -514,6 +513,7 @@ impl Slot {
                 write(lsb, u32::from(b.lsb))? | u32::from(last) << end
             }
             (Self::Saturation(wire, bias), Operand::Immediate(n)) => {
+                let n = u32::try_from(n.value()).map_err(|_| Error::Operand)?;
                 write(wire, n.checked_sub(bias.into()).ok_or(Error::Operand)?)?
             }
             (Self::Rotate(pos), Operand::Shift(Shift::Immediate(ShiftKind::Ror, n)))
@@ -551,7 +551,7 @@ impl Slot {
             (Self::Barrier(isb), Operand::Barrier(opt)) if !isb || opt == Barrier::SY => {
                 u32::from(opt.bits())
             }
-            (Self::Barrier(_), Operand::Immediate(n)) if n < 16 => n,
+            (Self::Barrier(_), Operand::Immediate(n)) if n.value() < 16 => n.value() as u32,
             (Self::Modified, op) => inst.code.expansion().unwrap().encode(inst, op)?,
             (Self::StackList(extra), Operand::List(bits)) if bits & !(255 | 1 << extra) == 0 => {
                 u32::from(bits & 255) | u32::from(bits >> extra) << 8
@@ -561,8 +561,15 @@ impl Slot {
             (Self::Interrupts(pos), Operand::Interrupts(mask)) if mask < 8 => {
                 u32::from(mask) << pos
             }
-            (Self::Imm(wire, shift), Operand::Immediate(v)) if v & ((1 << shift) - 1) == 0 => {
-                write(wire, v >> shift)?
+            (Self::Imm(wire, shift), Operand::Immediate(v))
+                if v.value() & ((1 << shift) - 1) == 0 =>
+            {
+                write(
+                    wire,
+                    (v.value() >> shift)
+                        .try_into()
+                        .map_err(|_| Error::Operand)?,
+                )?
             }
             (Self::Address, Operand::Address(v)) => {
                 inst.target = v;

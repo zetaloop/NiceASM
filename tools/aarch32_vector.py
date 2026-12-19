@@ -63,7 +63,7 @@ def amount(form: Form) -> str:
 
 def shift_aliases(mnemonics: list[str]) -> list[str]:
     lines = [
-        "pub(super) fn shift_alias(self, amount:u32)->Option<Self>{match (self,amount) {"
+        "pub(super) fn shift_alias(self, amount:u64)->Option<Self>{match (self,amount) {"
     ]
     for name in mnemonics:
         if m := re.fullmatch(r"VSHLL_[SU](\d+)", name):

@@ -12,6 +12,7 @@ use alias::Binding;
 pub use alias::{Preferred, assemble};
 use core::fmt;
 use immediate::Expansion;
+pub use immediate::Imm;
 pub use it::{Condition, ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};
 pub use memory::{Memory, Offset, Writeback};
@@ -273,7 +274,7 @@ impl fmt::Display for Instruction {
         if unnamed
             || preferred.bits.is_some_and(|bits| !bits.valid())
             || matches!(self.code.binding(), Binding::Repeated)
-                && matches!(self.operand(1),Some(Operand::Immediate(n)) if (n as i32)<0)
+                && matches!(self.operand(1), Some(Operand::Immediate(n)) if (n.value() as i64) < 0)
             || matches!(self.code.binding(), Binding::Singles) && preferred.operands().len() == 3
         {
             let suffix = if self.code.isa() == Isa::T32 {
@@ -333,9 +334,9 @@ impl fmt::Display for Instruction {
                 Operand::Immediate(v)
                     if matches!(preferred.mnemonic(), Mnemonic::LDC | Mnemonic::STC) =>
                 {
-                    write!(f, "{{{v}}}")?
+                    write!(f, "{{{}}}", v.value())?
                 }
-                Operand::Immediate(v) => write!(f, "#{v}")?,
+                Operand::Immediate(v) => write!(f, "#{}", v.value())?,
                 Operand::RotatedImmediate(_) => write!(
                     f,
                     "#{}, #{}",

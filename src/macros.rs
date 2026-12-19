@@ -2,7 +2,7 @@ macro_rules! immediates {
     ($($kind:ty),*) => {
         $(impl From<$kind> for Operand {
             fn from(value: $kind) -> Self {
-                Self::Immediate(value as _)
+                Self::Immediate((value as u64).into())
             }
         })*
     };
