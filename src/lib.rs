@@ -3,6 +3,8 @@
 extern crate alloc;
 
 #[cfg(any(feature = "aarch64", feature = "x86"))]
+mod format;
+#[cfg(any(feature = "aarch64", feature = "x86"))]
 mod label;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 mod macros;

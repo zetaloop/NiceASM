@@ -1,3 +1,4 @@
+use crate::format::{write_decimal, write_hex};
 use alloc::string::String;
 use core::fmt;
 
@@ -106,18 +107,6 @@ const fn width_char(bits: u16) -> char {
         64 => 'q',
         _ => '\0',
     }
-}
-
-#[inline(never)]
-fn write_hex(out: &mut impl fmt::Write, val: u64) -> fmt::Result {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    out.write_str("0x")?;
-    let mut shift = (val | 1).ilog2() & !3;
-    while shift != 0 {
-        out.write_char(HEX[((val >> shift) & 15) as usize] as char)?;
-        shift -= 4;
-    }
-    out.write_char(HEX[(val & 15) as usize] as char)
 }
 
 // Fixed copy sizes help concrete writers, but add branches to fmt::Formatter.
@@ -720,7 +709,9 @@ impl Formatter {
                 let mem = inst.memory();
                 self.write_memory::<SHORT>(mem, fmt_flags, is_moffs64, out, symbols)?;
                 if let Some(n) = mem.broadcast.and_then(Broadcast::count) {
-                    write!(out, "{{1to{n}}}")?;
+                    out.write_str("{1to")?;
+                    write_decimal(out, n)?;
+                    out.write_char('}')?;
                 }
                 Ok(())
             }

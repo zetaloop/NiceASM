@@ -1,3 +1,4 @@
+use crate::format::{write_decimal, write_hex};
 use alloc::string::String;
 use core::fmt;
 
@@ -92,7 +93,8 @@ impl Formatter {
         let conditional = flags & 1 != 0;
         let mut operands = preferred.operands();
         if conditional && let Some(Operand::Condition(condition)) = operands.next() {
-            write!(out, ".{condition}")?;
+            out.write_char('.')?;
+            out.write_str(Condition::NAMES[condition as usize])?;
         }
         let mut first = true;
         let count = operands.len() + usize::from(conditional);
@@ -126,7 +128,7 @@ impl Formatter {
                     let base = instruction.code().relative().unwrap().base(ip);
                     addend(out, address.wrapping_sub(base) as i64)?;
                 } else {
-                    write!(out, "{address:#x}")?;
+                    write_hex(out, address)?;
                 }
             } else if let Operand::Pstate(field) = operand {
                 lower(out, field.spelling(mnemonic))?;
@@ -161,17 +163,21 @@ fn lower(out: &mut impl fmt::Write, text: &str) -> fmt::Result {
 fn addend(out: &mut impl fmt::Write, offset: i64) -> fmt::Result {
     if offset != 0 {
         out.write_char(if offset < 0 { '-' } else { '+' })?;
-        write!(out, "{:#x}", offset.unsigned_abs())?;
+        write_hex(out, offset.unsigned_abs())?;
     }
     Ok(())
 }
 
 fn immediate(out: &mut impl fmt::Write, value: u64) -> fmt::Result {
-    if (value as i64) < 0 {
-        write!(out, "#-{:#x}", (value as i64).unsigned_abs())
-    } else {
-        write!(out, "#{value:#x}")
-    }
+    let value = value as i64;
+    out.write_str(if value < 0 { "#-" } else { "#" })?;
+    write_hex(out, value.unsigned_abs())
+}
+
+fn lane(out: &mut impl fmt::Write, index: u8) -> fmt::Result {
+    out.write_char('[')?;
+    write_decimal(out, index)?;
+    out.write_char(']')
 }
 
 fn modifier(out: &mut impl fmt::Write, kind: ModifierKind, amount: u8) -> fmt::Result {
@@ -189,7 +195,10 @@ fn modifier(out: &mut impl fmt::Write, kind: ModifierKind, amount: u8) -> fmt::R
         ModifierKind::Sxtw => "sxtw",
         ModifierKind::Sxtx => "sxtx",
     };
-    write!(out, ", {name} #{amount}")
+    out.write_str(", ")?;
+    out.write_str(name)?;
+    out.write_str(" #")?;
+    write_decimal(out, amount)
 }
 
 impl fmt::Display for Register {
@@ -198,9 +207,9 @@ impl fmt::Display for Register {
     }
 }
 
-impl fmt::Display for Arrangement {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(match self {
+impl Arrangement {
+    const fn spelling(self) -> &'static str {
+        match self {
             Self::B => "b",
             Self::H => "h",
             Self::S => "s",
@@ -218,7 +227,13 @@ impl fmt::Display for Arrangement {
             Self::D1 => "1d",
             Self::D2 => "2d",
             Self::Q1 => "1q",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Arrangement {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(self.spelling())
     }
 }
 
@@ -232,10 +247,11 @@ impl RegOperand {
     fn write(self, out: &mut impl fmt::Write) -> fmt::Result {
         out.write_str(self.register.spelling())?;
         if let Some(arrangement) = self.arrangement() {
-            write!(out, ".{arrangement}")?;
+            out.write_char('.')?;
+            out.write_str(arrangement.spelling())?;
         }
         if let Some(index) = self.index() {
-            write!(out, "[{index}]")?;
+            lane(out, index)?;
         }
         if let Some(predication) = self.predication() {
             out.write_str(match predication {
@@ -358,7 +374,7 @@ impl Operand {
                 }
                 out.write_str(" }")?;
                 if let Some(index) = list.first.index() {
-                    write!(out, "[{index}]")?;
+                    lane(out, index)?;
                 }
                 Ok(())
             }
@@ -417,17 +433,13 @@ impl Operand {
             }
             Self::ShiftedImmediate(imm) => {
                 immediate(out, imm.value)?;
-                write!(
-                    out,
-                    ", {} #{}",
-                    match imm.kind {
-                        ImmShift::Lsl => "lsl",
-                        ImmShift::Msl => "msl",
-                    },
-                    imm.shift
-                )
+                out.write_str(match imm.kind {
+                    ImmShift::Lsl => ", lsl #",
+                    ImmShift::Msl => ", msl #",
+                })?;
+                write_decimal(out, imm.shift.get())
             }
-            Self::Condition(c) => write!(out, "{c}"),
+            Self::Condition(c) => out.write_str(Condition::NAMES[c as usize]),
             Self::Hint(hint) => out.write_str(match hint {
                 Hint::Balanced => "",
                 Hint::NotBalanced => "nb",
@@ -477,7 +489,7 @@ impl Operand {
                 }
             }
             Self::Memory(memory) => memory.write(out),
-            Self::Address(address) => write!(out, "{address:#x}"),
+            Self::Address(address) => write_hex(out, address),
         }
     }
 }
