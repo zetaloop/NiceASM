@@ -183,7 +183,10 @@ def emit_family(
     )
     text.extend(local_consts)
     if fields:
-        text.append(f"let p=&PARAMS_{number}[usize::from((input>>16)as u8)];")
+        text.append(
+            f"let p=PARAMS_{number}.get(usize::from((input>>16)as u8))"
+            f".ok_or(DecodeError::InvalidInstruction)?;"
+        )
     invalid = "return Err(DecodeError::InvalidInstruction);"
     if family.guard:
         text.append(f"if {family.guard}{{{invalid}}}")
