@@ -815,7 +815,7 @@ class Form:
                     "BitCount(registers) < 1": "inst.fields as u16 == 0",
                     "BitCount(registers) < 2": "(inst.fields as u16).count_ones() < 2",
                     "(P == '1' && M == '1')": "inst.fields & 0xc000 == 0xc000",
-                    "wback && registers[n] == '1'": "inst.fields & (1 << 21) != 0 && inst.fields & (1 << (inst.fields >> 16 & 15)) != 0",
+                    "wback && registers[n] == '1'": "inst.writeback_listed()",
                     "registers[13] == '1'": "inst.fields & (1 << 13) != 0",
                     "registers[15] == '1'": "inst.fields & (1 << 15) != 0",
                     "registers[15] == '1' && InITBlock() && !LastInITBlock()": "inst.fields & (1 << 15) != 0 && matches!(inst.slot, ItSlot::Inside(_))",

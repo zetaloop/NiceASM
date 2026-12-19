@@ -276,6 +276,10 @@ impl Instruction {
         self.code.constrained(self) || self.adr_pc() && self.target & 3 == 2
     }
 
+    fn writeback_listed(&self) -> bool {
+        self.fields & (1 << 21) != 0 && self.fields & (1 << (self.fields >> 16 & 15)) != 0
+    }
+
     fn list(&self) -> RegList {
         let index = usize::from(!matches!(self.code.slots()[0], Slot::Structure(..)));
         match self.operand(index) {

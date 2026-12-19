@@ -123,7 +123,7 @@ impl VReg {
 }
 
 pub(in crate::aarch32) enum Transfer {
-    Saved,
+    Saved { optional: bool },
     Memory,
     Eret,
     Hypervisor,
@@ -143,6 +143,7 @@ impl Transfer {
                 Mode::User => false,
                 Mode::System => matches!(self, Self::Memory),
                 Mode::Hyp => matches!(self, Self::Eret),
+                _ if matches!(self, Self::Saved { optional: true }) => return None,
                 _ => true,
             },
         })

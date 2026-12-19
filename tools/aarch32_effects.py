@@ -14,15 +14,17 @@ def transfer(f: Form) -> str:
         if "ELR_hyp()" in f.operation:
             return "Some(effects::Transfer::Eret)"
         if "SPSR_curr()" in f.operation:
-            return "Some(effects::Transfer::Saved)"
+            assert "wback && registers[n] == '1'" in f.decode
+            return "Some(effects::Transfer::Saved{optional:inst.writeback_listed()})"
         assert "MemA{32}" in f.operation
         return "Some(effects::Transfer::Memory)"
     if "ALUExceptionReturn" in f.operation and f.setflags():
         if "let d : integer = 15;" in f.decode:
-            return "Some(effects::Transfer::Saved)"
+            assert "if n != 14 then UnpredictableProcedure()" in f.decode
+            return f"Some(effects::Transfer::Saved{{optional:{f.register_value('n')} != 14}})"
         if f.encoding == "Arm":
             assert f.fields["Rd"] == (12, 4)
-            return "(inst.fields & 0xf000==0xf000).then_some(effects::Transfer::Saved)"
+            return "(inst.fields & 0xf000==0xf000).then_some(effects::Transfer::Saved{optional:false})"
     return "None"
 
 
