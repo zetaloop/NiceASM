@@ -23,6 +23,16 @@ impl From<i64> for Offset {
     }
 }
 
+macro_rules! offsets {
+    ($($kind:ty),*) => {
+        $(impl From<$kind> for Offset {
+            fn from(value: $kind) -> Self { Self::Immediate(value as i64) }
+        })*
+    };
+}
+
+offsets!(u8, u16, u32, u64, usize, i8, i16, i32, isize);
+
 impl From<Register> for Offset {
     fn from(index: Register) -> Self {
         Self::Register(index.into())
