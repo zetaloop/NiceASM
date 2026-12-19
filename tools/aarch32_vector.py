@@ -118,17 +118,48 @@ def amount(form: Form) -> str:
     return f"Slot::Fraction({wire},{variable + 1})"
 
 
-def shift_aliases(mnemonics: list[str]) -> list[str]:
+def shift_aliases(source: Path, mnemonics: list[str]) -> list[str]:
     lines = [
         "pub(super) fn shift_alias(self, amount:u64)->Option<Self>{match (self,amount) {"
     ]
     for name in mnemonics:
         if m := re.fullmatch(r"VSHLL_[SU](\d+)", name):
             lines.append(f"(Self::{name},{m[1]})=>Some(Self::VSHLL_I{m[1]}),")
-        if re.fullmatch(r"VR?SHR_[SU]\d+", name):
-            lines.append(f"(Self::{name},0)=>Some(Self::VORR),")
+    for page in ("vmovn", "vqmovn", "vorr_r"):
+        for ref in ET.parse(source / f"{page}.xml").findall("alias_list/aliasref"):
+            if ref.findtext("aliaspref") != "Never":
+                continue
+            xml = ET.parse(source / ref.attrib["aliasfile"])
+            entry = xml.find("classes/iclass/encoding")
+            assert entry is not None
+            alias, target = [
+                "".join(t.itertext()) for t in entry.findall(".//asmtemplate")
+            ]
+            assert alias.endswith("#0")
+            name, base = alias.split("{")[0], target.split("{")[0]
+            for m in mnemonics:
+                if m.startswith(name + "_"):
+                    op = base if base == "VORR" else base + m[len(name) :]
+                    assert op in mnemonics
+                    lines.append(f"(Self::{m},0)=>Some(Self::{op}),")
     lines.append("_=>None}}")
     return lines
+
+
+def complements(source: Path) -> dict[str, tuple[str, int]]:
+    aliases = {}
+    for page in ("vbic_i", "vorr_i"):
+        for ref in ET.parse(source / f"{page}.xml").findall("alias_list/aliasref"):
+            xml = ET.parse(source / ref.attrib["aliasfile"])
+            for entry in xml.findall("classes/iclass/encoding"):
+                alias, base = [
+                    "".join(t.itertext()) for t in entry.findall(".//asmtemplate")
+                ]
+                assert "#~<imm>" in base
+                (size,) = re.findall(r"\.I(\d+)", alias)
+                target = base.split("{")[0] + f"_I{size}"
+                aliases[alias.split("{")[0] + f"_I{size}"] = (target, int(size))
+    return aliases
 
 
 def constraints(form: Form, checks: list[str]) -> str:

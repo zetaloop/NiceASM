@@ -409,6 +409,40 @@ pub fn assemble(
             ip,
         );
     }
+    if let Some((op, width)) = mnemonic.complement() {
+        let (d, imm) = match operands {
+            [d, Operand::Immediate(v)] => (*d, *v),
+            [d, n, Operand::Immediate(v)] if d == n => (*d, *v),
+            _ => return Err(Error::Operand),
+        };
+        let inverted = imm.sized(width)? ^ (u64::MAX >> (64 - width));
+        return select(isa, slot, condition, op, &[d, inverted.into()], ip);
+    }
+    if matches!(
+        mnemonic,
+        Mnemonic::VEXT_16 | Mnemonic::VEXT_32 | Mnemonic::VEXT_64
+    ) {
+        let (d, n, m, imm) = match operands {
+            [d, n, m, Operand::Immediate(v)] => (*d, *n, *m, *v),
+            [d, m, Operand::Immediate(v)] => (*d, *d, *m, *v),
+            _ => return Err(Error::Operand),
+        };
+        let bytes = match mnemonic {
+            Mnemonic::VEXT_16 => 2,
+            Mnemonic::VEXT_32 => 4,
+            _ if matches!(d,Operand::Vector(r) if r.bits()==128) => 8,
+            _ => return Err(Error::Operand),
+        };
+        let offset = imm.value().checked_mul(bytes).ok_or(Error::Operand)?;
+        return select(
+            isa,
+            slot,
+            condition,
+            Mnemonic::VEXT_8,
+            &[d, n, m, offset.into()],
+            ip,
+        );
+    }
     if let [d, m, Operand::Immediate(n)] = operands
         && let Some(alias) = mnemonic.shift_alias(n.value())
     {
@@ -416,6 +450,8 @@ pub fn assemble(
         if alias == Mnemonic::VORR {
             spelling = [*d, *m, *m];
             ops = &spelling;
+        } else if n.value() == 0 {
+            ops = &operands[..2];
         }
     } else if let Some(reverse) = mnemonic.reversed_comparison()
         && matches!(operands.last(), Some(Operand::Vector(_)))

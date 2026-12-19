@@ -1191,9 +1191,12 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     lines.append("}")
     codes = [f.name for f in rows]
     reversed_ops = aarch32_vector.comparisons(source, rows)
+    complements = aarch32_vector.complements(source)
     mnemonics = sorted(
         {n for f in rows for n in (f.mnemonic, f.spelling())}
         | reversed_ops.keys()
+        | complements.keys()
+        | {"VEXT_16", "VEXT_32", "VEXT_64"}
         | {"VPUSH", "VPOP"}
     )
     mnemonics.extend(
@@ -1278,7 +1281,13 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         for alias, base in sorted(reversed_ops.items())
     )
     lines.append("_=>None}}")
-    lines.extend(aarch32_vector.shift_aliases(mnemonics))
+    lines.extend(aarch32_vector.shift_aliases(source, mnemonics))
+    lines.append("pub(super) fn complement(self)->Option<(Self,u32)>{match self {")
+    lines.extend(
+        f"Self::{alias}=>Some((Self::{base},{width})),"
+        for alias, (base, width) in sorted(complements.items())
+    )
+    lines.append("_=>None}}")
     lines.append("pub(super) fn candidates(self)->&'static [Code]{match self {")
     for m in mnemonics:
         candidates = [f for f in rows if m in (f.mnemonic, f.spelling())]
