@@ -9,6 +9,24 @@ from .aarch64_decode import diagram, node_dispatch, pattern
 
 type Fields = dict[str, tuple[int, int]]
 
+REGISTERS = {
+    "mul_half",
+    "clz",
+    "crc32",
+    "intsat",
+    "mul_word",
+    "parallel",
+    "reverse",
+    "selbytes",
+    "smul_div",
+    "usad",
+    "addsub_par",
+    "dpint_2r",
+    "lmul",
+    "div",
+    "mul_abd",
+}
+
 SHIFTED = {"dpint_shiftr", "shiftr"} | {
     f"{family}_{kind}"
     for family in ("intdp3reg", "intdp2reg", "logic3reg")
@@ -124,12 +142,9 @@ class Form:
                 assert kind
                 slots.append(f"Slot::RegShift(ShiftKind::{kind[1].title()})")
             else:
-                prefix = [
-                    part
-                    for part in ("D", "DM", "DN", "N")
-                    if part in self.fields and k != "Rm"
-                ]
-                slots.append(f"Slot::Reg({self.wire(*prefix, k)})")
+                source = re.search(rf"UInt\(((?:\w+::)*{k})\)", self.decode)
+                assert source, (self.name, k)
+                slots.append(f"Slot::Reg({self.wire(*source[1].split('::'))})")
         if "#0" in self.template:
             slots.append("Slot::Imm(&[],0)")
         if self.group == "shift16_imm":
@@ -172,7 +187,7 @@ class Form:
         return slots
 
     def slots(self) -> list[str]:
-        if self.group in SHIFTED or self.group == "mul_abd":
+        if self.group in SHIFTED | REGISTERS:
             return self.registers()
         if self.group in IMMEDIATES:
             return self.data()
@@ -286,20 +301,48 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
-        if self.group in SHIFTED or self.group == "mul_abd":
+        if self.group in SHIFTED | REGISTERS:
             tests = []
             for q in checks:
+                if q == "size == 64":
+                    pos, width = self.fields["sz"]
+                    assert width == 2 and (self.value >> pos) & 3 != 3
+                    continue
+                if q == "InITBlock()":
+                    tests.append(rules[q])
+                    continue
+                if q == "cond != '1110'":
+                    tests.append("inst.fields >> 28 != 14")
+                    continue
+                if q == "dHi == dLo":
+                    hi, lo = (self.fields[k][0] for k in ("RdHi", "RdLo"))
+                    tests.append(
+                        f"(inst.fields >> {hi} ^ inst.fields >> {lo}) & 15 == 0"
+                    )
+                    continue
                 for part in q.split(" || "):
                     expr = part.strip("()")
+                    if expr == "m != n":
+                        assert self.copied()
+                        continue
                     if expr.endswith(" && !setflags") and self.setflags():
                         continue
-                    assert re.fullmatch(r"[dnms] == 15(?: && !setflags)?", expr)
-                    pos, width = self.fields["R" + expr[0]]
+                    match = re.fullmatch(
+                        r"([dnmsa]|dLo|dHi) == 15(?: && !setflags)?", expr
+                    )
+                    assert match, expr
+                    pos, width = self.fields["R" + match[1]]
                     assert width == 4
                     mask = 15 << pos
                     tests.append(f"inst.fields & {mask:#x} == {mask:#x}")
             return " || ".join(tests)
         return " || ".join(rules[q] for q in checks if q != "cond != '1110'")
+
+    def copied(self) -> bool:
+        if "m != n ||" not in self.decode:
+            return False
+        assert self.fields["Rm"] == (0, 4) and self.fields["Rn"] == (16, 4)
+        return True
 
 
 def forms(source: Path):
@@ -311,7 +354,7 @@ def forms(source: Path):
             assert layout is not None
             index_fields = (
                 diagram(layout.findall("box"))[2]
-                if group in SHIFTED | MODIFIED | {"addsub16_2h"}
+                if group in SHIFTED | MODIFIED | REGISTERS | {"addsub16_2h"}
                 else {}
             )
             narrow = layout.get("form") == "16"
@@ -321,7 +364,7 @@ def forms(source: Path):
                     not narrow
                     and group not in IMMEDIATES
                     and group not in SHIFTED
-                    and not (isa == "t32" and file == "mul.xml")
+                    and group not in REGISTERS
                     and group
                     not in {
                         "b_imm",
@@ -374,7 +417,10 @@ def forms(source: Path):
                 decode = " ".join("".join(body.itertext()).split())
                 if "if H == '1' then Undefined()" in decode:
                     mask |= 1 << fields["H"][0]
-                if "if cond != '1110' then UnpredictableProcedure()" in decode:
+                if (
+                    "if cond != '1110' then UnpredictableProcedure()" in decode
+                    and "ConditionPassed()" not in "".join(op.itertext())
+                ):
                     should |= 15 << 28
                     default |= 14 << 28
                 spellings = [" ".join("".join(t.itertext()).split()) for t in templates]
@@ -421,6 +467,8 @@ def generate(source: Path, output: Path) -> None:
         )
     lines.append("];")
     lines.append("impl Code {")
+    copies = "|".join(f"Self::{f.name}" for f in rows if f.copied())
+    lines.append(f"pub(super) fn copied_source(self)->bool{{matches!(self,{copies})}}")
     for sig, values, default in [
         (
             "slots(self)->&'static [Slot]",

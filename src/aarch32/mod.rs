@@ -87,6 +87,15 @@ struct Form {
 }
 
 impl Code {
+    fn canonical(self, word: u32) -> u32 {
+        let word = word & !self.reserved() | self.form().value;
+        if self.copied_source() {
+            word & !0xf0000 | (word & 15) << 16
+        } else {
+            word
+        }
+    }
+
     fn form(self) -> &'static Form {
         &generated::FORMS[self.0 as usize]
     }
@@ -164,6 +173,7 @@ impl Instruction {
         for (i, s) in code.slots().iter().enumerate() {
             s.put(&mut inst, operand(i))?;
         }
+        inst.fields = code.canonical(inst.fields);
         if generated::identify(code.form().encoding, inst.fields) != Some(code) {
             return Err(Error::Operand);
         }

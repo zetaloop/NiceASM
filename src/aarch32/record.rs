@@ -79,7 +79,8 @@ impl Decoded {
 
     pub fn unpredictable(&self) -> bool {
         let code = self.inst.code;
-        self.inst.unpredictable() || (self.raw.word(code) ^ self.inst.fields) & code.reserved() != 0
+        let word = self.raw.word(code);
+        self.inst.unpredictable() || code.canonical(word) != word
     }
 
     pub fn encode(&self, ip: u32) -> Result<Encoded, Error> {
@@ -95,6 +96,12 @@ impl Decoded {
             & self.inst.code.reserved()
             & !(code.form().value ^ self.inst.code.form().value);
         let raw = self.raw.word(self.inst.code);
+        if code.copied_source()
+            && self.inst.code.copied_source()
+            && (updated.fields ^ raw) & 15 == 0
+        {
+            keep |= 0xf0000;
+        }
         if code == self.inst.code
             && ip == self.ip
             && updated.target == self.inst.target
@@ -191,7 +198,7 @@ impl<'a> Decoder<'a> {
             self.state.advance()
         };
         let code = code.ok_or(Error::UnknownInstruction)?;
-        let canonical = word & !code.reserved() | code.form().value;
+        let canonical = code.canonical(word);
         let (fields, target) = match code.relative() {
             None => (canonical, 0),
             Some(rule) => rule.extract(canonical, pc),
