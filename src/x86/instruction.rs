@@ -119,7 +119,7 @@ impl Default for Memory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AddressTerm {
     Register(Register),
-    Displacement(i64),
+    Displacement(i128),
 }
 
 impl From<Register> for AddressTerm {
@@ -128,20 +128,10 @@ impl From<Register> for AddressTerm {
     }
 }
 
-impl<T: Displacement> From<T> for AddressTerm {
-    fn from(d: T) -> Self {
-        Self::Displacement(d.displacement())
-    }
-}
-
-pub trait Displacement {
-    fn displacement(self) -> i64;
-}
-
 macro_rules! displacements {
     ($($ty:ty),*) => {
-        $(impl Displacement for $ty {
-            fn displacement(self) -> i64 { self as i64 }
+        $(impl From<$ty> for AddressTerm {
+            fn from(d: $ty) -> Self { Self::Displacement(d as i128) }
         })*
     };
 }
@@ -149,11 +139,12 @@ macro_rules! displacements {
 displacements!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
 
 impl AddressTerm {
-    pub fn memory(self, base: Register) -> Memory {
+    pub fn memory(self, base: Register) -> Option<Memory> {
         match self {
-            Self::Register(r) if base == Register::INVALID => Memory::new(r, 0),
-            Self::Register(r) => Memory::indexed(base, r, 1, 0),
-            Self::Displacement(d) => Memory::new(base, d),
+            Self::Register(r) if base == Register::INVALID => Some(Memory::new(r, 0)),
+            Self::Register(r) => Some(Memory::indexed(base, r, 1, 0)),
+            Self::Displacement(d) if base == Register::INVALID => Some(Memory::absolute(d as u64)),
+            Self::Displacement(d) => Some(Memory::new(base, d.try_into().ok()?)),
         }
     }
 }

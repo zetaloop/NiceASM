@@ -1154,6 +1154,22 @@ impl Block {
     }
 
     #[doc(hidden)]
+    pub fn displacement_error(&mut self) -> &mut Self {
+        let item = self.next_item();
+        self.displacement_error_at(item)
+    }
+
+    fn displacement_error_at(&mut self, item: u32) -> &mut Self {
+        self.last_terminator_end = None;
+        self.nodes.push(Node::Error {
+            item,
+            target: None,
+            kind: BlockErrorKind::Encode(EncodeError::Displacement),
+        });
+        self
+    }
+
+    #[doc(hidden)]
     pub fn add_assembled(
         &mut self,
         mnemonic: Assembly,
@@ -1215,11 +1231,14 @@ impl Block {
             if let Binding::Displacement(disp) = binding {
                 // Resolve a position-independent displacement at IP zero after selecting the length.
                 let mut fixed = instruction;
-                let address = (len as u64).wrapping_add_signed(disp);
                 fixed.values[MEMORY_SLOT] = if fixed.base == Register::EIP {
-                    u64::from(address as u32)
+                    let Ok(delta) = i32::try_from(encoder::address_delta(disp, Bitness::Bits32))
+                    else {
+                        return self.displacement_error_at(item);
+                    };
+                    u64::from((len as u32).wrapping_add_signed(delta))
                 } else {
-                    address
+                    (len as u64).wrapping_add_signed(disp)
                 };
                 return self.encode_fixed(item, fixed);
             }
