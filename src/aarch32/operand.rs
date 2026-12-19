@@ -151,11 +151,83 @@ impl From<Barrier> for Operand {
     }
 }
 
+/// Current or saved program status register, with a field mask for MSR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Psr {
+    pub saved: bool,
+    pub mask: Option<u8>,
+}
+
+impl Psr {
+    pub const CPSR: Self = Self {
+        saved: false,
+        mask: None,
+    };
+    pub const SPSR: Self = Self {
+        saved: true,
+        mask: None,
+    };
+    pub const APSR_NZCVQ: Self = Self::CPSR_F;
+    pub const APSR_G: Self = Self::CPSR_S;
+    pub const APSR_NZCVQG: Self = Self::CPSR_FS;
+
+    /// Select the f, s, x and c fields with bits 3 through 0.
+    pub const fn fields(self, mask: u8) -> Self {
+        Self {
+            mask: Some(mask),
+            ..self
+        }
+    }
+
+    pub(super) fn write(self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::APSR_NZCVQ => return f.write_str("apsr_nzcvq"),
+            Self::APSR_G => return f.write_str("apsr_g"),
+            Self::APSR_NZCVQG => return f.write_str("apsr_nzcvqg"),
+            _ => {}
+        }
+        f.write_str(if self.saved { "spsr" } else { "cpsr" })?;
+        if let Some(mask) = self.mask {
+            f.write_str("_")?;
+            for (bit, name) in [(8, "f"), (4, "s"), (2, "x"), (1, "c")] {
+                if mask & bit != 0 {
+                    f.write_str(name)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl From<Psr> for Operand {
+    fn from(value: Psr) -> Self {
+        Self::Psr(value)
+    }
+}
+
+/// Banked MRS and MSR selector in R:M:M1 order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BankedRegister(pub(super) u8);
+
+impl BankedRegister {
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+}
+
+impl From<BankedRegister> for Operand {
+    fn from(value: BankedRegister) -> Self {
+        Self::Banked(value)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
     Register(Register),
     Writeback(Register),
     Barrier(Barrier),
+    Psr(Psr),
+    Banked(BankedRegister),
     Bits(BitRange),
     Shift(Shift),
     Memory(Memory),
@@ -266,6 +338,8 @@ pub(super) enum Slot {
     Variable(u8, u8),
     Fixed(Register),
     Barrier(bool),
+    Psr(u8, Option<u8>),
+    Banked(Wire),
     Modified,
     StackList(u8),
     Memory(AddressForm, Writeback),
@@ -309,6 +383,12 @@ impl Slot {
             }
             Self::FixedShift(kind, wire) => Shift::decode(kind, read(wire, w) as u8).into(),
             Self::Fixed(reg) => reg.into(),
+            Self::Psr(r, mask) => Psr {
+                saved: w >> r & 1 != 0,
+                mask: mask.map(|pos| (w >> pos & 15) as u8),
+            }
+            .into(),
+            Self::Banked(wire) => BankedRegister(read(wire, w) as u8).into(),
             Self::Barrier(isb) => {
                 let option = Barrier((w & 15) as u8);
                 if option == Barrier::SY || !isb && option.name().is_some() {
@@ -388,6 +468,15 @@ impl Slot {
                 }
             }
             (Self::Fixed(reg), Operand::Register(r)) if r == reg => 0,
+            (Self::Psr(r, pos), Operand::Psr(psr)) => {
+                let fields = match (pos, psr.mask) {
+                    (None, None) => 0,
+                    (Some(p), Some(mask)) if mask < 16 => u32::from(mask) << p,
+                    _ => return Err(Error::Operand),
+                };
+                fields | u32::from(psr.saved) << r
+            }
+            (Self::Banked(wire), Operand::Banked(reg)) => write(wire, reg.bits().into())?,
             (Self::Barrier(isb), Operand::Barrier(opt)) if !isb || opt == Barrier::SY => {
                 u32::from(opt.bits())
             }

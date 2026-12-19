@@ -14,7 +14,7 @@ use immediate::Expansion;
 pub use it::{Condition, ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};
 pub use memory::{Memory, Offset, Writeback};
-pub use operand::{Barrier, BitRange, Operand, Register, Shift, ShiftKind};
+pub use operand::{BankedRegister, Barrier, BitRange, Operand, Psr, Register, Shift, ShiftKind};
 use operand::{Base, Slot};
 pub use record::{Decoded, Decoder, Encoded, encode};
 use relative::{OffsetKind, Relative};
@@ -255,7 +255,17 @@ impl Instruction {
 impl fmt::Display for Instruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let preferred = self.preferred();
-        if preferred.bits.is_some_and(|bits| !bits.valid()) {
+        let unnamed = match self.mnemonic() {
+            Mnemonic::MRS => self.operand(1),
+            Mnemonic::MSR => self.operand(0),
+            _ => None,
+        }
+        .is_some_and(|op| match op {
+            Operand::Psr(psr) => psr.mask == Some(0),
+            Operand::Banked(reg) => reg.name().is_none(),
+            _ => false,
+        });
+        if unnamed || preferred.bits.is_some_and(|bits| !bits.valid()) {
             let suffix = if self.code.isa() == Isa::T32 {
                 ".w"
             } else {
@@ -290,6 +300,8 @@ impl fmt::Display for Instruction {
                 Operand::Register(r) => write!(f, "{r}")?,
                 Operand::Writeback(r) => write!(f, "{r}!")?,
                 Operand::Barrier(option) => f.write_str(option.name().unwrap())?,
+                Operand::Psr(psr) => psr.write(f)?,
+                Operand::Banked(reg) => f.write_str(reg.name().unwrap())?,
                 Operand::Memory(m) => write!(f, "{m}")?,
                 Operand::Shift(s) => write!(f, "{s}")?,
                 Operand::BigEndian(big) => f.write_str(if big { "be" } else { "le" })?,

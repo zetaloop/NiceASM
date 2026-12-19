@@ -16,6 +16,11 @@ CONTROL = {
     "system",
     "hints",
     "movsr_hint_imm",
+    "movsr_reg",
+    "mrs_bank",
+    "mrs_spec",
+    "msr_bank",
+    "msr_spec",
     "except",
     "bxj_reg",
     "bx_jaz",
@@ -123,6 +128,8 @@ class Form:
         return "&" + str([self.fields[key] for key in keys])
 
     def expansion(self) -> str:
+        if "A32ExpandImm(imm12)" in self.decode and "<spec_reg>" in self.template:
+            return "Some(Expansion::Arm)"
         if self.group not in MODIFIED or self.mnemonic == "ADR":
             return "None"
         if self.encoding == "Wide":
@@ -317,6 +324,21 @@ class Form:
         return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
     def slots(self) -> list[str]:
+        if "<spec_reg>" in self.template or "<banked_reg>" in self.template:
+            read = self.mnemonic == "MRS"
+            if "<banked_reg>" in self.template:
+                target = f"Slot::Banked({self.wire('R', 'M', 'M1')})"
+            else:
+                mask = "None" if read else f"Some({self.fields['mask'][0]})"
+                target = f"Slot::Psr({self.fields['R'][0]},{mask})"
+            if read:
+                return [f"Slot::Reg({self.wire('Rd')})", target]
+            source = (
+                "Slot::Modified"
+                if "imm12" in self.fields
+                else f"Slot::Reg({self.wire('Rn')})"
+            )
+            return [target, source]
         if self.group in MULTIPLE:
             assert self.fields["W"] == (21, 1) and self.fields["Rn"] == (16, 4)
             if "SP{!}" in self.template:
@@ -519,6 +541,10 @@ class Form:
                 tests.append(rules["InITBlock()"])
             return " || ".join(tests)
         if self.group in CONTROL:
+            if "mask" in self.fields:
+                rules["mask == '0000'"] = (
+                    f"inst.fields >> {self.fields['mask'][0]} & 15 == 0"
+                )
             rules["cond != '1110'"] = (
                 "inst.fields >> 28 != 14" if self.predicate() != "Always" else "false"
             )
@@ -526,7 +552,14 @@ class Form:
                 rules["m == 15"] = f"{self.register_value('m')} == 15"
             if "Rn" in self.fields:
                 rules["n != 14"] = f"{self.register_value('n')} != 14"
-            return " || ".join(rules[q] for q in checks if rules[q] != "false")
+                rules["n == 15"] = f"{self.register_value('n')} == 15"
+            tests = [rules[q] for q in checks if rules[q] != "false"]
+            if "<banked_reg>" in self.template:
+                wire = self.wire("R", "M", "M1")
+                tests.append(
+                    f"BankedRegister(operand::read({wire},inst.fields) as u8).name().is_none()"
+                )
+            return " || ".join(tests)
         if self.group in MULTIPLE:
             rules.update(
                 {
@@ -642,7 +675,11 @@ def forms(source: Path):
             index_fields = (
                 diagram(layout.findall("box"))[2]
                 if group
-                in SHIFTED | MODIFIED | REGISTERS | TRANSFERS | {"addsub16_2h", "eret"}
+                in SHIFTED
+                | MODIFIED
+                | REGISTERS
+                | TRANSFERS
+                | {"addsub16_2h", "eret", "movsr_hint_imm"}
                 else {}
             )
             narrow = layout.get("form") == "16"
@@ -680,8 +717,6 @@ def forms(source: Path):
                 assert templates
                 spellings = [" ".join("".join(t.itertext()).split()) for t in templates]
                 text = spellings[0]
-                if "<spec_reg>" in text:
-                    continue
                 boxes = layout.findall("box") + entry.findall("box")
                 mask, value, fields, (should, default) = diagram(boxes)
                 encoding = {"16": "Narrow", "16x2": "Wide", "32": "Arm"}[
@@ -796,26 +831,42 @@ def forms(source: Path):
                 yield form
 
 
+def selectors(source: Path, ty: str, pages: tuple[str, str]) -> list[str]:
+    options: dict[int, str] = {}
+    for page in pages:
+        table = ET.parse(source / f"{page}.xml")
+        values = {}
+        for row in table.findall('.//table[@class="valuetable"]//tbody/row'):
+            name = row.findtext('entry[@class="symbol"]')
+            if name and name not in ("RESERVED", "UNPREDICTABLE"):
+                bits = "".join(
+                    x.text or "" for x in row.findall('entry[@class="bitfield"]')
+                )
+                values[int(bits, 2)] = name.upper()
+        assert not options or options == values
+        options = values
+    assert options
+    lines = [f"impl {ty} {{"]
+    lines.extend(
+        f"pub const {name}:Self=Self({bits});" for bits, name in options.items()
+    )
+    lines.append("pub fn name(self)->Option<&'static str> {match self.0 {")
+    lines.extend(f'{bits}=>Some("{name.lower()}"),' for bits, name in options.items())
+    lines.append("_ => None }}}")
+    return lines
+
+
 def generate(source: Path, output: Path) -> None:
     rows = list(forms(source))
     lines = ["use super::*;"]
-    options = []
-    for page in ("dmb", "dsb"):
-        table = ET.parse(source / f"{page}.xml")
-        values = [
-            (int(bits, 2), name)
-            for row in table.findall('.//table[@class="valuetable"]//tbody/row')
-            if (name := row.findtext('entry[@class="symbol"]'))
-            and name != "RESERVED"
-            and (bits := row.findtext("entry"))
-        ]
-        assert not options or options == values
-        options = values
-    lines.append("impl Barrier {")
-    lines.extend(f"pub const {name}:Self=Self({bits});" for bits, name in options)
-    lines.append("pub fn name(self)->Option<&'static str> {match self.0 {")
-    lines.extend(f'{bits}=>Some("{name.lower()}"),' for bits, name in options)
-    lines.append("_ => None }}}")
+    lines.extend(selectors(source, "Barrier", ("dmb", "dsb")))
+    lines.extend(selectors(source, "BankedRegister", ("mrs_br", "msr_br")))
+    lines.append("impl Psr {")
+    for mask in range(1, 16):
+        letters = "".join(c for i, c in enumerate("FSXC") if mask & (8 >> i))
+        for reg in ("CPSR", "SPSR"):
+            lines.append(f"pub const {reg}_{letters}:Self=Self::{reg}.fields({mask});")
+    lines.append("}")
     codes = [f.name for f in rows]
     mnemonics = sorted({n for f in rows for n in (f.mnemonic, f.spelling())})
     mnemonics.extend(
