@@ -29,6 +29,12 @@ class Selector:
     wire: Wire
     numeric: str
     names: tuple[tuple[str, int], ...]
+    features: tuple[tuple[int, int, str], ...]
+
+    def variant(self) -> str:
+        if self.kind == "Prefetch":
+            return f"Prefetch({sum(1 << v for _, v in self.names):#x})"
+        return self.kind
 
 
 def selector(
@@ -62,6 +68,7 @@ def selector(
         kind = "ScalablePrefetch"
     alt = re.search(re.escape(symbol) + r"\|#(<\w+>)", template)
     names = []
+    features = []
     for table in definitions[symbol].findall(".//tgroup"):
         columns = [
             span(x.text or "", fields)
@@ -82,9 +89,17 @@ def selector(
             for start, width in wire:
                 value = (value << width) | ((word >> start) & ((1 << width) - 1))
             names.append((name + ("_NXS" if kind == "BarrierNxs" else ""), value))
+            if kind == "Prefetch":
+                for variant in row.findall(".//arch_variant"):
+                    feature = variant.attrib["feature"]
+                    assert feature.startswith("FEAT_")
+                    mask = sum(((1 << n) - 1) << pos for pos, n in wire)
+                    features.append((mask, word, feature[5:].upper()))
     if kind == "VectorCount":
         assert names == [("VLx2", 0), ("VLx4", 1)]
-    return Selector(symbol, kind, wire, alt[1] if alt else "", tuple(names))
+    return Selector(
+        symbol, kind, wire, alt[1] if alt else "", tuple(names), tuple(features)
+    )
 
 
 def constants(selectors: list[Selector]) -> list[str]:
@@ -115,6 +130,10 @@ def constants(selectors: list[Selector]) -> list[str]:
             old = names[ty].setdefault(name.upper(), expr)
             assert old == expr
     lines = []
+    hints = {n for s in selectors if s.kind == "Prefetch" for _, n in s.names}
+    lines.append(
+        f"pub(super) const PREFETCH_NAMES:u32={sum(1 << n for n in hints):#x};"
+    )
     for ty, items in sorted(names.items()):
         lines.append(f"impl super::{ty} {{")
         lines.extend(

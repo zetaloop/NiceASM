@@ -169,7 +169,9 @@ def operand_slots(
                 assert number == "<t>"
                 slot = f"BitRegister({field[0][0]}, {parts[0][0]})"
             case _ if selection is not None and name == selection.symbol:
-                slot = f"Selector(super::Selector::{selection.kind}, {wire(parts)})"
+                slot = (
+                    f"Selector(super::Selector::{selection.variant()}, {wire(parts)})"
+                )
             case _ if re.fullmatch(r"<[WX][a-z]\|W?SP>", name):
                 ((start, width),) = parts
                 assert width == 5
@@ -1350,7 +1352,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         for expr, codes in groups.items():
             lines.append(f"{' | '.join(codes)} => {expr},")
         lines.append(f"_ => {default}, }} }}")
-    lines.extend(aarch64_alias.emit(rows, ordered, upper_names, vectors))
+    lines.extend(aarch64_alias.emit(rows, ordered, upper_names, vectors, index))
     lines.extend(aarch64_effects.emit(rows))
     lines.extend(aarch64_registers.stack(rows))
     lines.extend(aarch64_format.generate(rows))

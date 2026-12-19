@@ -510,6 +510,7 @@ def emit(
     ordered: list[Form],
     upper_names: set[str],
     tables: aarch64_vector.Tables,
+    index: ET.Element,
 ) -> list[str]:
     lines = ["use super::{Error, Instruction, Operand, Spelling};"]
     choices: defaultdict[str, list[str]] = defaultdict(list)
@@ -522,6 +523,41 @@ def emit(
     recipes: defaultdict[
         tuple[str, str, int], list[tuple[tuple[str, ...], tuple[str, ...]]]
     ] = defaultdict(list)
+
+    # Both tables index the same transfer by size, register class and operation.
+    def transfers(group: str):
+        section = index.find(f"iclass_sect[@id='{group}']")
+        assert section is not None
+        keys = [
+            c.text
+            for c in section.findall("instructiontable/thead/tr/th[@class='bitfields']")
+        ]
+        assert keys == ["size", "VR", "opc"]
+        return {
+            tuple(c.text for c in row.findall("td[@class='bitfield']")): row.attrib[
+                "encname"
+            ].upper()
+            for row in section.findall(".//tr[@iformfile]")
+        }
+
+    scaled = transfers("ldst_pos")
+    unscaled = transfers("ldst_unscaled")
+    assert scaled.keys() == unscaled.keys()
+    by_name = {f.name: f for f in rows}
+    for key, code in scaled.items():
+        source = by_name[code]
+        other = by_name[unscaled[key]]
+        assert source.operands[0] == other.operands[0] or source.selector
+        choices[source.mnemonic].append(other.name)
+        setup = ()
+        if source.selector:
+            assert other.selector
+            missing = set(source.selector.names) - set(other.selector.names)
+            setup = tuple(
+                f"if ops[0] == Operand::Immediate({value}) {{return Err(Error::Operand);}}"
+                for _, value in sorted(missing)
+            )
+        recipes[source.mnemonic, other.name, 2].append((("ops[0]", "ops[1]"), setup))
     for f in ordered:
         check = ()
         if f.tied is not None:

@@ -2,6 +2,7 @@ import ast
 import re
 from collections import defaultdict
 from functools import cache
+from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
@@ -288,13 +289,17 @@ def generate(forms: list[Form], system: System, source: Path, output: Path) -> N
     dynamic = defaultdict(list)
     for f in forms:
         base, extra = f.requirements
+        if f.selector and f.selector.features:
+            assert not extra
+            extra = f.selector.features
         if extra:
             dynamic[base, extra].append(f.name)
     for (base, extra), names in dynamic.items():
         lines.append("|".join(f"Code::{n}" for n in names) + "=>{")
-        for mask, value, feature in extra:
+        for (mask, feature), tests in groupby(extra, lambda t: (t[0], t[2])):
+            values = "|".join(str(v) for _, v, _ in tests)
             lines.append(
-                f"if word&{mask}=={value}{{{rule(both(base, ((feature,),)))}}}else"
+                f"if matches!(word&{mask},{values}){{{rule(both(base, ((feature,),)))}}}else"
             )
         lines.append(f"{{{rule(base)}}}}},")
     arrays.append(("CODES", [rule(f.requirements[0]) for f in forms]))

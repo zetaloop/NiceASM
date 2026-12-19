@@ -98,7 +98,7 @@ impl From<Barrier> for Operand {
 
 #[derive(Clone, Copy)]
 pub(super) enum Selector {
-    Prefetch,
+    Prefetch(u32),
     RangePrefetch,
     ScalablePrefetch,
     Barrier,
@@ -112,7 +112,12 @@ impl Selector {
         match self {
             Self::Pattern => PredicatePattern(value).into(),
             Self::VectorCount => VectorCount(value).into(),
-            Self::Prefetch => Prefetch::Memory(value).into(),
+            Self::Prefetch(names)
+                if super::generated::PREFETCH_NAMES & !names & (1 << value) != 0 =>
+            {
+                Operand::Immediate(value.into())
+            }
+            Self::Prefetch(_) => Prefetch::Memory(value).into(),
             Self::RangePrefetch => Prefetch::Range(value).into(),
             Self::ScalablePrefetch => {
                 super::generated::SCALABLE_PREFETCH[usize::from(value)].into()
@@ -136,14 +141,18 @@ impl Selector {
                     .map(|n| n as u64)
                     .ok_or(Error::Operand)
             }
-            (Self::Prefetch, Operand::Prefetch(Prefetch::Memory(v)))
-            | (Self::RangePrefetch, Operand::Prefetch(Prefetch::Range(v))) => Ok(u64::from(v)),
+            (Self::Prefetch(names), Operand::Prefetch(Prefetch::Memory(v)))
+                if v < 32 && super::generated::PREFETCH_NAMES & !names & (1 << v) == 0 =>
+            {
+                Ok(u64::from(v))
+            }
+            (Self::RangePrefetch, Operand::Prefetch(Prefetch::Range(v))) => Ok(u64::from(v)),
             (Self::Barrier, Operand::Barrier(Barrier { bits, nxs: false }))
             | (Self::BarrierNxs, Operand::Barrier(Barrier { bits, nxs: true })) => {
                 Ok(u64::from(bits))
             }
             (
-                Self::Prefetch
+                Self::Prefetch(_)
                 | Self::RangePrefetch
                 | Self::ScalablePrefetch
                 | Self::Barrier
