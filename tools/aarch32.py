@@ -12,6 +12,7 @@ type Fields = dict[str, tuple[int, int]]
 EXCLUSIVE = {"ldst_excl", "ldstex", "ldstex_bhd", "ldastl"}
 MULTIPLE = {"ldstm", "ldstexcept"}
 COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
+CP_MEMORY = {"ldstcp", "cp_ldst"}
 CONTROL = {
     "barriers",
     "system",
@@ -124,6 +125,7 @@ class Form:
     template: str
     optional: bool
     wide_suffix: bool
+    address_form: str | None
 
     def wire(self, *keys: str) -> str:
         return "&" + str([self.fields[key] for key in keys])
@@ -268,14 +270,17 @@ class Form:
         return slots
 
     def literal(self) -> bool:
+        if self.group in CP_MEMORY:
+            return self.mask & 0xF0000 == 0xF0000
         return self.group in TRANSFERS and "<label>" in self.template
 
     def writeback(self) -> str:
-        if self.literal():
-            return "None"
-        if "]!" in self.template:
+        if self.address_form == "pre-indexed":
             return "Pre"
-        if "]," in self.template or "] {," in self.template:
+        if (
+            self.address_form == "post-indexed"
+            or "postindex : boolean = TRUE" in self.decode
+        ):
             return "Post"
         return "None"
 
@@ -311,7 +316,7 @@ class Form:
 
     def zero_sign(self) -> str:
         if (
-            self.group not in TRANSFERS
+            self.group not in TRANSFERS | CP_MEMORY
             or self.literal()
             or "U" not in self.fields
             or "Rm" in self.fields
@@ -328,6 +333,18 @@ class Form:
         return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
     def slots(self) -> list[str]:
+        if self.group in CP_MEMORY:
+            assert self.value >> 8 & 255 == 0x5E and self.mask >> 8 & 255 == 255
+            if self.address_form == "unindexed":
+                base = (
+                    "Slot::Address"
+                    if self.literal()
+                    else "Slot::Memory(AddressForm::Immediate(&[],0,Direction::Add),Writeback::None)"
+                )
+                return [base, f"Slot::Imm({self.wire('imm8')},0)"]
+            if self.literal():
+                return ["Slot::Address"]
+            return [f"Slot::Memory({self.address()},Writeback::{self.writeback()})"]
         if self.group in COPROCESSOR:
             pair = "Rt2" in self.fields
             regs = [
@@ -480,11 +497,14 @@ class Form:
 
     def relative(self) -> str:
         if self.literal():
-            assert "AlignDownSize(PC32(),4)" in self.operation
+            align = "AlignDownSize(PC32(),4)" in self.operation
+            assert align or self.mnemonic == "STC"
+            if self.address_form == "unindexed":
+                return f"Some(Relative{{wire:&[],shift:0,kind:OffsetKind::Add,invert:0,align:{str(align).lower()}}})"
             assert "add : boolean = (U == '1')" in self.decode
             keys = [k for k in self.fields if k.startswith("imm")]
             shift = 2 if "imm8::'00'" in self.decode else 0
-            return f"Some(Relative{{wire:{self.wire(*keys)},shift:{shift},kind:OffsetKind::Literal({self.fields['U'][0]}),invert:0,align:true}})"
+            return f"Some(Relative{{wire:{self.wire(*keys)},shift:{shift},kind:OffsetKind::Literal({self.fields['U'][0]}),invert:0,align:{str(align).lower()}}})"
         if self.group in IMMEDIATES:
             direction = "Sub" if "add : boolean = FALSE" in self.decode else "Add"
             if self.encoding == "Arm":
@@ -549,6 +569,16 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
+        if self.group in CP_MEMORY:
+            if self.literal():
+                return (
+                    "true"
+                    if self.encoding == "Wide" and self.address_form == "unindexed"
+                    else ""
+                )
+            if self.writeback() != "None" or self.encoding == "Wide":
+                return rn
+            return ""
         if self.group in ("cps", "cps16"):
             tests = []
             if "<iflags>" in self.template:
@@ -719,6 +749,7 @@ def forms(source: Path):
                     | MULTIPLE
                     | CONTROL
                     | COPROCESSOR
+                    | CP_MEMORY
                     and group
                     not in {
                         "tblbr",
@@ -803,6 +834,7 @@ def forms(source: Path):
                     default |= 14 << 28
                 mnemonic = re.match(r"\w+", text)
                 assert mnemonic
+                address = entry.find('docvars/docvar[@key="address-form"]')
                 form = Form(
                     name.upper(),
                     mnemonic[0],
@@ -819,7 +851,11 @@ def forms(source: Path):
                     text,
                     any("{<Rd>, }" in t or "{, <Rm>}" in t for t in spellings),
                     all(".W" in t for t in spellings),
+                    address.get("value") if address is not None else None,
                 )
+                if group in CP_MEMORY:
+                    yield from coprocessor_memory(form)
+                    continue
                 if group in MULTIPLE and "<amode>" in text:
                     # The ordinary transfers name each P:U combination in the same index.
                     assert fields["P"] == (24, 1) and fields["U"] == (23, 1)
@@ -857,6 +893,37 @@ def forms(source: Path):
                             )
                             excluded.append((pc, pc))
                 yield form
+
+
+def coprocessor_memory(form: Form):
+    p, u, w = (1 << form.fields[k][0] for k in "PUW")
+    pc = 15 << form.fields["Rn"][0]
+    if form.literal():
+        # P:U:W = 010 addresses PC directly. The option occupies all eight low bits.
+        yield replace(form, mask=form.mask | p | w, value=form.value | p)
+        yield replace(
+            form,
+            name=form.name + "_UNIND",
+            mask=form.mask | p | u | w,
+            value=form.value | u,
+            address_form="unindexed",
+        )
+        return
+    if form.writeback() != "None":
+        # PC with writeback is constrained for both loads and stores.
+        yield replace(
+            form, excluded=[entry for entry in form.excluded if entry != (pc, pc)]
+        )
+        return
+    if form.mnemonic == "STC" and form.encoding == "Arm":
+        yield replace(
+            form,
+            name=form.name.replace("STC_", "STC_L_"),
+            mask=form.mask | pc,
+            value=form.value | pc,
+        )
+        form = replace(form, excluded=[*form.excluded, (pc, pc)])
+    yield form
 
 
 def selectors(source: Path, ty: str, pages: tuple[str, str]) -> list[str]:

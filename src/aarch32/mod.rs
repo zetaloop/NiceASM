@@ -318,6 +318,11 @@ impl fmt::Display for Instruction {
                         }
                     }
                 }
+                Operand::Immediate(v)
+                    if matches!(preferred.mnemonic(), Mnemonic::LDC | Mnemonic::STC) =>
+                {
+                    write!(f, "{{{v}}}")?
+                }
                 Operand::Immediate(v) => write!(f, "#{v}")?,
                 Operand::RotatedImmediate(_) => write!(
                     f,
@@ -325,6 +330,12 @@ impl fmt::Display for Instruction {
                     self.fields & 255,
                     (self.fields >> 8 & 15) * 2
                 )?,
+                Operand::Address(_)
+                    if matches!(preferred.mnemonic(), Mnemonic::LDC | Mnemonic::STC)
+                        && preferred.operands().len() == 4 =>
+                {
+                    f.write_str("[pc]")?
+                }
                 Operand::Address(a) => write!(f, "{a:#x}")?,
                 Operand::List(mask) | Operand::UserList(mask) | Operand::ExceptionReturn(mask) => {
                     f.write_str("{")?;

@@ -39,6 +39,10 @@ impl Instruction {
         use Mnemonic as M;
         let mut count = self.code.slots().len();
         let last = match name {
+            M::LDC | M::STC => {
+                count += 2;
+                None
+            }
             M::MRC | M::MCR => {
                 count = 6;
                 None
@@ -113,6 +117,13 @@ impl Preferred<'_> {
         }
         if let Some(list) = self.stack {
             return Some(Operand::List(list));
+        }
+        if matches!(self.name, Mnemonic::LDC | Mnemonic::STC) {
+            return match i {
+                0 => Some(Operand::Coprocessor(14)),
+                1 => Some(Operand::CpRegister(5)),
+                _ => self.inst.operand(i - 2),
+            };
         }
         if matches!(
             self.name,
@@ -299,7 +310,31 @@ pub fn assemble(
     let spelling;
     let mut ops = operands;
     let mut base = mnemonic;
-    if operands.is_empty() && matches!(mnemonic, Mnemonic::DSB | Mnemonic::DMB | Mnemonic::ISB) {
+    if matches!(mnemonic, Mnemonic::LDC | Mnemonic::STC) {
+        if let [Operand::Coprocessor(14), Operand::CpRegister(5), rest @ ..] = ops {
+            ops = rest;
+        }
+        if let [Operand::Memory(mem), tail @ ..] = ops
+            && mem.base == Register::PC
+            && mem.writeback == super::Writeback::None
+            && let super::Offset::Immediate(delta) = mem.offset
+            && (tail.is_empty() || delta == 0)
+            && (mnemonic == Mnemonic::LDC || isa == Isa::A32)
+        {
+            let mut pc = isa.pc(ip);
+            if mnemonic == Mnemonic::LDC {
+                pc &= !3;
+            }
+            let target = Operand::Address(pc.wrapping_add_signed(delta));
+            return match tail {
+                [] => select(isa, slot, condition, mnemonic, &[target], ip),
+                [option] => select(isa, slot, condition, mnemonic, &[target, *option], ip),
+                _ => Err(Error::OperandCount),
+            };
+        }
+    } else if operands.is_empty()
+        && matches!(mnemonic, Mnemonic::DSB | Mnemonic::DMB | Mnemonic::ISB)
+    {
         ops = &[Operand::Barrier(Barrier::SY)];
     } else if mnemonic == Mnemonic::DSB
         && let [Operand::Immediate(n @ (0 | 4))] = operands

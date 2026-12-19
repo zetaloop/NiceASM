@@ -32,7 +32,7 @@ impl Relative {
 
     // In wide Thumb branches J1:J2 encode I1:I2 complemented when S is clear.
     fn transform(&self, bits: u32) -> u32 {
-        if bits & (1 << self.wire[0].0) == 0 {
+        if self.invert != 0 && bits & (1 << self.wire[0].0) == 0 {
             bits ^ self.invert
         } else {
             bits
