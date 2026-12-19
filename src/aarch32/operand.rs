@@ -1,4 +1,4 @@
-use super::{AddressForm, Error, Instruction, ItState, Memory};
+use super::{AddressForm, Error, Instruction, ItState, Memory, Writeback};
 use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -185,7 +185,7 @@ pub(super) enum Slot {
     Sp,
     Modified,
     List(Option<u8>),
-    Memory(AddressForm),
+    Memory(AddressForm, Writeback),
     Endian,
     Interrupts,
     Imm(Wire, u8),
@@ -226,7 +226,11 @@ impl Slot {
             Self::List(extra) => {
                 Operand::List((w as u16 & 255) | extra.map_or(0, |n| ((w as u16 >> 8) & 1) << n))
             }
-            Self::Memory(form) => form.read(w).into(),
+            Self::Memory(form, writeback) => Memory {
+                writeback,
+                ..form.read(w)
+            }
+            .into(),
             Self::Endian => Operand::BigEndian(w & 8 != 0),
             Self::Interrupts => Operand::Interrupts((w & 7) as u8),
             Self::Imm(wire, shift) => Operand::Immediate(read(wire, w) << shift),
@@ -293,7 +297,7 @@ impl Slot {
             {
                 u32::from(bits & 255) | extra.map_or(0, |n| u32::from(bits >> n) << 8)
             }
-            (Self::Memory(form), Operand::Memory(m)) => form.encode(m)?,
+            (Self::Memory(form, wb), Operand::Memory(m)) if m.writeback == wb => form.encode(m)?,
             (Self::Endian, Operand::BigEndian(big)) => u32::from(big) << 3,
             (Self::Interrupts, Operand::Interrupts(mask)) if mask < 8 => u32::from(mask),
             (Self::Imm(wire, shift), Operand::Immediate(v)) if v & ((1 << shift) - 1) == 0 => {

@@ -1,6 +1,6 @@
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -10,13 +10,20 @@ from .aarch64_decode import diagram, node_dispatch, pattern
 type Fields = dict[str, tuple[int, int]]
 
 EXCLUSIVE = {"ldst_excl", "ldstex", "ldstex_bhd", "ldastl"}
-LITERALS = {
+TRANSFERS = {
     "lddlit",
     "ldlit_unsigned",
     "ldlit_signed",
     "ldstimm",
     "ldstximm",
     "preload_imm",
+    "ldstd_imm",
+    "ldstd_post",
+    "ldstd_pre",
+} | {
+    f"ldst_{sign}_{mode}"
+    for sign in ("signed", "unsigned")
+    for mode in ("post", "nimm", "unpriv", "pre", "pimm")
 }
 
 REGISTERS = {
@@ -231,10 +238,49 @@ class Form:
         return slots
 
     def literal(self) -> bool:
-        return self.group in LITERALS and "<label>" in self.template
+        return self.group in TRANSFERS and "<label>" in self.template
+
+    def writeback(self) -> str:
+        if self.literal():
+            return "None"
+        if "]!" in self.template:
+            return "Pre"
+        if "]," in self.template or "] {," in self.template:
+            return "Post"
+        return "None"
+
+    def direction(self) -> str:
+        if "U" in self.fields:
+            bit = self.fields["U"][0]
+            if not self.mask & (1 << bit):
+                return f"Direction::Bit({bit})"
+            add = bool(self.value & (1 << bit))
+        else:
+            assert self.group in EXCLUSIVE or "add : boolean = TRUE" in self.decode
+            add = True
+        return "Direction::Add" if add else "Direction::Sub"
+
+    def address(self) -> str:
+        assert self.fields["Rn"] == (16, 4)
+        keys = [k for k in self.fields if k.startswith("imm")]
+        shift = 2 if "imm8::'00'" in self.decode else 0
+        return f"AddressForm::Immediate({self.wire(*keys)},{shift},{self.direction()})"
+
+    def zero_sign(self) -> str:
+        if self.group not in TRANSFERS or self.literal() or "U" not in self.fields:
+            return "0"
+        pos = self.fields["U"][0]
+        if self.mask & (1 << pos):
+            return "0"
+        mask = sum(
+            ((1 << size) - 1) << pos
+            for k, (pos, size) in self.fields.items()
+            if k.startswith("imm")
+        )
+        return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
     def slots(self) -> list[str]:
-        if self.group in EXCLUSIVE or self.literal():
+        if self.group in EXCLUSIVE | TRANSFERS:
             slots = [
                 f"Slot::Reg({self.wire(k)})"
                 for k in re.findall(r"<(R\w+)>", self.template.partition("[")[0])
@@ -242,15 +288,14 @@ class Form:
             ]
             if self.literal():
                 return [*slots, "Slot::Address"]
-            assert self.fields["Rn"] == (16, 4)
-            if "imm8" in self.fields:
-                assert self.fields["imm8"] == (0, 8) and "imm8::'00'" in self.decode
-                return [*slots, "Slot::Memory(AddressForm::Exclusive)"]
-            return [*slots, "Slot::Memory(AddressForm::Base)"]
+            return [
+                *slots,
+                f"Slot::Memory({self.address()},Writeback::{self.writeback()})",
+            ]
         if self.group == "tblbr":
             assert self.fields["Rn"] == (16, 4) and self.fields["Rm"] == (0, 4)
             return [
-                f"Slot::Memory(AddressForm::Table({int('LSL #1' in self.template)}))"
+                f"Slot::Memory(AddressForm::Table({int('LSL #1' in self.template)}),Writeback::None)"
             ]
         if self.group in SHIFTED | REGISTERS:
             return self.registers()
@@ -272,7 +317,10 @@ class Form:
                 else:
                     suffix = re.search(r"imm5::'(0+)'", self.decode)
                     offset = f"AddressForm::Scaled({len(suffix[1]) if suffix else 0})"
-                return [f"Slot::Reg({self.wire('Rt')})", f"Slot::Memory({offset})"]
+                return [
+                    f"Slot::Reg({self.wire('Rt')})",
+                    f"Slot::Memory({offset},Writeback::None)",
+                ]
             case "setpan16" | "hlt16":
                 key = next(k for k in self.fields if k.startswith("imm"))
                 return [f"Slot::Imm({self.wire(key)},0)"]
@@ -372,18 +420,20 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
-        if self.group in SHIFTED | REGISTERS | EXCLUSIVE | {"tblbr"} or self.literal():
+        if self.group in SHIFTED | REGISTERS | EXCLUSIVE | TRANSFERS | {"tblbr"}:
             tests = []
             for q in checks:
-                if self.literal():
+                if self.group in TRANSFERS:
                     if q in ("wback", "W == '1'"):
+                        assert self.literal()
                         continue
-                    q = q.removesuffix(" || wback")
-                    if q == "t == 15 && InITBlock() && !LastInITBlock()":
-                        tests.append(
-                            f"{self.register_value('t')} == 15 && matches!(inst.slot, ItSlot::Inside(_))"
-                        )
+                    if q == "P == '0' && W == '1'":
+                        assert self.value & 0x1200000 != 0x200000
                         continue
+                    if q.startswith("wback && ("):
+                        if self.writeback() == "None":
+                            continue
+                        q = q.removeprefix("wback && ")
                 if q in ("msbit < lsbit", "msbit > 31"):
                     assert "#<width>" in self.template
                     tests.append(
@@ -401,7 +451,27 @@ class Form:
                     tests.append("inst.fields >> 28 != 14")
                     continue
                 for part in q.split(" || "):
+                    if "InITBlock()" in part:
+                        assert part.strip("(").startswith(
+                            "t == 15 && InITBlock() && !LastInITBlock()"
+                        )
+                        tests.append(
+                            f"{self.register_value('t')} == 15 && matches!(inst.slot, ItSlot::Inside(_))"
+                        )
+                        continue
                     expr = part.strip("()")
+                    if self.group in TRANSFERS:
+                        if expr == "wback":
+                            assert self.literal()
+                            continue
+                        if expr.startswith("wback && ") or expr.endswith(
+                            " && W == '1'"
+                        ):
+                            if self.writeback() == "None":
+                                continue
+                            expr = expr.removeprefix("wback && ").removesuffix(
+                                " && W == '1'"
+                            )
                     if expr == "m != n":
                         assert self.copied()
                         continue
@@ -447,7 +517,7 @@ def forms(source: Path):
             assert layout is not None
             index_fields = (
                 diagram(layout.findall("box"))[2]
-                if group in SHIFTED | MODIFIED | REGISTERS | LITERALS | {"addsub16_2h"}
+                if group in SHIFTED | MODIFIED | REGISTERS | TRANSFERS | {"addsub16_2h"}
                 else {}
             )
             narrow = layout.get("form") == "16"
@@ -457,7 +527,7 @@ def forms(source: Path):
                     not narrow
                     and group not in IMMEDIATES
                     and group not in SHIFTED
-                    and group not in REGISTERS | EXCLUSIVE | LITERALS
+                    and group not in REGISTERS | EXCLUSIVE | TRANSFERS
                     and group
                     not in {
                         "tblbr",
@@ -487,15 +557,6 @@ def forms(source: Path):
                 text = spellings[0]
                 boxes = layout.findall("box") + entry.findall("box")
                 mask, value, fields, (should, default) = diagram(boxes)
-                if group in LITERALS and "<label>" not in text:
-                    literal = next((t for t in spellings if "<label>" in t), None)
-                    if literal is None:
-                        continue
-                    assert "<Rn>" in text and fields["Rn"] == (16, 4)
-                    mask |= 15 << 16
-                    value |= 15 << 16
-                    name = name.replace("_i_", "_l_")
-                    text = literal
                 encoding = {"16": "Narrow", "16x2": "Wide", "32": "Arm"}[
                     layout.attrib["form"]
                 ]
@@ -521,7 +582,12 @@ def forms(source: Path):
                 op = root.find("ps_section/ps[@secttype='Operation']/pstext")
                 assert body is not None and op is not None
                 decode = " ".join("".join(body.itertext()).split())
-                if group in LITERALS and "P" in fields and "W" in fields:
+                if (
+                    group in TRANSFERS
+                    and "<label>" in text
+                    and "P" in fields
+                    and "W" in fields
+                ):
                     # Literal loads have no base register to write back.
                     p, w = (1 << fields[k][0] for k in ("P", "W"))
                     if "if P == '0' && W == '0' then See" in decode:
@@ -538,7 +604,7 @@ def forms(source: Path):
                     default |= 14 << 28
                 mnemonic = re.match(r"\w+", text)
                 assert mnemonic
-                yield Form(
+                form = Form(
                     name.upper(),
                     mnemonic[0],
                     encoding,
@@ -554,6 +620,21 @@ def forms(source: Path):
                     text,
                     any("{<Rd>, }" in t or "{, <Rm>}" in t for t in spellings),
                 )
+                if group in TRANSFERS and "<Rn>" in text:
+                    for literal in spellings:
+                        if "<label>" in literal:
+                            assert fields["Rn"] == (16, 4)
+                            pc = 15 << 16
+                            yield replace(
+                                form,
+                                name=name.upper().replace("_I_", "_L_"),
+                                mask=mask | pc,
+                                value=value | pc,
+                                template=literal,
+                                excluded=excluded.copy(),
+                            )
+                            excluded.append((pc, pc))
+                yield form
 
 
 def generate(source: Path, output: Path) -> None:
@@ -592,6 +673,7 @@ def generate(source: Path, output: Path) -> None:
             "None",
         ),
         ("reserved(self)->u32", [str(f.should) for f in rows], "0"),
+        ("zero_sign(self,word:u32)->u32", [f.zero_sign() for f in rows], "0"),
         (
             "binding(self)->Binding",
             ["Binding::" + f.binding() for f in rows],
@@ -632,7 +714,7 @@ def generate(source: Path, output: Path) -> None:
     )
     for m in mnemonics:
         candidates = [f for f in rows if m in (f.mnemonic, f.spelling())]
-        candidates.sort(key=lambda f: f.encoding == "Wide")
+        candidates.sort(key=lambda f: (f.encoding == "Wide", f.group.endswith("_nimm")))
         lines.append(
             f"Self::{m}=>&[" + ",".join("Code::" + f.name for f in candidates) + "],"
         )

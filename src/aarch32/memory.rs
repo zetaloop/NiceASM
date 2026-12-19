@@ -1,5 +1,15 @@
-use super::{Code, Error, Instruction, Register, Shift, ShiftKind};
+use super::{
+    Code, Error, Instruction, Register, Shift, ShiftKind, Slot,
+    operand::{self, Wire},
+};
 use core::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Writeback {
+    None,
+    Pre,
+    Post,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Offset {
@@ -24,6 +34,7 @@ impl From<i32> for Offset {
 pub struct Memory {
     pub base: Register,
     pub offset: Offset,
+    pub writeback: Writeback,
 }
 
 impl Memory {
@@ -31,6 +42,21 @@ impl Memory {
         Self {
             base,
             offset: offset.into(),
+            writeback: Writeback::None,
+        }
+    }
+
+    pub fn pre(base: Register, offset: impl Into<Offset>) -> Self {
+        Self {
+            writeback: Writeback::Pre,
+            ..Self::new(base, offset)
+        }
+    }
+
+    pub fn post(base: Register, offset: impl Into<Offset>) -> Self {
+        Self {
+            writeback: Writeback::Post,
+            ..Self::new(base, offset)
         }
     }
 }
@@ -38,13 +64,20 @@ impl Memory {
 impl fmt::Display for Memory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{}", self.base)?;
+        if self.writeback == Writeback::Post {
+            f.write_str("]")?;
+        }
         match self.offset {
-            Offset::Immediate(0) => {}
+            Offset::Immediate(0) if self.writeback == Writeback::None => {}
             Offset::Immediate(n) => write!(f, ", #{n}")?,
             Offset::Register(r) => write!(f, ", {r}")?,
             Offset::Shifted(r, shift) => write!(f, ", {r}, {shift}")?,
         }
-        f.write_str("]")
+        f.write_str(match self.writeback {
+            Writeback::None => "]",
+            Writeback::Pre => "]!",
+            Writeback::Post => "",
+        })
     }
 }
 
@@ -58,7 +91,38 @@ impl Instruction {
                 (self.code == Code::STM_T1 || self.fields & (1 << n) == 0)
                     .then_some(Register::ALL[n])
             }
-            _ => None,
+            _ => match self.code.slots().last() {
+                Some(Slot::Memory(form, Writeback::Pre | Writeback::Post)) => {
+                    Some(form.read(self.fields).base)
+                }
+                _ => None,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Direction {
+    Add,
+    Sub,
+    Bit(u8),
+}
+
+impl Direction {
+    fn add(self, word: u32) -> bool {
+        match self {
+            Self::Add => true,
+            Self::Sub => false,
+            Self::Bit(bit) => word >> bit & 1 != 0,
+        }
+    }
+
+    fn encode(self, delta: i32) -> Result<u32, Error> {
+        match self {
+            Self::Bit(bit) => Ok(u32::from(delta >= 0) << bit),
+            Self::Add if delta >= 0 => Ok(0),
+            Self::Sub if delta <= 0 => Ok(0),
+            _ => Err(Error::Operand),
         }
     }
 }
@@ -68,8 +132,7 @@ pub(super) enum AddressForm {
     Stack,
     Indexed,
     Scaled(u8),
-    Base,
-    Exclusive,
+    Immediate(Wire, u8, Direction),
     Table(u8),
 }
 
@@ -81,8 +144,10 @@ impl AddressForm {
             Self::Stack => Memory::new(Register::SP, (word as i32 & 255) * 4),
             Self::Indexed => Memory::new(base, Register::ALL[(word >> 6 & 7) as usize]),
             Self::Scaled(shift) => Memory::new(base, (word as i32 >> 6 & 31) << shift),
-            Self::Base => Memory::new(rn, 0),
-            Self::Exclusive => Memory::new(rn, (word as i32 & 255) * 4),
+            Self::Immediate(wire, shift, direction) => {
+                let delta = (operand::read(wire, word) << shift) as i32;
+                Memory::new(rn, if direction.add(word) { delta } else { -delta })
+            }
             Self::Table(n) => {
                 let index = Register::ALL[(word & 15) as usize];
                 if n == 0 {
@@ -100,9 +165,12 @@ impl AddressForm {
     pub fn encode(self, mem: Memory) -> Result<u32, Error> {
         let base = mem.base as u32;
         match (self, mem.offset) {
-            (Self::Base, Offset::Immediate(0)) => Ok(base << 16),
-            (Self::Exclusive, Offset::Immediate(n)) if n as u32 & !0x3fc == 0 => {
-                Ok(base << 16 | n as u32 >> 2)
+            (Self::Immediate(wire, shift, direction), Offset::Immediate(n))
+                if n & ((1 << shift) - 1) == 0 =>
+            {
+                Ok(base << 16
+                    | direction.encode(n)?
+                    | operand::write(wire, n.unsigned_abs() >> shift)?)
             }
             (Self::Table(0), Offset::Register(r)) => Ok(base << 16 | r as u32),
             (Self::Table(n), Offset::Shifted(r, Shift::Immediate(ShiftKind::Lsl, shift)))

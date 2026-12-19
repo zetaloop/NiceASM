@@ -96,6 +96,9 @@ impl Decoded {
             & self.inst.code.reserved()
             & !(code.form().value ^ self.inst.code.form().value);
         let raw = self.raw.word(self.inst.code);
+        if code == self.inst.code {
+            keep |= code.zero_sign(raw) & code.zero_sign(updated.fields);
+        }
         if code.copied_source()
             && self.inst.code.copied_source()
             && (updated.fields ^ raw) & 15 == 0
@@ -198,7 +201,7 @@ impl<'a> Decoder<'a> {
             self.state.advance()
         };
         let code = code.ok_or(Error::UnknownInstruction)?;
-        let canonical = code.canonical(word);
+        let canonical = code.canonical(word) | code.zero_sign(word);
         let (fields, target) = match code.relative() {
             None => (canonical, 0),
             Some(rule) => rule.extract(canonical, pc),

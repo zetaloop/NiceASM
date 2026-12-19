@@ -12,8 +12,8 @@ pub use alias::{Preferred, assemble};
 use core::fmt;
 use immediate::Expansion;
 pub use it::{Condition, ItSlot, ItState};
-use memory::AddressForm;
-pub use memory::{Memory, Offset};
+use memory::{AddressForm, Direction};
+pub use memory::{Memory, Offset, Writeback};
 use operand::Slot;
 pub use operand::{BitRange, Operand, Register, Shift, ShiftKind};
 pub use record::{Decoded, Decoder, Encoded, encode};
@@ -270,7 +270,10 @@ impl fmt::Display for Instruction {
             match op {
                 Operand::Register(r) => {
                     write!(f, "{r}")?;
-                    if i == 0 && self.writeback() == Some(r) {
+                    if i == 0
+                        && matches!(self.code, Code::STM_T1 | Code::LDM_T1)
+                        && self.writeback() == Some(r)
+                    {
                         f.write_str("!")?;
                     }
                 }
