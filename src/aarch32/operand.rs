@@ -74,11 +74,19 @@ pub enum Shift {
 }
 
 impl Shift {
-    fn decode(kind: ShiftKind, amount: u8) -> Self {
+    pub(super) fn decode(kind: ShiftKind, amount: u8) -> Self {
         match (kind, amount) {
             (ShiftKind::Ror, 0) => Self::Rrx,
             (ShiftKind::Lsr | ShiftKind::Asr, 0) => Self::Immediate(kind, 32),
             _ => Self::Immediate(kind, amount),
+        }
+    }
+
+    pub(super) fn immediate(self) -> Result<(ShiftKind, u8), Error> {
+        match self {
+            Self::Rrx => Ok((ShiftKind::Ror, 0)),
+            Self::Immediate(k, n) if Self::decode(k, n & 31) == self => Ok((k, n & 31)),
+            _ => Err(Error::Operand),
         }
     }
 }
@@ -276,11 +284,7 @@ impl Slot {
                 u32::from(n / 8) << pos
             }
             (Self::Shift(_, wire) | Self::FixedShift(_, wire), Operand::Shift(shift)) => {
-                let (kind, n) = match shift {
-                    Shift::Rrx => (ShiftKind::Ror, 0),
-                    Shift::Immediate(k, n) if Shift::decode(k, n & 31) == shift => (k, n & 31),
-                    _ => return Err(Error::Operand),
-                };
+                let (kind, n) = shift.immediate()?;
                 let bits = write(wire, u32::from(n))?;
                 match self {
                     Self::FixedShift(k, _) if k == kind => bits,

@@ -17,13 +17,16 @@ TRANSFERS = {
     "ldstimm",
     "ldstximm",
     "preload_imm",
+    "preload_reg",
+    "ldstreg",
+    "ldstxreg",
     "ldstd_imm",
     "ldstd_post",
     "ldstd_pre",
 } | {
     f"ldst_{sign}_{mode}"
     for sign in ("signed", "unsigned")
-    for mode in ("post", "nimm", "unpriv", "pre", "pimm")
+    for mode in ("post", "nimm", "unpriv", "pre", "pimm", "reg")
 }
 
 REGISTERS = {
@@ -262,12 +265,30 @@ class Form:
 
     def address(self) -> str:
         assert self.fields["Rn"] == (16, 4)
+        if "Rm" in self.fields:
+            assert self.fields["Rm"] == (0, 4)
+            if "imm5" in self.fields:
+                assert self.fields["imm5"] == (7, 5) and self.fields["stype"] == (5, 2)
+                shift = "Rrx" if self.mask & 0xFE0 == 0xFE0 else "Arm"
+                if shift == "Rrx":
+                    assert self.value & 0xFE0 == 0x60
+            elif "imm2" in self.fields:
+                assert self.fields["imm2"] == (4, 2)
+                shift = "Thumb"
+            else:
+                shift = "Fixed(0)"
+            return f"AddressForm::Register(IndexShift::{shift},{self.direction()})"
         keys = [k for k in self.fields if k.startswith("imm")]
         shift = 2 if "imm8::'00'" in self.decode else 0
         return f"AddressForm::Immediate({self.wire(*keys)},{shift},{self.direction()})"
 
     def zero_sign(self) -> str:
-        if self.group not in TRANSFERS or self.literal() or "U" not in self.fields:
+        if (
+            self.group not in TRANSFERS
+            or self.literal()
+            or "U" not in self.fields
+            or "Rm" in self.fields
+        ):
             return "0"
         pos = self.fields["U"][0]
         if self.mask & (1 << pos):
@@ -295,7 +316,7 @@ class Form:
         if self.group == "tblbr":
             assert self.fields["Rn"] == (16, 4) and self.fields["Rm"] == (0, 4)
             return [
-                f"Slot::Memory(AddressForm::Table({int('LSL #1' in self.template)}),Writeback::None)"
+                f"Slot::Memory(AddressForm::Register(IndexShift::Fixed({int('LSL #1' in self.template)}),Direction::Add),Writeback::None)"
             ]
         if self.group in SHIFTED | REGISTERS:
             return self.registers()
@@ -461,6 +482,10 @@ class Form:
                         continue
                     expr = part.strip("()")
                     if self.group in TRANSFERS:
+                        if expr.endswith(" && is_pldw"):
+                            if self.value >> self.fields["R"][0] & 1:
+                                continue
+                            expr = expr.removesuffix(" && is_pldw")
                         if expr == "wback":
                             assert self.literal()
                             continue

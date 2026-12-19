@@ -14,13 +14,20 @@ pub enum Writeback {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Offset {
     Immediate(i32),
-    Register(Register),
-    Shifted(Register, Shift),
+    Register {
+        index: Register,
+        shift: Shift,
+        subtract: bool,
+    },
 }
 
 impl From<Register> for Offset {
     fn from(value: Register) -> Self {
-        Self::Register(value)
+        Self::Register {
+            index: value,
+            shift: Shift::Immediate(ShiftKind::Lsl, 0),
+            subtract: false,
+        }
     }
 }
 
@@ -70,8 +77,17 @@ impl fmt::Display for Memory {
         match self.offset {
             Offset::Immediate(0) if self.writeback == Writeback::None => {}
             Offset::Immediate(n) => write!(f, ", #{n}")?,
-            Offset::Register(r) => write!(f, ", {r}")?,
-            Offset::Shifted(r, shift) => write!(f, ", {r}, {shift}")?,
+            Offset::Register {
+                index,
+                shift,
+                subtract,
+            } => {
+                let sign = if subtract { "-" } else { "" };
+                write!(f, ", {sign}{index}")?;
+                if shift != Shift::Immediate(ShiftKind::Lsl, 0) {
+                    write!(f, ", {shift}")?;
+                }
+            }
         }
         f.write_str(match self.writeback {
             Writeback::None => "]",
@@ -128,12 +144,45 @@ impl Direction {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum IndexShift {
+    Fixed(u8),
+    Rrx,
+    Arm,
+    Thumb,
+}
+
+impl IndexShift {
+    fn read(self, word: u32) -> Shift {
+        match self {
+            Self::Fixed(n) => Shift::Immediate(ShiftKind::Lsl, n),
+            Self::Rrx => Shift::Rrx,
+            Self::Thumb => Shift::Immediate(ShiftKind::Lsl, (word >> 4 & 3) as u8),
+            Self::Arm => Shift::decode(
+                ShiftKind::ALL[(word >> 5 & 3) as usize],
+                (word >> 7 & 31) as u8,
+            ),
+        }
+    }
+
+    fn encode(self, shift: Shift) -> Result<u32, Error> {
+        let (kind, amount) = shift.immediate()?;
+        match self {
+            Self::Fixed(n) if kind == ShiftKind::Lsl && amount == n => Ok(0),
+            Self::Rrx if shift == Shift::Rrx => Ok(0),
+            Self::Thumb if kind == ShiftKind::Lsl && amount < 4 => Ok(u32::from(amount) << 4),
+            Self::Arm => Ok((kind as u32) << 5 | u32::from(amount) << 7),
+            _ => Err(Error::Operand),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum AddressForm {
     Stack,
     Indexed,
     Scaled(u8),
     Immediate(Wire, u8, Direction),
-    Table(u8),
+    Register(IndexShift, Direction),
 }
 
 impl AddressForm {
@@ -148,17 +197,14 @@ impl AddressForm {
                 let delta = (operand::read(wire, word) << shift) as i32;
                 Memory::new(rn, if direction.add(word) { delta } else { -delta })
             }
-            Self::Table(n) => {
-                let index = Register::ALL[(word & 15) as usize];
-                if n == 0 {
-                    Memory::new(rn, index)
-                } else {
-                    Memory::new(
-                        rn,
-                        Offset::Shifted(index, Shift::Immediate(ShiftKind::Lsl, n)),
-                    )
-                }
-            }
+            Self::Register(kind, direction) => Memory::new(
+                rn,
+                Offset::Register {
+                    index: Register::ALL[(word & 15) as usize],
+                    shift: kind.read(word),
+                    subtract: !direction.add(word),
+                },
+            ),
         }
     }
 
@@ -172,20 +218,30 @@ impl AddressForm {
                     | direction.encode(n)?
                     | operand::write(wire, n.unsigned_abs() >> shift)?)
             }
-            (Self::Table(0), Offset::Register(r)) => Ok(base << 16 | r as u32),
-            (Self::Table(n), Offset::Shifted(r, Shift::Immediate(ShiftKind::Lsl, shift)))
-                if n == shift =>
-            {
-                Ok(base << 16 | r as u32)
-            }
+            (
+                Self::Register(kind, direction),
+                Offset::Register {
+                    index,
+                    shift,
+                    subtract,
+                },
+            ) => Ok(base << 16
+                | direction.encode(if subtract { -1 } else { 1 })?
+                | kind.encode(shift)?
+                | index as u32),
             (Self::Stack, Offset::Immediate(n))
                 if mem.base == Register::SP && n as u32 & !0x3fc == 0 =>
             {
                 Ok(n as u32 >> 2)
             }
-            (Self::Indexed, Offset::Register(r)) if base < 8 && (r as u32) < 8 => {
-                Ok((r as u32) << 6 | base << 3)
-            }
+            (
+                Self::Indexed,
+                Offset::Register {
+                    index: r,
+                    shift: Shift::Immediate(ShiftKind::Lsl, 0),
+                    subtract: false,
+                },
+            ) if base < 8 && (r as u32) < 8 => Ok((r as u32) << 6 | base << 3),
             (Self::Scaled(shift), Offset::Immediate(n))
                 if base < 8 && n as u32 & !(31 << shift) == 0 =>
             {

@@ -12,7 +12,7 @@ pub use alias::{Preferred, assemble};
 use core::fmt;
 use immediate::Expansion;
 pub use it::{Condition, ItSlot, ItState};
-use memory::{AddressForm, Direction};
+use memory::{AddressForm, Direction, IndexShift};
 pub use memory::{Memory, Offset, Writeback};
 use operand::Slot;
 pub use operand::{BitRange, Operand, Register, Shift, ShiftKind};
