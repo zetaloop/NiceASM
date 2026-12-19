@@ -1,5 +1,6 @@
 import re
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
@@ -33,6 +34,8 @@ def table(root: ET.Element, name: str, token: str):
     for row in entry.findall(".//tbody/row"):
         fields = [cell.text or "" for cell in row.findall('entry[@class="bitfield"]')]
         label = row.findtext('entry[@class="symbol"]')
+        if label == "RESERVED":
+            continue
         assert label and all(fields)
         yield dict(zip(keys, fields, strict=True)), label
 
@@ -77,6 +80,24 @@ def constraints(form: Form, checks: list[str]) -> str:
     return " || ".join(tests)
 
 
+def comparisons(source: Path, rows: list[Form]) -> dict[str, str]:
+    aliases = {}
+    for page in ("vcge_r", "vcgt_r", "vacge", "vacgt"):
+        for ref in ET.parse(source / f"{page}.xml").findall("alias_list/aliasref"):
+            xml = ET.parse(source / ref.attrib["aliasfile"])
+            for entry in xml.findall("classes/iclass/encoding"):
+                alias, base = [
+                    "".join(t.itertext()).split("{")[0]
+                    for t in entry.findall(".//asmtemplate")
+                ]
+                source_name = entry.attrib["name"].removeprefix(alias + "_").upper()
+                for f in rows:
+                    if f.name.startswith(source_name + "_"):
+                        assert f.mnemonic.startswith(base + "_")
+                        aliases[alias + f.mnemonic[len(base) :]] = f.mnemonic
+    return aliases
+
+
 def project(form: Form, root: ET.Element):
     name = form.template.split()[0].replace("{<c>}", "").replace("{<q>}", "")
     if "{.<dt>}" in name:
@@ -89,6 +110,13 @@ def project(form: Form, root: ET.Element):
     form.optional = bool(re.search(r"\{<[SDQ]d>, \}", form.template))
     if "<Sm1>" in form.template:
         assert "m2 : integer = m + 1" in form.decode
+    if check := re.search(r"if size != '([01]+)' then Undefined\(\)", form.decode):
+        pos, width = form.fields["size"]
+        assert width == len(check[1])
+        mask, value = pattern(check[1], pos)
+        assert not (value ^ form.value) & form.mask & mask
+        form.mask |= mask
+        form.value |= value
     if check := re.search(
         r"(?:if | \|\| )Q (==|!=) '([01])' then Undefined\(\)", form.decode
     ):
@@ -106,6 +134,19 @@ def project(form: Form, root: ET.Element):
             int(v["rot"], 2): int(a) for v, a in table(root, form.name, "<rotate>")
         }
         assert angles in ({0: 90, 1: 270}, {0: 0, 1: 90, 2: 180, 3: 270})
+    if "shift_amount : integer = esize;" in form.decode:
+        assert "size == '11'" in form.decode and "8 << UInt(size)" in form.decode
+        pos, width = form.fields["size"]
+        for size in range((1 << width) - 1):
+            suffix = f"_I{8 << size}"
+            yield replace(
+                form,
+                name=form.name + suffix,
+                mnemonic=form.mnemonic + suffix,
+                mask=form.mask | 3 << pos,
+                value=form.value | size << pos,
+            )
+        return
     variants = [(name, form.mask, form.value)]
     for token in re.findall(r"<\w+>", name):
         choices = []

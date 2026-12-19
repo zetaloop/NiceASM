@@ -14,6 +14,8 @@ MULTIPLE = {"ldstm", "ldstexcept"}
 COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CP_MEMORY = {"ldstcp", "cp_ldst"}
 VECTOR = {
+    "simd2reg_misc",
+    "simd_2r_misc",
     "fpdp2reg",
     "fp_2r",
     "fpcvtrnd",
@@ -377,8 +379,10 @@ class Form:
                     slots.append(f"Slot::Vector(VReg::{kind}0,{wire})")
             if "<rotate>" in self.template:
                 slots.append(f"Slot::Angle({self.wire('rot')})")
-            if self.template.endswith("#0.0"):
-                slots.append("Slot::Imm(&[],0)")
+            if self.template.endswith(("#0.0", "#0")):
+                slots.append("Slot::Constant(0)")
+            if "shift_amount : integer = esize;" in self.decode:
+                slots.append(f"Slot::Constant({self.mnemonic.split('_I')[-1]})")
             if "<fbits>" in self.template:
                 assert "size - UInt(imm4::i)" in self.decode
                 width = 32 if aarch32_vector.enabled(self, "sx == '1'") else 16
@@ -1046,7 +1050,10 @@ def generate(source: Path, registers: Path, output: Path) -> None:
             lines.append(f"pub const {reg}_{letters}:Self=Self::{reg}.fields({mask});")
     lines.append("}")
     codes = [f.name for f in rows]
-    mnemonics = sorted({n for f in rows for n in (f.mnemonic, f.spelling())})
+    reversed_ops = aarch32_vector.comparisons(source, rows)
+    mnemonics = sorted(
+        {n for f in rows for n in (f.mnemonic, f.spelling())} | reversed_ops.keys()
+    )
     mnemonics.extend(
         n + s for n in ("LSL", "LSR", "ASR", "ROR", "RRX") for s in ("", "S")
     )
@@ -1122,7 +1129,14 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         lines.append("_=>" + default + "}}")
     lines.append("}")
     lines.append(
-        "impl Mnemonic { pub(super) fn candidates(self)->&'static [Code]{match self {"
+        "impl Mnemonic { pub(super) fn reversed_comparison(self)->Option<Self>{match self {"
+    )
+    lines.extend(
+        f"Self::{alias} => Some(Self::{base}),"
+        for alias, base in sorted(reversed_ops.items())
+    )
+    lines.append(
+        "_=>None}} pub(super) fn candidates(self)->&'static [Code]{match self {"
     )
     for m in mnemonics:
         candidates = [f for f in rows if m in (f.mnemonic, f.spelling())]

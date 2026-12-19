@@ -351,7 +351,21 @@ pub fn assemble(
     let spelling;
     let mut ops = operands;
     let mut base = mnemonic;
-    if mnemonic == Mnemonic::VMOV
+    if let Some(reverse) = mnemonic.reversed_comparison()
+        && matches!(operands.last(), Some(Operand::Vector(_)))
+    {
+        spelling = match operands {
+            [d, n, m] => [*d, *m, *n],
+            [d, m] => [*d, *m, *d],
+            _ => return Err(Error::OperandCount),
+        };
+        ops = &spelling;
+        base = reverse;
+    } else if matches!(mnemonic, Mnemonic::VZIP_32 | Mnemonic::VUZP_32)
+        && matches!(operands.first(),Some(Operand::Vector(d)) if d.bits()==64)
+    {
+        base = Mnemonic::VTRN_32;
+    } else if mnemonic == Mnemonic::VMOV
         && matches!(operands, [Operand::Vector(d), Operand::Vector(_)] if d.bits() == 32)
     {
         base = Mnemonic::VMOV_F32;
