@@ -19,6 +19,7 @@ mod vector;
 use core::fmt;
 
 pub use crate::Runs;
+pub use crate::arm::FloatImm;
 use alias::Spelling;
 pub use alias::{AssemblyTarget, Preferred, assemble};
 pub use block::{
@@ -37,7 +38,6 @@ pub use effects::{
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::features::Feature;
 pub use generated::system::PstateField;
-pub use immediate::FloatImm;
 pub use matrix::{ArraySlice, SliceDirection, Tile, TileMask, TileSlice, Zt0};
 use memory::AddressForm;
 pub use memory::{Memory, Offset, Writeback};

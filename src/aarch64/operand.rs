@@ -485,10 +485,7 @@ impl Slot {
             }
             Self::Float(w) => Operand::Float(FloatImm::expand(extract(w, bits).0 as u8)),
             Self::ByteMask(w) => {
-                let raw = extract(w, bits).0;
-                Operand::Immediate(u64::from_le_bytes(core::array::from_fn(|i| {
-                    0u8.wrapping_sub((raw >> i) as u8 & 1)
-                })))
+                Operand::Immediate(crate::arm::expand_bytes(extract(w, bits).0 as u8))
             }
             Self::Fraction(wire, bias) => {
                 Operand::Immediate(u64::from(bias) - u64::from(extract(wire, bits).0))
@@ -695,15 +692,8 @@ impl Slot {
                 deposit(w, u64::from(v.encode().ok_or(Error::Operand)?)).ok_or(Error::Operand)
             }
             (Self::ByteMask(w), Operand::Immediate(v)) => {
-                let mut raw = 0;
-                for (i, b) in v.to_le_bytes().into_iter().enumerate() {
-                    match b {
-                        255 => raw |= 1 << i,
-                        0 => {}
-                        _ => return Err(Error::Operand),
-                    }
-                }
-                deposit(w, raw).ok_or(Error::Operand)
+                let raw = crate::arm::byte_mask(v).ok_or(Error::Operand)?;
+                deposit(w, raw.into()).ok_or(Error::Operand)
             }
             (Self::Fraction(w, bias), Operand::Immediate(v)) => u64::from(bias)
                 .checked_sub(v)

@@ -487,6 +487,28 @@ pub fn assemble(
         return result;
     }
     use Mnemonic as M;
+    if let [d @ Operand::Vector(_), Operand::Immediate(imm)] = operands {
+        let moves = [
+            (M::VMOV_I8, 8),
+            (M::VMOV_I16, 16),
+            (M::VMOV_I32, 32),
+            (M::VMOV_I64, 64),
+        ];
+        if let Some((_, width)) = moves.into_iter().find(|&(op, _)| op == mnemonic) {
+            // A different element width is equivalent only if it fills the entire D register identically.
+            let repeat = |v, bits| v * (u64::MAX / (u64::MAX >> (64 - bits)));
+            let pattern = repeat(imm.sized(width)?, width);
+            for (op, bits) in moves {
+                let element = pattern & (u64::MAX >> (64 - bits));
+                if op != mnemonic
+                    && repeat(element, bits) == pattern
+                    && let Ok(bytes) = select(op, &[*d, element.into()])
+                {
+                    return Ok(bytes);
+                }
+            }
+        }
+    }
     let (multiple, rn, mask) = match (mnemonic, operands) {
         (M::PUSH, [Operand::List(m)]) => (M::STMDB, Register::SP.writeback(), *m),
         (M::POP, [Operand::List(m)]) => (M::LDM, Register::SP.writeback(), *m),

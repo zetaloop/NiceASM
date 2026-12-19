@@ -1,4 +1,4 @@
-use super::{AddressForm, Error, Imm, Instruction, ItState, Memory, SysReg, Writeback};
+use super::{AddressForm, Error, FloatImm, Imm, Instruction, ItState, Memory, SysReg, Writeback};
 use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -268,6 +268,7 @@ pub enum Operand {
     /// Restore the current register bank and CPSR. Bit 15 includes the PC.
     ExceptionReturn(u16),
     Immediate(Imm),
+    Float(FloatImm),
     /// Expanded value with nonzero rotation, clearing C instead of preserving it.
     RotatedImmediate(u8),
     Address(u32),
@@ -376,6 +377,9 @@ pub(super) enum Slot {
     System(Wire, u16),
     FlagsOrReg,
     Modified,
+    Float(Wire),
+    ByteMask(Wire),
+    Byte(Wire),
     StackList(u8),
     Memory(AddressForm, Writeback),
     Endian(u8),
@@ -447,6 +451,9 @@ impl Slot {
                 }
             }
             Self::Modified => inst.code.expansion().unwrap().read(inst, w),
+            Self::Float(wire) => Operand::Float(FloatImm::expand(read(wire, w) as u8)),
+            Self::ByteMask(wire) => crate::arm::expand_bytes(read(wire, w) as u8).into(),
+            Self::Byte(wire) => read(wire, w).into(),
             Self::StackList(extra) => {
                 Operand::List((w as u16 & 255) | ((w as u16 >> 8) & 1) << extra)
             }
@@ -553,6 +560,14 @@ impl Slot {
             }
             (Self::Barrier(_), Operand::Immediate(n)) if n.value() < 16 => n.value() as u32,
             (Self::Modified, op) => inst.code.expansion().unwrap().encode(inst, op)?,
+            (Self::Float(wire), Operand::Float(v)) => {
+                write(wire, u32::from(v.encode().ok_or(Error::Operand)?))?
+            }
+            (Self::ByteMask(wire), Operand::Immediate(v)) => write(
+                wire,
+                u32::from(crate::arm::byte_mask(v.value()).ok_or(Error::Operand)?),
+            )?,
+            (Self::Byte(wire), Operand::Immediate(v)) => write(wire, v.sized(8)? as u32)?,
             (Self::StackList(extra), Operand::List(bits)) if bits & !(255 | 1 << extra) == 0 => {
                 u32::from(bits & 255) | u32::from(bits >> extra) << 8
             }

@@ -1,29 +1,5 @@
-use super::{Error, Operand};
-
-/// An exact floating-point operand value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FloatImm(u64);
-
-impl FloatImm {
-    pub const fn new(value: f64) -> Self {
-        Self(value.to_bits())
-    }
-
-    pub const fn value(self) -> f64 {
-        f64::from_bits(self.0)
-    }
-
-    pub(super) fn expand(raw: u8) -> Self {
-        let sign = u64::from(raw >> 7) << 63;
-        let exponent = 1020 + u64::from((raw >> 4 & 7) ^ 4);
-        Self(sign | (exponent << 52) | (u64::from(raw & 15) << 48))
-    }
-
-    pub(super) fn encode(self) -> Option<u8> {
-        let raw = ((self.0 >> 56) as u8 & 0x80) | ((self.0 >> 48) as u8 & 0x7f);
-        (Self::expand(raw) == self).then_some(raw)
-    }
-}
+use super::{Error, FloatImm, Operand};
+use crate::arm::sized;
 
 impl From<f64> for Operand {
     fn from(value: f64) -> Self {
@@ -33,11 +9,6 @@ impl From<f64> for Operand {
 
 fn low(width: u32) -> u64 {
     u64::MAX >> (64 - width)
-}
-
-fn sized(value: u64, width: u32) -> Option<u64> {
-    let v = value & low(width);
-    (v == value || ((v << (64 - width)) as i64 >> (64 - width)) as u64 == value).then_some(v)
 }
 
 fn element(raw: u32) -> Option<u32> {

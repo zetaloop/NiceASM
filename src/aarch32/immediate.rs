@@ -1,4 +1,4 @@
-use super::{Error, Instruction, Operand};
+use super::{Error, FloatImm, Instruction, Operand};
 
 /// An integer operand before the encoding selects its element width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,13 +14,7 @@ impl Imm {
     }
 
     pub(super) fn sized(self, bits: u32) -> Result<u64, Error> {
-        let mask = u64::MAX >> (64 - bits);
-        let value = self.value();
-        if value <= mask || value >= !(mask >> 1) {
-            Ok(value & mask)
-        } else {
-            Err(Error::Operand)
-        }
+        crate::arm::sized(self.value(), bits).ok_or(Error::Operand)
     }
 }
 
@@ -36,10 +30,17 @@ impl From<Imm> for Operand {
     }
 }
 
+impl From<f64> for Operand {
+    fn from(value: f64) -> Self {
+        Self::Float(FloatImm::new(value))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Expansion {
     Arm,
     Thumb,
+    Vector { high: u8, cmode: u8 },
 }
 
 pub(super) fn rotate(value: u32, nonzero: bool) -> Result<u32, Error> {
@@ -61,10 +62,27 @@ impl Expansion {
         match self {
             Self::Arm => 0xfff,
             Self::Thumb => 0x0400_70ff,
+            Self::Vector { high, cmode } => {
+                let variable = match cmode {
+                    0 => 6,
+                    8 => 2,
+                    _ => 1,
+                };
+                (1 << high) | 0x7000f | (variable << 8)
+            }
         }
     }
     pub fn read(self, inst: &Instruction, word: u32) -> Operand {
         let value = match self {
+            Self::Vector { high, cmode } => {
+                let byte = ((word >> high & 1) << 7) | (word >> 12 & 0x70) | (word & 15);
+                if cmode == 12 {
+                    let shift = 8 << (word >> 8 & 1);
+                    ((byte + 1) << shift) - 1
+                } else {
+                    byte << (8 * (word >> 9 & 3))
+                }
+            }
             Self::Arm => {
                 let value = expand(word);
                 if value <= 255 && word & 0xf00 != 0 && inst.code.uses_carry(inst) {
@@ -88,6 +106,30 @@ impl Expansion {
     }
 
     pub fn encode(self, inst: &Instruction, op: Operand) -> Result<u32, Error> {
+        if let Self::Vector { high, cmode } = self {
+            let Operand::Immediate(imm) = op else {
+                return Err(Error::Operand);
+            };
+            let value = imm.sized(if cmode == 8 { 16 } else { 32 })? as u32;
+            let (byte, field) = if cmode == 12 {
+                let shift = if value <= 0xffff { 8 } else { 16 };
+                if value.trailing_ones() < shift {
+                    return Err(Error::Operand);
+                }
+                (value >> shift, u32::from(shift == 16))
+            } else {
+                let index = if value == 0 {
+                    0
+                } else {
+                    value.trailing_zeros() / 8
+                };
+                (value >> (8 * index), index << 1)
+            };
+            if byte > 255 {
+                return Err(Error::Operand);
+            }
+            return Ok((byte >> 7) << high | (byte & 0x70) << 12 | field << 8 | byte & 15);
+        }
         let (value, rotated) = match op {
             Operand::Immediate(v) => (v.sized(32)? as u32, false),
             Operand::RotatedImmediate(v) => (u32::from(v), inst.code.uses_carry(inst)),
@@ -122,11 +164,13 @@ impl Expansion {
 
     pub fn normalize(self, inst: &mut Instruction) {
         let word = inst.fields;
-        if self == Self::Arm && word & 0xf00 != 0 {
-            let op = self.read(inst, word);
-            inst.fields = word & !self.mask() | self.encode(inst, op).unwrap();
-        } else if self == Self::Thumb && word & 0x040040ff == 0 {
-            inst.fields &= !self.mask();
+        match self {
+            Self::Thumb if word & 0x040040ff == 0 => inst.fields &= !self.mask(),
+            Self::Arm | Self::Vector { .. } if word & 0xf00 != 0 => {
+                let op = self.read(inst, word);
+                inst.fields = word & !self.mask() | self.encode(inst, op).unwrap();
+            }
+            _ => {}
         }
     }
 

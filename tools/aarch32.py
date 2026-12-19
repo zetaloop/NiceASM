@@ -14,6 +14,10 @@ MULTIPLE = {"ldstm", "ldstexcept"}
 COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CP_MEMORY = {"ldstcp", "cp_ldst"}
 VECTOR = {
+    "fpimm",
+    "fp_movi",
+    "simd1reg_imm",
+    "simd_1r_imm",
     "simd2reg_shift",
     "simd_2r_shift",
     "simd2reg_misc",
@@ -163,6 +167,16 @@ class Form:
         return "&" + str([self.fields[key] for key in keys])
 
     def expansion(self) -> str:
+        if "cmode" in self.fields and "AdvSIMDExpandImm" in self.decode:
+            assert (
+                self.fields["cmode"] == (8, 4)
+                and self.fields["imm3"] == (16, 3)
+                and self.fields["imm4"] == (0, 4)
+            )
+            cmode = self.value >> 8 & 14
+            if cmode < 14:
+                assert cmode in (0, 8, 12)
+                return f"Some(Expansion::Vector{{high:{self.fields['i'][0]},cmode:{cmode}}})"
         if "A32ExpandImm(imm12)" in self.decode and "<spec_reg>" in self.template:
             return "Some(Expansion::Arm)"
         if self.group not in MODIFIED or self.mnemonic == "ADR":
@@ -193,6 +207,8 @@ class Form:
         )
 
     def binding(self) -> str:
+        if "cmode" in self.fields and self.optional:
+            return "First"
         if (
             "<dt1>.<dt2>" in self.template
             and "to_integer" in self.decode
@@ -389,7 +405,17 @@ class Form:
                 slots.append(f"Slot::Angle({self.wire('rot')})")
             if self.template.endswith(("#0.0", "#0")):
                 slots.append("Slot::Constant(0)")
-            if "imm6" in self.fields:
+            if "imm4H" in self.fields:
+                slots.append(f"Slot::Float({self.wire('imm4H', 'imm4L')})")
+            elif "cmode" in self.fields:
+                if self.expansion() != "None":
+                    slots.append("Slot::Modified")
+                else:
+                    kind = {"I64": "ByteMask", "I8": "Byte", "F32": "Float"}[
+                        self.mnemonic.split("_")[-1]
+                    ]
+                    slots.append(f"Slot::{kind}({self.wire('i', 'imm3', 'imm4')})")
+            elif "imm6" in self.fields:
                 slots.append(aarch32_vector.amount(self))
             elif "shift_amount : integer = esize;" in self.decode:
                 pos, width = self.fields["size"]

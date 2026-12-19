@@ -8,6 +8,7 @@ mod record;
 mod relative;
 mod system;
 
+pub use crate::arm::FloatImm;
 use alias::Binding;
 pub use alias::{Preferred, assemble};
 use core::fmt;
@@ -336,6 +337,7 @@ impl fmt::Display for Instruction {
                 {
                     write!(f, "{{{}}}", v.value())?
                 }
+                Operand::Float(v) => write!(f, "#{:?}", v.value())?,
                 Operand::Immediate(v) => write!(f, "#{}", v.value())?,
                 Operand::RotatedImmediate(_) => write!(
                     f,
