@@ -1,10 +1,11 @@
-use super::{Code, Error, Instruction, Register};
+use super::{Code, Error, Instruction, Register, Shift, ShiftKind};
 use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Offset {
     Immediate(i32),
     Register(Register),
+    Shifted(Register, Shift),
 }
 
 impl From<Register> for Offset {
@@ -41,6 +42,7 @@ impl fmt::Display for Memory {
             Offset::Immediate(0) => {}
             Offset::Immediate(n) => write!(f, ", #{n}")?,
             Offset::Register(r) => write!(f, ", {r}")?,
+            Offset::Shifted(r, shift) => write!(f, ", {r}, {shift}")?,
         }
         f.write_str("]")
     }
@@ -66,21 +68,48 @@ pub(super) enum AddressForm {
     Stack,
     Indexed,
     Scaled(u8),
+    Base,
+    Exclusive,
+    Table(u8),
 }
 
 impl AddressForm {
     pub fn read(self, word: u32) -> Memory {
         let base = Register::ALL[(word >> 3 & 7) as usize];
+        let rn = Register::ALL[(word >> 16 & 15) as usize];
         match self {
             Self::Stack => Memory::new(Register::SP, (word as i32 & 255) * 4),
             Self::Indexed => Memory::new(base, Register::ALL[(word >> 6 & 7) as usize]),
             Self::Scaled(shift) => Memory::new(base, (word as i32 >> 6 & 31) << shift),
+            Self::Base => Memory::new(rn, 0),
+            Self::Exclusive => Memory::new(rn, (word as i32 & 255) * 4),
+            Self::Table(n) => {
+                let index = Register::ALL[(word & 15) as usize];
+                if n == 0 {
+                    Memory::new(rn, index)
+                } else {
+                    Memory::new(
+                        rn,
+                        Offset::Shifted(index, Shift::Immediate(ShiftKind::Lsl, n)),
+                    )
+                }
+            }
         }
     }
 
     pub fn encode(self, mem: Memory) -> Result<u32, Error> {
         let base = mem.base as u32;
         match (self, mem.offset) {
+            (Self::Base, Offset::Immediate(0)) => Ok(base << 16),
+            (Self::Exclusive, Offset::Immediate(n)) if n as u32 & !0x3fc == 0 => {
+                Ok(base << 16 | n as u32 >> 2)
+            }
+            (Self::Table(0), Offset::Register(r)) => Ok(base << 16 | r as u32),
+            (Self::Table(n), Offset::Shifted(r, Shift::Immediate(ShiftKind::Lsl, shift)))
+                if n == shift =>
+            {
+                Ok(base << 16 | r as u32)
+            }
             (Self::Stack, Offset::Immediate(n))
                 if mem.base == Register::SP && n as u32 & !0x3fc == 0 =>
             {

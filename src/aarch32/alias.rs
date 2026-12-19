@@ -1,6 +1,6 @@
 use super::{
-    BitRange, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, Mnemonic, Operand, Shift,
-    ShiftKind, Slot, encode,
+    BitRange, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, Mnemonic, Operand,
+    Register, Shift, ShiftKind, Slot, encode,
 };
 
 pub(super) enum Binding {
@@ -8,6 +8,8 @@ pub(super) enum Binding {
     First,
     Commutative,
     Optional,
+    Pair,
+    OptionalPair,
 }
 
 impl ShiftKind {
@@ -57,6 +59,10 @@ impl Instruction {
             }
         } else if self.code == Code::MUL_T1 {
             count = 3;
+        } else if matches!(self.code.binding(), Binding::Pair)
+            && self.operand(count - 2) != Some(Register::PC.into())
+        {
+            count += 1;
         }
         Preferred {
             inst: self,
@@ -77,6 +83,19 @@ impl Preferred<'_> {
         }
         if self.inst.code == Code::MUL_T1 && i == 2 {
             return self.inst.operand(0);
+        }
+        if matches!(self.inst.code.binding(), Binding::Pair)
+            && self.count > self.inst.code.slots().len()
+        {
+            if i + 1 == self.count {
+                return self.inst.operand(i - 1);
+            }
+            if i + 2 == self.count {
+                let Operand::Register(r) = self.inst.operand(i - 1)? else {
+                    unreachable!()
+                };
+                return Some(Register::ALL[r as usize + 1].into());
+            }
         }
         if let Some(bits) = self.bits
             && bits.valid()
@@ -154,6 +173,29 @@ impl Code {
             }
         }
         match (self.binding(), ops) {
+            (Binding::OptionalPair, [prefix @ .., Operand::Register(t), mem])
+                if slots.len() == prefix.len() + 3 =>
+            {
+                let next = Register::ALL.get(*t as usize + 1).ok_or(Error::Operand)?;
+                Instruction::build(self, slot, cond, |i| match slots.len() - i {
+                    1 => *mem,
+                    2 => (*next).into(),
+                    _ => ops[i],
+                })
+            }
+            (
+                Binding::Pair,
+                [
+                    prefix @ ..,
+                    Operand::Register(t),
+                    Operand::Register(t2),
+                    mem,
+                ],
+            ) if slots.len() == prefix.len() + 2 && *t2 as u8 == *t as u8 + 1 => {
+                Instruction::build(self, slot, cond, |i| {
+                    if i == slots.len() - 1 { *mem } else { ops[i] }
+                })
+            }
             (Binding::First | Binding::Commutative, [d, n, m]) if d == n => build(&[*d, *m]),
             (Binding::Commutative, [d, n, m]) if d == m => build(&[*d, *n]),
             (Binding::Optional, [n, rest @ ..]) if slots.len() == ops.len() + 1 => {

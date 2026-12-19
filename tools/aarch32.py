@@ -9,6 +9,8 @@ from .aarch64_decode import diagram, node_dispatch, pattern
 
 type Fields = dict[str, tuple[int, int]]
 
+EXCLUSIVE = {"ldst_excl", "ldstex", "ldstex_bhd", "ldastl"}
+
 REGISTERS = {
     "bfx",
     "bfi",
@@ -115,6 +117,10 @@ class Form:
         )
 
     def binding(self) -> str:
+        if "t2 : integer = t + 1" in self.decode:
+            return "Pair"
+        if "t2 : integer = UInt(Rt2)" in self.decode:
+            return "OptionalPair"
         if "Rdn" in self.fields or "{SP, }SP" in self.template:
             if "Rm" in self.fields and self.mnemonic in {
                 "ADD",
@@ -217,6 +223,22 @@ class Form:
         return slots
 
     def slots(self) -> list[str]:
+        if self.group in EXCLUSIVE:
+            slots = [
+                f"Slot::Reg({self.wire(k)})"
+                for k in re.findall(r"<(R\w+)>", self.template.partition("[")[0])
+                if k != "Rt2" or self.binding() != "Pair"
+            ]
+            assert self.fields["Rn"] == (16, 4)
+            if "imm8" in self.fields:
+                assert self.fields["imm8"] == (0, 8) and "imm8::'00'" in self.decode
+                return [*slots, "Slot::Memory(AddressForm::Exclusive)"]
+            return [*slots, "Slot::Memory(AddressForm::Base)"]
+        if self.group == "tblbr":
+            assert self.fields["Rn"] == (16, 4) and self.fields["Rm"] == (0, 4)
+            return [
+                f"Slot::Memory(AddressForm::Table({int('LSL #1' in self.template)}))"
+            ]
         if self.group in SHIFTED | REGISTERS:
             return self.registers()
         if self.group in IMMEDIATES:
@@ -331,7 +353,7 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
-        if self.group in SHIFTED | REGISTERS:
+        if self.group in SHIFTED | REGISTERS | EXCLUSIVE | {"tblbr"}:
             tests = []
             for q in checks:
                 if q in ("msbit < lsbit", "msbit > 31"):
@@ -344,17 +366,11 @@ class Form:
                     pos, width = self.fields["sz"]
                     assert width == 2 and (self.value >> pos) & 3 != 3
                     continue
-                if q == "InITBlock()":
+                if q.startswith("InITBlock()"):
                     tests.append(rules[q])
                     continue
                 if q == "cond != '1110'":
                     tests.append("inst.fields >> 28 != 14")
-                    continue
-                if q == "dHi == dLo":
-                    hi, lo = (self.fields[k][0] for k in ("RdHi", "RdLo"))
-                    tests.append(
-                        f"(inst.fields >> {hi} ^ inst.fields >> {lo}) & 15 == 0"
-                    )
                     continue
                 for part in q.split(" || "):
                     expr = part.strip("()")
@@ -363,16 +379,29 @@ class Form:
                         continue
                     if expr.endswith(" && !setflags") and self.setflags():
                         continue
-                    match = re.fullmatch(
-                        r"([dnmsa]|dLo|dHi) == 15(?: && !setflags)?", expr
-                    )
+                    if expr == "Rt[0] == '1'":
+                        tests.append(
+                            f"inst.fields & {1 << self.fields['Rt'][0]:#x} != 0"
+                        )
+                        continue
+                    match = re.fullmatch(r"(\w+) == (\w+)(?: && !setflags)?", expr)
                     assert match, expr
-                    pos, width = self.fields["R" + match[1]]
-                    assert width == 4
-                    mask = 15 << pos
-                    tests.append(f"inst.fields & {mask:#x} == {mask:#x}")
+                    left, right = match.groups()
+                    tests.append(
+                        f"{self.register_value(left)} == {self.register_value(right)}"
+                    )
             return " || ".join(tests)
         return " || ".join(rules[q] for q in checks if q != "cond != '1110'")
+
+    def register_value(self, key: str) -> str:
+        if key.isdecimal():
+            return key
+        if key == "t2" and "Rt2" not in self.fields:
+            assert self.binding() == "Pair"
+            return f"({self.register_value('t')}) + 1"
+        pos, width = self.fields["R" + key]
+        assert width == 4
+        return f"inst.fields >> {pos} & 15" if pos else "inst.fields & 15"
 
     def copied(self) -> bool:
         if "m != n ||" not in self.decode:
@@ -400,9 +429,10 @@ def forms(source: Path):
                     not narrow
                     and group not in IMMEDIATES
                     and group not in SHIFTED
-                    and group not in REGISTERS
+                    and group not in REGISTERS | EXCLUSIVE
                     and group
                     not in {
+                        "tblbr",
                         "b_imm",
                         "b",
                         "bcond",
