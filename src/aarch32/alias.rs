@@ -210,6 +210,7 @@ impl Code {
         slot: ItSlot,
         cond: Option<Condition>,
         ops: &[Operand],
+        ip: u32,
     ) -> Result<Instruction, Error> {
         let build = |args: &[Operand]| Instruction::new(self, slot, cond, args);
         let slots = self.slots();
@@ -275,7 +276,26 @@ impl Code {
             return Instruction::build(self, slot, cond, |i| regs.get(i).copied().unwrap_or(bits));
         }
         if ops.len() == slots.len() {
-            return build(ops);
+            let inst = Instruction::build(self, slot, cond, |i| {
+                if let (
+                    Slot::Address,
+                    Operand::Memory(Memory {
+                        base: Register::PC,
+                        offset: super::Offset::Immediate(delta),
+                        writeback: super::Writeback::None,
+                    }),
+                ) = (slots[i], ops[i])
+                    && let Some(rule) = self.relative()
+                    && (matches!(rule.kind, super::OffsetKind::Literal(_))
+                        || rule.wire.is_empty() && delta == 0)
+                {
+                    let pc = rule.base(self.isa().pc(ip));
+                    return Operand::Address(pc.wrapping_add_signed(delta));
+                }
+                ops[i]
+            })?;
+            inst.check_base(ops.first().copied())?;
+            return Ok(inst);
         }
         if !matches!(ops.last(), Some(Operand::Shift(_))) {
             let default = match slots.last() {
@@ -395,28 +415,10 @@ pub fn assemble(
         spelling = [*d, *m, *m];
         ops = &spelling;
         base = Mnemonic::VORR;
-    } else if matches!(mnemonic, Mnemonic::LDC | Mnemonic::STC) {
-        if let [Operand::Coprocessor(14), Operand::CpRegister(5), rest @ ..] = ops {
-            ops = rest;
-        }
-        if let [Operand::Memory(mem), tail @ ..] = ops
-            && mem.base == Register::PC
-            && mem.writeback == super::Writeback::None
-            && let super::Offset::Immediate(delta) = mem.offset
-            && (tail.is_empty() || delta == 0)
-            && (mnemonic == Mnemonic::LDC || isa == Isa::A32)
-        {
-            let mut pc = isa.pc(ip);
-            if mnemonic == Mnemonic::LDC {
-                pc &= !3;
-            }
-            let target = Operand::Address(pc.wrapping_add_signed(delta));
-            return match tail {
-                [] => select(isa, slot, condition, mnemonic, &[target], ip),
-                [option] => select(isa, slot, condition, mnemonic, &[target, *option], ip),
-                _ => Err(Error::OperandCount),
-            };
-        }
+    } else if matches!(mnemonic, Mnemonic::LDC | Mnemonic::STC)
+        && let [Operand::Coprocessor(14), Operand::CpRegister(5), rest @ ..] = ops
+    {
+        ops = rest;
     } else if operands.is_empty()
         && matches!(mnemonic, Mnemonic::DSB | Mnemonic::DMB | Mnemonic::ISB)
     {
@@ -563,7 +565,7 @@ fn select(
         if code.isa() != isa {
             continue;
         }
-        match code.construct(slot, condition, ops).and_then(|i| {
+        match code.construct(slot, condition, ops, ip).and_then(|i| {
             if i.mnemonic() != base || i.unpredictable() {
                 return Err(Error::Condition);
             }

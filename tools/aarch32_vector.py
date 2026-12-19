@@ -134,6 +134,10 @@ def shift_aliases(mnemonics: list[str]) -> list[str]:
 def constraints(form: Form, checks: list[str]) -> str:
     tests = []
     for q in checks:
+        if q == "n == 15 && CurrentInstrSet() != InstrSet_A32":
+            if form.encoding != "Arm":
+                tests.append(f"{form.register_value('n')} == 15")
+            continue
         *gates, condition = q.split(" && ")
         if not all(enabled(form, test) for test in gates):
             continue

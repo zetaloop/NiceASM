@@ -13,6 +13,7 @@ EXCLUSIVE = {"ldst_excl", "ldstex", "ldstex_bhd", "ldastl"}
 MULTIPLE = {"ldstm", "ldstexcept"}
 COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CP_MEMORY = {"ldstcp", "cp_ldst"}
+FP_MEMORY = {"ldstsimdfp", "simdfp_ldst"}
 VECTOR = {
     "movsimdgp",
     "simd_dup_el",
@@ -340,9 +341,15 @@ class Form:
         return slots
 
     def literal(self) -> bool:
-        if self.group in CP_MEMORY:
+        if self.group in CP_MEMORY | FP_MEMORY:
             return self.mask & 0xF0000 == 0xF0000
         return self.group in TRANSFERS and "<label>" in self.template
+
+    def offset_shift(self) -> int:
+        if self.group in FP_MEMORY:
+            assert "UInt(imm8) << (if size == '01' then 1 else 2)" in self.decode
+            return 1 if aarch32_vector.enabled(self, "size == '01'") else 2
+        return 2 if "imm8::'00'" in self.decode else 0
 
     def writeback(self) -> str:
         if self.address_form == "pre-indexed":
@@ -381,12 +388,12 @@ class Form:
                 shift = "Fixed(0)"
             return f"AddressForm::Register(IndexShift::{shift},{self.direction()})"
         keys = [k for k in self.fields if k.startswith("imm")]
-        shift = 2 if "imm8::'00'" in self.decode else 0
+        shift = self.offset_shift()
         return f"AddressForm::Immediate({self.wire(*keys)},{shift},{self.direction()})"
 
     def zero_sign(self) -> str:
         if (
-            self.group not in TRANSFERS | CP_MEMORY
+            self.group not in TRANSFERS | CP_MEMORY | FP_MEMORY
             or self.literal()
             or "U" not in self.fields
             or "Rm" in self.fields
@@ -403,6 +410,15 @@ class Form:
         return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
     def slots(self) -> list[str]:
+        if self.group in FP_MEMORY:
+            kind = "S" if "<Sd>" in self.template else "D"
+            reg = f"Slot::Vector(VReg::{kind}0,{aarch32_vector.wire(self, kind, 'd')})"
+            address = (
+                "Slot::Address"
+                if self.literal()
+                else f"Slot::Memory({self.address()},Writeback::None)"
+            )
+            return [reg, address]
         if self.group in VECTOR:
             slots = []
             for kind, field, indexed, lane in dict.fromkeys(
@@ -622,12 +638,12 @@ class Form:
     def relative(self) -> str:
         if self.literal():
             align = "AlignDownSize(PC32(),4)" in self.operation
-            assert align or self.mnemonic == "STC"
+            assert align or self.encoding == "Arm"
             if self.address_form == "unindexed":
                 return f"Some(Relative{{wire:&[],shift:0,kind:OffsetKind::Add,invert:0,align:{str(align).lower()}}})"
             assert "add : boolean = (U == '1')" in self.decode
             keys = [k for k in self.fields if k.startswith("imm")]
-            shift = 2 if "imm8::'00'" in self.decode else 0
+            shift = self.offset_shift()
             return f"Some(Relative{{wire:{self.wire(*keys)},shift:{shift},kind:OffsetKind::Literal({self.fields['U'][0]}),invert:0,align:{str(align).lower()}}})"
         if self.group in IMMEDIATES:
             direction = "Sub" if "add : boolean = FALSE" in self.decode else "Add"
@@ -693,7 +709,7 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
-        if self.group in VECTOR:
+        if self.group in VECTOR | FP_MEMORY:
             return aarch32_vector.constraints(self, checks)
         if self.group in CP_MEMORY:
             if self.literal():
@@ -884,6 +900,7 @@ def forms(source: Path):
                     | CONTROL
                     | COPROCESSOR
                     | CP_MEMORY
+                    | FP_MEMORY
                     | VECTOR
                     and group
                     not in {
@@ -901,6 +918,8 @@ def forms(source: Path):
                 ):
                     continue
                 name = row.attrib["encname"]
+                if group in FP_MEMORY and not name.startswith(("VLDR", "VSTR")):
+                    continue
                 if group in VECTOR:
                     # The encoding index can list multiple subranges of one immediate field.
                     if name in selected:
@@ -996,6 +1015,19 @@ def forms(source: Path):
                 if group in CP_MEMORY:
                     yield from coprocessor_memory(form)
                     continue
+                if group in FP_MEMORY:
+                    if ".16" in text:
+                        form.mnemonic += "_16"
+                    if (
+                        form.encoding == "Arm"
+                        and "Rn" in fields
+                        and not form.literal()
+                        and form.value >> 20 & 1 == 0
+                    ):
+                        yield from store_bases(form)
+                    else:
+                        yield form
+                    continue
                 if group in VECTOR:
                     yield from aarch32_vector.project(form, root.getroot())
                     continue
@@ -1059,14 +1091,20 @@ def coprocessor_memory(form: Form):
         )
         return
     if form.mnemonic == "STC" and form.encoding == "Arm":
-        yield replace(
-            form,
-            name=form.name.replace("STC_", "STC_L_"),
-            mask=form.mask | pc,
-            value=form.value | pc,
-        )
-        form = replace(form, excluded=[*form.excluded, (pc, pc)])
-    yield form
+        yield from store_bases(form)
+    else:
+        yield form
+
+
+def store_bases(form: Form):
+    pc = 15 << form.fields["Rn"][0]
+    yield replace(
+        form,
+        name=form.name.replace("_", "_L_", 1),
+        mask=form.mask | pc,
+        value=form.value | pc,
+    )
+    yield replace(form, excluded=[*form.excluded, (pc, pc)])
 
 
 def selectors(source: Path, ty: str, pages: tuple[str, str]) -> list[str]:
