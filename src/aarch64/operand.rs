@@ -223,6 +223,32 @@ impl From<super::PstateField> for Operand {
 }
 
 impl Operand {
+    /// Applies an assembly shift or extension to an immediate or register.
+    #[inline]
+    pub fn modified(self, name: &str, amount: u8) -> Option<Self> {
+        match self {
+            Self::Immediate(n) if name.eq_ignore_ascii_case("lsl") => {
+                Some(Self::shifted(n, amount))
+            }
+            Self::Immediate(n) if name.eq_ignore_ascii_case("msl") && amount != 0 => {
+                Some(ImmShift::Msl.operand(n, amount))
+            }
+            Self::Register(r)
+                if r.modifier().is_none() && r.index().is_none() && r.predication().is_none() =>
+            {
+                let kind = super::ModifierKind::from_name(name)?;
+                Some(
+                    match r.arrangement() {
+                        Some(a) => RegOperand::modified_vector(r.register, a, kind, amount),
+                        None => RegOperand::modified(r.register, kind, amount),
+                    }
+                    .into(),
+                )
+            }
+            _ => None,
+        }
+    }
+
     pub const fn shifted(value: u64, shift: u8) -> Self {
         ImmShift::Lsl.operand(value, shift)
     }

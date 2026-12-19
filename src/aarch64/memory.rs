@@ -17,12 +17,6 @@ pub enum Offset {
     Register(RegOperand),
 }
 
-impl From<i64> for Offset {
-    fn from(bytes: i64) -> Self {
-        Self::Immediate(bytes)
-    }
-}
-
 macro_rules! offsets {
     ($($kind:ty),*) => {
         $(impl From<$kind> for Offset {
@@ -31,7 +25,23 @@ macro_rules! offsets {
     };
 }
 
-offsets!(u8, u16, u32, u64, usize, i8, i16, i32, isize);
+offsets!(u8, u16, u32, i8, i16, i32, i64, isize);
+
+impl TryFrom<u64> for Offset {
+    type Error = core::num::TryFromIntError;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        i64::try_from(value).map(Self::Immediate)
+    }
+}
+
+impl TryFrom<usize> for Offset {
+    type Error = core::num::TryFromIntError;
+
+    fn try_from(value: usize) -> Result<Self, Self::Error> {
+        i64::try_from(value).map(Self::Immediate)
+    }
+}
 
 impl From<Register> for Offset {
     fn from(index: Register) -> Self {

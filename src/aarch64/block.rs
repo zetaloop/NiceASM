@@ -402,6 +402,13 @@ impl Block {
         }
     }
 
+    #[doc(hidden)]
+    pub fn operand_error(&mut self) -> &mut Self {
+        self.nodes
+            .push(Node::Error(BlockErrorKind::Encode(Error::Operand), None));
+        self
+    }
+
     pub fn emit(&mut self, mnemonic: impl AssemblyTarget, operands: &[Operand]) -> &mut Self {
         if let Some(i) = self.assembled(mnemonic, operands, None) {
             self.push(i);
