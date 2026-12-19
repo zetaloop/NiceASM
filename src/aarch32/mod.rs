@@ -15,7 +15,9 @@ use immediate::Expansion;
 pub use it::{Condition, ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};
 pub use memory::{Memory, Offset, Writeback};
-pub use operand::{BankedRegister, Barrier, BitRange, Operand, Psr, Register, Shift, ShiftKind};
+pub use operand::{
+    BankedRegister, Barrier, BitRange, Operand, Psr, Register, Shift, ShiftKind, VReg,
+};
 use operand::{Base, Slot};
 pub use record::{Decoded, Decoder, Encoded, encode};
 use relative::{OffsetKind, Relative};
@@ -268,7 +270,10 @@ impl fmt::Display for Instruction {
             Operand::System(reg) => reg.name().is_none(),
             _ => false,
         });
-        if unnamed || preferred.bits.is_some_and(|bits| !bits.valid()) {
+        if unnamed
+            || preferred.bits.is_some_and(|bits| !bits.valid())
+            || matches!(self.code.binding(), Binding::Singles) && preferred.operands().len() == 3
+        {
             let suffix = if self.code.isa() == Isa::T32 {
                 ".w"
             } else {
@@ -276,7 +281,9 @@ impl fmt::Display for Instruction {
             };
             return write!(f, ".inst{suffix} {:#010x}", self.fields);
         }
-        f.write_str(preferred.mnemonic().name())?;
+        let name = preferred.mnemonic().name();
+        let (stem, suffix) = name.split_at(name.find('.').unwrap_or(name.len()));
+        f.write_str(stem)?;
         if let Some(Operand::It(state)) = self.operand(0) {
             let c = state.slot().condition().unwrap();
             let mut tail = state.advance();
@@ -294,6 +301,7 @@ impl fmt::Display for Instruction {
         if self.code.wide_suffix() {
             f.write_str(".w")?;
         }
+        f.write_str(suffix)?;
         if preferred.mnemonic() == Mnemonic::TSB {
             return f.write_str(" csync");
         }
@@ -301,6 +309,7 @@ impl fmt::Display for Instruction {
             f.write_str(if i == 0 { " " } else { ", " })?;
             match op {
                 Operand::Register(r) => write!(f, "{r}")?,
+                Operand::Vector(r) => f.write_str(r.name())?,
                 Operand::Writeback(r) => write!(f, "{r}!")?,
                 Operand::Barrier(option) => f.write_str(option.name().unwrap())?,
                 Operand::Psr(psr) => psr.write(f)?,

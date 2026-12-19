@@ -13,6 +13,20 @@ EXCLUSIVE = {"ldst_excl", "ldstex", "ldstex_bhd", "ldastl"}
 MULTIPLE = {"ldstm", "ldstexcept"}
 COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CP_MEMORY = {"ldstcp", "cp_ldst"}
+VECTOR = {
+    "movfpgp16",
+    "movfpgp32",
+    "movsimdfpgp64",
+    "fp_mov16",
+    "fp_mov32",
+    "simdfp_mov64",
+    "fpdp3reg",
+    "fpcsel",
+    "fpminmaxnm",
+    "fp_3r",
+    "fp_csel",
+    "fp_minmax",
+}
 CONTROL = {
     "barriers",
     "system",
@@ -163,6 +177,8 @@ class Form:
         )
 
     def binding(self) -> str:
+        if "<Sm1>" in self.template:
+            return "Singles"
         if "t2 : integer = t + 1" in self.decode:
             return "Pair"
         if (
@@ -335,6 +351,16 @@ class Form:
         return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
     def slots(self) -> list[str]:
+        if self.group in VECTOR:
+            slots = []
+            for kind, field in re.findall(r"<([RSDQ])(t2?|[dnm])>", self.template):
+                if kind == "R":
+                    slots.append(f"Slot::Reg({self.wire('R' + field)})")
+                else:
+                    keys = ("V" + field, field.upper())
+                    wire = self.wire(*(keys if kind == "S" else keys[::-1]))
+                    slots.append(f"Slot::Vector(VReg::{kind}0,{wire})")
+            return slots
         if self.group in ("movfpsr", "fp_msr"):
             assert self.fields["reg"] == (16, 4) and self.fields["Rt"] == (12, 4)
             if self.mnemonic == "VMRS":
@@ -582,6 +608,38 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
+        if self.group in VECTOR:
+            tests = []
+            for q in checks:
+                if " && " in q:
+                    gate, q = q.split(" && ")
+                    if gate == "to_arm_registers":
+                        if not self.value >> self.fields["op"][0] & 1:
+                            continue
+                    else:
+                        field, bits = gate.split(" == ")
+                        pos, width = self.fields[field]
+                        mask = (1 << width) - 1
+                        assert self.mask >> pos & mask == mask
+                        if self.value >> pos & mask != int(bits.strip("'"), 2):
+                            continue
+                for part in q.split(" || "):
+                    if part == "cond != '1110'":
+                        tests.append("inst.fields >> 28 != 14")
+                    elif part == "m == 31":
+                        assert self.fields["Vm"] == (0, 4) and self.fields["M"] == (
+                            5,
+                            1,
+                        )
+                        tests.append("inst.fields & 0x2f == 0x2f")
+                    elif part in rules:
+                        tests.append(rules[part])
+                    else:
+                        left, right = part.split(" == ")
+                        tests.append(
+                            f"{self.register_value(left)} == {self.register_value(right)}"
+                        )
+            return " || ".join(tests)
         if self.group in CP_MEMORY:
             if self.literal():
                 return (
@@ -770,6 +828,7 @@ def forms(source: Path):
                     | CONTROL
                     | COPROCESSOR
                     | CP_MEMORY
+                    | VECTOR
                     and group
                     not in {
                         "tblbr",
@@ -876,6 +935,16 @@ def forms(source: Path):
                 if group in CP_MEMORY:
                     yield from coprocessor_memory(form)
                     continue
+                if group in VECTOR:
+                    form.mnemonic = (
+                        text.split()[0]
+                        .replace("{<c>}", "")
+                        .replace("{<q>}", "")
+                        .replace(".", "_")
+                    )
+                    form.optional = bool(re.search(r"\{<[SDQ]d>, \}", text))
+                    if "<Sm1>" in text:
+                        assert "m2 : integer = m + 1" in decode
                 if group in MULTIPLE and "<amode>" in text:
                     # The ordinary transfers name each P:U combination in the same index.
                     assert fields["P"] == (24, 1) and fields["U"] == (23, 1)
@@ -974,6 +1043,13 @@ def selectors(source: Path, ty: str, pages: tuple[str, str]) -> list[str]:
 def generate(source: Path, registers: Path, output: Path) -> None:
     rows = list(forms(source))
     lines = ["use super::*;"]
+    vector = [
+        f"{kind}{i}" for kind, n in (("S", 32), ("D", 32), ("Q", 16)) for i in range(n)
+    ]
+    lines.append("impl VReg {")
+    lines.extend(f"pub const {n}:Self=Self({i});" for i, n in enumerate(vector))
+    lines.append(names.lookup(vector, "Self(i as u8)"))
+    lines.append("pub fn name(self)->&'static str {Self::NAMES.get(self.0 as usize)} }")
     lines.extend(aarch32_system.generate(source, registers))
     lines.extend(selectors(source, "Barrier", ("dmb", "dsb")))
     lines.extend(selectors(source, "BankedRegister", ("mrs_br", "msr_br")))
@@ -991,7 +1067,10 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     for ty, labels in (("Code", codes), ("Mnemonic", mnemonics)):
         lines.append(f"impl {ty}{{")
         lines.extend(f"pub const {n}: Self = Self({i});" for i, n in enumerate(labels))
-        lines.append(names.lookup(labels, "Self(i)"))
+        spellings = (
+            [n.replace("_", ".") for n in labels] if ty == "Mnemonic" else labels
+        )
+        lines.append(names.lookup(spellings, "Self(i)"))
         lines.append(
             "pub fn name(self)->&'static str {Self::NAMES.get(self.0 as usize)} }"
         )

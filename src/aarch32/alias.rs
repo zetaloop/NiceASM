@@ -10,6 +10,7 @@ pub(super) enum Binding {
     Optional,
     Pair,
     OptionalPair,
+    Singles,
 }
 
 impl ShiftKind {
@@ -92,6 +93,13 @@ impl Instruction {
             }
         } else if self.code == Code::MUL_T1 {
             count = 3;
+        } else if matches!(self.code.binding(), Binding::Singles) {
+            if !self
+                .operands()
+                .any(|r| r == Operand::Vector(super::VReg::S31))
+            {
+                count += 1;
+            }
         } else if matches!(self.code.binding(), Binding::Pair)
             && self.operand(count - 2) != Some(Register::PC.into())
         {
@@ -133,6 +141,20 @@ impl Preferred<'_> {
         }
         if self.inst.code == Code::MUL_T1 && i == 2 {
             return self.inst.operand(0);
+        }
+        if matches!(self.inst.code.binding(), Binding::Singles) && self.count == 4 {
+            let first = if matches!(self.inst.operand(0), Some(Operand::Vector(_))) {
+                0
+            } else {
+                2
+            };
+            if i == first + 1 {
+                let Operand::Vector(r) = self.inst.operand(first)? else {
+                    unreachable!()
+                };
+                return Some(r.next_single()?.into());
+            }
+            return self.inst.operand(i - usize::from(i > first + 1));
         }
         if matches!(self.inst.code.binding(), Binding::Pair)
             && self.count > self.inst.code.slots().len()
@@ -265,6 +287,16 @@ impl Code {
             }
         }
         match (self.binding(), ops) {
+            (Binding::Singles, [Operand::Vector(a), Operand::Vector(b), t, u])
+                if a.next_single() == Some(*b) =>
+            {
+                build(&[(*a).into(), *t, *u])
+            }
+            (Binding::Singles, [t, u, Operand::Vector(a), Operand::Vector(b)])
+                if a.next_single() == Some(*b) =>
+            {
+                build(&[*t, *u, (*a).into()])
+            }
             (Binding::OptionalPair, [prefix @ .., Operand::Register(t), mem])
                 if slots.len() == prefix.len() + 3 =>
             {

@@ -221,9 +221,34 @@ impl From<BankedRegister> for Operand {
     }
 }
 
+/// Scalar or vector register view in the AArch32 floating-point register bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VReg(pub(super) u8);
+
+impl VReg {
+    pub const fn number(self) -> u8 {
+        self.0 & 31
+    }
+
+    pub const fn bits(self) -> u8 {
+        32 << (self.0 >> 5)
+    }
+
+    pub(super) fn next_single(self) -> Option<Self> {
+        (self.0 < Self::S31.0).then_some(Self(self.0 + 1))
+    }
+}
+
+impl From<VReg> for Operand {
+    fn from(r: VReg) -> Self {
+        Self::Vector(r)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
     Register(Register),
+    Vector(VReg),
     Writeback(Register),
     Barrier(Barrier),
     Psr(Psr),
@@ -333,6 +358,7 @@ pub(super) enum Slot {
     UserList(Wire),
     ExceptionReturn,
     Reg(Wire),
+    Vector(VReg, Wire),
     RegShift(ShiftKind),
     Shift(u8, Wire),
     FixedShift(ShiftKind, Wire),
@@ -365,6 +391,7 @@ impl Slot {
             Self::UserList(wire) => Operand::UserList(read(wire, w) as u16),
             Self::ExceptionReturn => Operand::ExceptionReturn(w as u16),
             Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
+            Self::Vector(base, wire) => VReg(base.0 + read(wire, w) as u8).into(),
             Self::RegShift(kind) => {
                 Shift::Register(kind, Register::ALL[(w >> 3 & 7) as usize]).into()
             }
@@ -442,6 +469,9 @@ impl Slot {
                 u32::from(bits)
             }
             (Self::Reg(wire), Operand::Register(r)) => write(wire, r as u32)?,
+            (Self::Vector(base, wire), Operand::Vector(r)) if r.bits() == base.bits() => {
+                write(wire, r.number().into())?
+            }
             (Self::RegShift(k), Operand::Shift(Shift::Register(kind, r)))
                 if k == kind && (r as u32) < 8 =>
             {
