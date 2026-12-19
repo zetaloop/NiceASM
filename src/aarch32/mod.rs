@@ -6,6 +6,7 @@ mod memory;
 mod operand;
 mod record;
 mod relative;
+mod system;
 
 use alias::Binding;
 pub use alias::{Preferred, assemble};
@@ -18,6 +19,7 @@ pub use operand::{BankedRegister, Barrier, BitRange, Operand, Psr, Register, Shi
 use operand::{Base, Slot};
 pub use record::{Decoded, Decoder, Encoded, encode};
 use relative::{OffsetKind, Relative};
+pub use system::SysReg;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Isa {
@@ -302,6 +304,10 @@ impl fmt::Display for Instruction {
                 Operand::Barrier(option) => f.write_str(option.name().unwrap())?,
                 Operand::Psr(psr) => psr.write(f)?,
                 Operand::Banked(reg) => f.write_str(reg.name().unwrap())?,
+                Operand::ApsrNzcv => f.write_str("apsr_nzcv")?,
+                Operand::Coprocessor(cp) => write!(f, "p{cp}")?,
+                Operand::CpRegister(cr) => write!(f, "c{cr}")?,
+                Operand::System(_) => unreachable!(),
                 Operand::Memory(m) => write!(f, "{m}")?,
                 Operand::Shift(s) => write!(f, "{s}")?,
                 Operand::BigEndian(big) => f.write_str(if big { "be" } else { "le" })?,

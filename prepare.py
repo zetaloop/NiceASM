@@ -148,5 +148,7 @@ aarch64_cpu.generate(descriptions / "Features.json", destination / "features.rs"
 )
 isa = f"ISA_AArch32_xml_A_profile-{revisions['aarch32']}"
 source = arm_source(cache, isa, "Exploration-Tools-AArch32-ISA/ISA_AArch32", Path(isa))
-aarch32.generate(source, ROOT / "src/aarch32/generated")
+aarch32.generate(
+    source, descriptions / "Registers.json", ROOT / "src/aarch32/generated"
+)
 subprocess.run(["cargo", "fmt"], cwd=ROOT, check=True)

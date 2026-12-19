@@ -38,7 +38,17 @@ impl Instruction {
         let mut name = self.mnemonic();
         use Mnemonic as M;
         let mut count = self.code.slots().len();
-        let last = self.operands().next_back();
+        let last = match name {
+            M::MRC | M::MCR => {
+                count = 6;
+                None
+            }
+            M::MRRC | M::MCRR => {
+                count = 5;
+                None
+            }
+            _ => self.operands().next_back(),
+        };
         let mut bits = None;
         let mut stack = None;
         if let Some(Operand::List(list)) = last
@@ -104,6 +114,12 @@ impl Preferred<'_> {
         if let Some(list) = self.stack {
             return Some(Operand::List(list));
         }
+        if matches!(
+            self.name,
+            Mnemonic::MRC | Mnemonic::MCR | Mnemonic::MRRC | Mnemonic::MCRR
+        ) {
+            return Some(self.inst.coprocessor_operand(i));
+        }
         if self.inst.code == Code::MUL_T1 && i == 2 {
             return self.inst.operand(0);
         }
@@ -156,6 +172,48 @@ impl Code {
     ) -> Result<Instruction, Error> {
         let build = |args: &[Operand]| Instruction::new(self, slot, cond, args);
         let slots = self.slots();
+        if let [
+            Operand::Coprocessor(cp),
+            Operand::Immediate(opc1),
+            rt,
+            rest @ ..,
+        ] = ops
+        {
+            use Operand::{CpRegister, Immediate};
+            let opcode = |v| u8::try_from(v).map_err(|_| Error::Operand);
+            let opc1 = opcode(*opc1)?;
+            match (self.mnemonic(), rest) {
+                (
+                    m @ (Mnemonic::MRC | Mnemonic::MCR),
+                    [CpRegister(n), CpRegister(r), tail @ ..],
+                ) => {
+                    let opc2 = match tail {
+                        [] => 0,
+                        [Immediate(v)] => opcode(*v)?,
+                        _ => return Err(Error::Operand),
+                    };
+                    let sys = super::SysReg::new(*cp, opc1, *n, *r, opc2)
+                        .ok_or(Error::Operand)?
+                        .into();
+                    return if m == Mnemonic::MRC {
+                        build(&[*rt, sys])
+                    } else {
+                        build(&[sys, *rt])
+                    };
+                }
+                (m @ (Mnemonic::MRRC | Mnemonic::MCRR), [rt2, CpRegister(r)]) => {
+                    let sys = super::SysReg::pair(*cp, opc1, *r)
+                        .ok_or(Error::Operand)?
+                        .into();
+                    return if m == Mnemonic::MRRC {
+                        build(&[*rt, *rt2, sys])
+                    } else {
+                        build(&[sys, *rt, *rt2])
+                    };
+                }
+                _ => return Err(Error::Operand),
+            }
+        }
         if let Some(Slot::Bits { .. }) = slots.last()
             && let [
                 regs @ ..,

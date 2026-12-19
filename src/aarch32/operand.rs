@@ -1,4 +1,4 @@
-use super::{AddressForm, Error, Instruction, ItState, Memory, Writeback};
+use super::{AddressForm, Error, Instruction, ItState, Memory, SysReg, Writeback};
 use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -228,6 +228,10 @@ pub enum Operand {
     Barrier(Barrier),
     Psr(Psr),
     Banked(BankedRegister),
+    System(SysReg),
+    ApsrNzcv,
+    Coprocessor(u8),
+    CpRegister(u8),
     Bits(BitRange),
     Shift(Shift),
     Memory(Memory),
@@ -340,6 +344,8 @@ pub(super) enum Slot {
     Barrier(bool),
     Psr(u8, Option<u8>),
     Banked(Wire),
+    System(Wire, bool),
+    FlagsOrReg,
     Modified,
     StackList(u8),
     Memory(AddressForm, Writeback),
@@ -389,6 +395,13 @@ impl Slot {
             }
             .into(),
             Self::Banked(wire) => BankedRegister(read(wire, w) as u8).into(),
+            Self::System(wire, pair) => {
+                SysReg::decode(read(wire, w) as u16, pair, w & (1 << 20) == 0).into()
+            }
+            Self::FlagsOrReg => match Register::ALL[(w >> 12 & 15) as usize] {
+                Register::PC => Operand::ApsrNzcv,
+                reg => reg.into(),
+            },
             Self::Barrier(isb) => {
                 let option = Barrier((w & 15) as u8);
                 if option == Barrier::SY || !isb && option.name().is_some() {
@@ -477,6 +490,12 @@ impl Slot {
                 fields | u32::from(psr.saved) << r
             }
             (Self::Banked(wire), Operand::Banked(reg)) => write(wire, reg.bits().into())?,
+            (Self::System(wire, pair), Operand::System(reg)) => {
+                let raw = reg.encode(pair, inst.fields & (1 << 20) == 0)?;
+                write(wire, raw.into())?
+            }
+            (Self::FlagsOrReg, Operand::ApsrNzcv) => 15 << 12,
+            (Self::FlagsOrReg, Operand::Register(r)) if r != Register::PC => (r as u32) << 12,
             (Self::Barrier(isb), Operand::Barrier(opt)) if !isb || opt == Barrier::SY => {
                 u32::from(opt.bits())
             }

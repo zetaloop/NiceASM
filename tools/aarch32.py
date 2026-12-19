@@ -4,13 +4,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import names
+from . import aarch32_system, names
 from .aarch64_decode import diagram, node_dispatch, pattern
 
 type Fields = dict[str, tuple[int, int]]
 
 EXCLUSIVE = {"ldst_excl", "ldstex", "ldstex_bhd", "ldastl"}
 MULTIPLE = {"ldstm", "ldstexcept"}
+COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CONTROL = {
     "barriers",
     "system",
@@ -160,7 +161,10 @@ class Form:
     def binding(self) -> str:
         if "t2 : integer = t + 1" in self.decode:
             return "Pair"
-        if "t2 : integer = UInt(Rt2)" in self.decode:
+        if (
+            self.group in TRANSFERS | EXCLUSIVE
+            and "t2 : integer = UInt(Rt2)" in self.decode
+        ):
             return "OptionalPair"
         if "Rdn" in self.fields or "{SP, }SP" in self.template:
             if "Rm" in self.fields and self.mnemonic in {
@@ -324,6 +328,19 @@ class Form:
         return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
     def slots(self) -> list[str]:
+        if self.group in COPROCESSOR:
+            pair = "Rt2" in self.fields
+            regs = [
+                "Slot::FlagsOrReg"
+                if "SysRegReadCanWriteAPSR" in self.operation
+                else f"Slot::Reg({self.wire('Rt')})"
+            ]
+            if pair:
+                regs.append(f"Slot::Reg({self.wire('Rt2')})")
+            assert self.fields["Rt"] == (12, 4) and self.fields["L"] == (20, 1)
+            keys = aarch32_system.fields(pair)
+            target = f"Slot::System({self.wire('cp15', *keys[1:])},{str(pair).lower()})"
+            return [*regs, target] if self.value & (1 << 20) else [target, *regs]
         if "<spec_reg>" in self.template or "<banked_reg>" in self.template:
             read = self.mnemonic == "MRS"
             if "<banked_reg>" in self.template:
@@ -573,8 +590,14 @@ class Form:
                 }
             )
             return " || ".join(rules[part] for q in checks for part in q.split(" || "))
-        if self.group in SHIFTED | REGISTERS | EXCLUSIVE | TRANSFERS | {"tblbr"}:
+        if self.group in SHIFTED | REGISTERS | EXCLUSIVE | TRANSFERS | COPROCESSOR | {
+            "tblbr"
+        }:
             tests = []
+            if "SysRegReadCanWriteAPSR" in self.operation:
+                tests.append(
+                    "inst.fields & 0xf000 == 0xf000 && !generated::apsr_source(inst.fields)"
+                )
             for q in checks:
                 if self.group in TRANSFERS:
                     if q in ("wback", "W == '1'"):
@@ -690,7 +713,12 @@ def forms(source: Path):
                     and group not in IMMEDIATES
                     and group not in SHIFTED
                     and group
-                    not in REGISTERS | EXCLUSIVE | TRANSFERS | MULTIPLE | CONTROL
+                    not in REGISTERS
+                    | EXCLUSIVE
+                    | TRANSFERS
+                    | MULTIPLE
+                    | CONTROL
+                    | COPROCESSOR
                     and group
                     not in {
                         "tblbr",
@@ -856,9 +884,10 @@ def selectors(source: Path, ty: str, pages: tuple[str, str]) -> list[str]:
     return lines
 
 
-def generate(source: Path, output: Path) -> None:
+def generate(source: Path, registers: Path, output: Path) -> None:
     rows = list(forms(source))
     lines = ["use super::*;"]
+    lines.extend(aarch32_system.generate(source, registers))
     lines.extend(selectors(source, "Barrier", ("dmb", "dsb")))
     lines.extend(selectors(source, "BankedRegister", ("mrs_br", "msr_br")))
     lines.append("impl Psr {")
