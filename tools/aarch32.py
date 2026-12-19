@@ -322,6 +322,15 @@ class Form:
             if "SP{!}" in self.template:
                 return ["Slot::Base(Base::Stack)", f"Slot::Imm({self.wire('mode')},0)"]
             base = "Slot::Base(Base::Register)"
+            if self.template.endswith("^"):
+                if "<registers_with_pc>" in self.template:
+                    assert self.value & 1 << 15
+                    return [base, "Slot::ExceptionReturn"]
+                assert self.should == 1 << 21
+                return [
+                    f"Slot::Reg({self.wire('Rn')})",
+                    f"Slot::UserList({self.wire('register_list')})",
+                ]
             if "<registers>" in self.template:
                 return [base, f"Slot::Registers({0xFFFF & ~self.should:#x})"]
             assert self.template.endswith("<Rn>{!}")
@@ -673,8 +682,6 @@ def forms(source: Path):
                 text = spellings[0]
                 if "<spec_reg>" in text:
                     continue
-                if group in MULTIPLE and text.endswith("^"):
-                    continue
                 boxes = layout.findall("box") + entry.findall("box")
                 mask, value, fields, (should, default) = diagram(boxes)
                 encoding = {"16": "Narrow", "16x2": "Wide", "32": "Arm"}[
@@ -750,6 +757,28 @@ def forms(source: Path):
                     any("{<Rd>, }" in t or "{, <Rm>}" in t for t in spellings),
                     all(".W" in t for t in spellings),
                 )
+                if group in MULTIPLE and "<amode>" in text:
+                    # The ordinary transfers name each P:U combination in the same index.
+                    assert fields["P"] == (24, 1) and fields["U"] == (23, 1)
+                    for variant in section.findall(
+                        "instructiontable/tbody/tr[@iformfile]"
+                    ):
+                        p_bit, u_bit, op_bit, load, _ = variant.findall(
+                            'td[@class="bitfield"]'
+                        )
+                        if op_bit.text != "0" or load.text != str(value >> 20 & 1):
+                            continue
+                        label = variant.find('td[@class="iformname"]')
+                        assert label is not None and p_bit.text and u_bit.text
+                        op = label.attrib["iformid"]
+                        yield replace(
+                            form,
+                            name=op + form.name[len(form.mnemonic) :],
+                            mnemonic=op,
+                            mask=mask | (3 << 23),
+                            value=value | int(p_bit.text + u_bit.text, 2) << 23,
+                        )
+                    continue
                 if group in TRANSFERS and "<Rn>" in text:
                     for literal in spellings:
                         if "<label>" in literal:

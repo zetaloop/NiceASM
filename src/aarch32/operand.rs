@@ -162,6 +162,10 @@ pub enum Operand {
     BigEndian(bool),
     Interrupts(u8),
     List(u16),
+    /// Transfer the user-mode register bank using the current mode's base.
+    UserList(u16),
+    /// Restore the current register bank and CPSR. Bit 15 includes the PC.
+    ExceptionReturn(u16),
     Immediate(u32),
     /// Expanded value with nonzero rotation, clearing C instead of preserving it.
     RotatedImmediate(u8),
@@ -250,6 +254,8 @@ impl Base {
 pub(super) enum Slot {
     Base(Base),
     Registers(u16),
+    UserList(Wire),
+    ExceptionReturn,
     Reg(Wire),
     RegShift(ShiftKind),
     Shift(u8, Wire),
@@ -276,6 +282,8 @@ impl Slot {
         match self {
             Self::Base(base) => base.read(w),
             Self::Registers(mask) => Operand::List(w as u16 & mask),
+            Self::UserList(wire) => Operand::UserList(read(wire, w) as u16),
+            Self::ExceptionReturn => Operand::ExceptionReturn(w as u16),
             Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
             Self::RegShift(kind) => {
                 Shift::Register(kind, Register::ALL[(w >> 3 & 7) as usize]).into()
@@ -336,6 +344,10 @@ impl Slot {
         inst.fields |= match (self, op) {
             (Self::Base(base), _) => base.encode(op)?,
             (Self::Registers(mask), Operand::List(bits)) if bits & !mask == 0 => u32::from(bits),
+            (Self::UserList(wire), Operand::UserList(bits)) => write(wire, bits.into())?,
+            (Self::ExceptionReturn, Operand::ExceptionReturn(bits)) if bits & 0x8000 != 0 => {
+                u32::from(bits)
+            }
             (Self::Reg(wire), Operand::Register(r)) => write(wire, r as u32)?,
             (Self::RegShift(k), Operand::Shift(Shift::Register(kind, r)))
                 if k == kind && (r as u32) < 8 =>

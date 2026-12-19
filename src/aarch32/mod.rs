@@ -308,7 +308,7 @@ impl fmt::Display for Instruction {
                     (self.fields >> 8 & 15) * 2
                 )?,
                 Operand::Address(a) => write!(f, "{a:#x}")?,
-                Operand::List(mask) => {
+                Operand::List(mask) | Operand::UserList(mask) | Operand::ExceptionReturn(mask) => {
                     f.write_str("{")?;
                     let mut sep = "";
                     for r in Register::ALL {
@@ -317,7 +317,11 @@ impl fmt::Display for Instruction {
                             sep = ", ";
                         }
                     }
-                    f.write_str("}")?;
+                    f.write_str(if matches!(op, Operand::List(_)) {
+                        "}"
+                    } else {
+                        "}^"
+                    })?;
                 }
                 Operand::It(_) | Operand::Bits(_) => unreachable!(),
             }
