@@ -934,47 +934,14 @@ def forms(source: Path):
                 | {"addsub16_2h", "eret", "movsr_hint_imm"}
                 else {}
             )
-            narrow = layout.get("form") == "16"
             selected: set[str] = set()
             for row in section.findall("instructiontable/tbody/tr[@iformfile]"):
                 file = row.attrib["iformfile"]
-                if (
-                    not narrow
-                    and group not in IMMEDIATES
-                    and group not in SHIFTED
-                    and group
-                    not in REGISTERS
-                    | EXCLUSIVE
-                    | TRANSFERS
-                    | MULTIPLE
-                    | CONTROL
-                    | COPROCESSOR
-                    | CP_MEMORY
-                    | FP_MEMORY
-                    | STRUCTURE
-                    | TABLE
-                    | VECTOR
-                    and group
-                    not in {
-                        "tblbr",
-                        "b_imm",
-                        "b",
-                        "bcond",
-                        "bl",
-                        "blx",
-                        "bx_reg",
-                        "blx_reg",
-                        "svc",
-                        "udf",
-                    }
-                ):
-                    continue
                 name = row.attrib["encname"]
-                if group in VECTOR:
-                    # The encoding index can list multiple subranges of one immediate field.
-                    if name in selected:
-                        continue
-                    selected.add(name)
+                # The encoding index can list multiple subranges of one immediate field.
+                if name in selected:
+                    continue
+                selected.add(name)
                 root = ET.parse(source / file)
                 cls = root.find(f"classes/iclass/encoding[@name='{name}']/..")
                 assert cls is not None
