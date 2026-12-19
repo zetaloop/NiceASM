@@ -5,6 +5,23 @@ if TYPE_CHECKING:
     from .aarch32 import Form
 
 
+def exception_return(f: Form) -> str:
+    if "AArch32_ExceptionReturn(" in f.operation:
+        if "ELR_hyp()" in f.operation:
+            return "Some(effects::Return::Eret)"
+        if "SPSR_curr()" in f.operation:
+            return "Some(effects::Return::Saved)"
+        assert "MemA{32}" in f.operation
+        return "Some(effects::Return::Memory)"
+    if "ALUExceptionReturn" in f.operation and f.setflags():
+        if "let d : integer = 15;" in f.decode:
+            return "Some(effects::Return::Saved)"
+        if f.encoding == "Arm":
+            assert f.fields["Rd"] == (12, 4)
+            return "(inst.fields & 0xf000==0xf000).then_some(effects::Return::Saved)"
+    return "None"
+
+
 def shift_count(f: Form) -> str:
     if "PSTATE.C = carry" not in f.operation or "R(s)[7:0]" not in f.operation:
         return "None"

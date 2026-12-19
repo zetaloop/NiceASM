@@ -1,3 +1,7 @@
+mod storage;
+pub(super) use storage::Return;
+pub use storage::{Mode, Storage};
+
 use super::{Flag, Instruction, Operand, Psr, Register, Shift, ShiftKind};
 
 /// A value sampled before the instruction executes.
@@ -30,6 +34,7 @@ impl<F: Fn(RegisterInput) -> Option<u32>> RegisterValues for Snapshot<F> {
 #[derive(Debug, Clone, Copy)]
 pub struct Effects<'a, V = ()> {
     instruction: &'a Instruction,
+    mode: Option<Mode>,
     values: V,
 }
 
@@ -37,6 +42,7 @@ impl Instruction {
     pub fn effects(&self) -> Effects<'_> {
         Effects {
             instruction: self,
+            mode: None,
             values: (),
         }
     }
@@ -56,12 +62,18 @@ pub struct FlagEffects {
 }
 
 impl<'a, V: RegisterValues> Effects<'a, V> {
+    pub fn with_mode(mut self, mode: Mode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+
     pub fn with_registers<F: Fn(RegisterInput) -> Option<u32>>(
         self,
         read: F,
     ) -> Effects<'a, Snapshot<F>> {
         Effects {
             instruction: self.instruction,
+            mode: self.mode,
             values: Snapshot(read),
         }
     }
@@ -69,19 +81,20 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
     pub fn flags(&self) -> FlagEffects {
         let inst = self.instruction;
         let mut flags = inst.code.flag_effects(inst);
+        if flags.written == FlagEffects::APSR
+            && let Some(returning) = inst.code.exception_return(inst)
+        {
+            flags.guard(returning.permitted(self.mode));
+        }
         if let Some(c) = inst.condition() {
             let required = c.flags_read();
             if flags.written != 0 || flags.read & !required != 0 {
-                match c.evaluate(|f| self.values.read(RegisterInput::Flag(f)).map(|v| v & 1 != 0)) {
-                    Some(false) => flags = FlagEffects::default(),
-                    None => {
-                        flags.conditional_read = flags.read & !required;
-                        flags.conditional_write = flags.written;
-                    }
-                    Some(true) => {}
-                }
+                flags.guard(
+                    c.evaluate(|f| self.values.read(RegisterInput::Flag(f)).map(|v| v & 1 != 0)),
+                );
             }
             flags.read |= required;
+            flags.conditional_read &= !required;
         }
         if flags.written & Flag::C.mask() != 0
             && let Some(reg) = inst.code.shift_count(inst.fields)
@@ -104,6 +117,16 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
 }
 
 impl FlagEffects {
+    fn guard(&mut self, taken: Option<bool>) {
+        match taken {
+            Some(true) => {}
+            Some(false) => *self = Self::default(),
+            None => {
+                self.conditional_read = self.read;
+                self.conditional_write = self.written;
+            }
+        }
+    }
     pub const NZCV: u32 = 0xf000_0000;
     pub(super) const NZ: u32 = Flag::N.mask() | Flag::Z.mask();
     pub(super) const NZC: u32 = Self::NZ | Flag::C.mask();

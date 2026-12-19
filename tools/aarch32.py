@@ -1249,6 +1249,11 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         ),
         ("expansion(self)->Option<Expansion>", [f.expansion() for f in rows], "None"),
         (
+            "exception_return(self,inst:&Instruction)->Option<effects::Return>",
+            [aarch32_effects.exception_return(f) for f in rows],
+            "None",
+        ),
+        (
             "flag_effects(self,inst:&Instruction)->FlagEffects",
             [aarch32_effects.flags(f) for f in rows],
             "FlagEffects::default()",
