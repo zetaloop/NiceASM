@@ -40,9 +40,11 @@ pub use flags::FlagEffects;
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind, Syntax};
 pub use generated::cpu::Feature;
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};
+#[doc(hidden)]
+pub use instruction::Displacement;
 pub use instruction::{
-    Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand, RegisterValues, Repeat,
-    Rounding, Snapshot,
+    AddressTerm, Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand,
+    RegisterValues, Repeat, Rounding, Snapshot,
 };
 pub use memory::{ControlValue, MaskLayout, MemoryAccess, MemoryAddress, MemoryRange, MemorySpace};
 pub use metadata::{

@@ -115,6 +115,23 @@ macro_rules! a64 {
             kind
         }.operand($crate::__niceasm!(@integer $n), $crate::a64!(@amount $amount))
     };
+    (@operand $dst:ident $labels:tt {$value:expr} , $kind:ident $amount:tt) => {{
+        let operand = $crate::aarch64::Operand::from($value);
+        match operand {
+            $crate::aarch64::Operand::Immediate(value) => {
+                $crate::aarch64::Operand::shifted(value, $crate::a64!(@amount $amount))
+            }
+            $crate::aarch64::Operand::Register(register) => {
+                $crate::aarch64::Operand::Register($crate::aarch64::RegOperand::modified(
+                    register.register,
+                    const { $crate::aarch64::ModifierKind::from_name(stringify!($kind))
+                        .expect("unknown register modifier") },
+                    $crate::a64!(@amount $amount),
+                ))
+            }
+            _ => panic!("invalid shifted operand"),
+        }
+    }};
     (@operand $dst:ident $labels:tt $reg:tt , $kind:ident $amount:tt) => {
         $crate::aarch64::Operand::Register($crate::a64!(@modified $reg $kind $amount))
     };

@@ -76,17 +76,39 @@ macro_rules! x86 {
     }};
     (@memory $dst:ident $labels:tt $base:tt + $idx:tt * $scale:tt $($disp:tt)*) => {
         $crate::x86::Memory::indexed($crate::__niceasm!(@reg x86 $base),
-            $crate::__niceasm!(@reg x86 $idx), $scale, $crate::x86!(@disp $($disp)*))
+            $crate::__niceasm!(@reg x86 $idx), $crate::x86!(@scale $scale), $crate::x86!(@disp $($disp)*))
+    };
+    (@memory $dst:ident $labels:tt $idx:tt * $scale:tt $($disp:tt)*) => {
+        $crate::x86::Memory::indexed($crate::x86::Register::INVALID,
+            $crate::__niceasm!(@reg x86 $idx), $crate::x86!(@scale $scale), $crate::x86!(@disp $($disp)*))
+    };
+    (@memory $dst:ident $labels:tt $base:tt + {$term:expr}) => {{
+        let base = $crate::__niceasm!(@reg x86 $base);
+        $crate::x86::AddressTerm::from($term).memory(base)
+    }};
+    (@memory $dst:ident $labels:tt $base:tt + {$idx:expr} $($disp:tt)+) => {
+        $crate::x86::Memory::indexed($crate::__niceasm!(@reg x86 $base),
+            $idx, 1, $crate::x86!(@disp $($disp)+))
     };
     (@memory $dst:ident $labels:tt $base:tt + $idx:ident $($disp:tt)*) => {
         $crate::x86::Memory::indexed($crate::__niceasm!(@reg x86 $base),
             $crate::__niceasm!(@reg x86 $idx), 1, $crate::x86!(@disp $($disp)*))
     };
+    (@memory $dst:ident $labels:tt $address:literal) => {
+        $crate::x86::Memory::absolute($crate::__niceasm!(@integer $address))
+    };
+    (@memory $dst:ident $labels:tt {$term:expr}) => {
+        $crate::x86::AddressTerm::from($term).memory($crate::x86::Register::INVALID)
+    };
     (@memory $dst:ident $labels:tt $base:tt $($disp:tt)*) => {
         $crate::x86::Memory::new($crate::__niceasm!(@reg x86 $base), $crate::x86!(@disp $($disp)*))
     };
+    (@scale {$v:expr}) => { $v };
+    (@scale $v:literal) => { $v };
     (@disp) => { 0 };
-    (@disp + $v:tt) => { i64::from($v) };
-    (@disp - $v:tt) => { -i64::from($v) };
+    (@disp + $v:literal) => { $crate::__niceasm!(@integer $v) as i64 };
+    (@disp - $v:literal) => { ($crate::__niceasm!(@integer $v) as i64).wrapping_neg() };
+    (@disp + {$v:expr}) => { $crate::x86::Displacement::displacement($v) };
+    (@disp - {$v:expr}) => { $crate::x86::Displacement::displacement($v).wrapping_neg() };
     ($block:expr; $($source:tt)*) => { $crate::__niceasm!(x86 x86 $block; $($source)* ;) };
 }
