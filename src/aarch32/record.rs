@@ -80,7 +80,7 @@ impl Decoded {
     pub fn unpredictable(&self) -> bool {
         let code = self.inst.code;
         let word = self.raw.word(code);
-        self.inst.unpredictable() || code.canonical(word) != word
+        !self.state.valid() || self.inst.unpredictable() || code.canonical(word) != word
     }
 
     pub fn encode(&self, ip: u32) -> Result<Encoded, Error> {

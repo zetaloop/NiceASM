@@ -101,7 +101,14 @@ impl ItState {
         }
     }
 
-    pub(super) const fn valid(self) -> bool {
-        self.0 < 0xe0 || (self.0 < 0xf0 && (self.0 & 15).is_power_of_two())
+    /// Whether this state can occur outside a block or after a valid IT instruction.
+    pub const fn valid(self) -> bool {
+        let mask = self.0 & 15;
+        match self.0 >> 4 {
+            _ if mask == 0 => self.0 == 0,
+            14 => mask.is_power_of_two(),
+            15 => false,
+            _ => true,
+        }
     }
 }
