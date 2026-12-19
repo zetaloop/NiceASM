@@ -160,7 +160,7 @@ pub(super) enum IndexShift {
 }
 
 impl IndexShift {
-    fn read(self, word: u32) -> Shift {
+    pub(super) fn read(self, word: u32) -> Shift {
         match self {
             Self::Fixed(n) => Shift::Immediate(ShiftKind::Lsl, n),
             Self::Rrx => Shift::Rrx,

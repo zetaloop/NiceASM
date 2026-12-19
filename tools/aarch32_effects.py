@@ -1,0 +1,113 @@
+import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .aarch32 import Form
+
+
+def shift_count(f: Form) -> str:
+    if "PSTATE.C = carry" not in f.operation or "R(s)[7:0]" not in f.operation:
+        return "None"
+    if (
+        "if setflags then" in f.operation
+        and not f.setflags()
+        and "!InITBlock()" not in f.decode
+    ):
+        return "None"
+    assert "UInt(Rs)" in f.decode
+    return f"Some(Register::ALL[operand::read({f.wire('Rs')},word) as usize])"
+
+
+def flags(f: Form) -> str:
+    op = " ".join(re.sub(r"//[^\n]*", "", f.operation).split())
+    none = "FlagEffects::default()"
+    all_bits = "FlagEffects::APSR"
+    carry = "Flag::C.mask()"
+    nzcv = "FlagEffects::NZCV"
+    if "ConditionHolds(condition)" in op:
+        assert "cc::(cc[1] XOR cc[0])::'0'" in f.decode
+        pos, width = f.fields["cc"]
+        assert width == 2 and f.mask >> pos & 3 == 3
+        cc = f.value >> pos & 3
+        return f"FlagEffects::access(Condition::ALL[{cc * 4 + cc.bit_count() % 2 * 2}].flags_read(),0)"
+    if "PSTATE.GE" in op:
+        if "if PSTATE.GE[" in op:
+            return "FlagEffects::access(FlagEffects::GE,0)"
+        return "FlagEffects::access(0,FlagEffects::GE)"
+    if "PSTATE.Q = '1'" in op:
+        if "saturate_to" in f.decode and "SignedSatQ" in op:
+            pos, width = f.fields["sat_imm"]
+            assert "saturate_to : integer{} = UInt(sat_imm)+1" in f.decode
+            # A signed saturation as wide as its input cannot saturate.
+            shift = f.slots()[-1]
+            if "ShiftKind::Asr" in shift:
+                return f"FlagEffects::signed_saturation({shift}.read(inst),operand::read({f.wire('sat_imm')},inst.fields)+1)"
+            mask = ((1 << width) - 1) << pos
+            return f"FlagEffects::saturation(inst.fields & {mask:#x} != {mask:#x})"
+        return "FlagEffects::saturation(true)"
+    if "CPSRWriteByInstr(" in op:
+        assert "write_spsr : boolean = (R == '1')" in f.decode
+        return f"FlagEffects::status_write({f.slots()[0]}.read(inst))"
+    if "GetPSRFromPSTATE" in op:
+        assert "read_spsr : boolean = (R == '1')" in f.decode
+        return f"if inst.fields & {1 << f.fields['R'][0]:#x}==0 {{FlagEffects::access({all_bits},0)}} else {{{none}}}"
+    if "SysRegReadCanWriteAPSR" in op or "PSTATE.[N,Z,C,V] = FPSR()" in op:
+        assert f.slots()[0] == "Slot::FlagsOrReg"
+        return f"if inst.fields & 0xf000==0xf000 && !self.constrained(inst) {{FlagEffects::access(0,{nzcv})}} else {{{none}}}"
+    if "AArch32_ExceptionReturn(" in op or (
+        "let d : integer = 15;" in f.decode and "ALUExceptionReturn" in op
+    ):
+        return f"FlagEffects::access(0,{all_bits})"
+    if any(
+        call in op
+        for call in (
+            "AArch32_CallSupervisor(",
+            "AArch32_CallHypervisor(",
+            "AArch32_TakeSMCException(",
+            "AArch32_SoftwareBreakpoint(",
+            "Halt(",
+        )
+    ):
+        return f"FlagEffects::access({all_bits},0)"
+    if "PSTATE.C" not in op and "PSTATE.[N,Z,C,V]" not in op and "PSTATE.N =" not in op:
+        return none
+
+    slots = f.slots()
+    if slots and "IndexShift::" in slots[-1]:
+        kind = re.search(r"IndexShift::(\w+)", slots[-1])
+        assert kind
+        if kind[1] in ("Arm", "Rrx"):
+            return (
+                f"FlagEffects::shift(IndexShift::{kind[1]}.read(inst.fields).into(),0)"
+            )
+        return none
+
+    read = carry if re.search(r"AddWithCarry[^;]*, PSTATE.C\)", op) else "0"
+    conditional = "setflags : boolean = !InITBlock()" in f.decode
+    writes = conditional or "if setflags then" not in op or f.setflags()
+    if "PSTATE.[N,Z,C,V] = nzcv" in op:
+        written = nzcv
+    elif "PSTATE.N =" in op:
+        written = "FlagEffects::NZ"
+        if "PSTATE.C = carry" in op:
+            if "Slot::Modified" in slots:
+                assert f.expansion() != "None"
+                written = "if self.expansion().unwrap().rotates(inst.fields) {FlagEffects::NZC}else{FlagEffects::NZ}"
+            elif shift_count(f) != "None" or slots[-1].startswith("Slot::Shift("):
+                written = "FlagEffects::NZC"
+    else:
+        assert "PSTATE.C ignored" in f.operation or "Shift" in op
+        return none
+    if not writes:
+        written = "0"
+    elif conditional:
+        written = f"if inst.slot==ItSlot::Outside {{{written}}} else {{0}}"
+    elif f.encoding == "Arm" and "ALUExceptionReturn" in op:
+        assert f.fields["Rd"] == (12, 4)
+        other = "else " + written if written.startswith("if ") else f"else{{{written}}}"
+        written = f"if inst.fields & 0xf000==0xf000 {{{all_bits}}}{other}"
+    if read == "0" and slots[-1].startswith("Slot::Shift("):
+        return f"FlagEffects::shift({slots[-1]}.read(inst),{written})"
+    if read == written == "0":
+        return none
+    return f"FlagEffects::access({read},{written})"

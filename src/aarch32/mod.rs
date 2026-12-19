@@ -1,5 +1,6 @@
 mod alias;
 mod block;
+mod effects;
 mod generated;
 mod immediate;
 mod it;
@@ -17,6 +18,7 @@ pub use block::{
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
 };
 use core::fmt;
+pub use effects::{Effects, FlagEffects, RegisterInput, RegisterValues, Snapshot};
 use immediate::Expansion;
 pub use immediate::Imm;
 pub use it::{ItSlot, ItState};

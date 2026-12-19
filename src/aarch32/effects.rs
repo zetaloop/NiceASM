@@ -1,0 +1,167 @@
+use super::{Flag, Instruction, Operand, Psr, Register, Shift, ShiftKind};
+
+/// A value sampled before the instruction executes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegisterInput {
+    Register(Register),
+    /// One NZCV bit in bit zero.
+    Flag(Flag),
+}
+
+pub trait RegisterValues {
+    fn read(&self, input: RegisterInput) -> Option<u32>;
+}
+
+impl RegisterValues for () {
+    fn read(&self, _: RegisterInput) -> Option<u32> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Snapshot<F>(F);
+
+impl<F: Fn(RegisterInput) -> Option<u32>> RegisterValues for Snapshot<F> {
+    fn read(&self, input: RegisterInput) -> Option<u32> {
+        (self.0)(input)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Effects<'a, V = ()> {
+    instruction: &'a Instruction,
+    values: V,
+}
+
+impl Instruction {
+    pub fn effects(&self) -> Effects<'_> {
+        Effects {
+            instruction: self,
+            values: (),
+        }
+    }
+}
+
+/// APSR accesses in architectural bit positions: NZCV, Q and GE[3:0].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FlagEffects {
+    /// Bits that may be read, including the execution condition.
+    pub read: u32,
+    /// Bits that may be assigned a result.
+    pub written: u32,
+    /// Subset of `read` that can be skipped.
+    pub conditional_read: u32,
+    /// Subset of `written` that can be skipped.
+    pub conditional_write: u32,
+}
+
+impl<'a, V: RegisterValues> Effects<'a, V> {
+    pub fn with_registers<F: Fn(RegisterInput) -> Option<u32>>(
+        self,
+        read: F,
+    ) -> Effects<'a, Snapshot<F>> {
+        Effects {
+            instruction: self.instruction,
+            values: Snapshot(read),
+        }
+    }
+
+    pub fn flags(&self) -> FlagEffects {
+        let inst = self.instruction;
+        let mut flags = inst.code.flag_effects(inst);
+        if let Some(c) = inst.condition() {
+            let required = c.flags_read();
+            if flags.written != 0 || flags.read & !required != 0 {
+                match c.evaluate(|f| self.values.read(RegisterInput::Flag(f)).map(|v| v & 1 != 0)) {
+                    Some(false) => flags = FlagEffects::default(),
+                    None => {
+                        flags.conditional_read = flags.read & !required;
+                        flags.conditional_write = flags.written;
+                    }
+                    Some(true) => {}
+                }
+            }
+            flags.read |= required;
+        }
+        if flags.written & Flag::C.mask() != 0
+            && let Some(reg) = inst.code.shift_count(inst.fields)
+        {
+            match self
+                .values
+                .read(RegisterInput::Register(reg))
+                .map(|n| n as u8)
+            {
+                Some(0) => {
+                    flags.written &= !Flag::C.mask();
+                    flags.conditional_write &= !Flag::C.mask();
+                }
+                None => flags.conditional_write |= Flag::C.mask(),
+                _ => {}
+            }
+        }
+        flags
+    }
+}
+
+impl FlagEffects {
+    pub const NZCV: u32 = 0xf000_0000;
+    pub(super) const NZ: u32 = Flag::N.mask() | Flag::Z.mask();
+    pub(super) const NZC: u32 = Self::NZ | Flag::C.mask();
+    pub const Q: u32 = 1 << 27;
+    pub const GE: u32 = 15 << 16;
+    pub const APSR: u32 = Self::NZCV | Self::Q | Self::GE;
+
+    pub(super) fn access(read: u32, written: u32) -> Self {
+        Self {
+            read,
+            written,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn saturation(possible: bool) -> Self {
+        let q = if possible { Self::Q } else { 0 };
+        Self {
+            written: q,
+            conditional_write: q,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn signed_saturation(operand: Operand, width: u32) -> Self {
+        let Operand::Shift(Shift::Immediate(ShiftKind::Asr, n)) = operand else {
+            unreachable!()
+        };
+        Self::saturation(width + u32::from(n) < 32)
+    }
+
+    pub(super) fn status_write(operand: Operand) -> Self {
+        let Operand::Psr(Psr {
+            saved: false,
+            mask: Some(mask),
+        }) = operand
+        else {
+            return Self::default();
+        };
+        let nzcvq = if mask & 8 != 0 {
+            Self::NZCV | Self::Q
+        } else {
+            0
+        };
+        let ge = if mask & 4 != 0 { Self::GE } else { 0 };
+        Self::access(0, nzcvq | ge)
+    }
+
+    pub(super) fn shift(operand: Operand, written: u32) -> Self {
+        let Operand::Shift(shift) = operand else {
+            unreachable!()
+        };
+        let mut flags = Self::access(0, written);
+        match shift {
+            Shift::Rrx => flags.read = Flag::C.mask(),
+            Shift::Immediate(ShiftKind::Lsl, 0) if written == Self::NZC => flags.written = Self::NZ,
+            _ => {}
+        }
+        flags
+    }
+}

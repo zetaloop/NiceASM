@@ -58,6 +58,14 @@ pub(super) fn expand(bits: u32) -> u32 {
 }
 
 impl Expansion {
+    pub(super) fn rotates(self, word: u32) -> bool {
+        match self {
+            Self::Arm => word & 0xf00 != 0,
+            Self::Thumb => word & 0x0400_4000 != 0,
+            Self::Vector { .. } => false,
+        }
+    }
+
     fn mask(self) -> u32 {
         match self {
             Self::Arm => 0xfff,
@@ -85,7 +93,7 @@ impl Expansion {
             }
             Self::Arm => {
                 let value = expand(word);
-                if value <= 255 && word & 0xf00 != 0 && inst.code.uses_carry(inst) {
+                if value <= 255 && self.rotates(word) && inst.code.uses_carry(inst) {
                     return Operand::RotatedImmediate(value as u8);
                 }
                 value

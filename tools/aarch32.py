@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import aarch32_structure, aarch32_system, aarch32_vector, names
+from . import aarch32_effects, aarch32_structure, aarch32_system, aarch32_vector, names
 from .aarch64_decode import diagram, node_dispatch, pattern
 
 type Fields = dict[str, tuple[int, int]]
@@ -220,7 +220,11 @@ class Form:
         return "true"
 
     def setflags(self) -> bool:
-        return "S" in self.fields and bool(self.value & (1 << self.fields["S"][0]))
+        if "setflags : boolean = (S == '1')" in self.decode:
+            bit = 1 << self.fields["S"][0]
+            assert self.mask & bit
+            return bool(self.value & bit)
+        return "setflags : boolean = TRUE;" in self.decode
 
     def spelling(self) -> str:
         return (
@@ -1244,6 +1248,16 @@ def generate(source: Path, registers: Path, output: Path) -> None:
             "Binding::Direct",
         ),
         ("expansion(self)->Option<Expansion>", [f.expansion() for f in rows], "None"),
+        (
+            "flag_effects(self,inst:&Instruction)->FlagEffects",
+            [aarch32_effects.flags(f) for f in rows],
+            "FlagEffects::default()",
+        ),
+        (
+            "shift_count(self,word:u32)->Option<Register>",
+            [aarch32_effects.shift_count(f) for f in rows],
+            "None",
+        ),
         (
             "uses_carry(self,inst:&Instruction)->bool",
             [f.uses_carry() for f in rows],
