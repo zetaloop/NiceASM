@@ -20,7 +20,7 @@ pub use memory::{Memory, Offset, Writeback};
 pub use operand::{
     BankedRegister, Barrier, BitRange, Operand, Psr, RegList, Register, Shift, ShiftKind, VReg,
 };
-use operand::{Base, Slot};
+use operand::{Base, Slot, Structure};
 pub use record::{Decoded, Decoder, Encoded, encode};
 use relative::{OffsetKind, Relative};
 pub use system::SysReg;
@@ -231,10 +231,13 @@ impl Instruction {
     }
 
     fn list(&self) -> RegList {
-        let Some(Operand::Vectors(list)) = self.operand(1) else {
-            unreachable!()
-        };
-        list
+        let index = usize::from(!matches!(self.code.slots()[0], Slot::Structure(..)));
+        match self.operand(index) {
+            Some(Operand::Vectors(list) | Operand::Broadcast(list) | Operand::Lanes(list, _)) => {
+                list
+            }
+            _ => unreachable!(),
+        }
     }
 
     pub fn operand(&self, index: usize) -> Option<Operand> {
@@ -280,7 +283,10 @@ impl fmt::Display for Instruction {
             _ => false,
         });
         if unnamed
-            || matches!(self.code.slots().get(1), Some(Slot::Vectors { .. })) && {
+            || matches!(
+                self.code.slots(),
+                [Slot::Structure(..), ..] | [_, Slot::Vectors { .. }, ..]
+            ) && {
                 let list = self.list();
                 list.count == 0 || list.registers().is_none()
             }
@@ -326,13 +332,18 @@ impl fmt::Display for Instruction {
                 Operand::Register(r) => write!(f, "{r}")?,
                 Operand::Vector(r) => f.write_str(r.name())?,
                 Operand::Lane(r, n) => write!(f, "{}[{n}]", r.name())?,
-                Operand::Vectors(list) => {
+                Operand::Vectors(list) | Operand::Lanes(list, _) | Operand::Broadcast(list) => {
                     f.write_str("{")?;
                     for (i, reg) in list.registers().unwrap().enumerate() {
                         if i != 0 {
                             f.write_str(", ")?;
                         }
                         f.write_str(reg.name())?;
+                        match op {
+                            Operand::Lanes(_, index) => write!(f, "[{index}]")?,
+                            Operand::Broadcast(_) => f.write_str("[]")?,
+                            _ => {}
+                        }
                     }
                     f.write_str("}")?;
                 }

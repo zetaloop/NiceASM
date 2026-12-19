@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import aarch32_system, aarch32_vector, names
+from . import aarch32_structure, aarch32_system, aarch32_vector, names
 from .aarch64_decode import diagram, node_dispatch, pattern
 
 type Fields = dict[str, tuple[int, int]]
@@ -15,6 +15,14 @@ COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CP_MEMORY = {"ldstcp", "cp_ldst"}
 FP_MEMORY = {"ldstsimdfp", "simdfp_ldst"}
 TABLE = {"simd3reg_tbl", "simd_tbl"}
+STRUCTURE = {
+    "ldstv_ms",
+    "ldstv_ssone",
+    "ldv_ssall",
+    "asimldstms",
+    "asimldstss",
+    "asimldall",
+}
 VECTOR = {
     "movsimdgp",
     "simd_dup_el",
@@ -176,6 +184,7 @@ class Form:
     optional: bool
     wide_suffix: bool
     address_form: str | None
+    structure: tuple[str, str] | None = None
 
     def wire(self, *keys: str) -> str:
         return "&" + str([self.fields[key] for key in keys])
@@ -411,6 +420,8 @@ class Form:
         return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
     def slots(self) -> list[str]:
+        if self.structure:
+            return list(self.structure)
         if self.group in TABLE:
             assert "length : integer = UInt(len)+1" in self.decode
             return [
@@ -729,6 +740,9 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
+        if self.structure:
+            assert checks and checks[0].startswith("n == 15")
+            return rn + " || inst.list().registers().is_none()"
         if self.group in TABLE:
             assert checks == ["n+length > 32"]
             return "inst.list().registers().is_none()"
@@ -916,6 +930,7 @@ def forms(source: Path):
                 | MODIFIED
                 | REGISTERS
                 | TRANSFERS
+                | STRUCTURE
                 | {"addsub16_2h", "eret", "movsr_hint_imm"}
                 else {}
             )
@@ -936,6 +951,7 @@ def forms(source: Path):
                     | COPROCESSOR
                     | CP_MEMORY
                     | FP_MEMORY
+                    | STRUCTURE
                     | TABLE
                     | VECTOR
                     and group
@@ -1052,6 +1068,10 @@ def forms(source: Path):
                 if group in TABLE:
                     assert ".8" in text
                     yield replace(form, mnemonic=form.mnemonic + "_8")
+                    continue
+                if group in STRUCTURE:
+                    for variant in aarch32_vector.project(form, root.getroot()):
+                        yield aarch32_structure.project(variant)
                     continue
                 if group in FP_MEMORY:
                     if "reglist>" in text:

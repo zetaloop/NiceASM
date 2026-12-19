@@ -257,6 +257,14 @@ pub struct RegList {
 }
 
 impl RegList {
+    pub const fn lane(self, index: u8) -> Operand {
+        Operand::Lanes(self, index)
+    }
+
+    pub const fn broadcast(self) -> Operand {
+        Operand::Broadcast(self)
+    }
+
     pub const fn new(first: VReg, count: u8) -> Self {
         Self {
             first,
@@ -291,6 +299,8 @@ pub enum Operand {
     Vector(VReg),
     Lane(VReg, u8),
     Vectors(RegList),
+    Lanes(RegList, u8),
+    Broadcast(RegList),
     Writeback(Register),
     Barrier(Barrier),
     Psr(Psr),
@@ -397,7 +407,57 @@ impl Base {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Structure {
+    Whole,
+    Lane(u8),
+    Broadcast,
+}
+
+impl Structure {
+    fn read(self, word: u32, count: u8, extra: u32) -> Operand {
+        let first = VReg(VReg::D0.0 + ((word >> 18 & 16) | (word >> 12 & 15)) as u8);
+        let mut list = RegList::new(first, count);
+        if word & extra != 0 {
+            if count == 1 {
+                list.count = 2;
+            } else {
+                list.stride = 2;
+            }
+        }
+        match self {
+            Self::Whole => list.into(),
+            Self::Broadcast => list.broadcast(),
+            Self::Lane(pos) => list.lane((word as u8) >> pos),
+        }
+    }
+
+    fn encode(self, op: Operand, count: u8, extra: u32) -> Result<u32, Error> {
+        let (list, lane) = match (self, op) {
+            (Self::Whole, Operand::Vectors(list)) | (Self::Broadcast, Operand::Broadcast(list)) => {
+                (list, 0)
+            }
+            (Self::Lane(pos), Operand::Lanes(list, index)) if index < 1 << (8 - pos) => {
+                (list, u32::from(index) << pos)
+            }
+            _ => return Err(Error::Operand),
+        };
+        if list.first.bits() != 64 {
+            return Err(Error::Operand);
+        }
+        let spacing = match (list.count, list.stride) {
+            (n, 1) if n == count => 0,
+            (2, 1) if count == 1 && extra != 0 => extra,
+            (n, 2) if n == count && count > 1 && extra != 0 => extra,
+            _ => return Err(Error::Operand),
+        };
+        let d = u32::from(list.first.number());
+        Ok((d & 15) << 12 | (d >> 4) << 22 | spacing | lane)
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Slot {
+    Structure(Structure, u8, u32),
     Base(Base),
     Registers(u16),
     UserList(Wire),
@@ -448,6 +508,7 @@ impl Slot {
     pub(super) fn read(self, inst: &Instruction) -> Operand {
         let w = inst.fields;
         match self {
+            Self::Structure(kind, count, extra) => kind.read(w, count, extra),
             Self::Base(base) => base.read(w),
             Self::Registers(mask) => Operand::List(w as u16 & mask),
             Self::UserList(wire) => Operand::UserList(read(wire, w) as u16),
@@ -544,6 +605,7 @@ impl Slot {
             _ => op,
         };
         inst.fields |= match (self, op) {
+            (Self::Structure(kind, count, extra), op) => kind.encode(op, count, extra)?,
             (Self::Base(base), _) => base.encode(op)?,
             (Self::Registers(mask), Operand::List(bits)) if bits & !mask == 0 => u32::from(bits),
             (Self::UserList(wire), Operand::UserList(bits)) => write(wire, bits.into())?,

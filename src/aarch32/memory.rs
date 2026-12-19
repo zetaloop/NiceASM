@@ -14,6 +14,8 @@ pub enum Writeback {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Offset {
     Immediate(i32),
+    /// Advance by the number of bytes transferred by the structure instruction.
+    Transfer,
     Register {
         index: Register,
         shift: Shift,
@@ -42,6 +44,8 @@ pub struct Memory {
     pub base: Register,
     pub offset: Offset,
     pub writeback: Writeback,
+    /// Explicit alignment in bytes, or zero for the ordinary alignment rules.
+    pub alignment: u8,
 }
 
 impl Memory {
@@ -50,6 +54,7 @@ impl Memory {
             base,
             offset: offset.into(),
             writeback: Writeback::None,
+            alignment: 0,
         }
     }
 
@@ -71,10 +76,14 @@ impl Memory {
 impl fmt::Display for Memory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{}", self.base)?;
+        if self.alignment != 0 {
+            write!(f, ":{}", u16::from(self.alignment) * 8)?;
+        }
         if self.writeback == Writeback::Post {
             f.write_str("]")?;
         }
         match self.offset {
+            Offset::Transfer => return f.write_str("!"),
             Offset::Immediate(0) if self.writeback == Writeback::None => {}
             Offset::Immediate(n) => write!(f, ", #{n}")?,
             Offset::Register {
@@ -177,6 +186,11 @@ impl IndexShift {
 
 #[derive(Clone, Copy)]
 pub(super) enum AddressForm {
+    Structure {
+        mask: u8,
+        alignments: &'static [(u8, u8)],
+        transfer: bool,
+    },
     Stack,
     Indexed,
     Scaled(u8),
@@ -189,6 +203,22 @@ impl AddressForm {
         let base = Register::ALL[(word >> 3 & 7) as usize];
         let rn = Register::ALL[(word >> 16 & 15) as usize];
         match self {
+            Self::Structure {
+                mask, alignments, ..
+            } => {
+                let rm = Register::ALL[(word & 15) as usize];
+                let mut mem = match rm {
+                    Register::PC => Memory::new(rn, 0),
+                    Register::SP => Memory::post(rn, Offset::Transfer),
+                    r => Memory::post(rn, r),
+                };
+                mem.alignment = alignments
+                    .iter()
+                    .find(|&&(bits, _)| word as u8 & mask == bits)
+                    .unwrap()
+                    .1;
+                mem
+            }
             Self::Stack => Memory::new(Register::SP, (word as i32 & 255) * 4),
             Self::Indexed => Memory::new(base, Register::ALL[(word >> 6 & 7) as usize]),
             Self::Scaled(shift) => Memory::new(base, (word as i32 >> 6 & 31) << shift),
@@ -210,6 +240,34 @@ impl AddressForm {
     pub fn encode(self, mem: Memory) -> Result<u32, Error> {
         let base = mem.base as u32;
         match (self, mem.offset) {
+            (
+                Self::Structure {
+                    alignments,
+                    transfer,
+                    ..
+                },
+                offset,
+            ) => {
+                let rm = match (mem.writeback, offset) {
+                    (Writeback::None, Offset::Immediate(0)) => Register::PC,
+                    (Writeback::Post, Offset::Transfer) if transfer => Register::SP,
+                    (
+                        Writeback::Post,
+                        Offset::Register {
+                            index,
+                            shift: Shift::Immediate(ShiftKind::Lsl, 0),
+                            subtract: false,
+                        },
+                    ) if !transfer && !matches!(index, Register::SP | Register::PC) => index,
+                    _ => return Err(Error::Operand),
+                };
+                let &(bits, _) = alignments
+                    .iter()
+                    .find(|&&(_, alignment)| alignment == mem.alignment)
+                    .ok_or(Error::Operand)?;
+                Ok(base << 16 | u32::from(bits) | rm as u32)
+            }
+            _ if mem.alignment != 0 => Err(Error::Operand),
             (Self::Immediate(wire, shift, direction), Offset::Immediate(n))
                 if n & ((1 << shift) - 1) == 0 =>
             {

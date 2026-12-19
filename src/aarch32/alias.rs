@@ -297,6 +297,7 @@ impl Code {
                         base: Register::PC,
                         offset: super::Offset::Immediate(delta),
                         writeback: super::Writeback::None,
+                        alignment: 0,
                     }),
                 ) = (slots[i], ops[i])
                     && let Some(rule) = self.relative()
