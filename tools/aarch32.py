@@ -31,6 +31,8 @@ CONTROL = {
     "setpan",
     "cps",
     "cps16",
+    "movfpsr",
+    "fp_msr",
 }
 TRANSFERS = {
     "lddlit",
@@ -333,6 +335,17 @@ class Form:
         return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
     def slots(self) -> list[str]:
+        if self.group in ("movfpsr", "fp_msr"):
+            assert self.fields["reg"] == (16, 4) and self.fields["Rt"] == (12, 4)
+            if self.mnemonic == "VMRS":
+                return [
+                    "Slot::FlagsOrReg",
+                    f"Slot::System({self.wire('reg')},SysReg::FP)",
+                ]
+            return [
+                f"Slot::System({self.wire('reg')},SysReg::FP)",
+                f"Slot::Reg({self.wire('Rt')})",
+            ]
         if self.group in CP_MEMORY:
             assert self.value >> 8 & 255 == 0x5E and self.mask >> 8 & 255 == 255
             if self.address_form == "unindexed":
@@ -356,7 +369,7 @@ class Form:
                 regs.append(f"Slot::Reg({self.wire('Rt2')})")
             assert self.fields["Rt"] == (12, 4) and self.fields["L"] == (20, 1)
             keys = aarch32_system.fields(pair)
-            target = f"Slot::System({self.wire('cp15', *keys[1:])},{str(pair).lower()})"
+            target = f"Slot::System({self.wire('cp15', *keys[1:])},SysReg::{'PAIR' if pair else 'SINGLE'})"
             return [*regs, target] if self.value & (1 << 20) else [target, *regs]
         if "<spec_reg>" in self.template or "<banked_reg>" in self.template:
             read = self.mnemonic == "MRS"
@@ -588,6 +601,13 @@ class Form:
                 tests.append(rules["InITBlock()"])
             return " || ".join(tests)
         if self.group in CONTROL:
+            if self.group in ("movfpsr", "fp_msr"):
+                write = self.mnemonic == "VMSR"
+                rt = "inst.fields & 0xf000 == 0xf000"
+                if not write:
+                    assert "t == 15 && reg != '0001'" in self.decode
+                    rt += " && inst.fields >> 16 & 15 != 1"
+                return f"FP_ACCESS[{int(write)}] & (1 << (inst.fields >> 16 & 15)) == 0 || {rt}"
             if "mask" in self.fields:
                 rules["mask == '0000'"] = (
                     f"inst.fields >> {self.fields['mask'][0]} & 15 == 0"

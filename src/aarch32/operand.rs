@@ -344,7 +344,7 @@ pub(super) enum Slot {
     Barrier(bool),
     Psr(u8, Option<u8>),
     Banked(Wire),
-    System(Wire, bool),
+    System(Wire, u16),
     FlagsOrReg,
     Modified,
     StackList(u8),
@@ -395,8 +395,8 @@ impl Slot {
             }
             .into(),
             Self::Banked(wire) => BankedRegister(read(wire, w) as u8).into(),
-            Self::System(wire, pair) => {
-                SysReg::decode(read(wire, w) as u16, pair, w & (1 << 20) == 0).into()
+            Self::System(wire, tag) => {
+                SysReg::decode(read(wire, w) as u16, tag, w & (1 << 20) == 0).into()
             }
             Self::FlagsOrReg => match Register::ALL[(w >> 12 & 15) as usize] {
                 Register::PC => Operand::ApsrNzcv,
@@ -490,8 +490,8 @@ impl Slot {
                 fields | u32::from(psr.saved) << r
             }
             (Self::Banked(wire), Operand::Banked(reg)) => write(wire, reg.bits().into())?,
-            (Self::System(wire, pair), Operand::System(reg)) => {
-                let raw = reg.encode(pair, inst.fields & (1 << 20) == 0)?;
+            (Self::System(wire, tag), Operand::System(reg)) => {
+                let raw = reg.encode(tag, inst.fields & (1 << 20) == 0)?;
                 write(wire, raw.into())?
             }
             (Self::FlagsOrReg, Operand::ApsrNzcv) => 15 << 12,

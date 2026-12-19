@@ -13,8 +13,8 @@ def fields(pair: bool) -> tuple[str, ...]:
     )
 
 
-def accesses(registers: Path):
-    for reg in json.loads(registers.read_bytes()):
+def accesses(registers: list[dict]):
+    for reg in registers:
         if reg.get("state") != "AArch32":
             continue
         for access in reg["accessors"]:
@@ -48,7 +48,8 @@ def generate(source: Path, registers: Path) -> list[str]:
     by_name: dict[str, list[int]] = {}
     by_selector: dict[int, list[int]] = {}
     ids: dict[str, int] = {}
-    for label, pair, direction, encoding, var, i in accesses(registers):
+    descriptions = json.loads(registers.read_bytes())
+    for label, pair, direction, encoding, var, i in accesses(descriptions):
         raw = selector(encoding, var, i, pair)
         index = ids.setdefault(label, len(ids))
         row = by_name.setdefault(label, [0, 0, 0])
@@ -58,14 +59,43 @@ def generate(source: Path, registers: Path) -> list[str]:
         names_for_access = by_selector.setdefault(raw, [raw, raw])
         assert names_for_access[direction] in (raw, index)
         names_for_access[direction] = index
-    assert len(ids) < 0x4000
+    fp = {}
+    for reg in descriptions:
+        for access in reg.get("accessors", ()):
+            if access.get("name") not in ("A32.VMRS", "A32.VMSR"):
+                continue
+            write = access["name"] == "A32.VMSR"
+            for entry in access["encoding"]:
+                bits = value(entry["encodings"]["reg"], "", 0)
+                fp[write, bits] = entry["asmvalue"]
+    valid = []
+    for write, page in enumerate(("vmrs", "vmsr")):
+        xml = ET.parse(source / f"{page}.xml")
+        valid.append(0)
+        for row in xml.findall('.//table[@class="valuetable"]//tbody/row'):
+            name = row.findtext('entry[@class="symbol"]')
+            if name == "UNPREDICTABLE":
+                continue
+            field = row.findtext("entry")
+            assert name and field
+            bits = int(field, 2)
+            assert fp.pop((write, bits)) == name
+            valid[write] |= 1 << bits
+            raw = 0x2000 | bits
+            index = ids.setdefault(name, len(ids))
+            record = by_name.setdefault(name, [raw, 0, 0])
+            assert record[0] == raw
+            record[2] |= 1 << write
+            by_selector.setdefault(raw, [raw, raw])[write] = index
+    assert not fp and len(ids) < 0x2000
     lines = ["impl SysReg {"]
     for name, index in ids.items():
         lines.append(f"pub const {name.upper().replace('-', '_')}:Self=Self({index});")
     lines.append(names.lookup(list(ids), "Self(i)"))
     lines.append(
-        "pub fn name(self)->Option<&'static str>{(self.0<0x4000).then(|| Self::NAMES.get(self.0 as usize))}}"
+        "pub fn name(self)->Option<&'static str>{(self.0<Self::FP).then(|| Self::NAMES.get(self.0 as usize))}}"
     )
+    lines.append(f"pub(super) const FP_ACCESS:[u16;2]={valid};")
     lines.append(
         f"pub(super) static SYSTEM_FIELDS: [[u16;2];{len(ids)}] = {[r[:2] for r in by_name.values()]};"
     )

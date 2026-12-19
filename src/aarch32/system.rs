@@ -5,8 +5,9 @@ use super::{Error, Instruction, Mnemonic, Operand, Register, generated};
 pub struct SysReg(pub(super) u16);
 
 impl SysReg {
-    const SINGLE: u16 = 0x8000;
-    const PAIR: u16 = 0x4000;
+    pub(super) const SINGLE: u16 = 0x8000;
+    pub(super) const PAIR: u16 = 0x4000;
+    pub(super) const FP: u16 = 0x2000;
 
     /// Numeric selector for MRC or MCR.
     pub const fn new(cp: u8, opc1: u8, crn: u8, crm: u8, opc2: u8) -> Option<Self> {
@@ -33,18 +34,30 @@ impl SysReg {
         ))
     }
 
-    fn selector(self, pair: bool) -> Option<u16> {
-        let raw = if self.0 < Self::PAIR {
-            generated::SYSTEM_FIELDS[self.0 as usize][usize::from(pair)]
+    /// Numeric selector for VMRS or VMSR.
+    pub const fn fp(reg: u8) -> Option<Self> {
+        if reg < 16 {
+            Some(Self(Self::FP | reg as u16))
+        } else {
+            None
+        }
+    }
+
+    pub fn fp_field(self) -> Option<u8> {
+        self.selector(Self::FP).map(|v| v as u8)
+    }
+
+    fn selector(self, tag: u16) -> Option<u16> {
+        let raw = if self.0 < Self::FP {
+            generated::SYSTEM_FIELDS[self.0 as usize][usize::from(tag == Self::PAIR)]
         } else {
             self.0
         };
-        let tag = if pair { Self::PAIR } else { Self::SINGLE };
-        (raw != 0 && (raw < Self::SINGLE) == pair).then_some(raw & !tag)
+        raw.checked_sub(tag).filter(|bits| *bits < tag)
     }
 
     pub fn fields(self) -> Option<(u8, u8, u8, u8, u8)> {
-        let raw = self.selector(false)?;
+        let raw = self.selector(Self::SINGLE)?;
         Some((
             14 + (raw >> 14) as u8,
             (raw >> 11) as u8 & 7,
@@ -55,12 +68,12 @@ impl SysReg {
     }
 
     pub fn pair_fields(self) -> Option<(u8, u8, u8)> {
-        let raw = self.selector(true)?;
+        let raw = self.selector(Self::PAIR)?;
         Some((14 + (raw >> 8) as u8, (raw >> 4) as u8 & 15, raw as u8 & 15))
     }
 
-    pub(super) fn decode(bits: u16, pair: bool, write: bool) -> Self {
-        let raw = bits | if pair { Self::PAIR } else { Self::SINGLE };
+    pub(super) fn decode(bits: u16, tag: u16, write: bool) -> Self {
+        let raw = bits | tag;
         let rows = &generated::SYSTEM_NAMES;
         match rows.binary_search_by_key(&raw, |r| r[0]) {
             Ok(i) => Self(rows[i][1 + usize::from(write)]),
@@ -68,14 +81,14 @@ impl SysReg {
         }
     }
 
-    pub(super) fn encode(self, pair: bool, write: bool) -> Result<u16, Error> {
-        if self.0 < Self::PAIR {
-            let bit = 2 * u8::from(pair) + u8::from(write);
+    pub(super) fn encode(self, tag: u16, write: bool) -> Result<u16, Error> {
+        if self.0 < Self::FP {
+            let bit = 2 * u8::from(tag == Self::PAIR) + u8::from(write);
             if generated::SYSTEM_ACCESS[self.0 as usize] & (1 << bit) == 0 {
                 return Err(Error::Operand);
             }
         }
-        self.selector(pair).ok_or(Error::Operand)
+        self.selector(tag).ok_or(Error::Operand)
     }
 }
 

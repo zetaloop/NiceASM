@@ -258,13 +258,14 @@ impl fmt::Display for Instruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let preferred = self.preferred();
         let unnamed = match self.mnemonic() {
-            Mnemonic::MRS => self.operand(1),
-            Mnemonic::MSR => self.operand(0),
+            Mnemonic::MRS | Mnemonic::VMRS => self.operand(1),
+            Mnemonic::MSR | Mnemonic::VMSR => self.operand(0),
             _ => None,
         }
         .is_some_and(|op| match op {
             Operand::Psr(psr) => psr.mask == Some(0),
             Operand::Banked(reg) => reg.name().is_none(),
+            Operand::System(reg) => reg.name().is_none(),
             _ => false,
         });
         if unnamed || preferred.bits.is_some_and(|bits| !bits.valid()) {
@@ -307,7 +308,7 @@ impl fmt::Display for Instruction {
                 Operand::ApsrNzcv => f.write_str("apsr_nzcv")?,
                 Operand::Coprocessor(cp) => write!(f, "p{cp}")?,
                 Operand::CpRegister(cr) => write!(f, "c{cr}")?,
-                Operand::System(_) => unreachable!(),
+                Operand::System(reg) => f.write_str(reg.name().unwrap())?,
                 Operand::Memory(m) => write!(f, "{m}")?,
                 Operand::Shift(s) => write!(f, "{s}")?,
                 Operand::BigEndian(big) => f.write_str(if big { "be" } else { "le" })?,
