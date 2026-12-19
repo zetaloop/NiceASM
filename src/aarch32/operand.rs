@@ -23,6 +23,11 @@ pub enum Register {
 }
 
 impl Register {
+    /// Marks the base of a multiple transfer for writeback (`Rn!`).
+    pub const fn writeback(self) -> Operand {
+        Operand::Writeback(self)
+    }
+
     pub const ALL: [Self; 16] = [
         Self::R0,
         Self::R1,
@@ -133,6 +138,7 @@ impl From<BitRange> for Operand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operand {
     Register(Register),
+    Writeback(Register),
     Bits(BitRange),
     Shift(Shift),
     Memory(Memory),
@@ -181,7 +187,52 @@ pub(super) fn write(wire: Wire, mut value: u32) -> Result<u32, Error> {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Base {
+    Always,
+    UnlessListed,
+    Register,
+    Stack,
+}
+
+impl Base {
+    pub(super) fn read(self, word: u32) -> Operand {
+        let reg = match self {
+            Self::Always | Self::UnlessListed => Register::ALL[(word >> 8 & 7) as usize],
+            Self::Register => Register::ALL[(word >> 16 & 15) as usize],
+            Self::Stack => Register::SP,
+        };
+        let writeback = match self {
+            Self::Always => true,
+            Self::UnlessListed => word & (1 << reg as u8) == 0,
+            Self::Register | Self::Stack => word & (1 << 21) != 0,
+        };
+        if writeback {
+            reg.writeback()
+        } else {
+            reg.into()
+        }
+    }
+
+    fn encode(self, op: Operand) -> Result<u32, Error> {
+        let (r, wb) = match op {
+            Operand::Register(r) => (r, 0),
+            Operand::Writeback(r) => (r, 1 << 21),
+            _ => return Err(Error::Operand),
+        };
+        match self {
+            Self::Always if wb == 0 => Err(Error::Operand),
+            Self::Always | Self::UnlessListed if (r as u8) < 8 => Ok((r as u32) << 8),
+            Self::Register => Ok((r as u32) << 16 | wb),
+            Self::Stack if r == Register::SP => Ok(wb),
+            _ => Err(Error::Operand),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Slot {
+    Base(Base),
+    Registers(u16),
     Reg(Wire),
     RegShift(ShiftKind),
     Shift(u8, Wire),
@@ -192,7 +243,7 @@ pub(super) enum Slot {
     Variable(u8, u8),
     Sp,
     Modified,
-    List(Option<u8>),
+    StackList(u8),
     Memory(AddressForm, Writeback),
     Endian,
     Interrupts,
@@ -205,6 +256,8 @@ impl Slot {
     pub(super) fn read(self, inst: &Instruction) -> Operand {
         let w = inst.fields;
         match self {
+            Self::Base(base) => base.read(w),
+            Self::Registers(mask) => Operand::List(w as u16 & mask),
             Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
             Self::RegShift(kind) => {
                 Shift::Register(kind, Register::ALL[(w >> 3 & 7) as usize]).into()
@@ -231,8 +284,8 @@ impl Slot {
             Self::FixedShift(kind, wire) => Shift::decode(kind, read(wire, w) as u8).into(),
             Self::Sp => Register::SP.into(),
             Self::Modified => inst.code.expansion().unwrap().read(inst, w),
-            Self::List(extra) => {
-                Operand::List((w as u16 & 255) | extra.map_or(0, |n| ((w as u16 >> 8) & 1) << n))
+            Self::StackList(extra) => {
+                Operand::List((w as u16 & 255) | ((w as u16 >> 8) & 1) << extra)
             }
             Self::Memory(form, writeback) => Memory {
                 writeback,
@@ -255,6 +308,8 @@ impl Slot {
             _ => op,
         };
         inst.fields |= match (self, op) {
+            (Self::Base(base), _) => base.encode(op)?,
+            (Self::Registers(mask), Operand::List(bits)) if bits & !mask == 0 => u32::from(bits),
             (Self::Reg(wire), Operand::Register(r)) => write(wire, r as u32)?,
             (Self::RegShift(k), Operand::Shift(Shift::Register(kind, r)))
                 if k == kind && (r as u32) < 8 =>
@@ -296,10 +351,8 @@ impl Slot {
             }
             (Self::Sp, Operand::Register(Register::SP)) => 0,
             (Self::Modified, op) => inst.code.expansion().unwrap().encode(inst, op)?,
-            (Self::List(extra), Operand::List(bits))
-                if bits & !(255 | extra.map_or(0, |n| 1 << n)) == 0 =>
-            {
-                u32::from(bits & 255) | extra.map_or(0, |n| u32::from(bits >> n) << 8)
+            (Self::StackList(extra), Operand::List(bits)) if bits & !(255 | 1 << extra) == 0 => {
+                u32::from(bits & 255) | u32::from(bits >> extra) << 8
             }
             (Self::Memory(form, wb), Operand::Memory(m)) if m.writeback == wb => form.encode(m)?,
             (Self::Endian, Operand::BigEndian(big)) => u32::from(big) << 3,

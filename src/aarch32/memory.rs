@@ -1,5 +1,5 @@
 use super::{
-    Code, Error, Instruction, Register, Shift, ShiftKind, Slot,
+    Code, Error, Instruction, Operand, Register, Shift, ShiftKind, Slot,
     operand::{self, Wire},
 };
 use core::fmt;
@@ -102,14 +102,13 @@ impl Instruction {
     pub fn writeback(&self) -> Option<Register> {
         match self.code {
             Code::PUSH_T1 | Code::POP_T1 => Some(Register::SP),
-            Code::LDM_T1 | Code::STM_T1 => {
-                let n = (self.fields >> 8 & 7) as usize;
-                (self.code == Code::STM_T1 || self.fields & (1 << n) == 0)
-                    .then_some(Register::ALL[n])
-            }
-            _ => match self.code.slots().last() {
-                Some(Slot::Memory(form, Writeback::Pre | Writeback::Post)) => {
-                    Some(form.read(self.fields).base)
+            _ => match self.code.slots() {
+                [Slot::Base(base), ..] => match base.read(self.fields) {
+                    Operand::Writeback(r) => Some(r),
+                    _ => None,
+                },
+                [.., Slot::Memory(_, Writeback::Pre | Writeback::Post)] => {
+                    Some(Register::ALL[(self.fields >> 16 & 15) as usize])
                 }
                 _ => None,
             },

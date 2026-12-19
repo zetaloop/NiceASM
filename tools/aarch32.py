@@ -10,6 +10,7 @@ from .aarch64_decode import diagram, node_dispatch, pattern
 type Fields = dict[str, tuple[int, int]]
 
 EXCLUSIVE = {"ldst_excl", "ldstex", "ldstex_bhd", "ldastl"}
+MULTIPLE = {"ldstm", "ldstexcept"}
 TRANSFERS = {
     "lddlit",
     "ldlit_unsigned",
@@ -301,6 +302,15 @@ class Form:
         return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
     def slots(self) -> list[str]:
+        if self.group in MULTIPLE:
+            assert self.fields["W"] == (21, 1) and self.fields["Rn"] == (16, 4)
+            if "SP{!}" in self.template:
+                return ["Slot::Base(Base::Stack)", f"Slot::Imm({self.wire('mode')},0)"]
+            base = "Slot::Base(Base::Register)"
+            if "<registers>" in self.template:
+                return [base, f"Slot::Registers({0xFFFF & ~self.should:#x})"]
+            assert self.template.endswith("<Rn>{!}")
+            return [base]
         if self.group in EXCLUSIVE | TRANSFERS:
             slots = [
                 f"Slot::Reg({self.wire(k)})"
@@ -327,9 +337,15 @@ class Form:
                 return ["Slot::It"]
             case "pushpop16":
                 extra = 15 if "P" in self.fields else 14
-                return [f"Slot::List(Some({extra}))"]
+                return [f"Slot::StackList({extra})"]
             case "ldstm16":
-                return [f"Slot::Reg({self.wire('Rn')})", "Slot::List(None)"]
+                assert self.fields["Rn"] == (8, 3)
+                base = (
+                    "Always"
+                    if "wback : boolean = TRUE" in self.decode
+                    else "UnlessListed"
+                )
+                return [f"Slot::Base(Base::{base})", "Slot::Registers(255)"]
             case "ldst16_sp" | "ldst16_reg" | "ldst16_imm" | "ldsth16_imm":
                 if "Rm" in self.fields:
                     offset = "AddressForm::Indexed"
@@ -441,6 +457,19 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
+        if self.group in MULTIPLE:
+            rules.update(
+                {
+                    "BitCount(registers) < 1": "inst.fields as u16 == 0",
+                    "BitCount(registers) < 2": "(inst.fields as u16).count_ones() < 2",
+                    "(P == '1' && M == '1')": "inst.fields & 0xc000 == 0xc000",
+                    "wback && registers[n] == '1'": "inst.fields & (1 << 21) != 0 && inst.fields & (1 << (inst.fields >> 16 & 15)) != 0",
+                    "registers[13] == '1'": "inst.fields & (1 << 13) != 0",
+                    "registers[15] == '1'": "inst.fields & (1 << 15) != 0",
+                    "registers[15] == '1' && InITBlock() && !LastInITBlock()": "inst.fields & (1 << 15) != 0 && matches!(inst.slot, ItSlot::Inside(_))",
+                }
+            )
+            return " || ".join(rules[part] for q in checks for part in q.split(" || "))
         if self.group in SHIFTED | REGISTERS | EXCLUSIVE | TRANSFERS | {"tblbr"}:
             tests = []
             for q in checks:
@@ -552,7 +581,7 @@ def forms(source: Path):
                     not narrow
                     and group not in IMMEDIATES
                     and group not in SHIFTED
-                    and group not in REGISTERS | EXCLUSIVE | TRANSFERS
+                    and group not in REGISTERS | EXCLUSIVE | TRANSFERS | MULTIPLE
                     and group
                     not in {
                         "tblbr",
@@ -580,6 +609,8 @@ def forms(source: Path):
                 assert templates
                 spellings = [" ".join("".join(t.itertext()).split()) for t in templates]
                 text = spellings[0]
+                if group in MULTIPLE and text.endswith("^"):
+                    continue
                 boxes = layout.findall("box") + entry.findall("box")
                 mask, value, fields, (should, default) = diagram(boxes)
                 encoding = {"16": "Narrow", "16x2": "Wide", "32": "Arm"}[

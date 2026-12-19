@@ -14,7 +14,7 @@ use immediate::Expansion;
 pub use it::{Condition, ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};
 pub use memory::{Memory, Offset, Writeback};
-use operand::Slot;
+use operand::{Base, Slot};
 pub use operand::{BitRange, Operand, Register, Shift, ShiftKind};
 pub use record::{Decoded, Decoder, Encoded, encode};
 use relative::{OffsetKind, Relative};
@@ -139,7 +139,16 @@ impl Instruction {
         if operands.len() != code.slots().len() {
             return Err(Error::OperandCount);
         }
-        Self::build(code, slot, condition, |i| operands[i])
+        let inst = Self::build(code, slot, condition, |i| operands[i])?;
+        inst.check_base(operands.first().copied())?;
+        Ok(inst)
+    }
+
+    fn check_base(&self, requested: Option<Operand>) -> Result<(), Error> {
+        if self.code == Code::LDM_T1 && self.operand(0) != requested {
+            return Err(Error::Operand);
+        }
+        Ok(())
     }
 
     fn build(
@@ -228,13 +237,17 @@ impl Instruction {
         if index >= slots.len() {
             return Err(Error::OperandCount);
         }
-        *self = Self::build(self.code, self.slot, self.condition(), |i| {
+        let updated = Self::build(self.code, self.slot, self.condition(), |i| {
             if i == index {
                 value
             } else {
                 slots[i].read(self)
             }
         })?;
+        if index == 0 {
+            updated.check_base(Some(value))?;
+        }
+        *self = updated;
         Ok(())
     }
 }
@@ -268,15 +281,8 @@ impl fmt::Display for Instruction {
         for (i, op) in preferred.operands().enumerate() {
             f.write_str(if i == 0 { " " } else { ", " })?;
             match op {
-                Operand::Register(r) => {
-                    write!(f, "{r}")?;
-                    if i == 0
-                        && matches!(self.code, Code::STM_T1 | Code::LDM_T1)
-                        && self.writeback() == Some(r)
-                    {
-                        f.write_str("!")?;
-                    }
-                }
+                Operand::Register(r) => write!(f, "{r}")?,
+                Operand::Writeback(r) => write!(f, "{r}!")?,
                 Operand::Memory(m) => write!(f, "{m}")?,
                 Operand::Shift(s) => write!(f, "{s}")?,
                 Operand::BigEndian(big) => f.write_str(if big { "be" } else { "le" })?,
