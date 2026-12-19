@@ -14,6 +14,18 @@ MULTIPLE = {"ldstm", "ldstexcept"}
 COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CP_MEMORY = {"ldstcp", "cp_ldst"}
 VECTOR = {
+    "movsimdgp",
+    "simd_dup_el",
+    "simd2reg_dup",
+    "simd_dup_sc",
+    "simd3reg_ext",
+    "simd_ext",
+    "simd2reg_scalar",
+    "simd_2r_sc",
+    "floatdpmac",
+    "tfloatdpmac",
+    "simd_dotprod",
+    "tsimd_dotprod",
     "fpimm",
     "fp_movi",
     "simd1reg_imm",
@@ -393,11 +405,16 @@ class Form:
     def slots(self) -> list[str]:
         if self.group in VECTOR:
             slots = []
-            for kind, field in dict.fromkeys(
-                re.findall(r"<([RSDQ])(t2?|dm|[dnm])>", self.template)
+            for kind, field, indexed, lane in dict.fromkeys(
+                re.findall(
+                    r"<([RSDQ])(t2?|dm|[dnm])(\[x\])?>(\[(?:<index>|0)\])?",
+                    self.template,
+                )
             ):
                 if kind == "R":
                     slots.append(f"Slot::Reg({self.wire('R' + field)})")
+                elif indexed or lane:
+                    slots.append(aarch32_vector.lane(self, kind, field))
                 else:
                     wire = aarch32_vector.wire(self, kind, field[0])
                     slots.append(f"Slot::Vector(VReg::{kind}0,{wire})")
@@ -405,7 +422,10 @@ class Form:
                 slots.append(f"Slot::Angle({self.wire('rot')})")
             if self.template.endswith(("#0.0", "#0")):
                 slots.append("Slot::Constant(0)")
-            if "imm4H" in self.fields:
+            if "position : integer{} = 8 * UInt(imm4)" in self.decode:
+                width = 4 if aarch32_vector.enabled(self, "Q == '1'") else 3
+                slots.append(f"Slot::Imm(&[({self.fields['imm4'][0]},{width})],0)")
+            elif "imm4H" in self.fields:
                 slots.append(f"Slot::Float({self.wire('imm4H', 'imm4L')})")
             elif "cmode" in self.fields:
                 if self.expansion() != "None":

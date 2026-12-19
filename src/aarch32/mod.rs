@@ -314,6 +314,7 @@ impl fmt::Display for Instruction {
             match op {
                 Operand::Register(r) => write!(f, "{r}")?,
                 Operand::Vector(r) => f.write_str(r.name())?,
+                Operand::Lane(r, n) => write!(f, "{}[{n}]", r.name())?,
                 Operand::Writeback(r) => write!(f, "{r}!")?,
                 Operand::Barrier(option) => f.write_str(option.name().unwrap())?,
                 Operand::Psr(psr) => psr.write(f)?,

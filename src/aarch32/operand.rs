@@ -234,6 +234,10 @@ impl VReg {
         32 << (self.0 >> 5)
     }
 
+    pub const fn lane(self, index: u8) -> Operand {
+        Operand::Lane(self, index)
+    }
+
     pub(super) fn next_single(self) -> Option<Self> {
         (self.0 < Self::S31.0).then_some(Self(self.0 + 1))
     }
@@ -249,6 +253,7 @@ impl From<VReg> for Operand {
 pub enum Operand {
     Register(Register),
     Vector(VReg),
+    Lane(VReg, u8),
     Writeback(Register),
     Barrier(Barrier),
     Psr(Psr),
@@ -360,6 +365,7 @@ pub(super) enum Slot {
     ExceptionReturn,
     Reg(Wire),
     Vector(VReg, Wire),
+    Lane(VReg, Wire, Wire),
     Angle(Wire),
     Fraction(Wire, u8),
     Constant(u32),
@@ -399,6 +405,9 @@ impl Slot {
             Self::ExceptionReturn => Operand::ExceptionReturn(w as u16),
             Self::Reg(wire) => Register::ALL[read(wire, w) as usize].into(),
             Self::Vector(base, wire) => VReg(base.0 + read(wire, w) as u8).into(),
+            Self::Lane(base, wire, idx) => {
+                VReg(base.0 + read(wire, w) as u8).lane(read(idx, w) as u8)
+            }
             Self::Constant(n) => n.into(),
             Self::Fraction(wire, width) => (i32::from(width) - read(wire, w) as i32).into(),
             Self::Angle(wire) => {
@@ -486,6 +495,9 @@ impl Slot {
             (Self::Constant(n), Operand::Immediate(v)) if v.value() == u64::from(n) => 0,
             (Self::Vector(base, wire), Operand::Vector(r)) if r.bits() == base.bits() => {
                 write(wire, r.number().into())?
+            }
+            (Self::Lane(base, wire, idx), Operand::Lane(r, n)) if r.bits() == base.bits() => {
+                write(wire, r.number().into())? | write(idx, n.into())?
             }
             (Self::Fraction(wire, width), Operand::Immediate(v)) => {
                 let raw = u64::from(width).wrapping_sub(v.value());

@@ -379,6 +379,13 @@ pub fn assemble(
     {
         base = Mnemonic::VTRN_32;
     } else if mnemonic == Mnemonic::VMOV
+        && matches!(
+            operands,
+            [Operand::Lane(..), Operand::Register(_)] | [Operand::Register(_), Operand::Lane(..)]
+        )
+    {
+        base = Mnemonic::VMOV_32;
+    } else if mnemonic == Mnemonic::VMOV
         && matches!(operands, [Operand::Vector(d), Operand::Vector(_)] if d.bits() == 32)
     {
         base = Mnemonic::VMOV_F32;

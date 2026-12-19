@@ -50,6 +50,63 @@ def enabled(form: Form, test: str) -> bool:
     return form.value >> pos & mask == int(bits.strip("'"), 2)
 
 
+def source(form: Form, expr: str) -> list[tuple[int, int]]:
+    if choice := re.fullmatch(r"if (.+) then (.+) else (.+)", expr):
+        expr = choice[2] if enabled(form, choice[1]) else choice[3]
+    if expr == "0":
+        return []
+    assert expr.startswith("UInt(") and expr.endswith(")")
+    parts = []
+    for piece in expr[5:-1].split("::"):
+        match = re.fullmatch(r"(\w+)(?:\[(\d+)(?::(\d+))?\])?", piece)
+        assert match
+        pos, width = form.fields[match[1]]
+        if match[2]:
+            lo = int(match[3] or match[2])
+            assert lo <= int(match[2]) < width
+            pos += lo
+            width = int(match[2]) - lo + 1
+        parts.append((pos, width))
+    return parts
+
+
+def lane(form: Form, kind: str, field: str) -> str:
+    if "opc1::opc2" in form.decode:
+        reg = wire(form, kind, field)
+        bits = [(form.fields["opc1"][0], 1)]
+        pos, width = form.fields["opc2"]
+        skip = (form.mask >> pos & ((1 << width) - 1)).bit_count()
+        if skip < width:
+            bits.append((pos + skip, width - skip))
+    elif "LowestSetBit(imm4" in form.decode:
+        reg = wire(form, kind, field)
+        pos, width = form.fields["imm4"]
+        skip = (form.mask >> pos & ((1 << width) - 1)).bit_count()
+        bits = [(pos + skip, width - skip)]
+    else:
+        assert field == "m"
+        values = dict(re.findall(r"let (m|index|i) : integer = ([^;]+);", form.decode))
+        reg = "&" + str(source(form, values["m"]))
+        bits = source(form, values.get("index") or values["i"])
+    return f"Slot::Lane(VReg::{kind}0,{reg},&{bits})"
+
+
+def element_sizes(form: Form):
+    for size in range(3):
+        if "opc1::opc2" in form.decode:
+            parts = {"opc1": ("1x", "0x", "0x")[size], "opc2": ("xx", "x1", "00")[size]}
+        elif "LowestSetBit(imm4" in form.decode:
+            parts = {"imm4": "x" * (3 - size) + "1" + "0" * size}
+        else:
+            assert "32 >> UInt(B::E)" in form.decode
+            parts = {"B": str((2 - size) >> 1), "E": str((2 - size) & 1)}
+        if "U" in form.fields and "opc1::opc2" in form.decode:
+            for u, ty in enumerate(("S", "U") if size != 2 else ("",)):
+                yield {**parts, "U": str(u)}, f"{ty}{8 << size}"
+        else:
+            yield parts, str(8 << size)
+
+
 def amount(form: Form) -> str:
     pos, width = form.fields["imm6"]
     variable = ~(form.mask >> pos) & ((1 << width) - 1)
@@ -124,6 +181,8 @@ def comparisons(source: Path, rows: list[Form]) -> dict[str, str]:
 
 def project(form: Form, root: ET.Element):
     name = form.template.split()[0].replace("{<c>}", "").replace("{<q>}", "")
+    if "opc1::opc2" in form.decode:
+        name = name.replace("{.", ".").removesuffix("}")
     if "{.<dt>}" in name:
         explanations = root.find("explanations")
         assert explanations is not None
@@ -153,6 +212,8 @@ def project(form: Form, root: ET.Element):
     for field in re.findall(r"<Q([dnm])>", form.template):
         assert f"V{field}[0] == '1'" in form.decode
         form.mask |= 1 << form.fields["V" + field][0]
+    if "imm4[3] == '1' then Undefined()" in form.decode and enabled(form, "Q == '0'"):
+        form.mask |= 8 << form.fields["imm4"][0]
     if "<rotate>" in form.template:
         angles = {
             int(v["rot"], 2): int(a) for v, a in table(root, form.name, "<rotate>")
@@ -198,7 +259,12 @@ def project(form: Form, root: ET.Element):
         variants = [(name, form.mask, form.value)]
     for token in re.findall(r"<\w+>", name):
         choices = []
-        for fields, label in table(root, form.name, token):
+        rows = (
+            element_sizes(form)
+            if form.group in {"movsimdgp", "simd_dup_el", "simd2reg_dup", "simd_dup_sc"}
+            else table(root, form.name, token)
+        )
+        for fields, label in rows:
             mask = value = 0
             for k, bits in fields.items():
                 pos, width = form.fields[k]
