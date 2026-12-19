@@ -10,6 +10,14 @@ from .aarch64_decode import diagram, node_dispatch, pattern
 type Fields = dict[str, tuple[int, int]]
 
 EXCLUSIVE = {"ldst_excl", "ldstex", "ldstex_bhd", "ldastl"}
+LITERALS = {
+    "lddlit",
+    "ldlit_unsigned",
+    "ldlit_signed",
+    "ldstimm",
+    "ldstximm",
+    "preload_imm",
+}
 
 REGISTERS = {
     "bfx",
@@ -222,13 +230,18 @@ class Form:
             slots.append(f"Slot::Imm({self.wire(*keys)},{shift})")
         return slots
 
+    def literal(self) -> bool:
+        return self.group in LITERALS and "<label>" in self.template
+
     def slots(self) -> list[str]:
-        if self.group in EXCLUSIVE:
+        if self.group in EXCLUSIVE or self.literal():
             slots = [
                 f"Slot::Reg({self.wire(k)})"
                 for k in re.findall(r"<(R\w+)>", self.template.partition("[")[0])
                 if k != "Rt2" or self.binding() != "Pair"
             ]
+            if self.literal():
+                return [*slots, "Slot::Address"]
             assert self.fields["Rn"] == (16, 4)
             if "imm8" in self.fields:
                 assert self.fields["imm8"] == (0, 8) and "imm8::'00'" in self.decode
@@ -288,6 +301,12 @@ class Form:
                 raise ValueError(self.name)
 
     def relative(self) -> str:
+        if self.literal():
+            assert "AlignDownSize(PC32(),4)" in self.operation
+            assert "add : boolean = (U == '1')" in self.decode
+            keys = [k for k in self.fields if k.startswith("imm")]
+            shift = 2 if "imm8::'00'" in self.decode else 0
+            return f"Some(Relative{{wire:{self.wire(*keys)},shift:{shift},kind:OffsetKind::Literal({self.fields['U'][0]}),invert:0,align:true}})"
         if self.group in IMMEDIATES:
             direction = "Sub" if "add : boolean = FALSE" in self.decode else "Add"
             if self.encoding == "Arm":
@@ -353,9 +372,18 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
-        if self.group in SHIFTED | REGISTERS | EXCLUSIVE | {"tblbr"}:
+        if self.group in SHIFTED | REGISTERS | EXCLUSIVE | {"tblbr"} or self.literal():
             tests = []
             for q in checks:
+                if self.literal():
+                    if q in ("wback", "W == '1'"):
+                        continue
+                    q = q.removesuffix(" || wback")
+                    if q == "t == 15 && InITBlock() && !LastInITBlock()":
+                        tests.append(
+                            f"{self.register_value('t')} == 15 && matches!(inst.slot, ItSlot::Inside(_))"
+                        )
+                        continue
                 if q in ("msbit < lsbit", "msbit > 31"):
                     assert "#<width>" in self.template
                     tests.append(
@@ -419,7 +447,7 @@ def forms(source: Path):
             assert layout is not None
             index_fields = (
                 diagram(layout.findall("box"))[2]
-                if group in SHIFTED | MODIFIED | REGISTERS | {"addsub16_2h"}
+                if group in SHIFTED | MODIFIED | REGISTERS | LITERALS | {"addsub16_2h"}
                 else {}
             )
             narrow = layout.get("form") == "16"
@@ -429,7 +457,7 @@ def forms(source: Path):
                     not narrow
                     and group not in IMMEDIATES
                     and group not in SHIFTED
-                    and group not in REGISTERS | EXCLUSIVE
+                    and group not in REGISTERS | EXCLUSIVE | LITERALS
                     and group
                     not in {
                         "tblbr",
@@ -453,11 +481,24 @@ def forms(source: Path):
                 entry = cls.find(f"encoding[@name='{name}']")
                 layout = cls.find("regdiagram")
                 assert entry is not None and layout is not None
+                templates = entry.findall("asmtemplate")
+                assert templates
+                spellings = [" ".join("".join(t.itertext()).split()) for t in templates]
+                text = spellings[0]
+                boxes = layout.findall("box") + entry.findall("box")
+                mask, value, fields, (should, default) = diagram(boxes)
+                if group in LITERALS and "<label>" not in text:
+                    literal = next((t for t in spellings if "<label>" in t), None)
+                    if literal is None:
+                        continue
+                    assert "<Rn>" in text and fields["Rn"] == (16, 4)
+                    mask |= 15 << 16
+                    value |= 15 << 16
+                    name = name.replace("_i_", "_l_")
+                    text = literal
                 encoding = {"16": "Narrow", "16x2": "Wide", "32": "Arm"}[
                     layout.attrib["form"]
                 ]
-                boxes = layout.findall("box") + entry.findall("box")
-                mask, value, fields, (should, default) = diagram(boxes)
                 excluded = []
                 for box in boxes:
                     if q := box.get("constraint"):
@@ -478,9 +519,15 @@ def forms(source: Path):
                                 excluded.append(key)
                 body = cls.find("ps_section")
                 op = root.find("ps_section/ps[@secttype='Operation']/pstext")
-                templates = entry.findall("asmtemplate")
-                assert body is not None and op is not None and templates
+                assert body is not None and op is not None
                 decode = " ".join("".join(body.itertext()).split())
+                if group in LITERALS and "P" in fields and "W" in fields:
+                    # Literal loads have no base register to write back.
+                    p, w = (1 << fields[k][0] for k in ("P", "W"))
+                    if "if P == '0' && W == '0' then See" in decode:
+                        excluded.append((p | w, 0))
+                    should |= p | w
+                    default |= p
                 if "if H == '1' then Undefined()" in decode:
                     mask |= 1 << fields["H"][0]
                 if (
@@ -489,8 +536,6 @@ def forms(source: Path):
                 ):
                     should |= 15 << 28
                     default |= 14 << 28
-                spellings = [" ".join("".join(t.itertext()).split()) for t in templates]
-                text = spellings[0]
                 mnemonic = re.match(r"\w+", text)
                 assert mnemonic
                 yield Form(

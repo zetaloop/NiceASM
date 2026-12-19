@@ -11,6 +11,7 @@ pub(super) enum OffsetKind {
     Sub,
     AddRotated,
     SubRotated,
+    Literal(u8),
 }
 
 pub(super) struct Relative {
@@ -25,7 +26,7 @@ impl Relative {
     pub fn is_branch(&self) -> bool {
         matches!(self.kind, OffsetKind::Signed | OffsetKind::Unsigned)
     }
-    fn base(&self, pc: u32) -> u32 {
+    pub(super) fn base(&self, pc: u32) -> u32 {
         if self.align { pc & !3 } else { pc }
     }
 
@@ -47,6 +48,14 @@ impl Relative {
             width += n;
         }
         let delta = match self.kind {
+            OffsetKind::Literal(pos) => {
+                mask |= 1 << pos;
+                if word >> pos & 1 == 0 {
+                    bits.wrapping_neg()
+                } else {
+                    bits
+                }
+            }
             OffsetKind::Signed => (((bits << (32 - width)) as i32) >> (32 - width)) as u32,
             OffsetKind::AddRotated => immediate::expand(bits),
             OffsetKind::SubRotated => immediate::expand(bits).wrapping_neg(),
@@ -61,14 +70,20 @@ impl Relative {
 
     pub fn encode(&self, pc: u32, target: u32) -> Result<u32, Error> {
         let mut delta = target.wrapping_sub(self.base(pc));
+        if delta & ((1 << self.shift) - 1) != 0 {
+            return Err(Error::Alignment);
+        }
+        if let OffsetKind::Literal(pos) = self.kind {
+            let signed = delta as i32;
+            let value = operand::write(self.wire, signed.unsigned_abs() >> self.shift)
+                .map_err(|_| Error::Displacement)?;
+            return Ok(value | (u32::from(signed >= 0) << pos));
+        }
         if matches!(self.kind, OffsetKind::Sub | OffsetKind::SubRotated) {
             delta = delta.wrapping_neg();
         }
         if matches!(self.kind, OffsetKind::AddRotated | OffsetKind::SubRotated) {
             return immediate::rotate(delta, false).map_err(|_| Error::Displacement);
-        }
-        if delta & ((1 << self.shift) - 1) != 0 {
-            return Err(Error::Alignment);
         }
         let width: u8 = self.wire.iter().map(|&(_, n)| n).sum();
         let scale = 1u32 << (width + self.shift);

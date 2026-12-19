@@ -103,9 +103,9 @@ impl Decoded {
             keep |= 0xf0000;
         }
         if code == self.inst.code
-            && ip == self.ip
             && updated.target == self.inst.target
-            && code.relative().is_some()
+            && let Some(rule) = code.relative()
+            && rule.base(code.isa().pc(ip)) == rule.base(code.isa().pc(self.ip))
         {
             return Ok(Encoded::new(code, raw ^ self.inst.fields ^ updated.fields));
         }
