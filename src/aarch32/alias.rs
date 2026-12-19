@@ -3,6 +3,32 @@ use super::{
     Operand, Register, Shift, ShiftKind, Slot, encode,
 };
 
+/// A mnemonic with an optional execution condition. An unqualified mnemonic
+/// uses the condition of its logical IT slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Assembly {
+    pub mnemonic: Mnemonic,
+    pub condition: Option<Condition>,
+}
+
+impl From<Mnemonic> for Assembly {
+    fn from(mnemonic: Mnemonic) -> Self {
+        Self {
+            mnemonic,
+            condition: None,
+        }
+    }
+}
+
+impl Mnemonic {
+    pub const fn with_condition(self, condition: Condition) -> Assembly {
+        Assembly {
+            mnemonic: self,
+            condition: Some(condition),
+        }
+    }
+}
+
 pub(super) enum Binding {
     Direct,
     First,
@@ -217,7 +243,7 @@ impl Code {
         slot: ItSlot,
         cond: Option<Condition>,
         ops: &[Operand],
-        ip: u32,
+        pc: u32,
     ) -> Result<Instruction, Error> {
         let build = |args: &[Operand]| Instruction::new(self, slot, cond, args);
         let slots = self.slots();
@@ -289,7 +315,7 @@ impl Code {
                     (Slot::Address, Operand::Register(Register::PC))
                 ) && matches!(slots.get(1), Some(Slot::Vectors { .. }))
                 {
-                    return Operand::Address(self.isa().pc(ip));
+                    return Operand::Address(pc);
                 }
                 if let (
                     Slot::Address,
@@ -301,11 +327,10 @@ impl Code {
                     }),
                 ) = (slots[i], ops[i])
                     && let Some(rule) = self.relative()
-                    && (matches!(rule.kind, super::OffsetKind::Literal(_))
-                        || rule.wire.is_empty() && delta == 0)
+                    && !rule.is_branch()
+                    && self.mnemonic() != Mnemonic::ADR
                 {
-                    let pc = rule.base(self.isa().pc(ip));
-                    return Operand::Address(pc.wrapping_add_signed(delta));
+                    return Operand::Address(rule.base(pc).wrapping_add_signed(delta));
                 }
                 ops[i]
             })?;
@@ -388,6 +413,60 @@ pub fn assemble(
     operands: &[Operand],
     ip: u32,
 ) -> Result<Encoded, Error> {
+    select(
+        isa,
+        slot,
+        condition,
+        mnemonic,
+        operands,
+        isa.pc(ip),
+        |inst| {
+            if inst.bx_pc() && inst.branch_at(ip).is_none() {
+                return Err(Error::Condition);
+            }
+            encode(&inst, ip)
+        },
+    )
+}
+
+pub(super) fn select<T>(
+    isa: Isa,
+    slot: ItSlot,
+    condition: Option<Condition>,
+    mnemonic: Mnemonic,
+    operands: &[Operand],
+    pc: u32,
+    finish: impl Fn(Instruction) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let select = |base: Mnemonic, ops: &[Operand]| {
+        let mut error = Error::OperandCount;
+        for &code in base.candidates() {
+            if code.isa() != isa {
+                continue;
+            }
+            if base == Mnemonic::ADR
+                && matches!(mnemonic, Mnemonic::ADD | Mnemonic::SUB)
+                && matches!(
+                    code.relative().unwrap().kind,
+                    super::OffsetKind::Sub | super::OffsetKind::SubRotated
+                ) != (mnemonic == Mnemonic::SUB)
+            {
+                continue;
+            }
+            match code.construct(slot, condition, ops, pc).and_then(|inst| {
+                if inst.mnemonic() != base || inst.unpredictable() {
+                    return Err(Error::Condition);
+                }
+                finish(inst)
+            }) {
+                Ok(result) => return Ok(result),
+                Err(Error::OperandCount) => {}
+                Err(e) if !matches!(error, Error::Alignment | Error::Displacement) => error = e,
+                _ => {}
+            }
+        }
+        Err(error)
+    };
     let spelling;
     let mut ops = operands;
     let mut base = mnemonic;
@@ -396,27 +475,14 @@ pub fn assemble(
     {
         let delta = n.sized(32)? as u32;
         let subtract = mnemonic == Mnemonic::SUB;
-        let pc = isa.pc(ip) & !3;
+        let pc = pc & !3;
         let target = if subtract {
             pc.wrapping_sub(delta)
         } else {
             pc.wrapping_add(delta)
         };
         let args = [*d, Operand::Address(target)];
-        return choose(
-            isa,
-            slot,
-            condition,
-            Mnemonic::ADR,
-            &args,
-            ip,
-            Mnemonic::ADR.candidates().iter().copied().filter(|code| {
-                matches!(
-                    code.relative().unwrap().kind,
-                    super::OffsetKind::Sub | super::OffsetKind::SubRotated
-                ) == subtract
-            }),
-        );
+        return select(Mnemonic::ADR, &args);
     }
     if matches!(mnemonic, Mnemonic::VPUSH | Mnemonic::VPOP) {
         let [list] = operands else {
@@ -427,14 +493,7 @@ pub fn assemble(
         } else {
             Mnemonic::VSTMDB
         };
-        return select(
-            isa,
-            slot,
-            condition,
-            op,
-            &[Register::SP.writeback(), *list],
-            ip,
-        );
+        return select(op, &[Register::SP.writeback(), *list]);
     }
     if let Some((op, width)) = mnemonic.complement() {
         let (d, imm) = match operands {
@@ -443,7 +502,7 @@ pub fn assemble(
             _ => return Err(Error::Operand),
         };
         let inverted = imm.sized(width)? ^ (u64::MAX >> (64 - width));
-        return select(isa, slot, condition, op, &[d, inverted.into()], ip);
+        return select(op, &[d, inverted.into()]);
     }
     if matches!(
         mnemonic,
@@ -461,14 +520,7 @@ pub fn assemble(
             _ => return Err(Error::Operand),
         };
         let offset = imm.value().checked_mul(bytes).ok_or(Error::Operand)?;
-        return select(
-            isa,
-            slot,
-            condition,
-            Mnemonic::VEXT_8,
-            &[d, n, m, offset.into()],
-            ip,
-        );
+        return select(Mnemonic::VEXT_8, &[d, n, m, offset.into()]);
     }
     if let [d, m, Operand::Immediate(n)] = operands
         && let Some(alias) = mnemonic.shift_alias(n.value())
@@ -586,7 +638,6 @@ pub fn assemble(
         ops = &spelling;
         base = if flags { Mnemonic::MOVS } else { Mnemonic::MOV };
     }
-    let select = |op, args: &[Operand]| select(isa, slot, condition, op, args, ip);
     let result = select(base, ops);
     if result.is_ok() {
         return result;
@@ -646,52 +697,4 @@ pub fn assemble(
     };
     let reg = Register::ALL[mask.trailing_zeros() as usize];
     select(op, &[reg.into(), mem.into()])
-}
-
-fn select(
-    isa: Isa,
-    slot: ItSlot,
-    condition: Option<Condition>,
-    base: Mnemonic,
-    ops: &[Operand],
-    ip: u32,
-) -> Result<Encoded, Error> {
-    choose(
-        isa,
-        slot,
-        condition,
-        base,
-        ops,
-        ip,
-        base.candidates().iter().copied(),
-    )
-}
-
-fn choose(
-    isa: Isa,
-    slot: ItSlot,
-    condition: Option<Condition>,
-    base: Mnemonic,
-    ops: &[Operand],
-    ip: u32,
-    candidates: impl Iterator<Item = Code>,
-) -> Result<Encoded, Error> {
-    let mut error = Error::OperandCount;
-    for code in candidates {
-        if code.isa() != isa {
-            continue;
-        }
-        match code.construct(slot, condition, ops, ip).and_then(|i| {
-            if i.mnemonic() != base || i.unpredictable() || i.bx_pc() && i.branch_at(ip).is_none() {
-                return Err(Error::Condition);
-            }
-            encode(&i, ip)
-        }) {
-            Ok(encoded) => return Ok(encoded),
-            Err(Error::OperandCount) => {}
-            Err(e) if !matches!(error, Error::Alignment | Error::Displacement) => error = e,
-            _ => {}
-        }
-    }
-    Err(error)
 }

@@ -2,8 +2,8 @@ use alloc::{vec, vec::Vec};
 use core::{fmt, ops::Range};
 
 use super::{
-    Code, Condition, Decoded, Encoded, Error, Instruction, Isa, ItSlot, ItState, Mnemonic, Operand,
-    encode,
+    Assembly, Code, Condition, Decoded, Encoded, Error, Instruction, Isa, ItSlot, ItState,
+    Mnemonic, Operand, alias, encode,
 };
 pub use crate::label::{Label, Target};
 
@@ -150,14 +150,42 @@ enum Input {
     Original(Decoded),
     Exact(Instruction),
     Flexible(Instruction),
+    Offset(Instruction),
 }
 
 impl Input {
     fn inst(&self) -> &Instruction {
         match self {
             Self::Original(r) => r.instruction(),
-            Self::Exact(i) | Self::Flexible(i) => i,
+            Self::Exact(i) | Self::Flexible(i) | Self::Offset(i) => i,
         }
+    }
+
+    fn select(
+        isa: Isa,
+        slot: ItSlot,
+        request: Assembly,
+        ops: &[Operand],
+        bound: bool,
+    ) -> Result<Self, Error> {
+        let address = bound || ops.iter().any(|op| matches!(op, Operand::Address(_)));
+        // With PC as the origin, numeric [PC, #imm] and ADD/SUB PC keep the
+        // requested displacement. Address operands are placed by the layout.
+        alias::select(
+            isa,
+            slot,
+            request.condition,
+            request.mnemonic,
+            ops,
+            0,
+            |inst| {
+                if !address && let Some(rule) = inst.code.relative() {
+                    rule.encode(0, inst.target)?;
+                    return Ok(Self::Offset(inst));
+                }
+                Ok(Self::Flexible(inst))
+            },
+        )
     }
 
     fn write(
@@ -197,6 +225,11 @@ impl Input {
             Self::Original(r) => r.rebuild(&inst, ip),
             Self::Exact(_) => encode(&inst, ip),
             Self::Flexible(_) => inst.relaxed(ip, size, out),
+            Self::Offset(_) => {
+                let pc = inst.code.relative().unwrap().base(inst.code.isa().pc(ip));
+                inst.target = pc.wrapping_add(inst.target);
+                encode(&inst, ip)
+            }
         }
         .map_err(Encode)?;
         out.extend_from_slice(bytes.bytes());
@@ -218,6 +251,9 @@ enum Node {
 pub struct Block {
     isa: Isa,
     entry: ItState,
+    state: ItState,
+    aligned_in_it: bool,
+    alternatives: Vec<(usize, Node)>,
     nodes: Vec<Node>,
     labels: u32,
     data: Vec<u8>,
@@ -228,6 +264,9 @@ impl Block {
         Self {
             isa,
             entry: ItState::default(),
+            state: ItState::default(),
+            aligned_in_it: false,
+            alternatives: Vec::new(),
             nodes: Vec::new(),
             labels: 0,
             data: Vec::new(),
@@ -238,11 +277,15 @@ impl Block {
     pub fn thumb(state: ItState) -> Self {
         Self {
             entry: state,
+            state,
             ..Self::new(Isa::T32)
         }
     }
 
     pub fn clear(&mut self) {
+        self.state = self.entry;
+        self.aligned_in_it = false;
+        self.alternatives.clear();
         self.nodes.clear();
         self.data.clear();
         self.labels = 0;
@@ -278,6 +321,7 @@ impl Block {
             return self.error(BlockErrorKind::InvalidAlignment(n), None);
         }
         if n > 1 {
+            self.aligned_in_it = self.state.slot() != ItSlot::Outside;
             self.nodes.push(Node::Align(n));
         }
         self
@@ -295,6 +339,10 @@ impl Block {
         }
         if target.is_some() && inst.code.relative().is_none() && !inst.bx_pc() {
             return self.error(BlockErrorKind::Encode(Error::Operand), target);
+        }
+        self.state = self.state.after(Some(inst.code), inst.fields);
+        if self.state.slot() == ItSlot::Outside {
+            self.aligned_in_it = false;
         }
         self.nodes.push(Node::Instruction(input, target));
         self
@@ -328,6 +376,82 @@ impl Block {
     }
     pub fn push_exact_target(&mut self, inst: Instruction, target: impl Into<Target>) -> &mut Self {
         self.append(Input::Exact(inst), Some(target.into()))
+    }
+
+    fn assembled(
+        &mut self,
+        mut request: Assembly,
+        ops: &[Operand],
+        target: Option<Target>,
+    ) -> &mut Self {
+        // Immediate BLX in Arm state has no condition field. The guard skips
+        // the call by branching to its own architectural PC.
+        if self.isa == Isa::A32
+            && request.mnemonic == Mnemonic::BLX
+            && matches!(ops, [Operand::Address(_)])
+            && let Some(c) = request
+                .condition
+                .filter(|c| !matches!(c, Condition::Al | Condition::Nv))
+        {
+            let guard = skip(Code::B_A1, c, 0);
+            self.append(Input::Offset(guard), None);
+            request.condition = None;
+        }
+        let input = match Input::select(self.isa, self.state.slot(), request, ops, target.is_some())
+        {
+            Ok(input) => input,
+            Err(e) => return self.error(BlockErrorKind::Encode(e), target),
+        };
+        if self.aligned_in_it {
+            // Padding may consume any of the remaining IT slots. Keep only
+            // encodings of the requested operation with its original condition.
+            let request = Assembly {
+                condition: input.inst().condition(),
+                ..request
+            };
+            let mut state = self.state;
+            while state.slot() != ItSlot::Outside {
+                state = state.advance();
+                if state.slot() != self.state.slot()
+                    && let Ok(candidate) =
+                        Input::select(self.isa, state.slot(), request, ops, target.is_some())
+                {
+                    self.alternatives
+                        .push((self.nodes.len(), Node::Instruction(candidate, target)));
+                }
+            }
+        }
+        self.append(input, target)
+    }
+
+    /// Selects an encoding in the current logical IT slot. Alignment can change
+    /// the encoding, but not the requested operation or its execution condition.
+    pub fn emit(&mut self, mnemonic: impl Into<Assembly>, operands: &[Operand]) -> &mut Self {
+        self.assembled(mnemonic.into(), operands, None)
+    }
+
+    /// Binds the address operand of a complete assembly request.
+    pub fn emit_target(
+        &mut self,
+        mnemonic: impl Into<Assembly>,
+        operands: &[Operand],
+        target: impl Into<Target>,
+    ) -> &mut Self {
+        self.assembled(mnemonic.into(), operands, Some(target.into()))
+    }
+
+    /// Appends a direct branch or call with a single address operand.
+    pub fn branch(
+        &mut self,
+        mnemonic: impl Into<Assembly>,
+        target: impl Into<Target>,
+    ) -> &mut Self {
+        let request = mnemonic.into();
+        let target = Some(target.into());
+        if !matches!(request.mnemonic, Mnemonic::B | Mnemonic::BL | Mnemonic::BLX) {
+            return self.error(BlockErrorKind::Encode(Error::Operand), target);
+        }
+        self.assembled(request, &[Operand::Address(0)], target)
     }
 
     fn mapped(&mut self, map: &DecodedMap, ip: Option<u32>, input: impl BlockInput) -> &mut Self {
@@ -465,8 +589,8 @@ impl Isa {
 
 struct Plan<'a> {
     block: &'a Block,
+    steps: Vec<(&'a Node, usize)>,
     layout: BlockLayout,
-    sizes: Vec<usize>,
     it: Vec<Range<usize>>,
 }
 
@@ -481,8 +605,8 @@ impl<'a> Plan<'a> {
         };
         Self {
             block,
+            steps: block.nodes.iter().map(|node| (node, 0)).collect(),
             layout,
-            sizes: vec![0; block.nodes.len()],
             it: Vec::new(),
         }
     }
@@ -493,7 +617,22 @@ impl<'a> Plan<'a> {
         self.it.clear();
         let mut state = layout.entry;
         let mut len = 0;
-        for (node, size) in self.block.nodes.iter().zip(&mut self.sizes) {
+        let mut alternatives = self.block.alternatives.iter().peekable();
+        for (i, (node, size)) in self.steps.iter_mut().enumerate() {
+            if alternatives.peek().is_some_and(|(at, _)| *at == i) {
+                let mut selected = &self.block.nodes[i];
+                while let Some((_, candidate)) = alternatives.next_if(|(at, _)| *at == i) {
+                    if let Node::Instruction(input, _) = candidate
+                        && input.inst().slot == state.slot()
+                    {
+                        selected = candidate;
+                    }
+                }
+                if !core::ptr::eq(*node, selected) {
+                    *size = 0;
+                    *node = selected;
+                }
+            }
             let ip = layout.ip.wrapping_add(len as u32);
             let err = |kind, target| BlockError {
                 block: index,
@@ -501,7 +640,7 @@ impl<'a> Plan<'a> {
                 target,
                 kind,
             };
-            match *node {
+            match **node {
                 Node::Error(kind, target) => return Err(err(kind, target)),
                 Node::Place(label) => {
                     let slot = layout
@@ -578,7 +717,7 @@ impl<'a> Plan<'a> {
         let start = out.len();
         let mut state = self.layout.entry;
         out.reserve(self.layout.len);
-        for (node, &size) in self.block.nodes.iter().zip(&self.sizes) {
+        for &(node, size) in &self.steps {
             let ip = self.layout.ip.wrapping_add((out.len() - start) as u32);
             let err = |kind, target| BlockError {
                 block: index,
@@ -632,22 +771,24 @@ impl<'a> Plan<'a> {
     }
 }
 
-fn skip(code: Code, c: Condition, ip: u32, len: u32) -> Result<Encoded, Error> {
+fn skip(code: Code, c: Condition, target: u32) -> Instruction {
     let inverse = Condition::ALL[c as usize ^ 1];
-    let i = Instruction::new(
+    Instruction::new(
         code,
         ItSlot::Outside,
         Some(inverse),
-        &[Operand::Address(ip.wrapping_add(len))],
-    )?;
-    encode(&i, ip)
+        &[Operand::Address(target)],
+    )
+    .unwrap()
 }
 
 impl Instruction {
     fn exchange(self, mut ip: u32, out: &mut Vec<u8>) -> Result<(), Error> {
         let code = if self.code.isa() == Isa::A32 {
             if let Some(c) = self.condition().filter(|&c| c != Condition::Al) {
-                out.extend_from_slice(skip(Code::B_A1, c, ip, 8)?.bytes());
+                out.extend_from_slice(
+                    encode(&skip(Code::B_A1, c, ip.wrapping_add(8)), ip)?.bytes(),
+                );
                 ip = ip.wrapping_add(4);
             }
             Code::BL_I_A2
@@ -678,7 +819,8 @@ impl Instruction {
             |code, ops: &[Operand]| encode(&Self::new(code, self.slot, self.condition(), ops)?, ip);
         match self.code {
             Code::B_T1 | Code::B_T3 if len == 6 => {
-                out.extend_from_slice(skip(Code::B_T1, self.condition().unwrap(), ip, 6)?.bytes());
+                let guard = skip(Code::B_T1, self.condition().unwrap(), ip.wrapping_add(6));
+                out.extend_from_slice(encode(&guard, ip)?.bytes());
             }
             Code::CBZ_T1 | Code::CBNZ_T1 => {
                 let inv = if self.code == Code::CBZ_T1 {
@@ -725,7 +867,7 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
                 && inst.condition() != Some(Condition::Al)
                 && plans.get(*b).is_some_and(|plan| plan.block.isa == Isa::T32)
             {
-                plans[i].sizes[j] = 8;
+                plans[i].steps[j].1 = 8;
             }
         }
     }
@@ -736,8 +878,8 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
         let mut changed = false;
         for i in 0..plans.len() {
             let mut ip = plans[i].layout.ip;
-            for (j, node) in plans[i].block.nodes.iter().enumerate() {
-                let len = plans[i].sizes[j];
+            for j in 0..plans[i].steps.len() {
+                let (node, len) = plans[i].steps[j];
                 if let Node::Instruction(Input::Flexible(inst), target) = *node
                     && let Some((code, next)) = (match (inst.code, len) {
                         (Code::B_T1 | Code::B_T2 | Code::ADR_T1 | Code::LDR_L_T1, 2) => {
@@ -772,7 +914,7 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
                         .encode(Isa::T32.pc(at), dest)
                         .is_err()
                     {
-                        plans[i].sizes[j] = next;
+                        plans[i].steps[j].1 = next;
                         changed = true;
                     }
                 }

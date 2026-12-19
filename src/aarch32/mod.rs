@@ -11,7 +11,7 @@ mod system;
 
 pub use crate::arm::FloatImm;
 use alias::Binding;
-pub use alias::{Preferred, assemble};
+pub use alias::{Assembly, Preferred, assemble};
 pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
