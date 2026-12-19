@@ -18,7 +18,7 @@ pub use it::{Condition, ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};
 pub use memory::{Memory, Offset, Writeback};
 pub use operand::{
-    BankedRegister, Barrier, BitRange, Operand, Psr, Register, Shift, ShiftKind, VReg,
+    BankedRegister, Barrier, BitRange, Operand, Psr, RegList, Register, Shift, ShiftKind, VReg,
 };
 use operand::{Base, Slot};
 pub use record::{Decoded, Decoder, Encoded, encode};
@@ -230,6 +230,13 @@ impl Instruction {
         self.code.constrained(self)
     }
 
+    fn list(&self) -> RegList {
+        let Some(Operand::Vectors(list)) = self.operand(1) else {
+            unreachable!()
+        };
+        list
+    }
+
     pub fn operand(&self, index: usize) -> Option<Operand> {
         self.code.slots().get(index).map(|s| s.read(self))
     }
@@ -273,6 +280,10 @@ impl fmt::Display for Instruction {
             _ => false,
         });
         if unnamed
+            || matches!(self.code.slots().get(1), Some(Slot::Vectors { .. })) && {
+                let list = self.list();
+                list.count == 0 || list.registers().is_none()
+            }
             || preferred.bits.is_some_and(|bits| !bits.valid())
             || matches!(self.code.binding(), Binding::Repeated)
                 && matches!(self.operand(1), Some(Operand::Immediate(n)) if (n.value() as i64) < 0)
@@ -315,6 +326,21 @@ impl fmt::Display for Instruction {
                 Operand::Register(r) => write!(f, "{r}")?,
                 Operand::Vector(r) => f.write_str(r.name())?,
                 Operand::Lane(r, n) => write!(f, "{}[{n}]", r.name())?,
+                Operand::Vectors(list) => {
+                    f.write_str("{")?;
+                    for (i, reg) in list.registers().unwrap().enumerate() {
+                        if i != 0 {
+                            f.write_str(", ")?;
+                        }
+                        f.write_str(reg.name())?;
+                    }
+                    f.write_str("}")?;
+                }
+                Operand::Address(_)
+                    if matches!(self.code.slots().get(1), Some(Slot::Vectors { .. })) =>
+                {
+                    f.write_str("pc")?
+                }
                 Operand::Writeback(r) => write!(f, "{r}!")?,
                 Operand::Barrier(option) => f.write_str(option.name().unwrap())?,
                 Operand::Psr(psr) => psr.write(f)?,

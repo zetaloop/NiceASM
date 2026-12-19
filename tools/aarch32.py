@@ -14,6 +14,7 @@ MULTIPLE = {"ldstm", "ldstexcept"}
 COPROCESSOR = {"movcpgp32", "movcpgp64", "cp_mov32", "cp_mov64"}
 CP_MEMORY = {"ldstcp", "cp_ldst"}
 FP_MEMORY = {"ldstsimdfp", "simdfp_ldst"}
+TABLE = {"simd3reg_tbl", "simd_tbl"}
 VECTOR = {
     "movsimdgp",
     "simd_dup_el",
@@ -410,7 +411,26 @@ class Form:
         return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
     def slots(self) -> list[str]:
+        if self.group in TABLE:
+            assert "length : integer = UInt(len)+1" in self.decode
+            return [
+                f"Slot::Vector(VReg::D0,{self.wire('D', 'Vd')})",
+                f"Slot::Vectors{{base:VReg::D0,first:{self.wire('N', 'Vn')},count:{self.wire('len')},bias:1}}",
+                f"Slot::Vector(VReg::D0,{self.wire('M', 'Vm')})",
+            ]
         if self.group in FP_MEMORY:
+            if "reglist>" in self.template:
+                double = "<dreglist>" in self.template
+                assert double == ("UInt(imm8) DIVRM 2" in self.decode)
+                kind = "D" if double else "S"
+                start = aarch32_vector.wire(self, kind, "d")
+                assert self.fields["imm8"] == (0, 8)
+                count = "&[(1,7)]" if double else self.wire("imm8")
+                base = "Updated" if "<Rn>!" in self.template else "Register"
+                return [
+                    "Slot::Address" if self.literal() else f"Slot::Base(Base::{base})",
+                    f"Slot::Vectors{{base:VReg::{kind}0,first:{start},count:{count},bias:0}}",
+                ]
             kind = "S" if "<Sd>" in self.template else "D"
             reg = f"Slot::Vector(VReg::{kind}0,{aarch32_vector.wire(self, kind, 'd')})"
             address = (
@@ -639,7 +659,7 @@ class Form:
         if self.literal():
             align = "AlignDownSize(PC32(),4)" in self.operation
             assert align or self.encoding == "Arm"
-            if self.address_form == "unindexed":
+            if self.address_form == "unindexed" or "reglist>" in self.template:
                 return f"Some(Relative{{wire:&[],shift:0,kind:OffsetKind::Add,invert:0,align:{str(align).lower()}}})"
             assert "add : boolean = (U == '1')" in self.decode
             keys = [k for k in self.fields if k.startswith("imm")]
@@ -709,6 +729,21 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
+        if self.group in TABLE:
+            assert checks == ["n+length > 32"]
+            return "inst.list().registers().is_none()"
+        if self.group in FP_MEMORY and "reglist>" in self.template:
+            assert self.fields["W"] == (21, 1)
+            tests = ["inst.list().count == 0", "inst.list().registers().is_none()"]
+            if "regs > 16" in self.decode:
+                tests.append("inst.list().count > 16")
+                if self.value & 1:
+                    tests.append(
+                        "u16::from(inst.list().first.number())+u16::from(inst.list().count)>16"
+                    )
+            if not self.literal():
+                tests.append(rn)
+            return " || ".join(tests)
         if self.group in VECTOR | FP_MEMORY:
             return aarch32_vector.constraints(self, checks)
         if self.group in CP_MEMORY:
@@ -901,6 +936,7 @@ def forms(source: Path):
                     | COPROCESSOR
                     | CP_MEMORY
                     | FP_MEMORY
+                    | TABLE
                     | VECTOR
                     and group
                     not in {
@@ -918,8 +954,6 @@ def forms(source: Path):
                 ):
                     continue
                 name = row.attrib["encname"]
-                if group in FP_MEMORY and not name.startswith(("VLDR", "VSTR")):
-                    continue
                 if group in VECTOR:
                     # The encoding index can list multiple subranges of one immediate field.
                     if name in selected:
@@ -1015,7 +1049,24 @@ def forms(source: Path):
                 if group in CP_MEMORY:
                     yield from coprocessor_memory(form)
                     continue
+                if group in TABLE:
+                    assert ".8" in text
+                    yield replace(form, mnemonic=form.mnemonic + "_8")
+                    continue
                 if group in FP_MEMORY:
+                    if "reglist>" in text:
+                        if form.encoding == "Arm" and "<Rn>{!}" in text:
+                            pc = 15 << fields["Rn"][0]
+                            both = pc | 1 << fields["W"][0]
+                            yield replace(
+                                form,
+                                name=form.name.replace("_", "_L_", 1),
+                                mask=mask | both,
+                                value=value | pc,
+                            )
+                            form = replace(form, excluded=[*form.excluded, (both, pc)])
+                        yield form
+                        continue
                     if ".16" in text:
                         form.mnemonic += "_16"
                     if (
@@ -1154,7 +1205,9 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     codes = [f.name for f in rows]
     reversed_ops = aarch32_vector.comparisons(source, rows)
     mnemonics = sorted(
-        {n for f in rows for n in (f.mnemonic, f.spelling())} | reversed_ops.keys()
+        {n for f in rows for n in (f.mnemonic, f.spelling())}
+        | reversed_ops.keys()
+        | {"VPUSH", "VPOP"}
     )
     mnemonics.extend(
         n + s for n in ("LSL", "LSR", "ASR", "ROR", "RRX") for s in ("", "S")

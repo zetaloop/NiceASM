@@ -238,8 +238,44 @@ impl VReg {
         Operand::Lane(self, index)
     }
 
+    fn advance(self, delta: u16) -> Option<Self> {
+        let limit = if self.bits() == 128 { 16 } else { 32 };
+        (u16::from(self.number()) + delta < limit).then(|| Self(self.0 + delta as u8))
+    }
+
     pub(super) fn next_single(self) -> Option<Self> {
-        (self.0 < Self::S31.0).then_some(Self(self.0 + 1))
+        self.advance(1).filter(|r| r.bits() == 32)
+    }
+}
+
+/// An ordered register list within one S, D or Q bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegList {
+    pub first: VReg,
+    pub count: u8,
+    pub stride: u8,
+}
+
+impl RegList {
+    pub const fn new(first: VReg, count: u8) -> Self {
+        Self {
+            first,
+            count,
+            stride: 1,
+        }
+    }
+
+    /// Returns `None` if the final register would be outside the bank.
+    pub fn registers(self) -> Option<impl ExactSizeIterator<Item = VReg>> {
+        self.first
+            .advance(u16::from(self.count.saturating_sub(1)) * u16::from(self.stride))?;
+        Some((0..self.count).map(move |i| VReg(self.first.0 + i * self.stride)))
+    }
+}
+
+impl From<RegList> for Operand {
+    fn from(list: RegList) -> Self {
+        Self::Vectors(list)
     }
 }
 
@@ -254,6 +290,7 @@ pub enum Operand {
     Register(Register),
     Vector(VReg),
     Lane(VReg, u8),
+    Vectors(RegList),
     Writeback(Register),
     Barrier(Barrier),
     Psr(Psr),
@@ -319,6 +356,7 @@ pub(super) enum Base {
     Always,
     UnlessListed,
     Register,
+    Updated,
     Stack,
 }
 
@@ -326,11 +364,11 @@ impl Base {
     pub(super) fn read(self, word: u32) -> Operand {
         let reg = match self {
             Self::Always | Self::UnlessListed => Register::ALL[(word >> 8 & 7) as usize],
-            Self::Register => Register::ALL[(word >> 16 & 15) as usize],
+            Self::Register | Self::Updated => Register::ALL[(word >> 16 & 15) as usize],
             Self::Stack => Register::SP,
         };
         let writeback = match self {
-            Self::Always => true,
+            Self::Always | Self::Updated => true,
             Self::UnlessListed => word & (1 << reg as u8) == 0,
             Self::Register | Self::Stack => word & (1 << 21) != 0,
         };
@@ -351,6 +389,7 @@ impl Base {
             Self::Always if wb == 0 => Err(Error::Operand),
             Self::Always | Self::UnlessListed if (r as u8) < 8 => Ok((r as u32) << 8),
             Self::Register => Ok((r as u32) << 16 | wb),
+            Self::Updated if wb != 0 => Ok((r as u32) << 16 | wb),
             Self::Stack if r == Register::SP => Ok(wb),
             _ => Err(Error::Operand),
         }
@@ -366,6 +405,12 @@ pub(super) enum Slot {
     Reg(Wire),
     Vector(VReg, Wire),
     Lane(VReg, Wire, Wire),
+    Vectors {
+        base: VReg,
+        first: Wire,
+        count: Wire,
+        bias: u8,
+    },
     Angle(Wire),
     Fraction(Wire, u8),
     Constant(u32),
@@ -374,7 +419,11 @@ pub(super) enum Slot {
     FixedShift(ShiftKind, Wire),
     Rotate(u8),
     Saturation(Wire, u8),
-    Bits { lsb: Wire, end: u8, width: bool },
+    Bits {
+        lsb: Wire,
+        end: u8,
+        width: bool,
+    },
     Variable(u8, u8),
     Fixed(Register),
     Barrier(bool),
@@ -408,6 +457,16 @@ impl Slot {
             Self::Lane(base, wire, idx) => {
                 VReg(base.0 + read(wire, w) as u8).lane(read(idx, w) as u8)
             }
+            Self::Vectors {
+                base,
+                first,
+                count,
+                bias,
+            } => RegList::new(
+                VReg(base.0 + read(first, w) as u8),
+                read(count, w) as u8 + bias,
+            )
+            .into(),
             Self::Constant(n) => n.into(),
             Self::Fraction(wire, width) => (i32::from(width) - read(wire, w) as i32).into(),
             Self::Angle(wire) => {
@@ -498,6 +557,21 @@ impl Slot {
             }
             (Self::Lane(base, wire, idx), Operand::Lane(r, n)) if r.bits() == base.bits() => {
                 write(wire, r.number().into())? | write(idx, n.into())?
+            }
+            (
+                Self::Vectors {
+                    base,
+                    first,
+                    count,
+                    bias,
+                },
+                Operand::Vectors(list),
+            ) if list.first.bits() == base.bits() && list.stride == 1 => {
+                write(first, list.first.number().into())?
+                    | write(
+                        count,
+                        list.count.checked_sub(bias).ok_or(Error::Operand)?.into(),
+                    )?
             }
             (Self::Fraction(wire, width), Operand::Immediate(v)) => {
                 let raw = u64::from(width).wrapping_sub(v.value());

@@ -58,7 +58,11 @@ impl Instruction {
         };
         let mut bits = None;
         let mut stack = None;
-        if let Some(Operand::List(list)) = last
+        if matches!(name, M::VLDM | M::VSTMDB) && self.operand(0) == Some(Register::SP.writeback())
+        {
+            name = if name == M::VLDM { M::VPOP } else { M::VPUSH };
+            count = 1;
+        } else if let Some(Operand::List(list)) = last
             && matches!(name, M::LDM | M::STMDB)
             && self.operand(0) == Some(Register::SP.writeback())
             && list.count_ones() > 1
@@ -130,6 +134,9 @@ impl Preferred<'_> {
         }
         if let Some(list) = self.stack {
             return Some(Operand::List(list));
+        }
+        if matches!(self.name, Mnemonic::VPUSH | Mnemonic::VPOP) {
+            return self.inst.operand(1);
         }
         if matches!(self.name, Mnemonic::LDC | Mnemonic::STC) {
             return match i {
@@ -277,6 +284,13 @@ impl Code {
         }
         if ops.len() == slots.len() {
             let inst = Instruction::build(self, slot, cond, |i| {
+                if matches!(
+                    (slots[i], ops[i]),
+                    (Slot::Address, Operand::Register(Register::PC))
+                ) && matches!(slots.get(1), Some(Slot::Vectors { .. }))
+                {
+                    return Operand::Address(self.isa().pc(ip));
+                }
                 if let (
                     Slot::Address,
                     Operand::Memory(Memory {
@@ -376,6 +390,24 @@ pub fn assemble(
     let spelling;
     let mut ops = operands;
     let mut base = mnemonic;
+    if matches!(mnemonic, Mnemonic::VPUSH | Mnemonic::VPOP) {
+        let [list] = operands else {
+            return Err(Error::OperandCount);
+        };
+        let op = if mnemonic == Mnemonic::VPOP {
+            Mnemonic::VLDM
+        } else {
+            Mnemonic::VSTMDB
+        };
+        return select(
+            isa,
+            slot,
+            condition,
+            op,
+            &[Register::SP.writeback(), *list],
+            ip,
+        );
+    }
     if let [d, m, Operand::Immediate(n)] = operands
         && let Some(alias) = mnemonic.shift_alias(n.value())
     {
