@@ -22,6 +22,8 @@ CONTROL = {
     "dcps",
     "eret",
     "setpan",
+    "cps",
+    "cps16",
 }
 TRANSFERS = {
     "lddlit",
@@ -393,8 +395,15 @@ class Form:
             case "setpan" | "setpan16" | "hlt16":
                 key = next(k for k in self.fields if k.startswith("imm"))
                 return [f"Slot::Imm({self.wire(key)},0)"]
-            case "cps16":
-                return ["Slot::Endian" if "E" in self.fields else "Slot::Interrupts"]
+            case "cps" | "cps16":
+                if "<endian_specifier>" in self.template:
+                    return [f"Slot::Endian({self.fields['E'][0]})"]
+                slots = []
+                if "<iflags>" in self.template:
+                    slots.append(f"Slot::Interrupts({self.fields['F'][0]})")
+                if "<mode>" in self.template:
+                    slots.append(f"Slot::Imm({self.wire('mode')},0)")
+                return slots
             case (
                 "dpint16_2l"
                 | "addsub16_2h"
@@ -481,7 +490,6 @@ class Form:
             "BitCount(registers) < 1": "inst.fields & 255 == 0"
             if self.group == "ldstm16"
             else "inst.fields & 511 == 0",
-            "A::I::F == '000'": "inst.fields & 7 == 0",
             "op == '00' && imm5 == '00000' && InITBlock()": "inst.fields & 0x1fc0 == 0 && inst.slot != ItSlot::Outside",
             "d == 15 && InITBlock() && !LastInITBlock()": "inst.fields & 0x87 == 0x87 && matches!(inst.slot, ItSlot::Inside(_))",
             "n == 15 && m == 15": "inst.fields & 255 == 255",
@@ -493,6 +501,14 @@ class Form:
             else "(inst.fields >> 3) & 15 == 15",
         }
         checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
+        if self.group in ("cps", "cps16"):
+            tests = []
+            if "<iflags>" in self.template:
+                assert "A::I::F == '000'" in self.decode
+                tests.append(f"inst.fields & {7 << self.fields['F'][0]:#x} == 0")
+            if "InITBlock()" in self.decode:
+                tests.append(rules["InITBlock()"])
+            return " || ".join(tests)
         if self.group in CONTROL:
             rules["cond != '1110'"] = (
                 "inst.fields >> 28 != 14" if self.predicate() != "Always" else "false"
@@ -686,6 +702,15 @@ def forms(source: Path):
                 op = root.find("ps_section/ps[@secttype='Operation']/pstext")
                 assert body is not None and op is not None
                 decode = " ".join("".join(body.itertext()).split())
+                if group == "cps" and "imod[1]" in decode:
+                    # Inactive CPS fields must be zero and have no assembly operand.
+                    assert [fields[k][0] for k in "AIF"] == list(
+                        range(fields["A"][0], fields["F"][0] - 1, -1)
+                    )
+                    if "<iflags>" not in text:
+                        should |= 7 << fields["F"][0]
+                    if "<mode>" not in text:
+                        should |= 31 << fields["mode"][0]
                 if (
                     group in TRANSFERS
                     and "<label>" in text

@@ -263,8 +263,8 @@ pub(super) enum Slot {
     Modified,
     StackList(u8),
     Memory(AddressForm, Writeback),
-    Endian,
-    Interrupts,
+    Endian(u8),
+    Interrupts(u8),
     Imm(Wire, u8),
     Address,
     It,
@@ -318,8 +318,8 @@ impl Slot {
                 ..form.read(w)
             }
             .into(),
-            Self::Endian => Operand::BigEndian(w & 8 != 0),
-            Self::Interrupts => Operand::Interrupts((w & 7) as u8),
+            Self::Endian(pos) => Operand::BigEndian(w >> pos & 1 != 0),
+            Self::Interrupts(pos) => Operand::Interrupts((w >> pos & 7) as u8),
             Self::Imm(wire, shift) => Operand::Immediate(read(wire, w) << shift),
             Self::Address => Operand::Address(inst.target),
             Self::It => Operand::It(ItState(w as u8)),
@@ -385,8 +385,10 @@ impl Slot {
                 u32::from(bits & 255) | u32::from(bits >> extra) << 8
             }
             (Self::Memory(form, wb), Operand::Memory(m)) if m.writeback == wb => form.encode(m)?,
-            (Self::Endian, Operand::BigEndian(big)) => u32::from(big) << 3,
-            (Self::Interrupts, Operand::Interrupts(mask)) if mask < 8 => u32::from(mask),
+            (Self::Endian(pos), Operand::BigEndian(big)) => u32::from(big) << pos,
+            (Self::Interrupts(pos), Operand::Interrupts(mask)) if mask < 8 => {
+                u32::from(mask) << pos
+            }
             (Self::Imm(wire, shift), Operand::Immediate(v)) if v & ((1 << shift) - 1) == 0 => {
                 write(wire, v >> shift)?
             }
