@@ -69,6 +69,11 @@ impl Decoded {
         self.ip
     }
 
+    /// Includes PC as the register source of BX at this placement.
+    pub fn branch_target(&self) -> Option<u32> {
+        self.inst.branch_at(self.ip)
+    }
+
     pub const fn it_state(&self) -> ItState {
         self.state
     }
@@ -80,7 +85,10 @@ impl Decoded {
     pub fn unpredictable(&self) -> bool {
         let code = self.inst.code;
         let word = self.raw.word(code);
-        !self.state.valid() || self.inst.unpredictable() || code.canonical(word) != word
+        !self.state.valid()
+            || self.inst.unpredictable()
+            || code.canonical(word) != word
+            || self.inst.bx_pc() && self.branch_target().is_none()
     }
 
     pub fn encode(&self, ip: u32) -> Result<Encoded, Error> {

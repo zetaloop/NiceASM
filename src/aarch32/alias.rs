@@ -391,6 +391,33 @@ pub fn assemble(
     let spelling;
     let mut ops = operands;
     let mut base = mnemonic;
+    if matches!(mnemonic, Mnemonic::ADD | Mnemonic::SUB)
+        && let [d, Operand::Register(Register::PC), Operand::Immediate(n)] = operands
+    {
+        let delta = n.sized(32)? as u32;
+        let subtract = mnemonic == Mnemonic::SUB;
+        let pc = isa.pc(ip) & !3;
+        let target = if subtract {
+            pc.wrapping_sub(delta)
+        } else {
+            pc.wrapping_add(delta)
+        };
+        let args = [*d, Operand::Address(target)];
+        return choose(
+            isa,
+            slot,
+            condition,
+            Mnemonic::ADR,
+            &args,
+            ip,
+            Mnemonic::ADR.candidates().iter().copied().filter(|code| {
+                matches!(
+                    code.relative().unwrap().kind,
+                    super::OffsetKind::Sub | super::OffsetKind::SubRotated
+                ) == subtract
+            }),
+        );
+    }
     if matches!(mnemonic, Mnemonic::VPUSH | Mnemonic::VPOP) {
         let [list] = operands else {
             return Err(Error::OperandCount);
@@ -629,13 +656,33 @@ fn select(
     ops: &[Operand],
     ip: u32,
 ) -> Result<Encoded, Error> {
+    choose(
+        isa,
+        slot,
+        condition,
+        base,
+        ops,
+        ip,
+        base.candidates().iter().copied(),
+    )
+}
+
+fn choose(
+    isa: Isa,
+    slot: ItSlot,
+    condition: Option<Condition>,
+    base: Mnemonic,
+    ops: &[Operand],
+    ip: u32,
+    candidates: impl Iterator<Item = Code>,
+) -> Result<Encoded, Error> {
     let mut error = Error::OperandCount;
-    for &code in base.candidates() {
+    for code in candidates {
         if code.isa() != isa {
             continue;
         }
         match code.construct(slot, condition, ops, ip).and_then(|i| {
-            if i.mnemonic() != base || i.unpredictable() {
+            if i.mnemonic() != base || i.unpredictable() || i.bx_pc() && i.branch_at(ip).is_none() {
                 return Err(Error::Condition);
             }
             encode(&i, ip)

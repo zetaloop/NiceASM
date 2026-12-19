@@ -219,15 +219,52 @@ impl Instruction {
         }
     }
 
+    fn adr_pc(&self) -> bool {
+        matches!(self.code, Code::ADR_A1 | Code::ADR_A2) && self.fields >> 12 & 15 == 15
+    }
+
+    fn bx_pc(&self) -> bool {
+        self.mnemonic() == Mnemonic::BX && self.operand(0) == Some(Register::PC.into())
+    }
+
+    /// Instruction set entered when the transfer is taken, if statically known.
+    pub fn branch_isa(&self) -> Option<Isa> {
+        if self.adr_pc() {
+            return Some(if self.target & 1 != 0 {
+                Isa::T32
+            } else {
+                Isa::A32
+            });
+        }
+        if self.bx_pc() {
+            return Some(Isa::A32);
+        }
+        self.code.relative()?.is_branch().then(|| match self.code {
+            Code::BL_I_A2 => Isa::T32,
+            Code::BL_I_T2 => Isa::A32,
+            _ => self.code.isa(),
+        })
+    }
+
+    /// Unambiguous destination byte address. The Thumb state bit is separate.
     pub fn branch_target(&self) -> Option<u32> {
-        self.code
-            .relative()
-            .filter(|r| r.is_branch())
-            .map(|_| self.target)
+        if self.adr_pc() {
+            return (self.target & 3 != 2).then_some(self.target & !1);
+        }
+        self.code.relative()?.is_branch().then_some(self.target)
+    }
+
+    fn branch_at(&self, ip: u32) -> Option<u32> {
+        if self.bx_pc() {
+            let pc = self.code.isa().pc(ip);
+            (pc & 3 == 0).then_some(pc)
+        } else {
+            self.branch_target()
+        }
     }
 
     pub fn unpredictable(&self) -> bool {
-        self.code.constrained(self)
+        self.code.constrained(self) || self.adr_pc() && self.target & 3 == 2
     }
 
     fn list(&self) -> RegList {
