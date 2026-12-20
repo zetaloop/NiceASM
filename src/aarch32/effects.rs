@@ -1,5 +1,6 @@
 mod banked;
 mod float;
+mod integer;
 mod multiple;
 mod shift;
 pub(super) use shift::{Motion, ShiftRule};
@@ -13,6 +14,16 @@ use super::{Access, Condition, Flag, Instruction, Operand, Psr, Register, Runs, 
 
 pub(super) enum Rule {
     None,
+    Integer(u8, &'static [u32]),
+    BitField(bool),
+    SelectBytes,
+    Upper,
+    Adr,
+    Branch {
+        link: bool,
+        relative: bool,
+    },
+    CompareBranch(bool),
     Banked,
     List {
         load: bool,
@@ -79,6 +90,8 @@ pub enum RegisterInput {
     Register(Register),
     /// One NZCV bit in bit zero.
     Flag(Flag),
+    /// One of CPSR.GE[3:0], returned in bit zero.
+    Ge(u8),
     /// One raw system register bit, returned in bit zero.
     System {
         register: super::SysReg,
@@ -116,6 +129,7 @@ pub struct Effects<'a, V = ()> {
     instruction: &'a Instruction,
     env: Environment,
     pub(super) raw_condition: Option<Condition>,
+    pub(super) other_source: Option<Register>,
     values: V,
 }
 
@@ -171,6 +185,7 @@ impl Instruction {
             instruction: self,
             env: Environment::default(),
             raw_condition: None,
+            other_source: None,
             values: (),
         }
     }
@@ -203,6 +218,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             instruction: self.instruction,
             env: self.env,
             raw_condition: self.raw_condition,
+            other_source: self.other_source,
             values: Snapshot(read),
         }
     }
@@ -215,7 +231,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
         c.evaluate(|f| self.values.read(RegisterInput::Flag(f)).map(|v| v & 1 != 0))
     }
 
-    fn flag_access(&self, evaluate: bool) -> (FlagEffects, Option<bool>) {
+    fn flag_access(&self, evaluate: bool) -> (FlagEffects, Option<bool>, Option<u8>) {
         let inst = self.instruction;
         let mut flags = inst.code.flag_effects(inst);
         let mut execute = Some(true);
@@ -251,14 +267,15 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             flags.read |= required;
             flags.conditional_read &= !required;
         }
+        let mut count = None;
         if flags.written & Flag::C.mask() != 0
             && let Some(reg) = inst.code.shift_count(inst.fields)
         {
-            match self
+            count = self
                 .values
                 .read(RegisterInput::Register(reg))
-                .map(|n| n as u8)
-            {
+                .map(|n| n as u8);
+            match count {
                 Some(0) => {
                     flags.written &= !Flag::C.mask();
                     flags.conditional_write &= !Flag::C.mask();
@@ -267,12 +284,12 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
                 _ => {}
             }
         }
-        (flags, execute)
+        (flags, execute, count)
     }
 
     pub fn registers(&self, mut emit: impl FnMut(RegisterAccess)) {
         let rule = self.instruction.code.register_rule();
-        let (flags, execute) = self.flag_access(!matches!(rule, Rule::None));
+        let (flags, execute, count) = self.flag_access(!matches!(rule, Rule::None));
         for (mask, access) in [
             (flags.read & !flags.conditional_read, Access::Read),
             (flags.conditional_read, Access::ConditionalRead),
@@ -290,6 +307,23 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
         }
         match rule {
             Rule::None => {}
+            Rule::Integer(writes, reads) => {
+                self.integer(writes, reads, flags, count, conditional, &mut emit)
+            }
+            Rule::BitField(insert) => self.bit_field(insert, conditional, &mut emit),
+            Rule::SelectBytes => self.select_bytes(conditional, &mut emit),
+            Rule::Upper => self.core(0, true, conditional, 0xffff0000, &mut emit),
+            Rule::Adr => {
+                emit(RegisterAccess::new(
+                    Storage::Register(Register::PC),
+                    RegisterAccess::direction(false, conditional),
+                    2,
+                    30,
+                ));
+                self.core(0, true, conditional, u32::MAX, &mut emit);
+            }
+            Rule::Branch { link, relative } => self.branch(link, relative, conditional, &mut emit),
+            Rule::CompareBranch(nonzero) => self.compare_branch(nonzero, conditional, &mut emit),
             Rule::Banked => self.banked(conditional, &mut emit),
             Rule::List { load, pair } => self.multiple(load, pair, conditional, &mut emit),
             Rule::Vectors { load, limit } => self.vectors(load, limit, conditional, &mut emit),

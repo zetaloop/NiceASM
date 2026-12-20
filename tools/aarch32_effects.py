@@ -26,8 +26,8 @@ def list_limit(f: Form) -> int:
     return 32
 
 
-def element_bits(f: Form) -> int:
-    pos, size = f.fields["size"]
+def element_bits(f: Form, field: str = "size") -> int:
+    pos, size = f.fields[field]
     assert size == 2 and f.mask >> pos & 3 == 3
     return 8 << (f.value >> pos & 3)
 
@@ -266,6 +266,67 @@ def packed_integer(f: Form) -> str:
     return f"Packed(effects::Inputs::{kind},{width})"
 
 
+def integer(f: Form) -> str:
+    op = f.operation
+    slots = f.slots()
+    if "CBWritePC(" in op:
+        pos, size = f.fields["op"]
+        assert size == 1 and f.mask >> pos & 1
+        return f"CompareBranch({str(bool(f.value >> pos & 1)).lower()})"
+    if "BranchWritePC(" in op or "BXWritePC(" in op:
+        if "MemU{" in op:
+            return "None"
+        assert len(slots) == 1
+        return f"Branch{{link:{str('LR() =' in op).lower()},relative:{str('BranchWritePC(' in op).lower()}}}"
+    if not slots or not slots[0].startswith(("Slot::Reg(", "Slot::Fixed(")):
+        return "None"
+    if any(s.startswith(("Slot::Memory", "Slot::Psr", "Slot::System")) for s in slots):
+        return "None"
+    if "Slot::Address" in slots:
+        return "Adr" if "ALUWritePC(" in op else "None"
+    if slots[-1].startswith("Slot::Bits"):
+        return f"BitField({str('R(d)[msbit:lsbit]' in op).lower()})"
+    if "if PSTATE.GE[" in op:
+        return "SelectBytes"
+
+    count = sum(s.startswith(("Slot::Reg(", "Slot::Fixed(")) for s in slots)
+    pair = "R(dLo)" in op
+    write = 2 if pair else int("R(d)" in op)
+    assert write or "PSTATE.N" in op or "PSTATE.[N,Z,C,V]" in op, f.name
+    tied = (
+        "Rdn" in f.fields
+        or "Rdm" in f.fields
+        or slots[0] == "Slot::Fixed(Register::SP)"
+        or (pair and "R(dHi)" in op.split("R(dHi) =")[0])
+    )
+    reads = [0xFFFFFFFF if j >= write or tied else 0 for j in range(count)]
+    if "rotation :" in f.decode:
+        reads[-1] = sum(
+            ((1 << (int(hi) - int(lo) + 1)) - 1) << int(lo)
+            for hi, lo in set(re.findall(r"rotated\[(\d+):(\d+)\]", op))
+        )
+        assert reads[-1]
+    if "R(m)[size-1:0]" in op:
+        assert "8 << UInt(sz)" in f.decode
+        reads[-1] = (1 << element_bits(f, "sz")) - 1
+    if "R(m)[15:8]" in op and "SignExtend{24}" in op:
+        reads[-1] = 0xFFFF
+    if "m_index" in f.decode or "m_high" in f.decode:
+        for j, name in enumerate(("N", "M")):
+            if j == 0 and "n_index" not in f.decode:
+                continue
+            pos, size = f.fields[name]
+            assert size == 1 and f.mask >> pos & 1
+            reads[write + j] = 0xFFFF << (16 * (f.value >> pos & 1))
+    if "tbform" in f.decode:
+        high = "Asr" in slots[-1]
+        reads[1:] = [0xFFFF0000, 0xFFFF] if high else [0xFFFF, 0xFFFF0000]
+    if "R(d)[31:16] = imm16" in op:
+        return "Upper"
+    assert len(reads) == count
+    return f"Integer({write},&[{','.join(f'{mask:#x}' for mask in reads)}])"
+
+
 def register_rule(f: Form, fp_memory: bool) -> str:
     if rule := moves(f):
         return rule
@@ -395,7 +456,7 @@ def register_rule(f: Form, fp_memory: bool) -> str:
         return "Rfe"
     if "Rmode(13,mode)" in f.operation:
         return "Srs"
-    return "None"
+    return integer(f)
 
 
 def transfer(f: Form) -> str:
