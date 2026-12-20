@@ -712,6 +712,47 @@ class Form:
             return f"Field({self.fields['cond'][0]})"
         return "It" if self.encoding != "Arm" else "Always"
 
+    def checks(self, execution: bool) -> list[str]:
+        # An IT restriction can be one alternative of a writeback constraint.
+        checks = []
+        for expr in re.findall(
+            r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode
+        ):
+            terms = expr.split(" || ") if "InITBlock()" in expr else [expr]
+            for term in terms:
+                if ("InITBlock()" in term or "cond != '1110'" in term) == execution:
+                    checks.append(term)
+        return checks
+
+    def execution_constraint(self) -> str:
+        checks = self.checks(True)
+        if not checks:
+            return ""
+        (test,) = checks
+        if self.group in VECTOR | FP_MEMORY:
+            return aarch32_vector.constraints(self, checks)
+        if test == "cond != '1110'":
+            return "inst.fields >> 28 != 14"
+        if test == "InITBlock()":
+            return "inst.slot != ItSlot::Outside"
+        if test == "op == '00' && imm5 == '00000' && InITBlock()":
+            return "inst.fields & 0x1fc0 == 0 && inst.slot != ItSlot::Outside"
+        inside = "matches!(inst.slot, ItSlot::Inside(_))"
+        if test == "InITBlock() && !LastInITBlock()":
+            return inside
+        assert test.endswith(
+            " && InITBlock() && !LastInITBlock()"
+            + (")" if test.startswith("(") else "")
+        )
+        field = test.removeprefix("(").split(" && ")[0]
+        if field == "registers[15] == '1'":
+            bit = 8 if self.encoding == "Narrow" else 15
+            return f"inst.fields & (1 << {bit}) != 0 && {inside}"
+        if field == "d == 15":
+            return f"inst.fields & 0x87 == 0x87 && {inside}"
+        assert field == "t == 15"
+        return f"{self.register_value('t')} == 15 && {inside}"
+
     def constraints(self) -> str:
         rd = (
             "inst.fields & 0xf000 == 0xf000"
@@ -727,14 +768,9 @@ class Form:
             "(d == 15 && !setflags) || n == 15": rn
             if self.setflags()
             else f"{rd} || {rn}",
-            "InITBlock()": "inst.slot != ItSlot::Outside",
-            "InITBlock() && !LastInITBlock()": "matches!(inst.slot, ItSlot::Inside(_))",
-            "registers[15] == '1' && InITBlock() && !LastInITBlock()": "inst.fields & 256 != 0 && matches!(inst.slot, ItSlot::Inside(_))",
             "BitCount(registers) < 1": "inst.fields & 255 == 0"
             if self.group == "ldstm16"
             else "inst.fields & 511 == 0",
-            "op == '00' && imm5 == '00000' && InITBlock()": "inst.fields & 0x1fc0 == 0 && inst.slot != ItSlot::Outside",
-            "d == 15 && InITBlock() && !LastInITBlock()": "inst.fields & 0x87 == 0x87 && matches!(inst.slot, ItSlot::Inside(_))",
             "n == 15 && m == 15": "inst.fields & 255 == 255",
             "n < 8 && m < 8": "inst.fields & 0xc0 == 0",
             "n == 15 || m == 15": "inst.fields & 0x87 == 0x87 || inst.fields & 0x78 == 0x78",
@@ -743,7 +779,7 @@ class Form:
             if self.encoding == "Arm"
             else "(inst.fields >> 3) & 15 == 15",
         }
-        checks = re.findall(r"if ([^;]+?) then UnpredictableProcedure\(\)", self.decode)
+        checks = self.checks(False)
         if self.structure:
             assert checks and checks[0].startswith("n == 15")
             return rn + " || inst.list().registers().is_none()"
@@ -776,8 +812,6 @@ class Form:
             if "<iflags>" in self.template:
                 assert "A::I::F == '000'" in self.decode
                 tests.append(f"inst.fields & {7 << self.fields['F'][0]:#x} == 0")
-            if "InITBlock()" in self.decode:
-                tests.append(rules["InITBlock()"])
             return " || ".join(tests)
         if self.group in CONTROL:
             if self.group in ("movfpsr", "fp_msr"):
@@ -791,9 +825,6 @@ class Form:
                 rules["mask == '0000'"] = (
                     f"inst.fields >> {self.fields['mask'][0]} & 15 == 0"
                 )
-            rules["cond != '1110'"] = (
-                "inst.fields >> 28 != 14" if self.predicate() != "Always" else "false"
-            )
             if "Rm" in self.fields:
                 rules["m == 15"] = f"{self.register_value('m')} == 15"
             if "Rn" in self.fields:
@@ -815,7 +846,6 @@ class Form:
                     "wback && registers[n] == '1'": "inst.writeback_listed()",
                     "registers[13] == '1'": "inst.fields & (1 << 13) != 0",
                     "registers[15] == '1'": "inst.fields & (1 << 15) != 0",
-                    "registers[15] == '1' && InITBlock() && !LastInITBlock()": "inst.fields & (1 << 15) != 0 && matches!(inst.slot, ItSlot::Inside(_))",
                 }
             )
             return " || ".join(rules[part] for q in checks for part in q.split(" || "))
@@ -849,21 +879,7 @@ class Form:
                     pos, width = self.fields["sz"]
                     assert width == 2 and (self.value >> pos) & 3 != 3
                     continue
-                if q.startswith("InITBlock()"):
-                    tests.append(rules[q])
-                    continue
-                if q == "cond != '1110'":
-                    tests.append("inst.fields >> 28 != 14")
-                    continue
                 for part in q.split(" || "):
-                    if "InITBlock()" in part:
-                        assert part.strip("(").startswith(
-                            "t == 15 && InITBlock() && !LastInITBlock()"
-                        )
-                        tests.append(
-                            f"{self.register_value('t')} == 15 && matches!(inst.slot, ItSlot::Inside(_))"
-                        )
-                        continue
                     expr = part.strip("()")
                     if self.group in TRANSFERS:
                         if expr.endswith(" && is_pldw"):
@@ -898,7 +914,7 @@ class Form:
                         f"{self.register_value(left)} == {self.register_value(right)}"
                     )
             return " || ".join(tests)
-        return " || ".join(rules[q] for q in checks if q != "cond != '1110'")
+        return " || ".join(rules[q] for q in checks)
 
     def register_value(self, key: str) -> str:
         if key.isdecimal():
@@ -1251,7 +1267,11 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         ("expansion(self)->Option<Expansion>", [f.expansion() for f in rows], "None"),
         (
             "register_rule(self)->effects::Rule",
-            ["effects::Rule::" + aarch32_effects.register_rule(f) for f in rows],
+            [
+                "effects::Rule::"
+                + aarch32_effects.register_rule(f, f.group in FP_MEMORY)
+                for f in rows
+            ],
             "effects::Rule::None",
         ),
         (
@@ -1283,6 +1303,11 @@ def generate(source: Path, registers: Path, output: Path) -> None:
                 for f in rows
             ],
             "self.mnemonic()",
+        ),
+        (
+            "execution_constraint(self,inst:&Instruction)->bool",
+            [f.execution_constraint() or "false" for f in rows],
+            "false",
         ),
         (
             "constrained(self,inst:&Instruction)->bool",

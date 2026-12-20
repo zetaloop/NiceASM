@@ -14,7 +14,22 @@ def list_limit(f: Form) -> int:
     return 32
 
 
-def register_rule(f: Form) -> str:
+def register_rule(f: Form, fp_memory: bool) -> str:
+    if fp_memory and "reglist>" in f.template:
+        load = "S(d+r) =" in f.operation
+        assert load != ("= S(d+r)" in f.operation)
+        return f"Vectors{{load:{str(load).lower()},limit:{list_limit(f)}}}"
+    if f.structure or fp_memory:
+        access = re.search(r"Mem[AU]\{[^}]+\}\([^)]+\)(\s*=)?", f.operation)
+        assert access
+        load = access[1] is None
+        if f.structure:
+            width = int(f.mnemonic.split("_")[-1]) if "index_align" in f.fields else 64
+        else:
+            pos, size = f.fields["size"]
+            assert size == 2 and f.mask >> pos & 3 == 3
+            width = 8 << (f.value >> pos & 3)
+        return f"VectorMemory{{load:{str(load).lower()},width:{width}}}"
     if "let is_vtbl :" in f.decode:
         pos, width = f.fields["op"]
         assert (
@@ -23,10 +38,6 @@ def register_rule(f: Form) -> str:
             and "is_vtbl : boolean = (op == '0')" in f.decode
         )
         return f"Lookup{{extend:{str(bool(f.value & (1 << pos))).lower()}}}"
-    if "reglist>" in f.template:
-        load = "S(d+r) =" in f.operation
-        assert load != ("= S(d+r)" in f.operation)
-        return f"Vectors{{load:{str(load).lower()},limit:{list_limit(f)}}}"
     if "<banked_reg>" in f.template:
         return "Banked"
     if "let registers :" in f.decode:

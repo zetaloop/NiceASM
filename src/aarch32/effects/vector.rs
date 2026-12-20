@@ -1,4 +1,4 @@
-use super::super::{Access, Operand, RegList, Register, Storage, VReg};
+use super::super::{Access, Offset, Operand, RegList, Register, Storage, VReg, Writeback};
 use super::{Effects, RegisterAccess, RegisterInput, RegisterValues, Runs};
 
 impl RegList {
@@ -126,6 +126,83 @@ impl<V: RegisterValues> Effects<'_, V> {
 }
 
 impl<V> Effects<'_, V> {
+    pub(super) fn vector_memory(
+        &self,
+        load: bool,
+        width: u8,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let inst = self.instruction;
+        let (base, index, update) = match inst.operand(1).unwrap() {
+            Operand::Memory(m) => {
+                let index = match m.offset {
+                    Offset::Register { index, .. } if index != m.base => Some(index),
+                    _ => None,
+                };
+                (m.base, index, m.writeback != Writeback::None)
+            }
+            Operand::Address(_) => (Register::PC, None, false),
+            _ => unreachable!(),
+        };
+        let (list, offset, width) = match inst.operand(0).unwrap() {
+            Operand::Vector(r) => (RegList::new(r, 1), 0, if load { r.bits() } else { width }),
+            Operand::Vectors(list) | Operand::Broadcast(list) => (list, 0, 64),
+            Operand::Lanes(list, lane) => (list, lane * width, width),
+            _ => unreachable!(),
+        };
+        let members = list.registers();
+        let maybe = conditional || members.is_none();
+        let skip = if base == Register::PC && inst.code.relative().is_some_and(|r| r.align) {
+            2
+        } else {
+            0
+        };
+        let base = base.storage(self.env.mode);
+        if members.is_some() || !load {
+            emit(RegisterAccess::new(
+                base,
+                RegisterAccess::direction(false, maybe),
+                skip,
+                32 - skip,
+            ));
+        }
+        if update {
+            emit(RegisterAccess::word(base, true, maybe));
+        }
+        let Some(members) = members else {
+            if load {
+                unknown_vectors(emit);
+            }
+            return;
+        };
+        if let Some(index) = index {
+            emit(RegisterAccess::word(
+                index.storage(self.env.mode),
+                false,
+                conditional,
+            ));
+        }
+        let access = RegisterAccess::direction(load, conditional);
+        if list.stride == 1 && width == list.first.bits() {
+            span(
+                u32::from(list.first.position()),
+                u32::from(list.count) * u32::from(width),
+                access,
+                emit,
+            );
+        } else {
+            for r in members {
+                emit(RegisterAccess::new(
+                    r.storage(),
+                    access,
+                    r.bit_offset() + u32::from(offset),
+                    u32::from(width),
+                ));
+            }
+        }
+    }
+
     pub(super) fn vectors(
         &self,
         load: bool,
@@ -160,7 +237,7 @@ impl<V> Effects<'_, V> {
         }
         let size = u32::from(list.first.bits());
         span(
-            size * u32::from(list.first.number()),
+            u32::from(list.first.position()),
             size * u32::from(list.count),
             RegisterAccess::direction(load, conditional),
             emit,

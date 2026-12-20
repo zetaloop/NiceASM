@@ -5,13 +5,14 @@ mod vector;
 pub(super) use storage::Transfer;
 pub use storage::{Environment, Mode, Storage};
 
-use super::{Access, Flag, Instruction, Operand, Psr, Register, Runs, Shift, ShiftKind};
+use super::{Access, Condition, Flag, Instruction, Operand, Psr, Register, Runs, Shift, ShiftKind};
 
 pub(super) enum Rule {
     None,
     Banked,
     List { load: bool, pair: bool },
     Vectors { load: bool, limit: u16 },
+    VectorMemory { load: bool, width: u8 },
     Lookup { extend: bool },
     Eret,
     Rfe,
@@ -55,6 +56,7 @@ impl<F: Fn(RegisterInput) -> Option<u32>> RegisterValues for Snapshot<F> {
 pub struct Effects<'a, V = ()> {
     instruction: &'a Instruction,
     env: Environment,
+    pub(super) raw_condition: Option<Condition>,
     values: V,
 }
 
@@ -99,6 +101,7 @@ impl Instruction {
         Effects {
             instruction: self,
             env: Environment::default(),
+            raw_condition: None,
             values: (),
         }
     }
@@ -130,6 +133,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
         Effects {
             instruction: self.instruction,
             env: self.env,
+            raw_condition: self.raw_condition,
             values: Snapshot(read),
         }
     }
@@ -148,7 +152,19 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             execute = transfer.permitted(self.env);
             flags.guard(execute);
         }
-        if let Some(c) = inst.condition() {
+        // K1.1.7 allows both forced execution and a NOP, regardless of NZCV.
+        if self.raw_condition.is_some() || inst.code.execution_constraint(inst) {
+            if execute != Some(false) {
+                let c = self
+                    .raw_condition
+                    .or_else(|| inst.condition())
+                    .or(inst.slot.condition())
+                    .unwrap();
+                flags.read |= c.flags_read();
+                flags.guard(None);
+                execute = None;
+            }
+        } else if let Some(c) = inst.condition() {
             let required = c.flags_read();
             if execute != Some(false)
                 && (evaluate || flags.written != 0 || flags.read & !required != 0)
@@ -210,6 +226,9 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::Banked => self.banked(conditional, &mut emit),
             Rule::List { load, pair } => self.multiple(load, pair, conditional, &mut emit),
             Rule::Vectors { load, limit } => self.vectors(load, limit, conditional, &mut emit),
+            Rule::VectorMemory { load, width } => {
+                self.vector_memory(load, width, conditional, &mut emit)
+            }
             Rule::Lookup { extend } => self.lookup(extend, conditional, &mut emit),
             Rule::Eret => self.eret(conditional, &mut emit),
             Rule::Rfe => self.rfe(conditional, &mut emit),

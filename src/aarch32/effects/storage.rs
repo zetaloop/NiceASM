@@ -122,7 +122,7 @@ impl Psr {
 }
 
 impl VReg {
-    const fn position(self) -> u16 {
+    pub(super) const fn position(self) -> u16 {
         self.number() as u16 * self.bits() as u16
     }
 

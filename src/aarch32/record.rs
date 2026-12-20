@@ -61,6 +61,16 @@ pub struct Decoded {
 }
 
 impl Decoded {
+    /// Uses the encoded condition even when the canonical instruction requires AL.
+    pub fn effects(&self) -> super::Effects<'_> {
+        let mut effects = self.inst.effects();
+        if self.inst.code.reserved() >> 28 == 15 {
+            let c = super::Condition::ALL[(self.raw.word(self.inst.code) >> 28) as usize];
+            effects.raw_condition = (c != super::Condition::Al).then_some(c);
+        }
+        effects
+    }
+
     pub const fn instruction(&self) -> &Instruction {
         &self.inst
     }

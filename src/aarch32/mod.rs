@@ -275,7 +275,9 @@ impl Instruction {
     }
 
     pub fn unpredictable(&self) -> bool {
-        self.code.constrained(self) || self.adr_pc() && self.target & 3 == 2
+        self.code.constrained(self)
+            || self.code.execution_constraint(self)
+            || self.adr_pc() && self.target & 3 == 2
     }
 
     fn writeback_listed(&self) -> bool {
