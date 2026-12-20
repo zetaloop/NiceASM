@@ -55,6 +55,7 @@ pub(super) enum Inputs {
     Extract,
     Accumulate,
     Interleaved(bool),
+    Words([u8; 3]),
     Complex(u8),
 }
 

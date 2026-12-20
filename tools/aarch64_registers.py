@@ -388,12 +388,16 @@ def lanes(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
     return f"Lanes{{step:{step},bits:{size},registers:{registers},limit:{limit},usage:Use::{role},check_sp:{str(check).lower()},broadcast:{str(broadcast).lower()}}}"
 
 
-def slices(op: str) -> Iterator[tuple[str, str]]:
+def word_slices(op: str) -> Iterator[tuple[str, int]]:
     for source in re.finditer(
-        r"\b(\w+)\s*(?::\s*bits\(128\))?\s*=\s*V\{(?:128)?\}\(([dnma])\);", op
+        r"\b(\w+)\s*(?::\s*bits\(128\))?\s*=\s*(?:V\{(?:128)?\}|Q)\(([dnma])(?:>>1)?\);",
+        op,
     ):
         variable = source[1]
         tail = op[source.end() :]
+        # An assignment can still read the original value on its right-hand side.
+        if update := re.search(rf"\b{variable}\s*=(?!=)([^;]*);", tail):
+            tail = tail[: update.start()] + update[1]
         uses = re.findall(rf"\b{variable}\b(?:\[([^]]+)\])?", tail)
         if remove := re.search(rf"LSR\({variable}, (\d+)\)", tail):
             assert uses == [""]
@@ -409,7 +413,7 @@ def slices(op: str) -> Iterator[tuple[str, str]]:
                 (bits >> (32 * i)) & 0xFFFFFFFF in (0, 0xFFFFFFFF) for i in range(4)
             )
             words = sum(((bits >> (32 * i)) & 1) << i for i in range(4))
-            yield source[2], f"Words({words})"
+            yield source[2], words
 
 
 def matrix(group: str, op: str) -> str:
@@ -612,7 +616,7 @@ def simd(group: str, op: str, decode: str, fields: Spans, mask: int, word: int) 
     if "UnsignedRecipEstimate" in op or "UnsignedRSqrtEstimate" in op:
         reads["n"] = "Estimate"
     if group.startswith("crypto"):
-        reads.update(slices(op))
+        reads.update((reg, f"Words({words})") for reg, words in word_slices(op))
     assert re.search(r"\bV(?:part)?\{[^}]*\}\(r?d(?:, part)?\)\s*=", op), op
     inputs = ",".join("Input::" + reads.get(name, "None") for name in "dnma")
     return f"Read([{inputs}],{str('FPSR().QC' in op).lower()})"

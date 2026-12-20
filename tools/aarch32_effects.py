@@ -1,6 +1,8 @@
 import re
 from typing import TYPE_CHECKING
 
+from .aarch64_registers import word_slices
+
 if TYPE_CHECKING:
     from .aarch32 import Form
 
@@ -239,8 +241,6 @@ def vector_shift(f: Form) -> str:
 
 def packed_integer(f: Form) -> str:
     op = f.operation
-    if "VBitOps_" in op:
-        return "None"
     if "d == m then" in op:
         if "D(d+r)[(2*e+1)*:esize]" in op:
             return f"Exchange({int(f.mnemonic.split('_')[-1])})"
@@ -269,6 +269,22 @@ def packed_integer(f: Form) -> str:
 def register_rule(f: Form, fp_memory: bool) -> str:
     if rule := moves(f):
         return rule
+    if "CheckCryptoEnabled32()" in f.operation:
+        slots = f.slots()
+        assert all(s.startswith("Slot::Vector") for s in slots)
+        if not re.search(r"=\s*Q\(d>>1\)", f.operation):
+            assert len(slots) == 2
+            source = "Low(32)" if "Q(m>>1)[31:0]" in f.operation else "Full"
+            return f"Copy(effects::Part::Full,effects::Part::{source})"
+        masks = dict(word_slices(f.operation))
+        if "Q(n>>1)[31:0]" in f.operation:
+            masks["n"] = 1
+        if not masks:
+            return "Packed(effects::Inputs::Accumulate,0)"
+        roles = "dnm" if len(slots) == 3 else "dm"
+        assert masks.keys() <= set(roles)
+        fields = [masks.get(name, 15) for name in roles]
+        return f"Packed(effects::Inputs::Words({fields + [0] * (3 - len(fields))}),32)"
     if f.group in {
         "fpdp2reg",
         "fpdp3reg",

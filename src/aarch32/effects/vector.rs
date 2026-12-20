@@ -218,7 +218,10 @@ impl<V> Effects<'_, V> {
             if index == 0
                 && !matches!(
                     inputs,
-                    Inputs::Accumulate | Inputs::Interleaved(_) | Inputs::Complex(_)
+                    Inputs::Accumulate
+                        | Inputs::Interleaved(_)
+                        | Inputs::Complex(_)
+                        | Inputs::Words(_)
                 )
             {
                 continue;
@@ -236,6 +239,13 @@ impl<V> Effects<'_, V> {
                             << (u8::from(high) * width))
                     } else {
                         match inputs {
+                            Inputs::Words(words) => (0..4).fold(0, |mask, word| {
+                                if words[index] & (1 << word) != 0 {
+                                    mask | (u128::from(u32::MAX) << (word * 32))
+                                } else {
+                                    mask
+                                }
+                            }),
                             Inputs::Magnitude => all & !(repeated(1, width) << (width - 1)),
                             Inputs::Narrow => all & repeated((1u128 << width) - 1, 2 * width),
                             Inputs::Estimate => all & repeated(0x1ff << 23, 32),
