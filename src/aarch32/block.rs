@@ -2,8 +2,8 @@ use alloc::{vec, vec::Vec};
 use core::{fmt, ops::Range};
 
 use super::{
-    Assembly, Code, Condition, Decoded, Encoded, Error, Instruction, Isa, ItSlot, ItState,
-    Mnemonic, Operand, alias, encode,
+    Assembly, AssemblyTarget, Code, Condition, Decoded, Encoded, Error, Instruction, Isa, ItSlot,
+    ItState, Mnemonic, Operand, alias, encode,
 };
 pub use crate::label::{Label, Target};
 
@@ -167,25 +167,18 @@ impl Input {
         request: Assembly,
         ops: &[Operand],
         bound: bool,
+        filter: Option<&mut alias::Filter<'_>>,
     ) -> Result<Self, Error> {
         let address = bound || ops.iter().any(|op| matches!(op, Operand::Address(_)));
         // With PC as the origin, numeric [PC, #imm] and ADD/SUB PC keep the
         // requested displacement. Address operands are placed by the layout.
-        alias::select(
-            isa,
-            slot,
-            request.condition,
-            request.mnemonic,
-            ops,
-            0,
-            |inst| {
-                if !address && let Some(rule) = inst.code.relative() {
-                    rule.encode(0, inst.target)?;
-                    return Ok(Self::Offset(inst));
-                }
-                Ok(Self::Flexible(inst))
-            },
-        )
+        alias::select(isa, slot, request, ops, 0, filter, |inst| {
+            if !address && let Some(rule) = inst.code.relative() {
+                rule.encode(0, inst.target)?;
+                return Ok(Self::Offset(inst));
+            }
+            Ok(Self::Flexible(inst))
+        })
     }
 
     fn write(
@@ -383,25 +376,36 @@ impl Block {
         mut request: Assembly,
         ops: &[Operand],
         target: Option<Target>,
+        mut filter: Option<&mut alias::Filter<'_>>,
     ) -> &mut Self {
         // Immediate BLX in Arm state has no condition field. The guard skips
         // the call by branching to its own architectural PC.
-        if self.isa == Isa::A32
+        let guard = if self.isa == Isa::A32
             && request.mnemonic == Mnemonic::BLX
             && matches!(ops, [Operand::Address(_)])
             && let Some(c) = request
                 .condition
                 .filter(|c| !matches!(c, Condition::Al | Condition::Nv))
         {
-            let guard = skip(Code::B_A1, c, 0);
-            self.append(Input::Offset(guard), None);
             request.condition = None;
-        }
-        let input = match Input::select(self.isa, self.state.slot(), request, ops, target.is_some())
-        {
+            Some(skip(Code::B_A1, c, 0))
+        } else {
+            None
+        };
+        let input = match Input::select(
+            self.isa,
+            self.state.slot(),
+            request,
+            ops,
+            target.is_some(),
+            filter.as_deref_mut(),
+        ) {
             Ok(input) => input,
             Err(e) => return self.error(BlockErrorKind::Encode(e), target),
         };
+        if let Some(guard) = guard {
+            self.append(Input::Offset(guard), None);
+        }
         if self.aligned_in_it {
             // Padding may consume any of the remaining IT slots. Keep only
             // encodings of the requested operation with its original condition.
@@ -413,8 +417,14 @@ impl Block {
             while state.slot() != ItSlot::Outside {
                 state = state.advance();
                 if state.slot() != self.state.slot()
-                    && let Ok(candidate) =
-                        Input::select(self.isa, state.slot(), request, ops, target.is_some())
+                    && let Ok(candidate) = Input::select(
+                        self.isa,
+                        state.slot(),
+                        request,
+                        ops,
+                        target.is_some(),
+                        filter.as_deref_mut(),
+                    )
                 {
                     self.alternatives
                         .push((self.nodes.len(), Node::Instruction(candidate, target)));
@@ -426,32 +436,35 @@ impl Block {
 
     /// Selects an encoding in the current logical IT slot. Alignment can change
     /// the encoding, but not the requested operation or its execution condition.
-    pub fn emit(&mut self, mnemonic: impl Into<Assembly>, operands: &[Operand]) -> &mut Self {
-        self.assembled(mnemonic.into(), operands, None)
+    pub fn emit(&mut self, mnemonic: impl AssemblyTarget, operands: &[Operand]) -> &mut Self {
+        mnemonic.select(|request, filter| self.assembled(request, operands, None, filter))
     }
 
     /// Binds the address operand of a complete assembly request.
     pub fn emit_target(
         &mut self,
-        mnemonic: impl Into<Assembly>,
+        mnemonic: impl AssemblyTarget,
         operands: &[Operand],
         target: impl Into<Target>,
     ) -> &mut Self {
-        self.assembled(mnemonic.into(), operands, Some(target.into()))
+        mnemonic.select(|request, filter| {
+            self.assembled(request, operands, Some(target.into()), filter)
+        })
     }
 
     /// Appends a direct branch or call with a single address operand.
     pub fn branch(
         &mut self,
-        mnemonic: impl Into<Assembly>,
+        mnemonic: impl AssemblyTarget,
         target: impl Into<Target>,
     ) -> &mut Self {
-        let request = mnemonic.into();
         let target = Some(target.into());
-        if !matches!(request.mnemonic, Mnemonic::B | Mnemonic::BL | Mnemonic::BLX) {
-            return self.error(BlockErrorKind::Encode(Error::Operand), target);
-        }
-        self.assembled(request, &[Operand::Address(0)], target)
+        mnemonic.select(|request, filter| {
+            if !matches!(request.mnemonic, Mnemonic::B | Mnemonic::BL | Mnemonic::BLX) {
+                return self.error(BlockErrorKind::Encode(Error::Operand), target);
+            }
+            self.assembled(request, &[Operand::Address(0)], target, filter)
+        })
     }
 
     fn mapped(&mut self, map: &DecodedMap, ip: Option<u32>, input: impl BlockInput) -> &mut Self {

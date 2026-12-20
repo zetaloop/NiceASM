@@ -1,6 +1,6 @@
 use super::{
     Barrier, BitRange, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, Memory, Mnemonic,
-    Operand, Register, Shift, ShiftKind, Slot, encode,
+    Operand, Register, Shift, ShiftKind, Slot, cpu, encode,
 };
 
 /// A mnemonic with an optional execution condition. An unqualified mnemonic
@@ -17,6 +17,36 @@ impl From<Mnemonic> for Assembly {
             mnemonic,
             condition: None,
         }
+    }
+}
+
+pub(super) type Filter<'a> = dyn FnMut(&Instruction) -> bool + 'a;
+
+/// An assembly request, optionally paired with a borrowed CPU target.
+pub trait AssemblyTarget<T = Assembly> {
+    fn select<R>(self, select: impl FnOnce(T, Option<&mut Filter<'_>>) -> R) -> R;
+}
+
+impl<T: From<Mnemonic>> AssemblyTarget<T> for Mnemonic {
+    fn select<R>(self, select: impl FnOnce(T, Option<&mut Filter<'_>>) -> R) -> R {
+        select(self.into(), None)
+    }
+}
+
+impl AssemblyTarget for Assembly {
+    fn select<R>(self, select: impl FnOnce(Self, Option<&mut Filter<'_>>) -> R) -> R {
+        select(self, None)
+    }
+}
+
+impl<T, M: Into<T>, C: cpu::Target> AssemblyTarget<T> for (M, &C) {
+    fn select<R>(self, select: impl FnOnce(T, Option<&mut Filter<'_>>) -> R) -> R {
+        let mut inputs = cpu::Inputs::default();
+        let target: &dyn cpu::Target = self.1;
+        select(
+            self.0.into(),
+            Some(&mut |i| i.requirements().evaluate(target, &mut inputs) == Some(true)),
+        )
     }
 }
 
@@ -409,36 +439,45 @@ pub fn assemble(
     isa: Isa,
     slot: ItSlot,
     condition: Option<Condition>,
-    mnemonic: Mnemonic,
+    mnemonic: impl AssemblyTarget<Mnemonic>,
     operands: &[Operand],
     ip: u32,
 ) -> Result<Encoded, Error> {
-    select(
-        isa,
-        slot,
-        condition,
-        mnemonic,
-        operands,
-        isa.pc(ip),
-        |inst| {
-            if inst.bx_pc() && inst.branch_at(ip).is_none() {
-                return Err(Error::Condition);
-            }
-            encode(&inst, ip)
-        },
-    )
+    mnemonic.select(|mnemonic, filter| {
+        select(
+            isa,
+            slot,
+            Assembly {
+                mnemonic,
+                condition,
+            },
+            operands,
+            isa.pc(ip),
+            filter,
+            |inst| {
+                if inst.bx_pc() && inst.branch_at(ip).is_none() {
+                    return Err(Error::Condition);
+                }
+                encode(&inst, ip)
+            },
+        )
+    })
 }
 
 pub(super) fn select<T>(
     isa: Isa,
     slot: ItSlot,
-    condition: Option<Condition>,
-    mnemonic: Mnemonic,
+    request: Assembly,
     operands: &[Operand],
     pc: u32,
+    mut filter: Option<&mut Filter<'_>>,
     finish: impl Fn(Instruction) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let select = |base: Mnemonic, ops: &[Operand]| {
+    let Assembly {
+        condition,
+        mnemonic,
+    } = request;
+    let mut select = |base: Mnemonic, ops: &[Operand]| {
         let mut error = Error::OperandCount;
         for &code in base.candidates() {
             if code.isa() != isa {
@@ -457,9 +496,15 @@ pub(super) fn select<T>(
                 if inst.mnemonic() != base || inst.unpredictable() {
                     return Err(Error::Condition);
                 }
-                finish(inst)
+                let value = finish(inst)?;
+                if filter.as_mut().is_some_and(|allow| !allow(&inst)) {
+                    return Err(Error::UnsupportedTarget);
+                }
+                Ok(value)
             }) {
                 Ok(result) => return Ok(result),
+                Err(_) if error == Error::UnsupportedTarget => {}
+                Err(Error::UnsupportedTarget) => error = Error::UnsupportedTarget,
                 Err(Error::OperandCount) => {}
                 Err(e) if !matches!(error, Error::Alignment | Error::Displacement) => error = e,
                 _ => {}

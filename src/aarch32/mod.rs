@@ -19,7 +19,7 @@ pub use crate::arm::features::Feature;
 pub use crate::arm::state::{StateAccess, StateOperation, StateResource};
 pub use crate::arm::{Access, Condition, Flag, FloatImm, MemoryDirection, MemoryOrder};
 use alias::Binding;
-pub use alias::{Assembly, Preferred, assemble};
+pub use alias::{Assembly, AssemblyTarget, Preferred, assemble};
 pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
@@ -62,6 +62,7 @@ impl Isa {
 pub enum Error {
     NoMoreBytes,
     UnknownInstruction,
+    UnsupportedTarget,
     OperandCount,
     Operand,
     Condition,
@@ -75,6 +76,7 @@ impl fmt::Display for Error {
         f.write_str(match self {
             Self::NoMoreBytes => "incomplete instruction",
             Self::UnknownInstruction => "unrecognized instruction",
+            Self::UnsupportedTarget => "instruction not supported by the target",
             Self::OperandCount => "incorrect operand count",
             Self::Operand => "invalid operand",
             Self::Condition => "incompatible condition or IT slot",
