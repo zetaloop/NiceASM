@@ -15,9 +15,19 @@ pub(super) enum Rule {
     VectorMemory { load: bool, width: u8 },
     Lookup { extend: bool },
     Select(Condition, u8),
+    Copy(Part, Part),
+    Constant(bool),
+    Pair,
     Eret,
     Rfe,
     Srs,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Part {
+    Full,
+    Low(u8),
+    Top,
 }
 
 /// A value sampled before the instruction executes.
@@ -235,6 +245,9 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             }
             Rule::Lookup { extend } => self.lookup(extend, conditional, &mut emit),
             Rule::Select(c, width) => self.select(c, width, conditional, &mut emit),
+            Rule::Copy(dst, src) => self.copy(dst, src, conditional, &mut emit),
+            Rule::Constant(merge) => self.constant(merge, conditional, &mut emit),
+            Rule::Pair => self.pair(conditional, &mut emit),
             Rule::Eret => self.eret(conditional, &mut emit),
             Rule::Rfe => self.rfe(conditional, &mut emit),
             Rule::Srs => self.srs(conditional, &mut emit),

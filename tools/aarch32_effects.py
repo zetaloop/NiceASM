@@ -28,7 +28,46 @@ def selection(f: Form) -> str:
     return f"Condition::ALL[{cc * 4 + cc.bit_count() % 2 * 2}]"
 
 
+def moves(f: Form) -> str | None:
+    op = f.operation
+    if "if to_arm_registers then" in op and "CheckVFPEnabled" in op:
+        return "Pair"
+    if "ZeroExtend{64}(imm)" in op or "D(d+r) = NOT(imm64)" in op:
+        return "Constant(false)"
+    if "D(d+r) = D(d+r)" in op and "imm64" in op:
+        return "Constant(true)"
+    dst = src = "Full"
+    if "if to_arm_register then" in op and "CheckVFPEnabled" in op:
+        if "Zeros{16}" in op:
+            src = "Low(16)"
+    elif ("index*:esize" in op and "R(t)" in op) or "let scalar : bits(esize)" in op:
+        width = int(f.mnemonic.split("_")[-1].lstrip("SU"))
+        src = f"Low({width})"
+        if "D(d)[index*:esize] =" in op:
+            dst = src
+    elif "S(d)[31:16] = H(m)" in op:
+        dst, src = "Top", "Low(16)"
+    elif "H(d) = S(m)[31:16]" in op:
+        src = "Top"
+    elif "S(d)[lowbit+15:lowbit]" in op:
+        assert "convert_from_half : boolean = (op == '0')" in f.decode
+        assert "if T == '1' then 16 else 0" in f.decode
+        half = "Top" if f.value >> f.fields["T"][0] & 1 else "Low(16)"
+        if f.value >> f.fields["op"][0] & 1:
+            dst = half
+        else:
+            src = half
+    elif " = FPConvertBF(S(m)" in op:
+        dst = "Top" if "S(d)[31:16]" in op else "Low(16)"
+    elif "S(d) = S(m)" not in op:
+        return None
+    assert len(f.slots()) == 2
+    return f"Copy(effects::Part::{dst},effects::Part::{src})"
+
+
 def register_rule(f: Form, fp_memory: bool) -> str:
+    if rule := moves(f):
+        return rule
     if "ConditionHolds(condition)" in f.operation:
         return f"Select({selection(f)},{element_bits(f)})"
     if fp_memory and "reglist>" in f.template:

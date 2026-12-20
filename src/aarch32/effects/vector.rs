@@ -1,5 +1,5 @@
 use super::super::{Access, Offset, Operand, RegList, Register, Storage, VReg, Writeback};
-use super::{Condition, Effects, RegisterAccess, RegisterInput, RegisterValues, Runs};
+use super::{Condition, Effects, Part, RegisterAccess, RegisterInput, RegisterValues, Runs};
 
 impl RegList {
     pub(in crate::aarch32) fn exceeds(self, limit: u16) -> bool {
@@ -163,6 +163,83 @@ impl<V: RegisterValues> Effects<'_, V> {
 }
 
 impl<V> Effects<'_, V> {
+    fn part(&self, index: usize, part: Part, access: Access) -> RegisterAccess {
+        let (storage, first, bits, lane) = match self.instruction.operand(index).unwrap() {
+            Operand::Register(r) => (r.storage(self.env.mode), 0, 32, 0),
+            Operand::Vector(r) => (r.storage(), r.bit_offset(), r.bits(), 0),
+            Operand::Lane(r, n) => (r.storage(), r.bit_offset(), r.bits(), n),
+            _ => unreachable!(),
+        };
+        let (offset, width) = match part {
+            Part::Full => (0, bits),
+            Part::Low(n) => (lane * n, n),
+            Part::Top => (16, 16),
+        };
+        RegisterAccess::new(storage, access, first + u32::from(offset), width.into())
+    }
+
+    pub(super) fn copy(
+        &self,
+        dst: Part,
+        src: Part,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        emit(self.part(1, src, RegisterAccess::direction(false, conditional)));
+        emit(self.part(0, dst, RegisterAccess::direction(true, conditional)));
+    }
+
+    pub(super) fn constant(
+        &self,
+        merge: bool,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let dst = self.part(0, Part::Full, RegisterAccess::direction(true, conditional));
+        if merge {
+            emit(RegisterAccess {
+                access: RegisterAccess::direction(false, conditional),
+                ..dst
+            });
+        }
+        emit(dst);
+    }
+
+    pub(super) fn pair(&self, conditional: bool, emit: &mut impl FnMut(RegisterAccess)) {
+        let [a, b, c] = [0, 1, 2].map(|i| self.instruction.operand(i).unwrap());
+        let (v, r, s, load) = match (a, b, c) {
+            (Operand::Vector(v), Operand::Register(r), Operand::Register(s)) => (v, r, s, false),
+            (Operand::Register(r), Operand::Register(s), Operand::Vector(v)) => (v, r, s, true),
+            _ => unreachable!(),
+        };
+        let overflow = v == VReg::S31;
+        if overflow && !load {
+            // An invalid pair of S registers can affect S0..S31 only.
+            return span(0, 32 * 32, Access::ConditionalWrite, emit);
+        }
+        let unknown = load && (overflow || r == s);
+        if !unknown {
+            span(
+                v.position().into(),
+                64,
+                RegisterAccess::direction(!load, conditional),
+                emit,
+            );
+        }
+        emit(RegisterAccess::word(
+            r.storage(self.env.mode),
+            load,
+            conditional || unknown,
+        ));
+        if r != s {
+            emit(RegisterAccess::word(
+                s.storage(self.env.mode),
+                load,
+                conditional || unknown,
+            ));
+        }
+    }
+
     pub(super) fn vector_memory(
         &self,
         load: bool,
