@@ -102,6 +102,13 @@ def arithmetic(f: Form) -> str | None:
     return None
 
 
+def integer_conversion(f: Form) -> bool:
+    return any(
+        call in f.operation
+        for call in ("FixedToFP{", "FPToFixed{", "FPToFixedJS(", "FPRoundInt{")
+    )
+
+
 def fp_control(f: Form) -> str:
     op = f.operation
     standard = "StandardFPCR()" in op and "advsimd : boolean = FALSE" not in f.decode
@@ -121,6 +128,30 @@ def fp_control(f: Form) -> str:
         half = f.mnemonic.endswith("_F16")
         if "FPRecipStep{" in op or "FPRSqrtStep{" in op:
             standard = True
+    elif integer_conversion(f):
+        suffix = f.mnemonic.split("_")[1:]
+        half = "F16" in suffix
+        rounding = "FPRoundingMode(fpcr)" in op
+        if "zero_rounding" in f.decode and (
+            len(suffix) == 1 or not suffix[0].startswith("F")
+        ):
+            pos, bits = f.fields["op"]
+            assert bits == 1 and f.mask & (1 << pos)
+            rounding &= not bool(f.value & (1 << pos))
+        if "FPRoundInt{" in op:
+            exact = "exact : boolean = TRUE" in f.decode
+            kind = (
+                f"Round{{exact:{str(exact).lower()},rounding:{str(rounding).lower()}}}"
+            )
+        else:
+            dst, src = suffix
+            if dst.startswith("F"):
+                significant = int(src[1:]) - int(src.startswith("S"))
+                if significant <= {"F16": 11, "F32": 24, "F64": 53}[dst]:
+                    return "None"
+                kind = f"FromFixed{{significant:{significant},rounding:{str(rounding).lower()}}}"
+            else:
+                kind = f"ToFixed{{rounding:{str(rounding).lower()}}}"
     else:
         return "None"
     assert standard or "EffectiveFPCR()" in op
@@ -177,6 +208,9 @@ def register_rule(f: Form, fp_memory: bool) -> str:
         return scalar(f)
     if f.group in {"movfpsr", "fp_msr"}:
         return "FloatStatus"
+    if integer_conversion(f):
+        assert "StandardFPCR()" in f.operation
+        return "Copy(effects::Part::Full,effects::Part::Full)"
     if arithmetic(f):
         slots = f.slots()
         assert slots[0].startswith("Slot::Vector") and slots[1].startswith(

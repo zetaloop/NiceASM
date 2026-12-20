@@ -15,12 +15,38 @@ pub(in crate::aarch32) enum Float {
     Sqrt,
     Extremum,
     Compare,
+    Round { exact: bool, rounding: bool },
+    ToFixed { rounding: bool },
+    FromFixed { significant: u8, rounding: bool },
 }
 
 pub(in crate::aarch32) struct Control {
     pub op: Float,
     pub half: bool,
     pub standard: bool,
+}
+
+#[derive(Default)]
+struct Fields {
+    read: u32,
+    conditional: u32,
+    exceptions: u32,
+    direct: u32,
+}
+
+impl Fields {
+    fn tiny(&mut self, flush: Option<bool>, inexact: bool, clear: bool) {
+        if flush != Some(true) {
+            self.conditional |= UFC << ENABLE;
+            if inexact {
+                self.exceptions |= UFC;
+            }
+        }
+        // FPRoundBase flushes the result before testing UFE.
+        if clear && flush != Some(false) {
+            self.direct |= UFC;
+        }
+    }
 }
 
 impl<V: RegisterValues> Effects<'_, V> {
@@ -46,64 +72,17 @@ impl<V: RegisterValues> Effects<'_, V> {
 
     pub(super) fn fp_control(
         &self,
-        Control { op, half, standard }: Control,
+        control: Control,
         conditional: bool,
         emit: &mut impl FnMut(RegisterAccess),
     ) {
-        use Float::*;
-        let mut read = 0;
-        let mut sometimes = if op == Compare { 0 } else { DN };
-        let mut status = IOC;
-        let mut direct = 0;
-        let convert_half = matches!(op, FromHalf | ToHalf);
-        if convert_half {
-            // FPUnpackCV and FPRoundCV override FZ16 but retain AHP.
-            read |= AHP;
-        }
-        if op != FromHalf {
-            let field = if half { FZ16 } else { FZ };
-            read |= field;
-            let flush = if standard && !half {
-                Some(true)
-            } else if half && (matches!(op, Sqrt | Compare) || standard && op != Add) {
-                None
-            } else {
-                self.fpscr(field.trailing_zeros())
-            };
-            if !half && flush != Some(false) {
-                status |= IDC;
-            }
-            if !matches!(op, Widen | Compare | Extremum) {
-                read |= RMODE;
-                status |= IXC;
-                if op != Sqrt {
-                    status |= OFC;
-                }
-            }
-            if op == Divide {
-                status |= DZC;
-            }
-            if op == ToHalf {
-                status |= UFC;
-            } else if !matches!(op, Widen | Compare | Sqrt) {
-                // Same-format sums and selections cannot be inexact below the normal range.
-                if flush != Some(true) {
-                    sometimes |= UFC << ENABLE;
-                    if !matches!(op, Add | Extremum) {
-                        status |= UFC;
-                    }
-                }
-                // Flushing a tiny result sets UFC even with UFE enabled. For
-                // BF16 and extrema a tiny input would already have flushed.
-                if flush != Some(false) && !matches!(op, ToBfloat | Extremum) {
-                    direct |= UFC;
-                }
-            }
-        }
-        if convert_half && self.fpscr(AHP.trailing_zeros()) == Some(true) {
-            sometimes &= !DN;
-            status &= if op == FromHalf { 0 } else { !OFC };
-        }
+        let standard = control.standard;
+        let Fields {
+            mut read,
+            conditional: mut sometimes,
+            exceptions: mut status,
+            direct,
+        } = self.fields(control);
         if standard {
             read &= AHP | FZ16;
             sometimes = 0;
@@ -127,6 +106,113 @@ impl<V: RegisterValues> Effects<'_, V> {
         );
         RegisterAccess::mask(fpscr, Access::ConditionalRead, sometimes, emit);
         RegisterAccess::mask(fpscr, Access::ConditionalWrite, status | direct, emit);
+    }
+
+    fn fields(&self, Control { op, half, standard }: Control) -> Fields {
+        use Float::*;
+        let mut f = Fields::default();
+        let mut fraction = 0;
+        if matches!(op, FromFixed { .. } | ToFixed { .. })
+            && let Some(Operand::Immediate(n)) = self.instruction.operands().next_back()
+        {
+            let Ok(n) = u8::try_from(n.value()) else {
+                return f;
+            };
+            fraction = n;
+        }
+        if let FromFixed {
+            significant,
+            rounding,
+        } = op
+        {
+            f.exceptions = IXC;
+            if rounding {
+                f.read = RMODE;
+            }
+            if half {
+                if significant >= 16 + fraction {
+                    f.exceptions |= OFC;
+                }
+                if fraction > 14 {
+                    f.read |= FZ16;
+                    let flush = if standard && fraction > 24 {
+                        None
+                    } else {
+                        self.fpscr(FZ16.trailing_zeros())
+                    };
+                    f.tiny(flush, fraction > 24, true);
+                }
+            }
+            return f;
+        }
+        f.exceptions = IOC;
+        // FPUnpackCV and FPRoundCV override FZ16 but retain AHP.
+        if matches!(op, FromHalf | ToHalf) {
+            f.read |= AHP;
+            if self.fpscr(AHP.trailing_zeros()) == Some(true) {
+                if op == FromHalf {
+                    f.exceptions = 0;
+                    return f;
+                }
+            } else {
+                f.conditional |= DN;
+                if op == ToHalf {
+                    f.exceptions |= OFC
+                }
+            }
+            if op == FromHalf {
+                return f;
+            }
+        } else if !matches!(op, Compare | ToFixed { .. }) {
+            f.conditional |= DN;
+        }
+        let field = if half { FZ16 } else { FZ };
+        f.read |= field;
+        let flush = if standard && !half {
+            Some(true)
+        } else if half
+            && (matches!(op, Sqrt | Compare | Round { .. } | ToFixed { .. })
+                || standard && op != Add)
+        {
+            None
+        } else {
+            self.fpscr(field.trailing_zeros())
+        };
+        if !half && flush != Some(false) {
+            f.exceptions |= IDC;
+        }
+        match op {
+            Compare | Widen => (),
+            ToFixed { rounding } | Round { rounding, .. } => {
+                if rounding {
+                    f.read |= RMODE;
+                }
+                if !matches!(op, Round { exact: false, .. }) && (!half || fraction < 24) {
+                    f.exceptions |= IXC;
+                }
+            }
+            Extremum => f.tiny(flush, false, false),
+            Sqrt => {
+                f.read |= RMODE;
+                f.exceptions |= IXC;
+            }
+            ToHalf => {
+                f.read |= RMODE;
+                f.exceptions |= IXC | UFC;
+            }
+            Narrow | ToBfloat | Product | Divide | Add => {
+                f.read |= RMODE;
+                f.exceptions |= OFC | IXC;
+                if op == Divide {
+                    f.exceptions |= DZC;
+                }
+                // Same-format sums are exact below the normal range. A tiny
+                // BF16 result already has a subnormal FP32 input.
+                f.tiny(flush, op != Add, op != ToBfloat);
+            }
+            FromHalf | FromFixed { .. } => unreachable!(),
+        }
+        f
     }
 }
 
