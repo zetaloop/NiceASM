@@ -492,6 +492,14 @@ def register_rule(f: Form, fp_memory: bool) -> str:
         return "Rfe"
     if "Rmode(13,mode)" in f.operation:
         return "Srs"
+    for call, entry in (
+        ("AArch32_CallSupervisor", "Supervisor"),
+        ("AArch32_CallHypervisor", "Hypervisor"),
+        ("AArch32_TakeSMCException", "Monitor"),
+        ("AArch32_SoftwareBreakpoint", "Breakpoint"),
+    ):
+        if f"{call}(" in f.operation:
+            return f"Entry(effects::Entry::{entry})"
     return integer(f)
 
 

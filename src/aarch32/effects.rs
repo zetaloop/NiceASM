@@ -1,6 +1,9 @@
 mod banked;
 mod data;
 pub(super) use data::Data;
+mod exception;
+pub(super) use exception::Entry;
+pub use exception::ExceptionRegister;
 mod float;
 mod integer;
 mod multiple;
@@ -37,6 +40,7 @@ pub(super) enum Rule {
     Endian,
     Pan,
     ChangeMode,
+    Entry(Entry),
     List {
         load: bool,
         pair: bool,
@@ -345,6 +349,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::CompareBranch(nonzero) => self.compare_branch(nonzero, conditional, &mut emit),
             Rule::Banked => self.banked(conditional, &mut emit),
             Rule::Coprocessor => self.coprocessor(conditional, &mut emit),
+            Rule::Entry(entry) => self.exception(entry, conditional, &mut emit),
             Rule::Status => self.status(conditional, &mut emit),
             Rule::It | Rule::Endian | Rule::Pan | Rule::ChangeMode => {
                 self.control(rule, conditional, &mut emit)

@@ -3,13 +3,13 @@ use super::{
     Rule, Storage,
 };
 
-const MODE: u32 = 31;
-const AIF: u32 = 7 << 6;
-const E: u32 = 1 << 9;
-const IT: u32 = (3 << 25) | (63 << 10);
-const IL: u32 = 1 << 20;
-const PAN: u32 = 1 << 22;
-const SSBS_DIT: u32 = (1 << 23) | (1 << 21);
+pub(super) const MODE: u32 = 31;
+pub(super) const AIF: u32 = 7 << 6;
+pub(super) const E: u32 = 1 << 9;
+pub(super) const IT: u32 = (3 << 25) | (63 << 10);
+pub(super) const IL: u32 = 1 << 20;
+pub(super) const PAN: u32 = 1 << 22;
+pub(super) const SSBS_DIT: u32 = (1 << 23) | (1 << 21);
 
 impl<V> Effects<'_, V> {
     fn write_mode(

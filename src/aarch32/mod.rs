@@ -20,8 +20,8 @@ pub use block::{
 };
 use core::fmt;
 pub use effects::{
-    Effects, Environment, FlagEffects, Mode, RegisterAccess, RegisterInput, RegisterValues,
-    Snapshot, Storage,
+    Effects, Environment, ExceptionRegister, FlagEffects, Mode, RegisterAccess, RegisterInput,
+    RegisterValues, Snapshot, Storage,
 };
 use immediate::Expansion;
 pub use immediate::Imm;

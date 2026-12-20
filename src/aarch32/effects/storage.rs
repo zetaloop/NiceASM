@@ -135,6 +135,8 @@ pub enum Storage {
     System(SysReg),
     /// A system access whose backing resource depends on the implementation or execution state.
     Selector(SysReg),
+    /// The part of an exception register with no AArch32 mapping.
+    Exception(super::ExceptionRegister),
 }
 
 impl Register {
