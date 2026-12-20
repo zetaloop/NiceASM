@@ -12,6 +12,7 @@ mod multiple;
 pub(super) use multiple::Index;
 mod shift;
 mod stack;
+mod state;
 pub(super) use shift::{Motion, ShiftRule};
 mod status;
 mod storage;

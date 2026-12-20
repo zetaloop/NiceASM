@@ -11,6 +11,7 @@ mod relative;
 mod system;
 
 pub use crate::Runs;
+pub use crate::arm::state::{StateAccess, StateOperation, StateResource};
 pub use crate::arm::{Access, Condition, Flag, FloatImm, MemoryDirection, MemoryOrder};
 use alias::Binding;
 pub use alias::{Assembly, Preferred, assemble};

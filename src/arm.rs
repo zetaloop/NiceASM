@@ -1,4 +1,5 @@
 use core::fmt;
+pub(crate) mod state;
 
 pub(crate) fn shifted_bits(
     width: u32,
