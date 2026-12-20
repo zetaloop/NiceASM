@@ -1,4 +1,7 @@
 use core::fmt;
+pub mod cpu;
+#[path = "aarch64/generated/features.rs"]
+pub(crate) mod features;
 pub(crate) mod state;
 
 pub(crate) fn shifted_bits(

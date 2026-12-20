@@ -116,25 +116,25 @@ def generate(source: Path, output: Path) -> None:
         if len(given) > 1 and all(target not in single[v] for v in given)
     )
     lines = [
-        "#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)] pub struct Feature(pub(in crate::aarch64) u16);",
+        "#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)] pub struct Feature(pub(super) u16);",
         "impl Feature {",
         *(
             f"pub const {name.removeprefix('FEAT_').upper()}:Self=Self({i});"
             for name, i in ids.items()
         ),
         f"pub fn all()->impl ExactSizeIterator<Item=Self>{{(0..{len(names)}).map(Self)}}",
-        "pub(in crate::aarch64) fn excludes(self)->&'static [Self]{match self{",
+        "pub(super) fn excludes(self)->&'static [Self]{match self{",
         *conflicts,
         "_=>&[],}}",
         "pub const fn name(self)->&'static str{match self.0{",
         *(f'{i}=>"{name}",' for name, i in ids.items()),
         "_=>unreachable!(),}}}",
-        f"pub(in crate::aarch64) const WORDS:usize={(len(names) + 63) // 64};",
-        f"pub(in crate::aarch64) static OFFSETS:[u16;{len(offsets)}]={offsets};",
-        "pub(in crate::aarch64) static IMPLIED:&[Feature]=&["
+        f"pub(super) const WORDS:usize={(len(names) + 63) // 64};",
+        f"pub(super) static OFFSETS:[u16;{len(offsets)}]={offsets};",
+        "pub(super) static IMPLIED:&[Feature]=&["
         + ",".join(f"Feature({i})" for i in implied)
         + " ];",
-        "pub(in crate::aarch64) static COMBINED:&[(&[Feature],Feature)]=&[",
+        "pub(super) static COMBINED:&[(&[Feature],Feature)]=&[",
         *(
             "(&[" + ",".join(f"Feature({i})" for i in given) + f"],Feature({target})),"
             for given, target in combined

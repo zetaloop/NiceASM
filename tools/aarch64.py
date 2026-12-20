@@ -1148,7 +1148,6 @@ def generate(source: Path, registers: Path, output: Path) -> None:
             masks[mask].append((value, form))
     assert rows
     lines = [
-        "pub(super) mod features;",
         "pub(super) mod registers;",
         "pub(super) mod requirements;",
         "pub(super) mod system;",
