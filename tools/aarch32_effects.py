@@ -78,23 +78,53 @@ def moves(f: Form) -> str | None:
     return f"Copy(effects::Part::{dst},effects::Part::{src})"
 
 
+def arithmetic(f: Form) -> str | None:
+    if not f.mnemonic.endswith(("_F16", "_F32", "_F64")):
+        return None
+    op = f.operation
+    if "FPCompare" in op:
+        return "Compare"
+    if "FPSqrt{" in op:
+        return "Sqrt"
+    if "FPDiv{" in op:
+        return "Divide"
+    if (
+        "FPMul{" in op
+        or "FPMulAdd{" in op
+        or "FPRecipStep{" in op
+        or "FPRSqrtStep{" in op
+    ):
+        return "Product"
+    if "FPAdd{" in op or "FPSub{" in op:
+        return "Add"
+    if "FPMax" in op or "FPMin" in op:
+        return "Extremum"
+    return None
+
+
 def fp_control(f: Form) -> str:
     op = f.operation
-    if "FPConvert{" not in op and "FPConvertBF(" not in op:
+    standard = "StandardFPCR()" in op and "advsimd : boolean = FALSE" not in f.decode
+    half = False
+    if "FPConvert{" in op or "FPConvertBF(" in op:
+        _, dst, src = f.mnemonic.split("_")
+        kind = {
+            ("F16", "F32"): "ToHalf",
+            ("F16", "F64"): "ToHalf",
+            ("F32", "F16"): "FromHalf",
+            ("F64", "F16"): "FromHalf",
+            ("F32", "F64"): "Narrow",
+            ("F64", "F32"): "Widen",
+            ("BF16", "F32"): "ToBfloat",
+        }[dst, src]
+    elif kind := arithmetic(f):
+        half = f.mnemonic.endswith("_F16")
+        if "FPRecipStep{" in op or "FPRSqrtStep{" in op:
+            standard = True
+    else:
         return "None"
-    standard = "StandardFPCR()" in op
-    assert standard != ("EffectiveFPCR()" in op)
-    _, dst, src = f.mnemonic.split("_")
-    kind = {
-        ("F16", "F32"): "ToHalf",
-        ("F16", "F64"): "ToHalf",
-        ("F32", "F16"): "FromHalf",
-        ("F64", "F16"): "FromHalf",
-        ("F32", "F64"): "Narrow",
-        ("F64", "F32"): "Widen",
-        ("BF16", "F32"): "ToBfloat",
-    }[dst, src]
-    return f"Some((effects::Float::{kind},{str(standard).lower()}))"
+    assert standard or "EffectiveFPCR()" in op
+    return f"Some(effects::Control{{op:effects::Float::{kind},standard:{str(standard).lower()},half:{str(half).lower()}}})"
 
 
 def scalar(f: Form) -> str:
@@ -147,6 +177,24 @@ def register_rule(f: Form, fp_memory: bool) -> str:
         return scalar(f)
     if f.group in {"movfpsr", "fp_msr"}:
         return "FloatStatus"
+    if arithmetic(f):
+        slots = f.slots()
+        assert slots[0].startswith("Slot::Vector") and slots[1].startswith(
+            "Slot::Vector"
+        )
+        accum = bool(
+            re.search(r"\bD(?:in)?\(d\+r\)(?:\[[^]]+\])?(?!\s*=|\[)", f.operation)
+        )
+        size = int(f.mnemonic.rsplit("_", 1)[1][1:])
+        if "FPAbs{" in f.operation and "FPCompare" in f.operation:
+            kind = "Magnitude"
+        elif "rot" in f.fields and accum:
+            pos, bits = f.fields["rot"]
+            assert bits == 2 and "operand1[(e*2+1)*:esize]" in f.operation
+            kind = f"Complex({pos})"
+        else:
+            kind = "Accumulate" if accum else "Whole"
+        return f"Packed(effects::Inputs::{kind},{size})"
     if "ConditionHolds(condition)" in f.operation:
         return f"Select({selection(f)},{element_bits(f)})"
     if fp_memory and "reglist>" in f.template:

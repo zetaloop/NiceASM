@@ -1,5 +1,7 @@
 use super::super::{Access, Offset, Operand, RegList, Register, Storage, VReg, Writeback};
-use super::{Condition, Effects, Part, RegisterAccess, RegisterInput, RegisterValues, Runs};
+use super::{
+    Condition, Effects, Inputs, Part, RegisterAccess, RegisterInput, RegisterValues, Runs,
+};
 
 impl RegList {
     pub(in crate::aarch32) fn exceeds(self, limit: u16) -> bool {
@@ -163,6 +165,67 @@ impl<V: RegisterValues> Effects<'_, V> {
 }
 
 impl<V> Effects<'_, V> {
+    pub(super) fn packed(
+        &self,
+        inputs: Inputs,
+        width: u8,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let i = self.instruction;
+        let mut reads = [(Storage::Vector(VReg::Q0), 0u128); 3];
+        for (index, op) in i.operands().take(3).enumerate() {
+            if index == 0 && !matches!(inputs, Inputs::Accumulate | Inputs::Complex(_)) {
+                continue;
+            }
+            let (r, mask) = match op {
+                Operand::Vector(r) => {
+                    let all = u128::MAX >> (128 - r.bits());
+                    let mask = match inputs {
+                        Inputs::Magnitude => all & !(repeated(1, width) << (width - 1)),
+                        Inputs::Complex(pos) if index == 1 => {
+                            let even = all & repeated((1u128 << width) - 1, 2 * width);
+                            if i.fields & (1 << pos) != 0 {
+                                even << width
+                            } else {
+                                even
+                            }
+                        }
+                        _ => all,
+                    };
+                    (r, mask)
+                }
+                Operand::Lane(r, lane) => {
+                    let size = if matches!(inputs, Inputs::Complex(_)) {
+                        2 * width
+                    } else {
+                        width
+                    };
+                    (r, ((1u128 << size) - 1) << (lane * size))
+                }
+                _ => continue,
+            };
+            let storage = r.storage();
+            let slot = reads
+                .iter_mut()
+                .find(|(s, bits)| *bits == 0 || *s == storage)
+                .unwrap();
+            slot.0 = storage;
+            slot.1 |= mask << r.bit_offset();
+        }
+        let access = RegisterAccess::direction(false, conditional);
+        for (storage, mask) in reads {
+            for bits in Runs::from_mask(mask) {
+                emit(RegisterAccess {
+                    storage,
+                    access,
+                    bits,
+                });
+            }
+        }
+        emit(self.part(0, Part::Full, RegisterAccess::direction(true, conditional)));
+    }
+
     fn part(&self, index: usize, part: Part, access: Access) -> RegisterAccess {
         let (storage, first, bits, lane) = match self.instruction.operand(index).unwrap() {
             Operand::Register(r) => (r.storage(self.env.mode), 0, 32, 0),
@@ -357,4 +420,12 @@ impl<V> Effects<'_, V> {
             emit,
         );
     }
+}
+
+fn repeated(mut mask: u128, mut step: u8) -> u128 {
+    while step < 128 {
+        mask |= mask << step;
+        step *= 2;
+    }
+    mask
 }

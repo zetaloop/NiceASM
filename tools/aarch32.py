@@ -1267,7 +1267,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         ),
         ("expansion(self)->Option<Expansion>", [f.expansion() for f in rows], "None"),
         (
-            "fp_control(self)->Option<(effects::Float,bool)>",
+            "fp_control(self)->Option<effects::Control>",
             [aarch32_effects.fp_control(f) for f in rows],
             "None",
         ),

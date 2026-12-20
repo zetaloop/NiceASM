@@ -9,6 +9,18 @@ pub(in crate::aarch32) enum Float {
     ToBfloat,
     Widen,
     Narrow,
+    Add,
+    Product,
+    Divide,
+    Sqrt,
+    Extremum,
+    Compare,
+}
+
+pub(in crate::aarch32) struct Control {
+    pub op: Float,
+    pub half: bool,
+    pub standard: bool,
 }
 
 impl<V: RegisterValues> Effects<'_, V> {
@@ -34,58 +46,70 @@ impl<V: RegisterValues> Effects<'_, V> {
 
     pub(super) fn fp_control(
         &self,
-        op: Float,
-        standard: bool,
+        Control { op, half, standard }: Control,
         conditional: bool,
         emit: &mut impl FnMut(RegisterAccess),
     ) {
         use Float::*;
         let mut read = 0;
-        let mut sometimes = DN;
+        let mut sometimes = if op == Compare { 0 } else { DN };
         let mut status = IOC;
         let mut direct = 0;
-        let half = matches!(op, FromHalf | ToHalf);
-        if half {
+        let convert_half = matches!(op, FromHalf | ToHalf);
+        if convert_half {
             // FPUnpackCV and FPRoundCV override FZ16 but retain AHP.
             read |= AHP;
         }
         if op != FromHalf {
-            read |= FZ;
-            let flush = if standard {
+            let field = if half { FZ16 } else { FZ };
+            read |= field;
+            let flush = if standard && !half {
                 Some(true)
+            } else if half && (matches!(op, Sqrt | Compare) || standard && op != Add) {
+                None
             } else {
-                self.fpscr(FZ.trailing_zeros())
+                self.fpscr(field.trailing_zeros())
             };
-            if flush != Some(false) {
+            if !half && flush != Some(false) {
                 status |= IDC;
             }
-            if op != Widen {
+            if !matches!(op, Widen | Compare | Extremum) {
                 read |= RMODE;
-                status |= OFC | IXC;
-                match op {
-                    ToHalf => status |= UFC,
-                    // A tiny BF16 result already has a subnormal FP32 input.
-                    ToBfloat if flush == Some(true) => (),
-                    Narrow if flush != Some(false) => {
-                        direct |= UFC;
-                        if flush.is_none() {
-                            sometimes |= UFC << ENABLE;
-                        }
+                status |= IXC;
+                if op != Sqrt {
+                    status |= OFC;
+                }
+            }
+            if op == Divide {
+                status |= DZC;
+            }
+            if op == ToHalf {
+                status |= UFC;
+            } else if !matches!(op, Widen | Compare | Sqrt) {
+                // Same-format sums and selections cannot be inexact below the normal range.
+                if flush != Some(true) {
+                    sometimes |= UFC << ENABLE;
+                    if !matches!(op, Add | Extremum) {
+                        status |= UFC;
                     }
-                    _ => status |= UFC,
+                }
+                // Flushing a tiny result sets UFC even with UFE enabled. For
+                // BF16 and extrema a tiny input would already have flushed.
+                if flush != Some(false) && !matches!(op, ToBfloat | Extremum) {
+                    direct |= UFC;
                 }
             }
         }
-        if half && self.fpscr(AHP.trailing_zeros()) == Some(true) {
+        if convert_half && self.fpscr(AHP.trailing_zeros()) == Some(true) {
             sometimes &= !DN;
             status &= if op == FromHalf { 0 } else { !OFC };
         }
         if standard {
-            read &= AHP;
+            read &= AHP | FZ16;
             sometimes = 0;
         } else {
             sometimes |= status << ENABLE;
-            let mut mask = status;
+            let mut mask = status & !direct;
             while mask != 0 {
                 let bit = mask.trailing_zeros();
                 if self.fpscr(bit + ENABLE) == Some(true) {

@@ -3,7 +3,7 @@ mod float;
 mod multiple;
 mod storage;
 mod vector;
-pub(super) use float::Float;
+pub(super) use float::{Control, Float};
 pub(super) use storage::Transfer;
 pub use storage::{Environment, Mode, Storage};
 
@@ -32,6 +32,7 @@ pub(super) enum Rule {
     Constant(bool),
     Pair,
     FloatStatus,
+    Packed(Inputs, u8),
     Scalar {
         inputs: u8,
         width: u8,
@@ -40,6 +41,13 @@ pub(super) enum Rule {
     Eret,
     Rfe,
     Srs,
+}
+
+pub(super) enum Inputs {
+    Whole,
+    Magnitude,
+    Accumulate,
+    Complex(u8),
 }
 
 pub(super) enum ResultKind {
@@ -268,8 +276,8 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             return;
         }
         let conditional = execute.is_none();
-        if let Some((op, standard)) = self.instruction.code.fp_control() {
-            self.fp_control(op, standard, conditional, &mut emit);
+        if let Some(control) = self.instruction.code.fp_control() {
+            self.fp_control(control, conditional, &mut emit);
         }
         match rule {
             Rule::None => {}
@@ -285,6 +293,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::Constant(merge) => self.constant(merge, conditional, &mut emit),
             Rule::Pair => self.pair(conditional, &mut emit),
             Rule::FloatStatus => self.fp_status(conditional, &mut emit),
+            Rule::Packed(inputs, width) => self.packed(inputs, width, conditional, &mut emit),
             Rule::Scalar {
                 inputs,
                 width,
