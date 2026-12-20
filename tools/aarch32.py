@@ -752,13 +752,10 @@ class Form:
             return "inst.list().registers().is_none()"
         if self.group in FP_MEMORY and "reglist>" in self.template:
             assert self.fields["W"] == (21, 1)
-            tests = ["inst.list().count == 0", "inst.list().registers().is_none()"]
-            if "regs > 16" in self.decode:
-                tests.append("inst.list().count > 16")
-                if self.value & 1:
-                    tests.append(
-                        "u16::from(inst.list().first.number())+u16::from(inst.list().count)>16"
-                    )
+            tests = [
+                "inst.list().count == 0",
+                f"inst.list().exceeds({aarch32_effects.list_limit(self)})",
+            ]
             if not self.literal():
                 tests.append(rn)
             return " || ".join(tests)

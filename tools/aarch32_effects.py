@@ -5,7 +5,20 @@ if TYPE_CHECKING:
     from .aarch32 import Form
 
 
+def list_limit(f: Form) -> int:
+    assert ("regs > 16" in f.decode) == ("<dreglist>" in f.template)
+    if f.value & 1:
+        assert "(d+regs) > 16" in f.decode
+        return 16
+    assert "(d+regs) > 32" in f.decode
+    return 32
+
+
 def register_rule(f: Form) -> str:
+    if "reglist>" in f.template:
+        load = "S(d+r) =" in f.operation
+        assert load != ("= S(d+r)" in f.operation)
+        return f"Vectors{{load:{str(load).lower()},limit:{list_limit(f)}}}"
     if "<banked_reg>" in f.template:
         return "Banked"
     if "let registers :" in f.decode:

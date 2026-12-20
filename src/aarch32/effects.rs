@@ -1,6 +1,7 @@
 mod banked;
 mod multiple;
 mod storage;
+mod vector;
 pub(super) use storage::Transfer;
 pub use storage::{Environment, Mode, Storage};
 
@@ -10,6 +11,7 @@ pub(super) enum Rule {
     None,
     Banked,
     List { load: bool, pair: bool },
+    Vectors { load: bool, limit: u16 },
     Eret,
     Rfe,
     Srs,
@@ -58,14 +60,17 @@ pub struct RegisterAccess {
 }
 
 impl RegisterAccess {
-    fn word(storage: Storage, write: bool, conditional: bool) -> Self {
-        let access = match (write, conditional) {
+    fn direction(write: bool, conditional: bool) -> Access {
+        match (write, conditional) {
             (false, false) => Access::Read,
             (false, true) => Access::ConditionalRead,
             (true, false) => Access::Write,
             (true, true) => Access::ConditionalWrite,
-        };
-        Self::new(storage, access, 0, 32)
+        }
+    }
+
+    fn word(storage: Storage, write: bool, conditional: bool) -> Self {
+        Self::new(storage, Self::direction(write, conditional), 0, 32)
     }
 
     fn new(storage: Storage, access: Access, first: u32, size: u32) -> Self {
@@ -197,6 +202,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::None => {}
             Rule::Banked => self.banked(conditional, &mut emit),
             Rule::List { load, pair } => self.multiple(load, pair, conditional, &mut emit),
+            Rule::Vectors { load, limit } => self.vectors(load, limit, conditional, &mut emit),
             Rule::Eret => self.eret(conditional, &mut emit),
             Rule::Rfe => self.rfe(conditional, &mut emit),
             Rule::Srs => self.srs(conditional, &mut emit),
