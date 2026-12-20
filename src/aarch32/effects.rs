@@ -9,6 +9,7 @@ mod integer;
 mod memory;
 pub use memory::{MemoryAccess, MemoryAddress, MemoryOperation, MemoryRange};
 mod multiple;
+pub(super) use multiple::Index;
 mod shift;
 pub(super) use shift::{Motion, ShiftRule};
 mod status;
@@ -48,6 +49,7 @@ pub(super) enum Rule {
     List {
         load: bool,
         pair: bool,
+        index: Index,
     },
     Vectors {
         load: bool,
@@ -74,8 +76,8 @@ pub(super) enum Rule {
         result: ResultKind,
     },
     Eret,
-    Rfe,
-    Srs,
+    Rfe(Index),
+    Srs(Index),
 }
 
 pub(super) enum Inputs {
@@ -108,6 +110,8 @@ pub(super) enum Part {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RegisterInput {
     Register(Register),
+    /// An explicitly selected register bank, independent of the current mode.
+    Banked(super::BankedRegister),
     /// One NZCV bit in bit zero.
     Flag(Flag),
     /// One of CPSR.GE[3:0], returned in bit zero.
@@ -145,11 +149,18 @@ impl<F: Fn(RegisterInput) -> Option<u32>> RegisterValues for Snapshot<F> {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub(super) enum Original {
+    Canonical,
+    Condition(Condition),
+    Source(Register),
+    ListPc,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct Effects<'a, V = ()> {
     instruction: &'a Instruction,
     env: Environment,
-    pub(super) raw_condition: Option<Condition>,
-    pub(super) other_source: Option<Register>,
+    pub(super) original: Original,
     values: V,
 }
 
@@ -204,8 +215,7 @@ impl Instruction {
         Effects {
             instruction: self,
             env: Environment::default(),
-            raw_condition: None,
-            other_source: None,
+            original: Original::Canonical,
             values: (),
         }
     }
@@ -237,8 +247,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
         Effects {
             instruction: self.instruction,
             env: self.env,
-            raw_condition: self.raw_condition,
-            other_source: self.other_source,
+            original: self.original,
             values: Snapshot(read),
         }
     }
@@ -268,10 +277,13 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             flags.guard(execute);
         }
         // K1.1.7 allows both forced execution and a NOP, regardless of NZCV.
-        if self.raw_condition.is_some() || inst.code.execution_constraint(inst) {
+        let raw_condition = match self.original {
+            Original::Condition(c) => Some(c),
+            _ => None,
+        };
+        if raw_condition.is_some() || inst.code.execution_constraint(inst) {
             if execute != Some(false) {
-                let c = self
-                    .raw_condition
+                let c = raw_condition
                     .or_else(|| inst.condition())
                     .or(inst.slot.condition())
                     .unwrap();
@@ -360,7 +372,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::It | Rule::Endian | Rule::Pan | Rule::ChangeMode => {
                 self.control(rule, conditional, &mut emit)
             }
-            Rule::List { load, pair } => self.multiple(load, pair, conditional, &mut emit),
+            Rule::List { load, pair, .. } => self.multiple(load, pair, conditional, &mut emit),
             Rule::Vectors { load, limit } => self.vectors(load, limit, conditional, &mut emit),
             Rule::VectorMemory { load, width } => {
                 self.vector_memory(load, width, conditional, &mut emit)
@@ -380,8 +392,8 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
                 result,
             } => self.scalar(inputs, width, result, conditional, &mut emit),
             Rule::Eret => self.eret(conditional, &mut emit),
-            Rule::Rfe => self.rfe(conditional, &mut emit),
-            Rule::Srs => self.srs(conditional, &mut emit),
+            Rule::Rfe(_) => self.rfe(conditional, &mut emit),
+            Rule::Srs(_) => self.srs(conditional, &mut emit),
         }
     }
 }

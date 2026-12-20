@@ -61,19 +61,19 @@ pub struct Decoded {
 }
 
 impl Decoded {
-    /// Uses the encoded condition even when the canonical instruction requires AL.
+    /// Includes constrained fields that differ from the canonical encoding.
     pub fn effects(&self) -> super::Effects<'_> {
+        use super::effects::Original;
         let mut effects = self.inst.effects();
-        if self.inst.code.copied_source() {
-            let word = self.raw.word(self.inst.code);
-            let rn = word >> 16 & 15;
-            if rn != word & 15 {
-                effects.other_source = Some(super::Register::ALL[rn as usize]);
-            }
-        }
-        if self.inst.code.reserved() >> 28 == 15 {
-            let c = super::Condition::ALL[(self.raw.word(self.inst.code) >> 28) as usize];
-            effects.raw_condition = (c != super::Condition::Al).then_some(c);
+        let code = self.inst.code;
+        let word = self.raw.word(code);
+        let rn = word >> 16 & 15;
+        if code.copied_source() && rn != word & 15 {
+            effects.original = Original::Source(super::Register::ALL[rn as usize]);
+        } else if code.reserved() >> 28 == 15 && word >> 28 != 14 {
+            effects.original = Original::Condition(super::Condition::ALL[(word >> 28) as usize]);
+        } else if matches!(code, Code::STM_T2 | Code::STMDB_T1) && word & 0x8000 != 0 {
+            effects.original = Original::ListPc;
         }
         effects
     }

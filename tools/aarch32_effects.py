@@ -266,6 +266,21 @@ def packed_integer(f: Form) -> str:
     return f"Packed(effects::Inputs::{kind},{width})"
 
 
+def list_index(f: Form) -> str:
+    if f.encoding == "Arm":
+        assert f.fields["P"] == (24, 1) and f.fields["U"] == (23, 1)
+        assert f.mask & 0x1800000 == 0x1800000
+        mode = ("Da", "Ia", "Db", "Ib")[f.value >> 23 & 3]
+    elif "if increment then" in f.operation:
+        assert "wordhigher : boolean = FALSE" in f.decode
+        mode = "Ia" if "increment : boolean = TRUE" in f.decode else "Db"
+    else:
+        start = re.search(r"var address : bits\(32\) = R\(\w+\)([^;]*);", f.operation)
+        assert start and start[1].strip() in ("", "- 4*BitCount(registers)")
+        mode = "Db" if start[1] else "Ia"
+    return "effects::Index::" + mode
+
+
 def data_transfer(f: Form, slots: list[str]) -> str:
     op = " ".join(f.operation.split())
     if "Hint_Preload" in op:
@@ -488,14 +503,14 @@ def register_rule(f: Form, fp_memory: bool) -> str:
         assert access
         load = access[1] is None
         pair = "BitCount(registers) < 2" in f.decode
-        return f"List{{load:{str(load).lower()},pair:{str(pair).lower()}}}"
+        return f"List{{load:{str(load).lower()},pair:{str(pair).lower()},index:{list_index(f)}}}"
     if "AArch32_ExceptionReturn(" in f.operation:
         if "ELR_hyp()" in f.operation:
             return "Eret"
         assert "MemA{32}" in f.operation
-        return "Rfe"
+        return f"Rfe({list_index(f)})"
     if "Rmode(13,mode)" in f.operation:
-        return "Srs"
+        return f"Srs({list_index(f)})"
     if "UpdateEDSCRFields()" in f.operation:
         assert f.mnemonic.startswith("DCPS")
         return f"Entry(effects::Entry::Debug({f.mnemonic[-1]}))"

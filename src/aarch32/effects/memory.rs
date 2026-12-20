@@ -1,6 +1,6 @@
 use super::super::{
-    Flag, Instruction, Memory, MemoryDirection, MemoryOrder, Mode, Offset, Operand, Shift,
-    ShiftKind, Writeback,
+    BankedRegister, Flag, Instruction, Memory, MemoryDirection, MemoryOrder, Mode, Offset, Operand,
+    Register, Shift, ShiftKind, Storage, Writeback,
 };
 use super::{Data, Effects, RegisterInput, RegisterValues, Rule};
 
@@ -19,6 +19,8 @@ pub enum MemoryRange {
         structures: u8,
         stride: u16,
     },
+    /// Union of possible transfers, starting at the lowest address of the largest list.
+    Within { element_bytes: u8, max_elements: u8 },
 }
 
 impl MemoryRange {
@@ -36,6 +38,10 @@ impl MemoryRange {
 pub enum MemoryAddress {
     Literal(u32),
     Base(Memory),
+    Banked {
+        base: BankedRegister,
+        offset: i32,
+    },
     /// The architecture permits an arbitrary address even with a complete register snapshot.
     Unknown,
 }
@@ -87,6 +93,9 @@ impl MemoryAddress {
         match self {
             Self::Literal(address) => Some(address),
             Self::Unknown => None,
+            Self::Banked { base, offset } => {
+                Some(read(RegisterInput::Banked(base))?.wrapping_add_signed(offset))
+            }
             Self::Base(m) => {
                 let input = RegisterInput::Register(m.base);
                 let base = read(input)?;
@@ -132,18 +141,84 @@ impl<V: RegisterValues> Effects<'_, V> {
     /// Data accesses on normal completion, including conditional exclusive stores.
     pub fn memory(&self, mut emit: impl FnMut(MemoryAccess)) {
         let inst = self.instruction;
-        let Rule::Address(data) = inst.code.register_rule() else {
-            return;
+        let rule = inst.code.register_rule();
+        let conditional = || self.flag_access(true).1;
+        let (address, range, load, maybe) = match rule {
+            Rule::Address(Data::Preload) => return,
+            Rule::Address(data) => {
+                let execute = conditional();
+                if execute != Some(false) {
+                    emit(self.direct(data, execute.is_none()));
+                }
+                return;
+            }
+            Rule::List { load, pair, index } => {
+                let Some(list) = self.list_transfer(load, pair) else {
+                    return;
+                };
+                let elements = list.mask.count_ones() as u8;
+                let start = index.start(4 * i32::from(elements));
+                let range = if list.variable {
+                    MemoryRange::Within {
+                        element_bytes: 4,
+                        max_elements: elements,
+                    }
+                } else {
+                    MemoryRange::contiguous(4, elements, 1)
+                };
+                (
+                    MemoryAddress::Base(Memory::new(list.base, start)),
+                    range,
+                    load,
+                    list.conditional,
+                )
+            }
+            Rule::Rfe(index) => {
+                let (Operand::Register(base) | Operand::Writeback(base)) = inst.operand(0).unwrap()
+                else {
+                    unreachable!()
+                };
+                let address = MemoryAddress::Base(Memory::new(base, index.start(8)));
+                (
+                    address,
+                    MemoryRange::contiguous(4, 2, 1),
+                    true,
+                    inst.unpredictable(),
+                )
+            }
+            Rule::Srs(index) => {
+                let Some((target, maybe)) = self.srs_target() else {
+                    return;
+                };
+                let address = match Register::SP.storage(target) {
+                    Storage::Banked(base) => MemoryAddress::Banked {
+                        base,
+                        offset: index.start(8),
+                    },
+                    _ => MemoryAddress::Unknown,
+                };
+                (address, MemoryRange::contiguous(4, 2, 1), false, maybe)
+            }
+            _ => return,
         };
-        if matches!(data, Data::Preload) {
-            return;
+        let execute = conditional();
+        if execute != Some(false) {
+            emit(MemoryAccess::transfer(
+                address,
+                range,
+                load,
+                MemoryDirection {
+                    order: MemoryOrder::Relaxed,
+                    conditional: maybe || execute.is_none(),
+                },
+            ));
         }
-        let (_, execute, _) = self.flag_access(true);
-        if execute == Some(false) {
-            return;
-        }
+    }
+
+    fn direct(&self, data: Data, mut conditional: bool) -> MemoryAccess {
+        let inst = self.instruction;
         let mut address = inst.data_address();
-        let mut conditional = execute.is_none() || inst.unpredictable();
+        conditional |= inst.unpredictable();
         let (load, bytes, order, exclusive) = match data {
             Data::Core {
                 load,
@@ -173,6 +248,6 @@ impl<V: RegisterValues> Effects<'_, V> {
         if exclusive {
             access.operation = MemoryOperation::Exclusive;
         }
-        emit(access);
+        access
     }
 }

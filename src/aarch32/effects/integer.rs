@@ -276,9 +276,10 @@ impl<V: RegisterValues> Effects<'_, V> {
                 }
             }
         };
-        let conditional = conditional || self.other_source.is_some();
-        if let Some(other) = self.other_source {
+        let mut conditional = conditional;
+        if let super::Original::Source(other) = self.original {
             core.read(other, bits);
+            conditional = true;
         }
         core.read(last, bits);
         core.possible(last, optional, mode, emit);
