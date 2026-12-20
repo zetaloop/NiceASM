@@ -200,6 +200,44 @@ def scalar(f: Form) -> str:
     )
 
 
+def saturation(f: Form) -> str:
+    if "FPSCR().QC =" not in f.operation:
+        return "false"
+    if "SatQ{esize}(diff," in f.operation:
+        assert "diff : integer = element1 - element2" in f.operation
+        return "inst.operand(1)!=inst.operand(2)"
+    return "true"
+
+
+def packed_integer(f: Form) -> str:
+    op = f.operation
+    if "D(n+r)[e*:esize][7:0]" in op or "VBitOps_" in op:
+        return "None"
+    if "d == m then" in op:
+        if "D(d+r)[(2*e+1)*:esize]" in op:
+            return f"Exchange({int(f.mnemonic.split('_')[-1])})"
+        return "Exchange(0)"
+    if "position+127:position" in op:
+        return "Packed(effects::Inputs::Extract,8)"
+    if "UnsignedRecipEstimate" in op or "UnsignedRSqrtEstimate" in op:
+        return "Packed(effects::Inputs::Estimate,32)"
+    if "Qin(m>>1)[e*:(2*esize)][esize-1:0]" in op:
+        width = int(f.mnemonic.split("_")[-1][1:]) // 2
+        return f"Packed(effects::Inputs::Narrow,{width})"
+    slots = f.slots()
+    assert slots[0].startswith("Slot::Vector")
+    width = 0
+    if slots[-1].startswith("Slot::Lane"):
+        if "4 * index" in op or "4 * i +" in op:
+            width = 32
+        else:
+            width = int(f.mnemonic.rsplit("_", 1)[1][1:])
+            assert width in (16, 32)
+    accum = bool(re.search(r"\b[DQ](?:in)?\(d[^)]*\)(?:\[[^]]+\])?(?!\[|\s*=)", op))
+    kind = "Accumulate" if accum else "Whole"
+    return f"Packed(effects::Inputs::{kind},{width})"
+
+
 def register_rule(f: Form, fp_memory: bool) -> str:
     if rule := moves(f):
         return rule
@@ -255,6 +293,23 @@ def register_rule(f: Form, fp_memory: bool) -> str:
         return f"Packed(effects::Inputs::{kind},{size})"
     if "ConditionHolds(condition)" in f.operation:
         return f"Select({selection(f)},{element_bits(f)})"
+    if f.group in {
+        "simd3reg_same",
+        "simd_3same",
+        "simd3reg_diff",
+        "simd_3diff",
+        "simd2reg_misc",
+        "simd_2r_misc",
+        "simd3reg_sameext",
+        "simd_3sameext",
+        "simd3reg_ext",
+        "simd_ext",
+        "simd2reg_scalar",
+        "simd_2r_sc",
+        "simd_dotprod",
+        "tsimd_dotprod",
+    } and f.mnemonic.startswith("V"):
+        return packed_integer(f)
     if fp_memory and "reglist>" in f.template:
         load = "S(d+r) =" in f.operation
         assert load != ("= S(d+r)" in f.operation)

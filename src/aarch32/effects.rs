@@ -33,6 +33,7 @@ pub(super) enum Rule {
     Pair,
     FloatStatus,
     Packed(Inputs, u8),
+    Exchange(u8),
     Scalar {
         inputs: u8,
         width: u8,
@@ -46,6 +47,9 @@ pub(super) enum Rule {
 pub(super) enum Inputs {
     Whole,
     Magnitude,
+    Narrow,
+    Estimate,
+    Extract,
     Accumulate,
     Interleaved(bool),
     Complex(u8),
@@ -295,6 +299,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::Pair => self.pair(conditional, &mut emit),
             Rule::FloatStatus => self.fp_status(conditional, &mut emit),
             Rule::Packed(inputs, width) => self.packed(inputs, width, conditional, &mut emit),
+            Rule::Exchange(width) => self.exchange(width, conditional, &mut emit),
             Rule::Scalar {
                 inputs,
                 width,

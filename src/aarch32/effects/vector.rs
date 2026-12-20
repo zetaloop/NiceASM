@@ -1,4 +1,6 @@
-use super::super::{Access, Offset, Operand, RegList, Register, Storage, VReg, Writeback};
+use super::super::{
+    Access, Offset, Operand, RegList, Register, Storage, SysReg, VReg, Writeback, generated,
+};
 use super::{
     Condition, Effects, Inputs, Part, RegisterAccess, RegisterInput, RegisterValues, Runs,
 };
@@ -165,6 +167,44 @@ impl<V: RegisterValues> Effects<'_, V> {
 }
 
 impl<V> Effects<'_, V> {
+    pub(super) fn exchange(
+        &self,
+        width: u8,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let [left, right] = [0, 1].map(|i| {
+            let Some(Operand::Vector(r)) = self.instruction.operand(i) else {
+                unreachable!()
+            };
+            r
+        });
+        if left == right {
+            emit(self.part(0, Part::Full, RegisterAccess::direction(true, conditional)));
+            return;
+        }
+        for (r, odd) in [(left, true), (right, false)] {
+            let count = if width == 0 {
+                1
+            } else {
+                r.bits() / (2 * width)
+            };
+            let bits = Runs {
+                first: r.bit_offset() + u32::from(odd) * u32::from(width),
+                size: if width == 0 { r.bits() } else { width }.into(),
+                stride: 2 * u32::from(width),
+                count: count.into(),
+            };
+            for write in [false, true] {
+                emit(RegisterAccess {
+                    storage: r.storage(),
+                    access: RegisterAccess::direction(write, conditional),
+                    bits,
+                });
+            }
+        }
+    }
+
     pub(super) fn packed(
         &self,
         inputs: Inputs,
@@ -175,7 +215,12 @@ impl<V> Effects<'_, V> {
         let i = self.instruction;
         let mut reads = [(Storage::Vector(VReg::Q0), 0u128); 3];
         for (index, op) in i.operands().take(3).enumerate() {
-            if index == 0 && matches!(inputs, Inputs::Whole | Inputs::Magnitude) {
+            if index == 0
+                && !matches!(
+                    inputs,
+                    Inputs::Accumulate | Inputs::Interleaved(_) | Inputs::Complex(_)
+                )
+            {
                 continue;
             }
             let (r, mask) = match op {
@@ -189,10 +234,20 @@ impl<V> Effects<'_, V> {
                     let mask = if let Some(high) = odd {
                         all & (repeated((1u128 << width) - 1, 2 * width)
                             << (u8::from(high) * width))
-                    } else if matches!(inputs, Inputs::Magnitude) {
-                        all & !(repeated(1, width) << (width - 1))
                     } else {
-                        all
+                        match inputs {
+                            Inputs::Magnitude => all & !(repeated(1, width) << (width - 1)),
+                            Inputs::Narrow => all & repeated((1u128 << width) - 1, 2 * width),
+                            Inputs::Estimate => all & repeated(0x1ff << 23, 32),
+                            Inputs::Extract => {
+                                let Some(Operand::Immediate(n)) = i.operand(3) else {
+                                    unreachable!()
+                                };
+                                let low = (1u128 << (n.value() * 8)) - 1;
+                                if index == 1 { all & !low } else { low }
+                            }
+                            _ => all,
+                        }
                     };
                     (r, mask)
                 }
@@ -225,6 +280,14 @@ impl<V> Effects<'_, V> {
             }
         }
         emit(self.part(0, Part::Full, RegisterAccess::direction(true, conditional)));
+        if i.code.cumulative_saturation(i) {
+            RegisterAccess::mask(
+                Storage::System(SysReg::FPSCR),
+                Access::ConditionalWrite,
+                generated::fpscr::QC,
+                emit,
+            );
+        }
     }
 
     fn part(&self, index: usize, part: Part, access: Access) -> RegisterAccess {

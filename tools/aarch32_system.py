@@ -101,6 +101,7 @@ def generate(source: Path, registers: Path) -> list[str]:
         f"pub(super) const FP_VECTOR_MODE:u32={fpscr['Len'] | fpscr['Stride']:#x};"
     )
     lines.append("pub(super) mod fpscr {")
+    lines.append(f"pub const QC:u32={fpscr['QC']:#x};")
     for name in (
         "AHP",
         "DN",

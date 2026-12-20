@@ -1267,6 +1267,11 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         ),
         ("expansion(self)->Option<Expansion>", [f.expansion() for f in rows], "None"),
         (
+            "cumulative_saturation(self,inst:&Instruction)->bool",
+            [aarch32_effects.saturation(f) for f in rows],
+            "false",
+        ),
+        (
             "fp_control(self)->Option<effects::Control>",
             [aarch32_effects.fp_control(f) for f in rows],
             "None",
