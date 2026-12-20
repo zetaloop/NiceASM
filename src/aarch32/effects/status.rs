@@ -12,6 +12,24 @@ pub(super) const PAN: u32 = 1 << 22;
 pub(super) const SSBS_DIT: u32 = (1 << 23) | (1 << 21);
 
 impl<V> Effects<'_, V> {
+    /// Whether a CPS or MSR mode request can take effect in the issuing mode.
+    pub(super) fn mode_change(&self, mode: Mode, next: Mode) -> Option<bool> {
+        if mode == Mode::User || (next == Mode::Hyp) != (mode == Mode::Hyp) {
+            return Some(false);
+        }
+        if next == Mode::Monitor && mode != Mode::Monitor {
+            if self.env.secure == Some(false) || self.env.el3_aarch32 == Some(false) {
+                return Some(false);
+            }
+            return Some(self.env.secure? && self.env.el3_aarch32?);
+        }
+        // A Monitor return to EL1 can be blocked by HCR.TGE.
+        if mode == Mode::Monitor && !matches!(next, Mode::Monitor | Mode::User) {
+            return None;
+        }
+        Some(true)
+    }
+
     fn write_mode(
         &self,
         value: Option<u32>,
@@ -23,22 +41,9 @@ impl<V> Effects<'_, V> {
         if let Some(bits) = value {
             let target = Mode::from_bits(bits);
             for mode in self.env.modes().filter(|m| *m != Mode::User) {
-                match target {
-                    None => illegal = true,
-                    Some(next) if (next == Mode::Hyp) != (mode == Mode::Hyp) => illegal = true,
-                    Some(Mode::Monitor) if mode != Mode::Monitor => {
-                        valid |=
-                            self.env.secure != Some(false) && self.env.el3_aarch32 != Some(false);
-                        illegal |=
-                            self.env.secure != Some(true) || self.env.el3_aarch32 != Some(true);
-                    }
-                    Some(next) => {
-                        valid = true;
-                        // A Monitor return to EL1 can be blocked by HCR.TGE.
-                        illegal |=
-                            mode == Mode::Monitor && !matches!(next, Mode::Monitor | Mode::User);
-                    }
-                }
+                let change = target.map_or(Some(false), |next| self.mode_change(mode, next));
+                valid |= change != Some(false);
+                illegal |= change != Some(true);
             }
         }
         let access = RegisterAccess::direction(true, conditional || valid && illegal);

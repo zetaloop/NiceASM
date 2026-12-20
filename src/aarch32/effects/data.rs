@@ -16,6 +16,23 @@ pub(in crate::aarch32) enum Data {
 }
 
 impl<V> Effects<'_, V> {
+    pub(super) fn data_registers(&self, first: usize, bytes: u8) -> u16 {
+        let reg = self.reg(first) as u8;
+        let mut data = 1u16 << reg;
+        if bytes == 8 {
+            if self.instruction.code.isa() == Isa::T32 {
+                data |= 1 << (self.reg(first + 1) as u8);
+            } else {
+                // An odd Rt can also select the pair starting at Rt & ~1.
+                if reg & 1 != 0 {
+                    data |= data >> 1;
+                }
+                data |= 2u16 << reg;
+            }
+        }
+        data
+    }
+
     pub(super) fn data(
         &self,
         data: Data,
@@ -74,19 +91,7 @@ impl<V> Effects<'_, V> {
                 if status {
                     core.write(self.reg(0));
                 }
-                let reg = self.reg(first);
-                let mut data = 1u16 << (reg as u8);
-                if bytes == 8 {
-                    if inst.code.isa() == Isa::T32 {
-                        data |= 1 << (self.reg(first + 1) as u8);
-                    } else {
-                        // An odd Rt can also select the pair starting at Rt & ~1.
-                        if reg as u8 & 1 != 0 {
-                            data |= data >> 1;
-                        }
-                        data |= 2u16 << (reg as u8);
-                    }
-                }
+                let mut data = self.data_registers(first, bytes);
                 let bits = u32::MAX >> (32 - 8 * bytes.min(4));
                 while data != 0 {
                     let r = Register::ALL[data.trailing_zeros() as usize];

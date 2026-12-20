@@ -11,6 +11,7 @@ pub use memory::{MemoryAccess, MemoryAddress, MemoryOperation, MemoryRange};
 mod multiple;
 pub(super) use multiple::Index;
 mod shift;
+mod stack;
 pub(super) use shift::{Motion, ShiftRule};
 mod status;
 mod storage;

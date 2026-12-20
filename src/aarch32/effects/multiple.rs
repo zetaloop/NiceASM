@@ -9,13 +9,20 @@ pub(in crate::aarch32) enum Index {
 }
 
 impl Index {
-    pub(super) fn start(&self, bytes: i32) -> i32 {
+    pub(super) fn adjustment(&self, bytes: i32) -> i32 {
         match self {
-            Self::Ia => 0,
-            Self::Ib => 4,
-            Self::Da => 4 - bytes,
-            Self::Db => -bytes,
+            Self::Ia | Self::Ib => bytes,
+            Self::Da | Self::Db => -bytes,
         }
+    }
+
+    pub(super) fn start(&self, bytes: i32) -> i32 {
+        self.adjustment(bytes).min(0)
+            + if matches!(self, Self::Ib | Self::Da) {
+                4
+            } else {
+                0
+            }
     }
 }
 
@@ -25,7 +32,7 @@ pub(super) struct List {
     pub mask: u16,
     pub variable: bool,
     pub conditional: bool,
-    bank: Option<Mode>,
+    pub bank: Option<Mode>,
 }
 
 impl<V> Effects<'_, V> {

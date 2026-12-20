@@ -54,6 +54,17 @@ fn targets(aarch32: Option<bool>, arm: u8, wide: u8) -> u8 {
 }
 
 impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn same_stack(&self, entry: Entry) -> bool {
+        let same = match self.env.mode {
+            Some(Mode::Supervisor) if entry != Entry::Breakpoint => SVC,
+            Some(Mode::Abort) if entry == Entry::Breakpoint => SVC,
+            Some(Mode::Hyp) => HYP,
+            Some(Mode::Monitor) => MON,
+            _ => return false,
+        };
+        self.destinations(entry, false, &mut |_| {}) & !same == 0
+    }
+
     fn destinations(
         &self,
         entry: Entry,

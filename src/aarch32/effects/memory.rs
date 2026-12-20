@@ -60,7 +60,7 @@ impl Instruction {
 }
 
 impl Offset {
-    fn delta(self, mut read: impl FnMut(RegisterInput) -> Option<u32>) -> Option<u32> {
+    pub(super) fn delta(self, mut read: impl FnMut(RegisterInput) -> Option<u32>) -> Option<u32> {
         let (index, shift, subtract) = match self {
             Self::Immediate(n) => return Some(n as u32),
             Self::Transfer => return None,
@@ -71,18 +71,34 @@ impl Offset {
             } => (index, shift, subtract),
         };
         let x = read(RegisterInput::Register(index))?;
-        let value = match shift {
+        let value = shift.apply(x, read)?;
+        Some(if subtract {
+            value.wrapping_neg()
+        } else {
+            value
+        })
+    }
+}
+
+impl Shift {
+    pub(super) fn apply(
+        self,
+        x: u32,
+        mut read: impl FnMut(RegisterInput) -> Option<u32>,
+    ) -> Option<u32> {
+        let shift = match self {
+            Self::Register(kind, reg) => {
+                Self::Immediate(kind, read(RegisterInput::Register(reg))? as u8)
+            }
+            shift => shift,
+        };
+        Some(match shift {
             Shift::Immediate(ShiftKind::Lsl, n) => x.checked_shl(n.into()).unwrap_or(0),
             Shift::Immediate(ShiftKind::Lsr, n) => x.checked_shr(n.into()).unwrap_or(0),
             Shift::Immediate(ShiftKind::Asr, n) => ((x as i32) >> n.min(31)) as u32,
             Shift::Immediate(ShiftKind::Ror, n) => x.rotate_right(n.into()),
             Shift::Rrx => (x >> 1) | (read(RegisterInput::Flag(Flag::C))? << 31),
-            Shift::Register(..) => return None,
-        };
-        Some(if subtract {
-            value.wrapping_neg()
-        } else {
-            value
+            Shift::Register(..) => unreachable!(),
         })
     }
 }
@@ -138,6 +154,18 @@ impl MemoryAccess {
 }
 
 impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn structure(&self, bytes: u8, elements: u8) -> (u8, bool) {
+        match self.instruction.operand(0).unwrap() {
+            Operand::Vector(_) => (1, false),
+            Operand::Vectors(list) => (
+                list.count * 8 / (bytes * elements),
+                list.registers().is_none(),
+            ),
+            Operand::Broadcast(list) | Operand::Lanes(list, _) => (1, list.registers().is_none()),
+            _ => unreachable!(),
+        }
+    }
+
     /// Data accesses on normal completion, including conditional exclusive stores.
     pub fn memory(&self, mut emit: impl FnMut(MemoryAccess)) {
         let inst = self.instruction;
@@ -157,17 +185,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 elements,
             } => {
                 let bytes = width / 8;
-                let (structures, excess) = match inst.operand(0).unwrap() {
-                    Operand::Vector(_) => (1, false),
-                    Operand::Vectors(list) => (
-                        list.count * 8 / (bytes * elements),
-                        list.registers().is_none(),
-                    ),
-                    Operand::Broadcast(list) | Operand::Lanes(list, _) => {
-                        (1, list.registers().is_none())
-                    }
-                    _ => unreachable!(),
-                };
+                let (structures, excess) = self.structure(bytes, elements);
                 if load && excess {
                     return;
                 }
