@@ -478,16 +478,22 @@ def register_rule(f: Form, fp_memory: bool) -> str:
     if fp_memory and "reglist>" in f.template:
         load = "S(d+r) =" in f.operation
         assert load != ("= S(d+r)" in f.operation)
-        return f"Vectors{{load:{str(load).lower()},limit:{list_limit(f)}}}"
+        assert f.fields["imm8"] == (0, 8) and f.fields["U"] == (23, 1)
+        assert f.mask & (1 << 23)
+        index = "Ia" if f.value & (1 << 23) else "Db"
+        return f"Vectors{{load:{str(load).lower()},limit:{list_limit(f)},index:effects::Index::{index}}}"
     if f.structure or fp_memory:
         access = re.search(r"Mem[AU]\{[^}]+\}\([^)]+\)(\s*=)?", f.operation)
         assert access
         load = access[1] is None
         if f.structure:
-            width = int(f.mnemonic.split("_")[-1]) if "index_align" in f.fields else 64
+            width = int(f.mnemonic.split("_")[-1])
+            elements = 1 + len(re.findall(r"\blet d\d+ :", f.decode))
+            assert elements == int(f.mnemonic.split("_")[0][-1])
         else:
             width = element_bits(f)
-        return f"VectorMemory{{load:{str(load).lower()},width:{width}}}"
+            elements = 1
+        return f"VectorMemory{{load:{str(load).lower()},width:{width},elements:{elements}}}"
     if "let is_vtbl :" in f.decode:
         pos, width = f.fields["op"]
         assert (

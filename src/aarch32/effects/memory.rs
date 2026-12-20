@@ -142,15 +142,63 @@ impl<V: RegisterValues> Effects<'_, V> {
     pub fn memory(&self, mut emit: impl FnMut(MemoryAccess)) {
         let inst = self.instruction;
         let rule = inst.code.register_rule();
-        let conditional = || self.flag_access(true).1;
         let (address, range, load, maybe) = match rule {
             Rule::Address(Data::Preload) => return,
             Rule::Address(data) => {
-                let execute = conditional();
+                let execute = self.flag_access(true).1;
                 if execute != Some(false) {
                     emit(self.direct(data, execute.is_none()));
                 }
                 return;
+            }
+            Rule::VectorMemory {
+                load,
+                width,
+                elements,
+            } => {
+                let bytes = width / 8;
+                let (structures, excess) = match inst.operand(0).unwrap() {
+                    Operand::Vector(_) => (1, false),
+                    Operand::Vectors(list) => (
+                        list.count * 8 / (bytes * elements),
+                        list.registers().is_none(),
+                    ),
+                    Operand::Broadcast(list) | Operand::Lanes(list, _) => {
+                        (1, list.registers().is_none())
+                    }
+                    _ => unreachable!(),
+                };
+                if load && excess {
+                    return;
+                }
+                (
+                    inst.data_address(),
+                    MemoryRange::contiguous(bytes, elements, structures),
+                    load,
+                    excess || inst.unpredictable(),
+                )
+            }
+            Rule::Vectors { load, limit, index } => {
+                let list = inst.list();
+                let excess = list.exceeds(limit);
+                if list.count == 0 || load && excess {
+                    return;
+                }
+                // FLDMX/FSTMX skip the last word of the address adjustment.
+                let start = index.start(4 * (inst.fields & 255) as i32);
+                let address = match inst.operand(0).unwrap() {
+                    Operand::Address(a) => MemoryAddress::Literal(a),
+                    Operand::Register(r) | Operand::Writeback(r) => {
+                        MemoryAddress::Base(Memory::new(r, start))
+                    }
+                    _ => unreachable!(),
+                };
+                (
+                    address,
+                    MemoryRange::contiguous(list.first.bits() / 8, list.count, 1),
+                    load,
+                    excess || inst.unpredictable(),
+                )
             }
             Rule::List { load, pair, index } => {
                 let Some(list) = self.list_transfer(load, pair) else {
@@ -201,7 +249,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             }
             _ => return,
         };
-        let execute = conditional();
+        let execute = self.flag_access(true).1;
         if execute != Some(false) {
             emit(MemoryAccess::transfer(
                 address,

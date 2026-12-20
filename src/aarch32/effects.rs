@@ -54,10 +54,12 @@ pub(super) enum Rule {
     Vectors {
         load: bool,
         limit: u16,
+        index: Index,
     },
     VectorMemory {
         load: bool,
         width: u8,
+        elements: u8,
     },
     Lookup {
         extend: bool,
@@ -373,8 +375,8 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
                 self.control(rule, conditional, &mut emit)
             }
             Rule::List { load, pair, .. } => self.multiple(load, pair, conditional, &mut emit),
-            Rule::Vectors { load, limit } => self.vectors(load, limit, conditional, &mut emit),
-            Rule::VectorMemory { load, width } => {
+            Rule::Vectors { load, limit, .. } => self.vectors(load, limit, conditional, &mut emit),
+            Rule::VectorMemory { load, width, .. } => {
                 self.vector_memory(load, width, conditional, &mut emit)
             }
             Rule::Lookup { extend } => self.lookup(extend, conditional, &mut emit),
