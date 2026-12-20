@@ -4,7 +4,7 @@ use crate::arm::barrier::*;
 use A64Register::*;
 use core::cell::OnceCell;
 
-impl<V: RegisterValues, C: Fn(F) -> Option<bool>> Effects<'_, V, C> {
+impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
     fn a64_bit(&self, register: A64Register, bit: u32) -> Option<bool> {
         self.values
             .read(RegisterInput::A64 { register, bit })
@@ -151,9 +151,9 @@ impl<V: RegisterValues, C: Fn(F) -> Option<bool>> Effects<'_, V, C> {
             M::SSBB => B::StoreBypassVirtual,
             M::PSSBB => B::StoreBypassPhysical,
             M::CSDB => B::Consumption,
-            M::SB if self.feature(F::SB) != Some(false) => B::Speculation,
-            M::TSB if self.feature(F::TRF) != Some(false) => B::Trace,
-            M::ESB if self.feature(F::RAS) != Some(false) => B::Error,
+            M::SB => B::Speculation,
+            M::TSB => B::Trace,
+            M::ESB => B::Error,
             M::MCR => match i.operand(0) {
                 Some(Operand::System(SysReg::CP15DMB)) => B::DataMemory(BarrierAccess::All),
                 Some(Operand::System(SysReg::CP15DSB)) => B::dsb(15, Some(false)),

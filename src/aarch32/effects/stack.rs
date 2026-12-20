@@ -3,7 +3,7 @@ use super::super::{
 };
 use super::{Data, Effects, MemoryAddress, RegisterInput, RegisterValues, Rule, Transfer};
 
-impl<V: RegisterValues, C: Fn(super::super::Feature) -> Option<bool>> Effects<'_, V, C> {
+impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
     /// Signed byte adjustment modulo 2^32 on normal completion. A possible
     /// change of active stack bank or a variable adjustment yields `None`.
     pub fn stack_delta(&self) -> Option<i64> {
@@ -21,6 +21,8 @@ impl<V: RegisterValues, C: Fn(super::super::Feature) -> Option<bool>> Effects<'_
         };
         let execute = if transfer.is_some() {
             self.flag_access(true).1
+        } else if self.unsupported() {
+            return Some(0);
         } else if let Some(condition) = inst.condition() {
             condition.evaluate(|f| read(RegisterInput::Flag(f)).map(|n| n & 1 != 0))
         } else {

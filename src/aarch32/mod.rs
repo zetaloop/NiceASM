@@ -1,5 +1,6 @@
 mod alias;
 mod block;
+pub mod cpu;
 mod effects;
 mod generated;
 mod immediate;
@@ -14,9 +15,9 @@ pub use crate::Runs;
 pub use crate::arm::barrier::{
     BarrierAccess, BarrierCondition, BarrierEffect, BarrierKind, MaintenanceScope,
 };
+pub use crate::arm::features::Feature;
 pub use crate::arm::state::{StateAccess, StateOperation, StateResource};
 pub use crate::arm::{Access, Condition, Flag, FloatImm, MemoryDirection, MemoryOrder};
-pub use crate::arm::{cpu, features::Feature};
 use alias::Binding;
 pub use alias::{Assembly, Preferred, assemble};
 pub use block::{
@@ -24,6 +25,7 @@ pub use block::{
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
 };
 use core::fmt;
+pub use cpu::Requirements;
 pub use effects::{
     A64Register, Effects, Environment, FlagEffects, MemoryAccess, MemoryAddress, MemoryOperation,
     MemoryRange, Mode, RegisterAccess, RegisterInput, RegisterValues, Snapshot, Storage,

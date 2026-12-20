@@ -232,7 +232,7 @@ impl<V: RegisterValues, C> Effects<'_, V, C> {
 }
 
 impl Instruction {
-    fn fp_selector(&self, write: bool) -> Option<SysReg> {
+    pub(in crate::aarch32) fn fp_selector(&self, write: bool) -> Option<SysReg> {
         let n = (self.fields >> 16 & 15) as u16;
         (generated::FP_ACCESS[write as usize] & (1 << n) != 0)
             .then(|| SysReg::decode(n, SysReg::FP, write))

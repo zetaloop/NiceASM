@@ -248,18 +248,8 @@ pub struct FlagEffects {
 }
 
 impl<'a, V: RegisterValues, C> Effects<'a, V, C> {
-    fn feature(&self, f: super::Feature) -> Option<bool>
-    where
-        C: Fn(super::Feature) -> Option<bool>,
-    {
-        self.cpu.and_then(|read| read(f))
-    }
-
     /// Supplies the target's hardware capabilities independently of execution state.
-    pub fn with_cpu<'b, F: Fn(super::Feature) -> Option<bool>>(
-        self,
-        target: &'b F,
-    ) -> Effects<'b, V, F>
+    pub fn with_cpu<'b, F: super::cpu::Target>(self, target: &'b F) -> Effects<'b, V, F>
     where
         'a: 'b,
     {
@@ -290,10 +280,6 @@ impl<'a, V: RegisterValues, C> Effects<'a, V, C> {
         }
     }
 
-    pub fn flags(&self) -> FlagEffects {
-        self.flag_access(false).0
-    }
-
     fn test(&self, c: Condition) -> Option<bool> {
         c.evaluate(|f| self.values.read(RegisterInput::Flag(f)).map(|v| v & 1 != 0))
     }
@@ -303,9 +289,27 @@ impl<'a, V: RegisterValues, C> Effects<'a, V, C> {
             .read(RegisterInput::System { register, bit })
             .map(|v| v & 1 != 0)
     }
+}
+
+impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
+    fn feature(&self, f: super::Feature) -> Option<bool> {
+        self.cpu.and_then(|target| target.feature(f))
+    }
+
+    fn unsupported(&self) -> bool {
+        self.cpu
+            .is_some_and(|cpu| self.instruction.requirements().supported_by(cpu) == Some(false))
+    }
+
+    pub fn flags(&self) -> FlagEffects {
+        self.flag_access(false).0
+    }
 
     fn flag_access(&self, evaluate: bool) -> (FlagEffects, Option<bool>, Option<u8>) {
         let inst = self.instruction;
+        if self.unsupported() {
+            return (FlagEffects::default(), Some(false), None);
+        }
         let mut flags = inst.code.flag_effects(inst);
         let mut execute = Some(true);
         if (flags.written == FlagEffects::APSR || flags.read == FlagEffects::APSR)
@@ -363,10 +367,7 @@ impl<'a, V: RegisterValues, C> Effects<'a, V, C> {
         (flags, execute, count)
     }
 
-    pub fn registers(&self, mut emit: impl FnMut(RegisterAccess))
-    where
-        C: Fn(super::Feature) -> Option<bool>,
-    {
+    pub fn registers(&self, mut emit: impl FnMut(RegisterAccess)) {
         let rule = self.instruction.code.register_rule();
         let (flags, execute, count) = self.flag_access(!matches!(rule, Rule::None));
         for (mask, access) in [

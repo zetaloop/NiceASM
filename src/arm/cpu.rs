@@ -61,3 +61,38 @@ pub fn baseline(features: &[Feature]) -> impl Fn(Feature) -> Option<bool> + Copy
 pub fn exact(features: &[Feature]) -> impl Fn(Feature) -> Option<bool> + Copy + use<> {
     declared(features, Some(false))
 }
+
+/// Feature operands shared between alternative encodings and execution checks.
+pub(crate) struct Inputs<const N: usize>([Option<(Feature, Option<bool>)>; N]);
+
+impl<const N: usize> Default for Inputs<N> {
+    fn default() -> Self {
+        Self([None; N])
+    }
+}
+
+impl<const N: usize> Inputs<N> {
+    #[cfg(feature = "aarch64")]
+    pub fn get(&self, feature: Feature) -> Option<Option<bool>> {
+        self.0
+            .iter()
+            .flatten()
+            .find(|(f, _)| *f == feature)
+            .map(|(_, v)| *v)
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        feature: Feature,
+        read: impl FnOnce() -> Option<bool>,
+    ) -> Option<bool> {
+        for slot in &mut self.0 {
+            match *slot {
+                Some((f, v)) if f == feature => return v,
+                Some(_) => continue,
+                None => return slot.insert((feature, read())).1,
+            }
+        }
+        unreachable!()
+    }
+}

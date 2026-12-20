@@ -184,6 +184,7 @@ class Form:
     optional: bool
     wide_suffix: bool
     address_form: str | None
+    feature: str | None
     structure: tuple[str, str] | None = None
 
     def wire(self, *keys: str) -> str:
@@ -530,8 +531,7 @@ class Form:
             if pair:
                 regs.append(f"Slot::Reg({self.wire('Rt2')})")
             assert self.fields["Rt"] == (12, 4) and self.fields["L"] == (20, 1)
-            keys = aarch32_system.fields(pair)
-            target = f"Slot::System({self.wire('cp15', *keys[1:])},SysReg::{'PAIR' if pair else 'SINGLE'})"
+            target = f"Slot::System(CP_FIELDS[{int(pair)}],SysReg::{'PAIR' if pair else 'SINGLE'})"
             return [*regs, target] if self.value & (1 << 20) else [target, *regs]
         if "<spec_reg>" in self.template or "<banked_reg>" in self.template:
             read = self.mnemonic == "MRS"
@@ -1028,6 +1028,10 @@ def forms(source: Path):
                 mnemonic = re.match(r"\w+", text)
                 assert mnemonic
                 address = entry.find('docvars/docvar[@key="address-form"]')
+                variants = entry.findall("arch_variants/arch_variant") or cls.findall(
+                    "arch_variants/arch_variant"
+                )
+                assert len(variants) <= 1
                 form = Form(
                     name.upper(),
                     mnemonic[0],
@@ -1045,6 +1049,7 @@ def forms(source: Path):
                     any("{<Rd>, }" in t or "{, <Rm>}" in t for t in spellings),
                     all(".W" in t for t in spellings),
                     address.get("value") if address is not None else None,
+                    variants[0].get("feature") if variants else None,
                 )
                 if group in CP_MEMORY:
                     yield from coprocessor_memory(form)
@@ -1201,7 +1206,16 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     lines.extend(f"pub const {n}:Self=Self({i});" for i, n in enumerate(vector))
     lines.append(names.lookup(vector, "Self(i as u8)"))
     lines.append("pub fn name(self)->&'static str {Self::NAMES.get(self.0 as usize)} }")
-    lines.extend(aarch32_system.generate(source, registers))
+    lines.extend(aarch32_system.generate(source, registers, rows))
+    wires = []
+    for pair in (False, True):
+        (wire,) = {
+            f.wire("cp15", *aarch32_system.fields(pair)[1:])
+            for f in rows
+            if f.group in COPROCESSOR and ("Rt2" in f.fields) == pair
+        }
+        wires.append(wire)
+    lines.append(f"pub(super) const CP_FIELDS:[operand::Wire;2]=[{','.join(wires)}];")
     lines.extend(selectors(source, "Barrier", ("dmb", "dsb")))
     lines.extend(selectors(source, "BankedRegister", ("mrs_br", "msr_br")))
     lines.append("impl Psr {")

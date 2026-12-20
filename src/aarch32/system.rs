@@ -4,7 +4,35 @@ use super::{Error, Instruction, Mnemonic, Operand, Register, generated};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SysReg(pub(super) u16);
 
+pub(super) enum Selection {
+    Named(SysReg),
+    Identification,
+    Implementation,
+    Unallocated,
+}
+
 impl SysReg {
+    pub(super) fn selection(self, write: bool) -> Selection {
+        use Selection::*;
+        if self.0 < Self::FP {
+            return Named(self);
+        }
+        // Arm ARM G7.3.1: unused CPUID reads return RES0 or UNKNOWN.
+        match self.fields() {
+            Some((15, 0, 0, 0, 4 | 7)) if !write => Named(Self::MIDR),
+            Some((15, 0, 0, _, _)) if !write => Identification,
+            Some(
+                (15, _, 9, 0..=2 | 5..=8 | 15, _)
+                | (15, _, 10, 0 | 1 | 4 | 8, _)
+                | (15, _, 11, 0..=8 | 15, _)
+                | (15, _, 15, _, _)
+                | (14, 1, 0..=7, _, _),
+            ) => Implementation,
+            None if matches!(self.pair_fields(), Some((15, _, 15))) => Implementation,
+            _ => Unallocated,
+        }
+    }
+
     pub(super) const SINGLE: u16 = 0x8000;
     pub(super) const PAIR: u16 = 0x4000;
     pub(super) const FP: u16 = 0x2000;
@@ -99,6 +127,15 @@ impl From<SysReg> for Operand {
 }
 
 impl Instruction {
+    pub(super) fn cp_register(&self, pair: bool, write: bool) -> SysReg {
+        let bits = super::operand::read(generated::CP_FIELDS[usize::from(pair)], self.fields);
+        SysReg::decode(
+            bits as u16,
+            if pair { SysReg::PAIR } else { SysReg::SINGLE },
+            write,
+        )
+    }
+
     pub(super) fn coprocessor_operand(&self, index: usize) -> Operand {
         use Operand::{Coprocessor, CpRegister};
         let w = self.fields;

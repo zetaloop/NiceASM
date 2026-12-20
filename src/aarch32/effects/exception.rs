@@ -82,7 +82,7 @@ fn targets(aarch32: Option<bool>, arm: u8, wide: u8) -> u8 {
     }
 }
 
-impl<V: RegisterValues, C: Fn(Feature) -> Option<bool>> Effects<'_, V, C> {
+impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
     pub(super) fn same_stack(&self, entry: Entry) -> bool {
         let same = match self.env.mode {
             Some(Mode::Supervisor) if entry != Entry::Breakpoint => SVC,
@@ -97,7 +97,7 @@ impl<V: RegisterValues, C: Fn(Feature) -> Option<bool>> Effects<'_, V, C> {
     pub(super) fn route_env(&self) -> super::Environment {
         let mut env = self.env;
         let Some(cpu) = self.cpu else { return env };
-        let state = |arm, wide| match (cpu(arm), cpu(wide)) {
+        let state = |arm, wide| match (cpu.feature(arm), cpu.feature(wide)) {
             (Some(false), Some(true)) => Some(false),
             (Some(true), Some(false)) => Some(true),
             _ => None,
@@ -105,7 +105,7 @@ impl<V: RegisterValues, C: Fn(Feature) -> Option<bool>> Effects<'_, V, C> {
         env.el1_aarch32 = env
             .el1_aarch32
             .or_else(|| state(Feature::AA32EL1, Feature::AA64EL1));
-        let el2 = cpu(Feature::EL2);
+        let el2 = cpu.feature(Feature::EL2);
         if el2 == Some(false) {
             env.el2_enabled = Some(false);
         } else if env.el2_enabled != Some(false) {
@@ -114,7 +114,7 @@ impl<V: RegisterValues, C: Fn(Feature) -> Option<bool>> Effects<'_, V, C> {
                 .or_else(|| state(Feature::AA32EL2, Feature::AA64EL2));
             if env.el2_enabled.is_none()
                 && el2 == Some(true)
-                && (env.secure == Some(false) || cpu(Feature::EL3) == Some(false))
+                && (env.secure == Some(false) || cpu.feature(Feature::EL3) == Some(false))
             {
                 env.el2_enabled = Some(true);
             }

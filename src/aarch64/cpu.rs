@@ -155,27 +155,4 @@ impl Requirements {
     }
 }
 
-/// Feature operands shared between alternative encodings and execution checks.
-#[derive(Default)]
-pub(super) struct Inputs([Option<(Feature, Option<bool>)>; requirements::INPUTS + 1]);
-
-impl Inputs {
-    pub fn get(&self, feature: Feature) -> Option<Option<bool>> {
-        self.0
-            .iter()
-            .flatten()
-            .find(|(f, _)| *f == feature)
-            .map(|(_, v)| *v)
-    }
-
-    fn read(&mut self, feature: Feature, read: impl FnOnce() -> Option<bool>) -> Option<bool> {
-        for slot in &mut self.0 {
-            match *slot {
-                Some((f, v)) if f == feature => return v,
-                Some(_) => continue,
-                None => return slot.insert((feature, read())).1,
-            }
-        }
-        unreachable!()
-    }
-}
+pub(super) type Inputs = crate::arm::cpu::Inputs<{ requirements::INPUTS + 1 }>;

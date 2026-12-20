@@ -2,11 +2,15 @@ import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from xml.etree import ElementTree as ET
 
-from . import aarch64_effects, aarch64_float, names
+from . import aarch32_requirements, aarch64_effects, aarch64_float, names
+from .aarch64_requirements import Groups, both, condition, either, extent
 from .aarch64_system import value
+
+if TYPE_CHECKING:
+    from .aarch32 import Form
 
 
 def fields(pair: bool) -> tuple[str, ...]:
@@ -26,13 +30,21 @@ def accesses(registers: list[dict]):
             pair = len(op) == 4
             direction = int(op.startswith("MC"))
             usage = system_access(reg, access, direction)
+            required = both(condition(reg["condition"]), condition(access["condition"]))
             var = access.get("index_variable", "")
             for entry in access["encoding"]:
                 for span in access.get("indexes", ({"start": 0, "width": 1},)):
                     for i in range(span["start"], span["start"] + span["width"]):
                         label = entry["asmvalue"].replace(f"<{var}>", str(i))
                         raw = selector(entry["encodings"], var, i, pair)
-                        yield label, pair, direction, raw, usage
+                        yield (
+                            label,
+                            pair,
+                            direction,
+                            raw,
+                            usage,
+                            both(required, extent(access, i)),
+                        )
 
 
 def selector(encoding: dict, var: str, index: int, pair: bool) -> int:
@@ -161,13 +173,14 @@ def system_access(reg: dict, access: dict, write: int) -> Usage:
     return Usage(mask, permitted, indirect, optional, role, el3)
 
 
-def generate(source: Path, registers: Path) -> list[str]:
+def generate(source: Path, registers: Path, forms: list[Form]) -> list[str]:
     by_name: dict[str, list[int]] = {}
     by_selector: dict[int, list[int]] = {}
     ids: dict[str, int] = {}
     descriptions = json.loads(registers.read_bytes())
     uses: dict[tuple[str, int], Usage] = {}
-    for label, pair, direction, raw, usage in accesses(descriptions):
+    hardware: dict[str, list[Groups]] = {}
+    for label, pair, direction, raw, usage, required in accesses(descriptions):
         key = label, direction
         previous = uses.get(key)
         uses[key] = usage if previous is None else previous.merge(usage)
@@ -176,6 +189,9 @@ def generate(source: Path, registers: Path) -> list[str]:
         assert row[pair] in (0, raw)
         row[pair] = raw
         row[2] |= 1 << (2 * pair + direction)
+        choices = hardware.setdefault(label, [()] * 4)
+        pos = 2 * pair + direction
+        choices[pos] = either(choices[pos], required)
         names_for_access = by_selector.setdefault(raw, [raw, raw])
         assert names_for_access[direction] in (raw, index)
         names_for_access[direction] = index
@@ -221,6 +237,7 @@ def generate(source: Path, registers: Path) -> list[str]:
     )
     lines.append(f"pub(super) const FP_ACCESS:[u16;2]={valid};")
     lines.extend(aarch64_effects.sync_fields(descriptions, aarch32=True))
+    lines.extend(aarch32_requirements.generate(forms, list(hardware.values())))
     fpscr = aarch64_float.fields(descriptions, "FPSCR", state="AArch32")
     lines.append(
         f"pub(super) const FP_VECTOR_MODE:u32={fpscr['Len'] | fpscr['Stride']:#x};"
