@@ -1,0 +1,236 @@
+use crate::label::{Label, Target};
+use alloc::{collections::BTreeMap, vec::Vec};
+use core::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    pub line: usize,
+    /// One-based byte column of the statement or label.
+    pub column: usize,
+    pub message: &'static str,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}:{}: {}", self.line, self.column, self.message)
+    }
+}
+
+impl core::error::Error for ParseError {}
+
+pub(crate) type Result<T> = core::result::Result<T, &'static str>;
+
+pub(crate) fn integer(s: &str) -> Option<i128> {
+    let (sign, s) = match s.as_bytes().first() {
+        Some(b'-') => (-1, &s[1..]),
+        Some(b'+') => (1, &s[1..]),
+        _ => (1, s),
+    };
+    let (radix, digits) = match s.as_bytes() {
+        [b'0', b'x' | b'X', ..] => (16, &s[2..]),
+        [b'0', b'b' | b'B', ..] => (2, &s[2..]),
+        _ => (10, s),
+    };
+    if digits.starts_with(['+', '-']) {
+        return None;
+    }
+    Some(sign * i128::from_str_radix(digits, radix).ok()?)
+}
+
+pub(crate) fn number(s: &str) -> Option<u64> {
+    integer(s)
+        .filter(|&n| (i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(&n))
+        .map(|n| n as u64)
+}
+
+pub(crate) fn word(text: &str) -> (&str, &str) {
+    let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    (first, rest.trim_start())
+}
+
+fn identifier(s: &str) -> bool {
+    !s.is_empty()
+        && !s.as_bytes()[0].is_ascii_digit()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$'))
+}
+
+fn definition(s: &str) -> Option<(&str, &str)> {
+    let (name, rest) = s.split_once(':')?;
+    (identifier(name) && name != ".").then(|| (name, rest.trim_start()))
+}
+
+#[derive(Default)]
+pub(crate) struct Symbols<'a>(BTreeMap<&'a str, Label>);
+
+impl Symbols<'_> {
+    pub(crate) fn target(&self, expr: &str, here: impl FnOnce() -> Label) -> Result<Target> {
+        let expr = expr.strip_prefix('@').unwrap_or(expr);
+        let (name, offset) = expr.split_at(expr.find(['+', '-']).unwrap_or(expr.len()));
+        let name = name.trim_end();
+        let label = if name == "." {
+            here()
+        } else {
+            *self.0.get(name).ok_or("unknown label")?
+        };
+        let mut delta = 0i128;
+        for (negative, term) in terms(offset) {
+            let n = integer(term).ok_or("invalid label offset")?;
+            delta = delta
+                .checked_add(if negative { -n } else { n })
+                .ok_or("label offset overflow")?;
+        }
+        Ok(label + i64::try_from(delta).map_err(|_| "label offset overflow")?)
+    }
+}
+
+pub(crate) fn terms(mut text: &str) -> impl Iterator<Item = (bool, &str)> {
+    core::iter::from_fn(move || {
+        let sign = *text.as_bytes().first()?;
+        if matches!(sign, b'+' | b'-') {
+            text = text[1..].trim_start();
+        }
+        let (term, rest) = text.split_at(text.find(['+', '-']).unwrap_or(text.len()));
+        text = rest;
+        Some((sign == b'-', term.trim_end()))
+    })
+}
+
+fn arguments<'a>(s: &'a str, args: &mut Vec<&'a str>, stack: &mut Vec<u8>) -> Result<()> {
+    args.clear();
+    if s.is_empty() {
+        return Ok(());
+    }
+    let mut start = 0;
+    for (at, byte) in s.bytes().enumerate() {
+        match byte {
+            b'[' => stack.push(b']'),
+            b'{' => stack.push(b'}'),
+            b'(' => stack.push(b')'),
+            b']' | b'}' | b')' if stack.pop() != Some(byte) => {
+                return Err("unexpected closing delimiter");
+            }
+            b',' if stack.is_empty() => {
+                args.push(s[start..at].trim());
+                start = at + 1;
+            }
+            _ => (),
+        }
+    }
+    if !stack.is_empty() {
+        return Err("unclosed delimiter");
+    }
+    args.push(s[start..].trim());
+    if args.contains(&"") {
+        return Err("missing operand");
+    }
+    Ok(())
+}
+
+pub(crate) trait Output {
+    const COMMENT: &'static str;
+    const POWER_ALIGN: bool;
+    fn label(&mut self) -> Label;
+    fn place(&mut self, label: Label);
+    fn here(&mut self) -> Label {
+        let label = self.label();
+        self.place(label);
+        label
+    }
+    fn bytes(&mut self, bytes: &[u8]);
+    fn align(&mut self, bytes: u32);
+}
+
+macro_rules! output {
+    ($arch:ident, $comment:literal, $power:literal) => {
+        impl Output for crate::$arch::Block {
+            const COMMENT: &'static str = $comment;
+            const POWER_ALIGN: bool = $power;
+            fn label(&mut self) -> Label {
+                self.label()
+            }
+            fn place(&mut self, l: Label) {
+                self.place(l);
+            }
+            fn bytes(&mut self, bytes: &[u8]) {
+                self.bytes(bytes);
+            }
+            fn align(&mut self, bytes: u32) {
+                self.align(bytes);
+            }
+        }
+    };
+}
+
+#[cfg(feature = "x86")]
+output!(x86, ";", false);
+
+pub(crate) fn append<B: Output>(
+    block: &mut B,
+    source: &str,
+    mut instruction: impl FnMut(&mut B, &Symbols, &str, &[&str]) -> Result<()>,
+) -> core::result::Result<(), ParseError> {
+    let mut symbols = Symbols::default();
+    let lines = source.lines().enumerate().map(|(i, raw)| {
+        let line = raw.split_once(B::COMMENT).map_or(raw, |(before, _)| before);
+        (i + 1, line.trim_end())
+    });
+    let mut args = Vec::new();
+    let mut bytes = Vec::new();
+    let mut stack = Vec::new();
+    for scan in [true, false] {
+        for (line, raw) in lines.clone() {
+            let mut text = raw.trim_start();
+            let error = |text: &str, message| ParseError {
+                line,
+                column: raw.len() - text.len() + 1,
+                message,
+            };
+            while let Some((name, rest)) = definition(text) {
+                if scan {
+                    if symbols.0.insert(name, block.label()).is_some() {
+                        return Err(error(text, "duplicate label"));
+                    }
+                } else {
+                    block.place(symbols.0[name]);
+                }
+                text = rest;
+            }
+            if scan || text.is_empty() {
+                continue;
+            }
+            let (name, tail) = word(text);
+            let fail = |msg| error(text, msg);
+            arguments(tail, &mut args, &mut stack).map_err(fail)?;
+            if name.eq_ignore_ascii_case(".byte") {
+                if args.is_empty() {
+                    return Err(fail("missing byte"));
+                }
+                bytes.clear();
+                for &arg in &args {
+                    bytes.push(
+                        integer(arg)
+                            .and_then(|v| u8::try_from(v).ok())
+                            .ok_or_else(|| fail("invalid byte"))?,
+                    );
+                }
+                block.bytes(&bytes);
+            } else if name.eq_ignore_ascii_case(".align")
+                || name.eq_ignore_ascii_case(".balign")
+                || name.eq_ignore_ascii_case(".p2align")
+            {
+                let power = name.eq_ignore_ascii_case(".p2align")
+                    || B::POWER_ALIGN && name.eq_ignore_ascii_case(".align");
+                let value = integer(tail)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .and_then(|n| if power { 1u32.checked_shl(n) } else { Some(n) })
+                    .filter(|n| n.is_power_of_two())
+                    .ok_or_else(|| fail("invalid alignment"))?;
+                block.align(value);
+            } else {
+                instruction(block, &symbols, name, &args).map_err(fail)?;
+            }
+        }
+    }
+    Ok(())
+}

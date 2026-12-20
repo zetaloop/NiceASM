@@ -13,6 +13,8 @@ mod macros;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 mod names;
 mod runs;
+#[cfg(feature = "x86")]
+mod text;
 pub use runs::Runs;
 
 #[cfg(feature = "aarch32")]
