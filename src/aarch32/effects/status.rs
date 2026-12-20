@@ -1,6 +1,6 @@
 use super::{
-    Access, Effects, FlagEffects, Mode, Operand, RegisterAccess, RegisterInput, RegisterValues,
-    Rule, Storage,
+    Access, Effects, FlagEffects, Mode, Operand, Psr, RegisterAccess, RegisterInput,
+    RegisterValues, Rule, Storage, Transfer,
 };
 
 pub(super) const MODE: u32 = 31;
@@ -94,6 +94,73 @@ impl<V> Effects<'_, V> {
 }
 
 impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn saved_mode(&self) -> Option<u32> {
+        let Storage::Banked(reg) = Psr::SPSR.storage(self.env.mode)? else {
+            return None;
+        };
+        self.values
+            .read(RegisterInput::Banked(reg))
+            .map(|psr| psr & MODE)
+    }
+
+    // IllegalExceptionReturn sets IL without selecting a new register bank.
+    pub(super) fn return_allowed(&self, target: Mode) -> Option<bool> {
+        use Mode::*;
+        let env = self.env;
+        let current = env.mode?;
+        if current == target || target == User {
+            return Some(true);
+        }
+        match target {
+            Hyp if current != Monitor || env.el2_enabled == Some(false) => Some(false),
+            Hyp => env.el2_enabled,
+            Monitor if env.secure == Some(false) || env.el3_aarch32 == Some(false) => Some(false),
+            Monitor => Some(env.secure? && env.el3_aarch32?),
+            _ if matches!(current, Hyp | Monitor) && env.el2_enabled != Some(false) => {
+                match self.system_bit(super::super::SysReg::HCR, 27) {
+                    Some(false) => Some(true),
+                    Some(true) if env.el2_enabled == Some(true) => Some(false),
+                    _ => None,
+                }
+            }
+            _ => Some(true),
+        }
+    }
+
+    pub(super) fn restore_status(
+        &self,
+        transfer: Transfer,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let allowed = match transfer {
+            Transfer::Memory => None,
+            Transfer::Saved { .. } | Transfer::Eret => {
+                if let Some(reg) = Psr::SPSR.storage(self.env.mode) {
+                    emit(RegisterAccess::word(reg, false, conditional));
+                }
+                self.saved_mode().and_then(|v| match Mode::from_bits(v) {
+                    Some(target) => self.return_allowed(target),
+                    None => Some(false),
+                })
+            }
+            _ => return,
+        };
+        let mut required = IT | IL | E | AIF | 1 << 5;
+        let mut optional = PAN | SSBS_DIT;
+        match allowed {
+            Some(true) => required |= MODE,
+            Some(false) => (),
+            None => optional |= MODE,
+        }
+        if conditional {
+            optional |= required;
+            required = 0;
+        }
+        RegisterAccess::mask(Storage::Cpsr, Access::Write, required, emit);
+        RegisterAccess::mask(Storage::Cpsr, Access::ConditionalWrite, optional, emit);
+    }
+
     pub(super) fn status(&self, conditional: bool, emit: &mut impl FnMut(RegisterAccess)) {
         let inst = self.instruction;
         let (psr, data) = match (inst.operand(0), inst.operand(1)) {

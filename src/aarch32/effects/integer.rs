@@ -1,4 +1,4 @@
-use super::super::{Access, Isa, Mode, Operand, Psr, Register, Shift, ShiftKind, Storage};
+use super::super::{Access, Isa, Mode, Operand, Register, Shift, ShiftKind, Storage};
 use super::{Effects, FlagEffects, RegisterAccess, RegisterInput, RegisterValues};
 
 // Project the consumed result bits back through a barrel shift. Logical
@@ -283,11 +283,6 @@ impl<V: RegisterValues> Effects<'_, V> {
         }
         core.read(last, bits);
         core.possible(last, optional, mode, emit);
-        if flags.written == FlagEffects::APSR
-            && let Some(status) = Psr::SPSR.storage(mode)
-        {
-            emit(RegisterAccess::word(status, false, conditional));
-        }
         core.emit(mode, conditional, emit);
     }
 }

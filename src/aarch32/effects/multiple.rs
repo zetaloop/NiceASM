@@ -26,7 +26,6 @@ pub(super) struct List {
     pub variable: bool,
     pub conditional: bool,
     bank: Option<Mode>,
-    restore: bool,
 }
 
 impl<V> Effects<'_, V> {
@@ -71,7 +70,6 @@ impl<V> Effects<'_, V> {
             variable,
             conditional: arbitrary || stored_pc || inst.unpredictable(),
             bank,
-            restore: matches!(operand, Operand::ExceptionReturn(_)),
         })
     }
 
@@ -87,11 +85,6 @@ impl<V> Effects<'_, V> {
         };
         let mode = self.env.mode;
         let conditional = conditional || list.conditional;
-        if list.restore
-            && let Some(status) = Psr::SPSR.storage(mode)
-        {
-            emit(RegisterAccess::word(status, false, conditional));
-        }
         let address = list.base.storage(mode);
         emit(RegisterAccess::word(address, false, conditional));
         if list.writeback {
@@ -125,9 +118,6 @@ impl<V> Effects<'_, V> {
                 false,
                 conditional,
             ));
-        }
-        if let Some(status) = Psr::SPSR.storage(m) {
-            emit(RegisterAccess::word(status, false, conditional));
         }
         emit(RegisterAccess::word(
             Storage::Register(Register::PC),

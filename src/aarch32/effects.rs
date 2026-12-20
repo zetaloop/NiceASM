@@ -342,6 +342,11 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             return;
         }
         let conditional = execute.is_none();
+        if flags.written == FlagEffects::APSR
+            && let Some(transfer) = self.instruction.code.transfer(self.instruction)
+        {
+            self.restore_status(transfer, conditional, &mut emit);
+        }
         if let Some(control) = self.instruction.code.fp_control() {
             self.fp_control(control, conditional, &mut emit);
         }
