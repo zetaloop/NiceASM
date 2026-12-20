@@ -11,6 +11,47 @@ pub struct Assembly {
     pub condition: Option<Condition>,
 }
 
+impl Assembly {
+    /// Resolves a mnemonic and its execution condition, before any type suffix.
+    pub const fn from_name(name: &str) -> Option<Self> {
+        if let Some(mnemonic) = Mnemonic::from_name(name) {
+            return Some(Self {
+                mnemonic,
+                condition: None,
+            });
+        }
+        let bytes = name.as_bytes();
+        if !name.is_ascii() || bytes.len() > Mnemonic::MAX_NAME + 2 {
+            return None;
+        }
+        let mut end = 0;
+        while end < bytes.len() && bytes[end] != b'.' {
+            end += 1;
+        }
+        if end < 3 {
+            return None;
+        }
+        let (stem, suffix) = name.split_at(end);
+        let (base, cond) = stem.split_at(end - 2);
+        let Some(condition) = Condition::from_name(cond) else {
+            return None;
+        };
+        let mut buf = [0; Mnemonic::MAX_NAME];
+        let (head, tail) = buf.split_at_mut(base.len());
+        head.copy_from_slice(base.as_bytes());
+        tail.split_at_mut(suffix.len())
+            .0
+            .copy_from_slice(suffix.as_bytes());
+        let Ok(op) = core::str::from_utf8(buf.split_at(bytes.len() - 2).0) else {
+            return None;
+        };
+        match Mnemonic::from_name(op) {
+            Some(m) => Some(m.with_condition(condition)),
+            None => None,
+        }
+    }
+}
+
 impl From<Mnemonic> for Assembly {
     fn from(mnemonic: Mnemonic) -> Self {
         Self {

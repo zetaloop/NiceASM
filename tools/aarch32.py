@@ -1239,6 +1239,8 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     )
     for ty, labels in (("Code", codes), ("Mnemonic", mnemonics)):
         lines.append(f"impl {ty}{{")
+        if ty == "Mnemonic":
+            lines.append(f"pub(super) const MAX_NAME:usize={max(map(len, labels))};")
         lines.extend(f"pub const {n}: Self = Self({i});" for i, n in enumerate(labels))
         spellings = (
             [n.replace("_", ".") for n in labels] if ty == "Mnemonic" else labels

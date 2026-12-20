@@ -23,6 +23,18 @@ pub enum Register {
 }
 
 impl Register {
+    pub const fn from_name(name: &str) -> Option<Self> {
+        let index = match name.as_bytes() {
+            [b'r' | b'R', n @ b'0'..=b'9'] => *n - b'0',
+            [b'r' | b'R', b'1', n @ b'0'..=b'5'] => 10 + *n - b'0',
+            _ if name.eq_ignore_ascii_case("sp") => 13,
+            _ if name.eq_ignore_ascii_case("lr") => 14,
+            _ if name.eq_ignore_ascii_case("pc") => 15,
+            _ => return None,
+        };
+        Some(Self::ALL[index as usize])
+    }
+
     /// Marks the base of a multiple transfer for writeback (`Rn!`).
     pub const fn writeback(self) -> Operand {
         Operand::Writeback(self)
@@ -68,6 +80,20 @@ pub enum ShiftKind {
 }
 
 impl ShiftKind {
+    pub const fn from_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("lsl") {
+            Some(Self::Lsl)
+        } else if name.eq_ignore_ascii_case("lsr") {
+            Some(Self::Lsr)
+        } else if name.eq_ignore_ascii_case("asr") {
+            Some(Self::Asr)
+        } else if name.eq_ignore_ascii_case("ror") {
+            Some(Self::Ror)
+        } else {
+            None
+        }
+    }
+
     pub(super) const ALL: [Self; 4] = [Self::Lsl, Self::Lsr, Self::Asr, Self::Ror];
 }
 

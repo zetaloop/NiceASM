@@ -23,6 +23,27 @@ impl ItSlot {
 pub struct ItState(pub(super) u8);
 
 impl ItState {
+    /// Builds the initial ITSTATE from an IT mnemonic and its first condition.
+    pub const fn from_name(name: &str, condition: Condition) -> Option<Self> {
+        let bytes = name.as_bytes();
+        if bytes.len() < 2 || bytes.len() > 5 || !bytes.split_at(2).0.eq_ignore_ascii_case(b"it") {
+            return None;
+        }
+        let mut state = (condition as u8) << 4 | (1 << (5 - bytes.len()));
+        let mut i = 2;
+        while i < bytes.len() {
+            let bit = match bytes[i].to_ascii_lowercase() {
+                b't' => condition as u8 & 1,
+                b'e' => 1 - (condition as u8 & 1),
+                _ => return None,
+            };
+            state |= bit << (5 - i);
+            i += 1;
+        }
+        let it = Self(state);
+        if it.valid() { Some(it) } else { None }
+    }
+
     pub(super) fn after(self, code: Option<super::Code>, word: u32) -> Self {
         if code == Some(super::Code::IT_T1) {
             Self(word as u8)
