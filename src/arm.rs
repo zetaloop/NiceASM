@@ -33,6 +33,23 @@ pub enum Access {
     ConditionalWrite,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemoryOrder {
+    Relaxed,
+    Acquire,
+    AcquireRcpc,
+    LimitedAcquire,
+    LimitedRelease,
+    Release,
+}
+
+/// Ordering applies only when this direction of the access takes place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MemoryDirection {
+    pub order: MemoryOrder,
+    pub conditional: bool,
+}
+
 /// A condition flag, numbered by its position in NZCV.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]

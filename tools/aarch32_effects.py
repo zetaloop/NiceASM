@@ -271,8 +271,9 @@ def data_transfer(f: Form, slots: list[str]) -> str:
     if "Hint_Preload" in op:
         return "Address(effects::Data::Preload)"
     if "BranchWritePC(" in op:
-        assert "is_tbh" in op
-        kind = "Table"
+        pos, width = f.fields["H"]
+        assert "is_tbh" in op and width == 1 and f.mask & (1 << pos)
+        kind = f"Table({1 + (f.value >> pos & 1)})"
     elif "AArch32_SysReg" in op:
         load = "AArch32_SysRegWriteM(" in op
         assert load or "AArch32_SysRegRead(" in op
@@ -288,7 +289,10 @@ def data_transfer(f: Form, slots: list[str]) -> str:
         assert sum(s.startswith("Slot::Reg(") for s in slots) == 1 + int(
             exclusive and not load
         ) + int(pair and "Rt2" in f.fields)
-        kind = f"Core{{load:{str(load).lower()},bytes:{size},status:{str(exclusive and not load).lower()},unprivileged:{str('MemU_unpriv{' in op).lower()}}}"
+        order = "Relaxed"
+        if "MemO{" in op:
+            order = "Acquire" if load else "Release"
+        kind = f"Core{{load:{str(load).lower()},bytes:{size},exclusive:{str(exclusive).lower()},order:MemoryOrder::{order},unprivileged:{str('MemU_unpriv{' in op).lower()}}}"
     return f"Address(effects::Data::{kind})"
 
 

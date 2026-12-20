@@ -1,16 +1,17 @@
-use super::super::{Isa, Mode, Offset, Operand, Register, Shift, Storage, SysReg, Writeback};
+use super::super::{Isa, MemoryOrder, Mode, Offset, Register, Shift, Storage, SysReg, Writeback};
 use super::integer::{Core, source};
-use super::{Effects, RegisterAccess};
+use super::{Effects, MemoryAddress, RegisterAccess};
 
 pub(in crate::aarch32) enum Data {
     Core {
         load: bool,
         bytes: u8,
-        status: bool,
+        exclusive: bool,
+        order: MemoryOrder,
         unprivileged: bool,
     },
     Preload,
-    Table,
+    Table(u8),
     Debug(bool),
 }
 
@@ -24,16 +25,12 @@ impl<V> Effects<'_, V> {
         let inst = self.instruction;
         let mode = self.env.mode;
         let mut core = Core::default();
-        let address = inst
-            .operands()
-            .find(|op| matches!(op, Operand::Memory(_) | Operand::Address(_)))
-            .unwrap();
-        match address {
-            Operand::Address(_) => {
+        match inst.data_address() {
+            MemoryAddress::Literal(_) => {
                 let aligned = inst.code.relative().unwrap().align;
                 core.read(Register::PC, if aligned { !3 } else { u32::MAX });
             }
-            Operand::Memory(mem) => {
+            MemoryAddress::Base(mem) => {
                 core.read(mem.base, u32::MAX);
                 if mem.writeback != Writeback::None {
                     core.write(mem.base);
@@ -52,7 +49,7 @@ impl<V> Effects<'_, V> {
         let mut maybe = conditional || inst.unpredictable();
         match data {
             Data::Preload => (),
-            Data::Table => {
+            Data::Table(_) => {
                 core.read(Register::PC, u32::MAX);
                 core.write(Register::PC);
             }
@@ -67,10 +64,12 @@ impl<V> Effects<'_, V> {
             Data::Core {
                 load,
                 bytes,
-                status,
+                exclusive,
                 unprivileged,
+                ..
             } => {
                 maybe |= unprivileged && mode.is_none_or(|m| m == Mode::Hyp);
+                let status = exclusive && !load;
                 let first = usize::from(status);
                 if status {
                     core.write(self.reg(0));

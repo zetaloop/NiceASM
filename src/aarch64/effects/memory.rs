@@ -65,22 +65,7 @@ impl Coverage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MemoryOrder {
-    Relaxed,
-    Acquire,
-    AcquireRcpc,
-    LimitedAcquire,
-    LimitedRelease,
-    Release,
-}
-
-/// Ordering applies only when this direction of the access takes place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MemoryDirection {
-    pub order: MemoryOrder,
-    pub conditional: bool,
-}
+pub use crate::arm::{MemoryDirection, MemoryOrder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryOperation {

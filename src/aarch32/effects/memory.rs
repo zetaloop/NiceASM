@@ -1,0 +1,178 @@
+use super::super::{
+    Flag, Instruction, Memory, MemoryDirection, MemoryOrder, Mode, Offset, Operand, Shift,
+    ShiftKind, Writeback,
+};
+use super::{Data, Effects, RegisterInput, RegisterValues, Rule};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemoryOperation {
+    Transfer,
+    Exclusive,
+}
+
+/// Logical elements in address order, independent of the width of a bus request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemoryRange {
+    Data {
+        element_bytes: u8,
+        elements: u8,
+        structures: u8,
+        stride: u16,
+    },
+}
+
+impl MemoryRange {
+    fn contiguous(element_bytes: u8, elements: u8, structures: u8) -> Self {
+        Self::Data {
+            element_bytes,
+            elements,
+            structures,
+            stride: u16::from(element_bytes) * u16::from(elements),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemoryAddress {
+    Literal(u32),
+    Base(Memory),
+    /// The architecture permits an arbitrary address even with a complete register snapshot.
+    Unknown,
+}
+
+impl Instruction {
+    pub(super) fn data_address(&self) -> MemoryAddress {
+        self.operands()
+            .rev()
+            .find_map(|op| match op {
+                Operand::Address(a) => Some(MemoryAddress::Literal(a)),
+                Operand::Memory(m) => Some(MemoryAddress::Base(m)),
+                _ => None,
+            })
+            .unwrap()
+    }
+}
+
+impl Offset {
+    fn delta(self, mut read: impl FnMut(RegisterInput) -> Option<u32>) -> Option<u32> {
+        let (index, shift, subtract) = match self {
+            Self::Immediate(n) => return Some(n as u32),
+            Self::Transfer => return None,
+            Self::Register {
+                index,
+                shift,
+                subtract,
+            } => (index, shift, subtract),
+        };
+        let x = read(RegisterInput::Register(index))?;
+        let value = match shift {
+            Shift::Immediate(ShiftKind::Lsl, n) => x.checked_shl(n.into()).unwrap_or(0),
+            Shift::Immediate(ShiftKind::Lsr, n) => x.checked_shr(n.into()).unwrap_or(0),
+            Shift::Immediate(ShiftKind::Asr, n) => ((x as i32) >> n.min(31)) as u32,
+            Shift::Immediate(ShiftKind::Ror, n) => x.rotate_right(n.into()),
+            Shift::Rrx => (x >> 1) | (read(RegisterInput::Flag(Flag::C))? << 31),
+            Shift::Register(..) => return None,
+        };
+        Some(if subtract {
+            value.wrapping_neg()
+        } else {
+            value
+        })
+    }
+}
+
+impl MemoryAddress {
+    /// First byte of the access. Post-indexing affects only the subsequent writeback.
+    pub fn resolve(self, mut read: impl FnMut(RegisterInput) -> Option<u32>) -> Option<u32> {
+        match self {
+            Self::Literal(address) => Some(address),
+            Self::Unknown => None,
+            Self::Base(m) => {
+                let input = RegisterInput::Register(m.base);
+                let base = read(input)?;
+                if m.writeback == Writeback::Post {
+                    return Some(base);
+                }
+                let delta = m
+                    .offset
+                    .delta(|i| if i == input { Some(base) } else { read(i) })?;
+                Some(base.wrapping_add(delta))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MemoryAccess {
+    pub address: MemoryAddress,
+    pub range: MemoryRange,
+    pub operation: MemoryOperation,
+    pub read: Option<MemoryDirection>,
+    pub write: Option<MemoryDirection>,
+}
+
+impl MemoryAccess {
+    fn transfer(
+        address: MemoryAddress,
+        range: MemoryRange,
+        load: bool,
+        direction: MemoryDirection,
+    ) -> Self {
+        Self {
+            address,
+            range,
+            operation: MemoryOperation::Transfer,
+            read: load.then_some(direction),
+            write: (!load).then_some(direction),
+        }
+    }
+}
+
+impl<V: RegisterValues> Effects<'_, V> {
+    /// Data accesses on normal completion, including conditional exclusive stores.
+    pub fn memory(&self, mut emit: impl FnMut(MemoryAccess)) {
+        let inst = self.instruction;
+        let Rule::Address(data) = inst.code.register_rule() else {
+            return;
+        };
+        if matches!(data, Data::Preload) {
+            return;
+        }
+        let (_, execute, _) = self.flag_access(true);
+        if execute == Some(false) {
+            return;
+        }
+        let mut address = inst.data_address();
+        let mut conditional = execute.is_none() || inst.unpredictable();
+        let (load, bytes, order, exclusive) = match data {
+            Data::Core {
+                load,
+                bytes,
+                order,
+                exclusive,
+                unprivileged,
+            } => {
+                conditional |= unprivileged && self.env.mode.is_none_or(|m| m == Mode::Hyp);
+                if exclusive && !load {
+                    conditional = true;
+                    if let MemoryAddress::Base(m) = address
+                        && self.reg(0) == m.base
+                    {
+                        address = MemoryAddress::Unknown;
+                    }
+                }
+                (load, bytes, order, exclusive)
+            }
+            Data::Table(bytes) => (true, bytes, MemoryOrder::Relaxed, false),
+            Data::Debug(load) => (load, 4, MemoryOrder::Relaxed, false),
+            Data::Preload => unreachable!(),
+        };
+        let range = MemoryRange::contiguous(bytes.min(4), bytes.div_ceil(4), 1);
+        let mut access =
+            MemoryAccess::transfer(address, range, load, MemoryDirection { order, conditional });
+        if exclusive {
+            access.operation = MemoryOperation::Exclusive;
+        }
+        emit(access);
+    }
+}

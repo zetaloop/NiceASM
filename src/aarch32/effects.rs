@@ -6,6 +6,8 @@ pub(super) use exception::Entry;
 pub use exception::ExceptionRegister;
 mod float;
 mod integer;
+mod memory;
+pub use memory::{MemoryAccess, MemoryAddress, MemoryOperation, MemoryRange};
 mod multiple;
 mod shift;
 pub(super) use shift::{Motion, ShiftRule};

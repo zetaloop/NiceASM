@@ -11,7 +11,7 @@ mod relative;
 mod system;
 
 pub use crate::Runs;
-pub use crate::arm::{Access, Condition, Flag, FloatImm};
+pub use crate::arm::{Access, Condition, Flag, FloatImm, MemoryDirection, MemoryOrder};
 use alias::Binding;
 pub use alias::{Assembly, Preferred, assemble};
 pub use block::{
@@ -20,8 +20,9 @@ pub use block::{
 };
 use core::fmt;
 pub use effects::{
-    Effects, Environment, ExceptionRegister, FlagEffects, Mode, RegisterAccess, RegisterInput,
-    RegisterValues, Snapshot, Storage,
+    Effects, Environment, ExceptionRegister, FlagEffects, MemoryAccess, MemoryAddress,
+    MemoryOperation, MemoryRange, Mode, RegisterAccess, RegisterInput, RegisterValues, Snapshot,
+    Storage,
 };
 use immediate::Expansion;
 pub use immediate::Imm;
