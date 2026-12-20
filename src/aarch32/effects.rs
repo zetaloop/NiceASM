@@ -1,4 +1,5 @@
 mod banked;
+mod float;
 mod multiple;
 mod storage;
 mod vector;
@@ -10,17 +11,41 @@ use super::{Access, Condition, Flag, Instruction, Operand, Psr, Register, Runs, 
 pub(super) enum Rule {
     None,
     Banked,
-    List { load: bool, pair: bool },
-    Vectors { load: bool, limit: u16 },
-    VectorMemory { load: bool, width: u8 },
-    Lookup { extend: bool },
+    List {
+        load: bool,
+        pair: bool,
+    },
+    Vectors {
+        load: bool,
+        limit: u16,
+    },
+    VectorMemory {
+        load: bool,
+        width: u8,
+    },
+    Lookup {
+        extend: bool,
+    },
     Select(Condition, u8),
     Copy(Part, Part),
     Constant(bool),
     Pair,
+    FloatStatus,
+    Scalar {
+        inputs: u8,
+        width: u8,
+        result: ResultKind,
+    },
     Eret,
     Rfe,
     Srs,
+}
+
+pub(super) enum ResultKind {
+    Value,
+    Compare,
+    Convert,
+    Fixed,
 }
 
 #[derive(Clone, Copy)]
@@ -248,6 +273,12 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::Copy(dst, src) => self.copy(dst, src, conditional, &mut emit),
             Rule::Constant(merge) => self.constant(merge, conditional, &mut emit),
             Rule::Pair => self.pair(conditional, &mut emit),
+            Rule::FloatStatus => self.fp_status(conditional, &mut emit),
+            Rule::Scalar {
+                inputs,
+                width,
+                result,
+            } => self.scalar(inputs, width, result, conditional, &mut emit),
             Rule::Eret => self.eret(conditional, &mut emit),
             Rule::Rfe => self.rfe(conditional, &mut emit),
             Rule::Srs => self.srs(conditional, &mut emit),

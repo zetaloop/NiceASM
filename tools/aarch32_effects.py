@@ -65,9 +65,56 @@ def moves(f: Form) -> str | None:
     return f"Copy(effects::Part::{dst},effects::Part::{src})"
 
 
+def scalar(f: Form) -> str:
+    op = f.operation
+    slots = f.slots()
+    inputs = sum(
+        1 << i for i, s in enumerate(slots) if i and s.startswith("Slot::Vector")
+    )
+    if "let to_fixed :" in f.decode:
+        assert "frac_bits" in f.decode and "S(d)[size-1:0]" in op
+        inputs = 1
+    elif "FPCompare{" in op:
+        inputs |= 1
+    elif len(slots) == 3:
+        if "VFPNegMul" in op:
+            accum = "= VFPNegMul_VNMUL;" not in f.decode
+        else:
+            accum = bool(re.search(r"(?<!\w)S\(d\)(?!\s*=)", op))
+        if accum:
+            inputs |= 1
+    assert inputs
+    width = int(f.mnemonic.rsplit("_", 1)[1][1:])
+    assert width in (16, 32, 64)
+    if "FPAbs{" in op:
+        width -= 1
+    if "FPSCR()[31:28]" in op:
+        result = "Compare" if "FPCompare{" in op else "Convert"
+    elif "frac_bits < 0" in f.decode:
+        result = "Fixed"
+    else:
+        result = "Value"
+    return (
+        f"Scalar{{inputs:{inputs},width:{width},result:effects::ResultKind::{result}}}"
+    )
+
+
 def register_rule(f: Form, fp_memory: bool) -> str:
     if rule := moves(f):
         return rule
+    if f.group in {
+        "fpdp2reg",
+        "fpdp3reg",
+        "fpcvtrnd",
+        "fpminmaxnm",
+        "fp_2r",
+        "fp_3r",
+        "fp_toint",
+        "fp_minmax",
+    }:
+        return scalar(f)
+    if f.group in {"movfpsr", "fp_msr"}:
+        return "FloatStatus"
     if "ConditionHolds(condition)" in f.operation:
         return f"Select({selection(f)},{element_bits(f)})"
     if fp_memory and "reglist>" in f.template:
@@ -174,7 +221,10 @@ def flags(f: Form) -> str:
     if "GetPSRFromPSTATE" in op:
         assert "read_spsr : boolean = (R == '1')" in f.decode
         return f"if inst.fields & {1 << f.fields['R'][0]:#x}==0 {{FlagEffects::access({all_bits},0)}} else {{{none}}}"
-    if "SysRegReadCanWriteAPSR" in op or "PSTATE.[N,Z,C,V] = FPSR()" in op:
+    if "PSTATE.[N,Z,C,V] = FPSR()" in op:
+        assert f.slots()[0] == "Slot::FlagsOrReg"
+        return "inst.fp_status_flags()"
+    if "SysRegReadCanWriteAPSR" in op:
         assert f.slots()[0] == "Slot::FlagsOrReg"
         return f"if inst.fields & 0xf000==0xf000 && !self.constrained(inst) {{FlagEffects::access(0,{nzcv})}} else {{{none}}}"
     if "AArch32_ExceptionReturn(" in op or (
