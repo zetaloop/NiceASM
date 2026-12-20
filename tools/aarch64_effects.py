@@ -264,6 +264,8 @@ def sync_fields(rows: list[dict]) -> list[str]:
     for reg, names in [
         ("SCTLR_EL1", ("EIS", "EOS", "IESB")),
         ("SCTLR2_EL1", ("TEIS", "TEOS", "NMEA")),
+        ("HCR_EL2", ("TGE",)),
+        ("MDCR_EL2", ("TDE",)),
         ("HCRX_EL2", ("FnXS", "SCTLR2En")),
         ("SCR_EL3", ("HXEn", "SCTLR2En", "NS", "EEL2", "EA", "NMEA")),
     ]:

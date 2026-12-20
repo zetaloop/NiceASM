@@ -105,9 +105,10 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
 
     fn same_stack(&self) -> bool {
         self.mode.spsel == Some(true)
-            && self.mode.el.is_some_and(|el| {
-                el != ExceptionLevel::EL0 && self.entry_levels() == 1 << (el as u8 - 1)
-            })
+            && self
+                .mode
+                .el
+                .is_some_and(|el| el != ExceptionLevel::EL0 && self.entry_levels() == 1 << el as u8)
     }
 
     fn arithmetic(&self, mnemonic: Mnemonic, base: Register, op: Operand) -> Option<i64> {

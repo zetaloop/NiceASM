@@ -32,13 +32,20 @@ fn interval((first, size): (u32, u32)) -> Runs {
 }
 
 impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+    pub(super) fn available_levels(&self, mut levels: u8) -> u8 {
+        for el in [ExceptionLevel::EL2, ExceptionLevel::EL3] {
+            let mask = 1 << el as u8;
+            if levels & mask != 0 && !self.have_el(el) {
+                levels &= !mask;
+            }
+        }
+        levels
+    }
+
     pub(super) fn debug_levels(&self) -> u8 {
-        use ExceptionLevel::*;
         // DCPS requires the requested level even when execution stays at a higher EL.
         let requested = self.instruction.fields as u8 & 3;
-        let levels = [EL1, EL2, EL3].into_iter().fold(0u8, |set, el| {
-            set | (u8::from(self.have_el(el)) << el as u8)
-        });
+        let levels = self.available_levels(0b1110);
         if levels & (1 << requested) == 0 {
             return 0;
         }
@@ -49,17 +56,33 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     }
 
     pub(super) fn entry_levels(&self) -> u8 {
+        use super::barrier::{and, or};
+        use super::generated::sync::{HCR_TGE, MDCR_TDE};
         use ExceptionLevel::*;
         let code = self.instruction.code();
-        match (code, self.mode.el) {
-            (Code::SMC_EX_EXCEPTION, _) | (_, Some(EL3)) => 0b100,
-            (Code::HVC_EX_EXCEPTION, None) => 0b110,
-            (Code::HVC_EX_EXCEPTION, _) | (_, Some(EL2)) => 0b010,
-            (_, Some(EL1)) if code != Code::BRK_EX_EXCEPTION => 0b001,
-            (_, None) => 0b111,
-            _ if self.feature(Feature::EL2) == Some(false) => 0b001,
-            _ => 0b011,
-        }
+        let levels = match (code, self.mode.el) {
+            (Code::SMC_EX_EXCEPTION, _) | (_, Some(EL3)) => 0b1000,
+            (Code::HVC_EX_EXCEPTION, None) => 0b1100,
+            (Code::HVC_EX_EXCEPTION, _) | (_, Some(EL2)) => 0b0100,
+            (_, Some(EL1)) if code != Code::BRK_EX_EXCEPTION => 0b0010,
+            (_, None) => 0b1110,
+            _ => {
+                let route = and(self.el2_enabled(), || {
+                    let tge = self.bit(SysReg::HCR_EL2, HCR_TGE);
+                    if code == Code::BRK_EX_EXCEPTION {
+                        or(tge, || self.bit(SysReg::MDCR_EL2, MDCR_TDE))
+                    } else {
+                        tge
+                    }
+                });
+                return match route {
+                    Some(false) => 0b0010,
+                    Some(true) => 0b0100,
+                    None => 0b0110,
+                };
+            }
+        };
+        self.available_levels(levels)
     }
 
     fn exception_entry(&self, levels: u8, emit: &mut dyn FnMut(RegisterAccess)) {
@@ -85,7 +108,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         }
         let code = inst.code();
         let te = code == Code::TENTER_TE_EXCEPTION;
-        let targets = self.entry_levels() & (levels >> 1);
+        let targets = (self.entry_levels() & levels) >> 1;
         let mut record = |reg, access, field: Option<(u32, u32)>| {
             emit(RegisterAccess {
                 storage: Storage::System(reg),

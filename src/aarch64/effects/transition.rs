@@ -72,7 +72,7 @@ const INDEX: [SysReg; 4] = [
 ];
 const TGE: RegisterInput = RegisterInput::System {
     register: SysReg::HCR_EL2,
-    bit: 27,
+    bit: super::generated::sync::HCR_TGE,
 };
 
 fn ut(el: ExceptionLevel) -> RegisterInput {
@@ -224,7 +224,7 @@ impl Tables {
                     } else {
                         Access::ConditionalRead
                     },
-                    27,
+                    super::generated::sync::HCR_TGE,
                     1,
                 );
             }

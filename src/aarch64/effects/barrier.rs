@@ -80,7 +80,7 @@ pub(in crate::aarch64) enum Action {
     Transition,
 }
 
-fn and(a: Option<bool>, b: impl FnOnce() -> Option<bool>) -> Option<bool> {
+pub(super) fn and(a: Option<bool>, b: impl FnOnce() -> Option<bool>) -> Option<bool> {
     match a {
         Some(false) => Some(false),
         Some(true) => b(),
@@ -88,7 +88,7 @@ fn and(a: Option<bool>, b: impl FnOnce() -> Option<bool>) -> Option<bool> {
     }
 }
 
-fn or(a: Option<bool>, b: impl FnOnce() -> Option<bool>) -> Option<bool> {
+pub(super) fn or(a: Option<bool>, b: impl FnOnce() -> Option<bool>) -> Option<bool> {
     match a {
         Some(true) => Some(true),
         Some(false) => b(),
@@ -106,13 +106,13 @@ fn merge(levels: u8, mut value: impl FnMut(ExceptionLevel) -> Option<bool>) -> O
 }
 
 impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
-    fn bit(&self, register: SysReg, bit: u32) -> Option<bool> {
+    pub(super) fn bit(&self, register: SysReg, bit: u32) -> Option<bool> {
         self.values
             .read(RegisterInput::System { register, bit })
             .map(|v| v & 1 != 0)
     }
 
-    fn el2_enabled(&self) -> Option<bool> {
+    pub(super) fn el2_enabled(&self) -> Option<bool> {
         if self.mode.el == Some(EL2) || self.mode.el2_host == Some(true) {
             return Some(true);
         }
@@ -312,18 +312,10 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                         return;
                     }
                     t.levels()
+                } else if returning {
+                    e.available_levels(e.mode.el.map_or(14, |el| 1 << el as u8))
                 } else {
-                    let mut levels = if returning {
-                        e.mode.el.map_or(14, |el| 1 << el as u8)
-                    } else {
-                        e.entry_levels() << 1
-                    };
-                    for el in [EL2, EL3] {
-                        if levels & (1 << el as u8) != 0 && !e.have_el(el) {
-                            levels &= !(1 << el as u8)
-                        }
-                    }
-                    levels
+                    e.entry_levels()
                 };
                 if levels == 0 {
                     return;
