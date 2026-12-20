@@ -1,8 +1,19 @@
+mod banked;
+mod multiple;
 mod storage;
 pub(super) use storage::Transfer;
 pub use storage::{Environment, Mode, Storage};
 
-use super::{Flag, Instruction, Operand, Psr, Register, Shift, ShiftKind};
+use super::{Access, Flag, Instruction, Operand, Psr, Register, Runs, Shift, ShiftKind};
+
+pub(super) enum Rule {
+    None,
+    Banked,
+    List { load: bool, pair: bool },
+    Eret,
+    Rfe,
+    Srs,
+}
 
 /// A value sampled before the instruction executes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,6 +47,39 @@ pub struct Effects<'a, V = ()> {
     instruction: &'a Instruction,
     env: Environment,
     values: V,
+}
+
+/// One direction of access in the coordinates of the backing register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegisterAccess {
+    pub storage: Storage,
+    pub access: Access,
+    pub bits: Runs,
+}
+
+impl RegisterAccess {
+    fn word(storage: Storage, write: bool, conditional: bool) -> Self {
+        let access = match (write, conditional) {
+            (false, false) => Access::Read,
+            (false, true) => Access::ConditionalRead,
+            (true, false) => Access::Write,
+            (true, true) => Access::ConditionalWrite,
+        };
+        Self::new(storage, access, 0, 32)
+    }
+
+    fn new(storage: Storage, access: Access, first: u32, size: u32) -> Self {
+        Self {
+            storage,
+            access,
+            bits: Runs {
+                first,
+                size,
+                count: 1,
+                stride: 0,
+            },
+        }
+    }
 }
 
 impl Instruction {
@@ -79,19 +123,30 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
     }
 
     pub fn flags(&self) -> FlagEffects {
+        self.flag_access(false).0
+    }
+
+    fn flag_access(&self, evaluate: bool) -> (FlagEffects, Option<bool>) {
         let inst = self.instruction;
         let mut flags = inst.code.flag_effects(inst);
+        let mut execute = Some(true);
         if (flags.written == FlagEffects::APSR || flags.read == FlagEffects::APSR)
             && let Some(transfer) = inst.code.transfer(inst)
         {
-            flags.guard(transfer.permitted(self.env));
+            execute = transfer.permitted(self.env);
+            flags.guard(execute);
         }
         if let Some(c) = inst.condition() {
             let required = c.flags_read();
-            if flags.written != 0 || flags.read & !required != 0 {
-                flags.guard(
-                    c.evaluate(|f| self.values.read(RegisterInput::Flag(f)).map(|v| v & 1 != 0)),
-                );
+            if execute != Some(false)
+                && (evaluate || flags.written != 0 || flags.read & !required != 0)
+            {
+                let taken =
+                    c.evaluate(|f| self.values.read(RegisterInput::Flag(f)).map(|v| v & 1 != 0));
+                flags.guard(taken);
+                if taken != Some(true) {
+                    execute = taken;
+                }
             }
             flags.read |= required;
             flags.conditional_read &= !required;
@@ -112,7 +167,40 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
                 _ => {}
             }
         }
-        flags
+        (flags, execute)
+    }
+
+    pub fn registers(&self, mut emit: impl FnMut(RegisterAccess)) {
+        let rule = self.instruction.code.register_rule();
+        let (flags, execute) = self.flag_access(!matches!(rule, Rule::None));
+        for (mask, access) in [
+            (flags.read & !flags.conditional_read, Access::Read),
+            (flags.conditional_read, Access::ConditionalRead),
+            (flags.written & !flags.conditional_write, Access::Write),
+            (flags.conditional_write, Access::ConditionalWrite),
+        ] {
+            if mask != 0 {
+                for bits in Runs::from_mask(mask.into()) {
+                    emit(RegisterAccess {
+                        storage: Storage::Cpsr,
+                        access,
+                        bits,
+                    });
+                }
+            }
+        }
+        if execute == Some(false) {
+            return;
+        }
+        let conditional = execute.is_none();
+        match rule {
+            Rule::None => {}
+            Rule::Banked => self.banked(conditional, &mut emit),
+            Rule::List { load, pair } => self.multiple(load, pair, conditional, &mut emit),
+            Rule::Eret => self.eret(conditional, &mut emit),
+            Rule::Rfe => self.rfe(conditional, &mut emit),
+            Rule::Srs => self.srs(conditional, &mut emit),
+        }
     }
 }
 

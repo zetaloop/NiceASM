@@ -15,6 +15,20 @@ pub enum Mode {
     System = 0x1f,
 }
 
+impl Mode {
+    pub(super) const ALL: [Self; 9] = [
+        Self::User,
+        Self::Fiq,
+        Self::Irq,
+        Self::Supervisor,
+        Self::Abort,
+        Self::Undefined,
+        Self::System,
+        Self::Hyp,
+        Self::Monitor,
+    ];
+}
+
 /// Execution state before the instruction. An omitted field is unknown.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Environment {

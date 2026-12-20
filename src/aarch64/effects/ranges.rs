@@ -4,13 +4,7 @@ use super::{
 use crate::Runs;
 use crate::aarch64::{Arrangement, ArraySlice, Operand, Register, Tile, TileSlice, cpu};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Access {
-    Read,
-    ConditionalRead,
-    Write,
-    ConditionalWrite,
-}
+pub use crate::arm::Access;
 
 /// Applicable values of the current vector length, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

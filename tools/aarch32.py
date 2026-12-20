@@ -1165,6 +1165,10 @@ def selectors(source: Path, ty: str, pages: tuple[str, str]) -> list[str]:
         options = values
     assert options
     lines = [f"impl {ty} {{"]
+    if ty == "BankedRegister":
+        lines.append(
+            f"pub(super) const ALLOCATED:u64={sum(1 << b for b in options):#x};"
+        )
     lines.extend(
         f"pub const {name}:Self=Self({bits});" for bits, name in options.items()
     )
@@ -1248,6 +1252,11 @@ def generate(source: Path, registers: Path, output: Path) -> None:
             "Binding::Direct",
         ),
         ("expansion(self)->Option<Expansion>", [f.expansion() for f in rows], "None"),
+        (
+            "register_rule(self)->effects::Rule",
+            ["effects::Rule::" + aarch32_effects.register_rule(f) for f in rows],
+            "effects::Rule::None",
+        ),
         (
             "transfer(self,inst:&Instruction)->Option<effects::Transfer>",
             [aarch32_effects.transfer(f) for f in rows],

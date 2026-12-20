@@ -5,6 +5,25 @@ if TYPE_CHECKING:
     from .aarch32 import Form
 
 
+def register_rule(f: Form) -> str:
+    if "<banked_reg>" in f.template:
+        return "Banked"
+    if "let registers :" in f.decode:
+        access = re.search(r"Mem[SAU]\{32\}\(address\)(\s*=)?", f.operation)
+        assert access
+        load = access[1] is None
+        pair = "BitCount(registers) < 2" in f.decode
+        return f"List{{load:{str(load).lower()},pair:{str(pair).lower()}}}"
+    if "AArch32_ExceptionReturn(" in f.operation:
+        if "ELR_hyp()" in f.operation:
+            return "Eret"
+        assert "MemA{32}" in f.operation
+        return "Rfe"
+    if "Rmode(13,mode)" in f.operation:
+        return "Srs"
+    return "None"
+
+
 def transfer(f: Form) -> str:
     if "AArch32_CallHypervisor(" in f.operation:
         return "Some(effects::Transfer::Hypervisor)"

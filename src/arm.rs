@@ -1,5 +1,13 @@
 use core::fmt;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Access {
+    Read,
+    ConditionalRead,
+    Write,
+    ConditionalWrite,
+}
+
 /// A condition flag, numbered by its position in NZCV.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
