@@ -57,6 +57,8 @@ pub enum Storage {
     Cpsr,
     Spsr,
     System(SysReg),
+    /// A system access whose backing resource depends on the implementation or execution state.
+    Selector(SysReg),
 }
 
 impl Register {

@@ -306,9 +306,11 @@ def integer(f: Form) -> str:
         return f"Branch{{link:{str('LR() =' in op).lower()},relative:{str('BranchWritePC(' in op).lower()}}}"
     if "Slot::Address" in slots:
         return "Adr" if "ALUWritePC(" in op else data_transfer(f, slots)
+    if any(s.startswith("Slot::System") for s in slots):
+        return "Coprocessor"
     if not slots or not slots[0].startswith(("Slot::Reg(", "Slot::Fixed(")):
         return "None"
-    if any(s.startswith(("Slot::Psr", "Slot::System")) for s in slots):
+    if any(s.startswith("Slot::Psr") for s in slots):
         return "None"
     if slots[-1].startswith("Slot::Bits"):
         return f"BitField({str('R(d)[msbit:lsbit]' in op).lower()})"

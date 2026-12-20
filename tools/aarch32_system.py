@@ -1,6 +1,8 @@
 import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
+from typing import NamedTuple
 from xml.etree import ElementTree as ET
 
 from . import aarch64_float, names
@@ -23,12 +25,14 @@ def accesses(registers: list[dict]):
                 continue
             pair = len(op) == 4
             direction = int(op.startswith("MC"))
+            usage = system_access(reg, access, direction)
             var = access.get("index_variable", "")
             for entry in access["encoding"]:
                 for span in access.get("indexes", ({"start": 0, "width": 1},)):
                     for i in range(span["start"], span["start"] + span["width"]):
                         label = entry["asmvalue"].replace(f"<{var}>", str(i))
-                        yield label, pair, direction, entry["encodings"], var, i
+                        raw = selector(entry["encodings"], var, i, pair)
+                        yield label, pair, direction, raw, usage
 
 
 def selector(encoding: dict, var: str, index: int, pair: bool) -> int:
@@ -44,13 +48,110 @@ def selector(encoding: dict, var: str, index: int, pair: bool) -> int:
     return (raw & ((1 << bits) - 1)) | (0x4000 if pair else 0x8000)
 
 
+def actions(node: dict) -> Iterator[dict]:
+    if node["_type"] != "Accessors.Permission.SystemAccess":
+        yield node
+    elif isinstance(node["access"], list):
+        for branch in node["access"]:
+            yield from actions(branch)
+    else:
+        yield from actions(node["access"])
+
+
+def levels(cond: dict) -> int:
+    if cond.get("op") == "&&":
+        return levels(cond["left"]) & levels(cond["right"])
+    if cond.get("name") == "IsHighestEL":
+        return 0b1110
+    left = cond.get("left", {})
+    if [v.get("value") for v in left.get("values", [])] == ["PSTATE", "EL"]:
+        right = cond["right"]
+        assert cond["op"] in ("==", "!=", "IN")
+        selected = sum(
+            1 << int(v["value"].removeprefix("EL"))
+            for v in right.get("values", [right])
+        )
+        return selected ^ 15 if cond["op"] == "!=" else selected
+    return 0b1111
+
+
+class Usage(NamedTuple):
+    mask: int
+    levels: int
+    indirect: int
+    optional: int
+    role: str
+
+    def merge(self, other: Usage) -> Usage:
+        assert self.role == other.role
+        return Usage(
+            self.mask | other.mask,
+            self.levels | other.levels,
+            self.indirect | other.indirect,
+            self.optional | other.optional,
+            self.role,
+        )
+
+
+def system_access(reg: dict, access: dict, write: int) -> Usage:
+    mask = 0
+    for layout in reg["fieldsets"]:
+        for field in layout["values"]:
+            if field["_type"] != "Fields.Reserved":
+                for span in field["rangeset"]:
+                    mask |= ((1 << span["width"]) - 1) << span["start"]
+
+    # Project the transfer, not the permission checks or traps preceding it.
+    branches = access["access"]["access"]
+    permitted = indirect = optional = 0
+    calls: set[str] = set()
+    for branch in branches:
+        cond = branch["condition"]
+        active = levels(cond)
+        sources = set()
+        for action in actions(branch):
+            op = action.get("name", action["_type"])
+            if (
+                op in ("Undefined", "Halt", "ConstrainUnpredictableProcedure")
+                or "Trap" in op
+            ):
+                continue
+            calls.add(op)
+            permitted |= active
+            if op in ("AST.Return", "ExecuteAsNOP"):
+                optional |= active
+            if op == "AST.Assignment":
+                field = action["var" if write else "val"]
+                while field["_type"] == "AST.SquareOp":
+                    field = field["var"]
+                name = field.get("name")
+                if name == "Zeros":
+                    optional |= active
+                elif name:
+                    sources.add(name.removesuffix("_NS").removesuffix("_S"))
+        if len(sources) > 1:
+            indirect |= active
+    assert permitted
+    if "AST.Assignment" in calls or any(c.startswith("Write_") for c in calls):
+        role = "Register"
+    elif "AArch32_AT" in calls:
+        role = "Translate"
+    else:
+        assert access["name"] == "A32.MCR"
+        role = "Operation"
+    return Usage(mask, permitted, indirect, optional, role)
+
+
 def generate(source: Path, registers: Path) -> list[str]:
     by_name: dict[str, list[int]] = {}
     by_selector: dict[int, list[int]] = {}
     ids: dict[str, int] = {}
     descriptions = json.loads(registers.read_bytes())
-    for label, pair, direction, encoding, var, i in accesses(descriptions):
-        raw = selector(encoding, var, i, pair)
+    uses: dict[tuple[str, int], Usage] = {}
+    for label, pair, direction, raw, usage in accesses(descriptions):
+        key = label, direction
+        previous = uses.get(key)
+        uses[key] = usage if previous is None else previous.merge(usage)
         index = ids.setdefault(label, len(ids))
         row = by_name.setdefault(label, [0, 0, 0])
         assert row[pair] in (0, raw)
@@ -59,6 +160,10 @@ def generate(source: Path, registers: Path) -> list[str]:
         names_for_access = by_selector.setdefault(raw, [raw, raw])
         assert names_for_access[direction] in (raw, index)
         names_for_access[direction] = index
+    profiles = {v: i for i, v in enumerate(dict.fromkeys(uses.values()))}
+    records = [
+        [profiles[uses[n, d]] if (n, d) in uses else 0 for d in range(2)] for n in ids
+    ]
     fp = {}
     for reg in descriptions:
         for access in reg.get("accessors", ()):
@@ -121,6 +226,15 @@ def generate(source: Path, registers: Path) -> list[str]:
         assert fpscr[name + "C"] << shift == fpscr[name + "E"]
     lines.append(f"pub const ENABLE:u32={shift};")
     lines.append("}")
+    lines.append(f"pub(super) static SYSTEM_USAGE:[[u8;2];{len(records)}]={records};")
+    lines.append(
+        f"pub(super) static SYSTEM_RULES:[effects::SystemAccess;{len(profiles)}]=["
+    )
+    for bits, permitted, indirect, optional, role in profiles:
+        lines.append(
+            f"effects::SystemAccess{{mask:{bits:#x},levels:{permitted},indirect:{indirect},optional:{optional},role:effects::SystemRole::{role}}},"
+        )
+    lines.append("];")
     lines.append(
         f"pub(super) static SYSTEM_FIELDS: [[u16;2];{len(ids)}] = {[r[:2] for r in by_name.values()]};"
     )
