@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import names
+from . import aarch64_float, names
 from .aarch64_system import value
 
 
@@ -96,6 +96,10 @@ def generate(source: Path, registers: Path) -> list[str]:
         "pub fn name(self)->Option<&'static str>{(self.0<Self::FP).then(|| Self::NAMES.get(self.0 as usize))}}"
     )
     lines.append(f"pub(super) const FP_ACCESS:[u16;2]={valid};")
+    fpscr = aarch64_float.fields(descriptions, "FPSCR", state="AArch32")
+    lines.append(
+        f"pub(super) const FP_VECTOR_MODE:u32={fpscr['Len'] | fpscr['Stride']:#x};"
+    )
     lines.append(
         f"pub(super) static SYSTEM_FIELDS: [[u16;2];{len(ids)}] = {[r[:2] for r in by_name.values()]};"
     )

@@ -5,6 +5,16 @@ if TYPE_CHECKING:
     from .aarch32 import Form
 
 
+def scalar_only(f: Form) -> bool:
+    if "FPSCR().Len" not in f.decode and "FPSCR().Stride" not in f.decode:
+        return False
+    assert (
+        "if FPSCR().Len != '000' || FPSCR().Stride != '00' then Undefined();"
+        in f.decode
+    )
+    return True
+
+
 def list_limit(f: Form) -> int:
     assert ("regs > 16" in f.decode) == ("<dreglist>" in f.template)
     if f.value & 1:

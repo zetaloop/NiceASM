@@ -364,9 +364,13 @@ def merge(op: str, decode: str, fields: Spans) -> tuple[int, bool] | None:
 
 
 def fields(
-    rows: list[dict], register: str, features: dict[str, int] | None = None
+    rows: list[dict],
+    register: str,
+    features: dict[str, int] | None = None,
+    *,
+    state: str = "AArch64",
 ) -> dict[str, int]:
-    (reg,) = (r for r in rows if r.get("state") == "AArch64" and r["name"] == register)
+    (reg,) = (r for r in rows if r.get("state") == state and r["name"] == register)
     result = {}
     for layout in reg["fieldsets"]:
         for entry in layout["values"]:

@@ -1242,6 +1242,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     lines.append("impl Code {")
     for method, selected in (
         ("copied_source", (f for f in rows if f.copied())),
+        ("scalar_only", (f for f in rows if aarch32_effects.scalar_only(f))),
         ("wide_suffix", (f for f in rows if f.wide_suffix)),
     ):
         variants = "|".join(f"Self::{f.name}" for f in selected)

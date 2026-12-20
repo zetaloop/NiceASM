@@ -61,6 +61,11 @@ pub enum RegisterInput {
     Register(Register),
     /// One NZCV bit in bit zero.
     Flag(Flag),
+    /// One raw system register bit, returned in bit zero.
+    System {
+        register: super::SysReg,
+        bit: u32,
+    },
     /// A complete element, indexed from the low end of its containing Q register.
     VectorElement {
         register: super::VReg,
@@ -256,7 +261,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
                 }
             }
         }
-        if execute == Some(false) {
+        if execute == Some(false) || self.instruction.code.scalar_only() && !self.scalar_enabled() {
             return;
         }
         let conditional = execute.is_none();

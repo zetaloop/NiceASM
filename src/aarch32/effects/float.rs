@@ -1,5 +1,27 @@
 use super::super::{Instruction, Mode, Operand, Register, Storage, SysReg, generated};
-use super::{Effects, FlagEffects, RegisterAccess, ResultKind};
+use super::{Effects, FlagEffects, RegisterAccess, RegisterInput, RegisterValues, ResultKind};
+
+impl<V: RegisterValues> Effects<'_, V> {
+    fn fpscr(&self, bit: u32) -> Option<bool> {
+        self.values
+            .read(RegisterInput::System {
+                register: SysReg::FPSCR,
+                bit,
+            })
+            .map(|v| v & 1 != 0)
+    }
+
+    pub(super) fn scalar_enabled(&self) -> bool {
+        let mut fields = generated::FP_VECTOR_MODE;
+        while fields != 0 {
+            if self.fpscr(fields.trailing_zeros()) == Some(true) {
+                return false;
+            }
+            fields &= fields - 1;
+        }
+        true
+    }
+}
 
 impl Instruction {
     fn fp_selector(&self, write: bool) -> Option<SysReg> {
