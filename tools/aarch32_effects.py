@@ -15,6 +15,14 @@ def list_limit(f: Form) -> int:
 
 
 def register_rule(f: Form) -> str:
+    if "let is_vtbl :" in f.decode:
+        pos, width = f.fields["op"]
+        assert (
+            width == 1
+            and f.mask & (1 << pos)
+            and "is_vtbl : boolean = (op == '0')" in f.decode
+        )
+        return f"Lookup{{extend:{str(bool(f.value & (1 << pos))).lower()}}}"
     if "reglist>" in f.template:
         load = "S(d+r) =" in f.operation
         assert load != ("= S(d+r)" in f.operation)

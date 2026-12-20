@@ -12,6 +12,7 @@ pub(super) enum Rule {
     Banked,
     List { load: bool, pair: bool },
     Vectors { load: bool, limit: u16 },
+    Lookup { extend: bool },
     Eret,
     Rfe,
     Srs,
@@ -23,6 +24,12 @@ pub enum RegisterInput {
     Register(Register),
     /// One NZCV bit in bit zero.
     Flag(Flag),
+    /// A complete element, indexed from the low end of its containing Q register.
+    VectorElement {
+        register: super::VReg,
+        index: usize,
+        bytes: u8,
+    },
 }
 
 pub trait RegisterValues {
@@ -203,6 +210,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::Banked => self.banked(conditional, &mut emit),
             Rule::List { load, pair } => self.multiple(load, pair, conditional, &mut emit),
             Rule::Vectors { load, limit } => self.vectors(load, limit, conditional, &mut emit),
+            Rule::Lookup { extend } => self.lookup(extend, conditional, &mut emit),
             Rule::Eret => self.eret(conditional, &mut emit),
             Rule::Rfe => self.rfe(conditional, &mut emit),
             Rule::Srs => self.srs(conditional, &mut emit),
