@@ -41,6 +41,8 @@ pub(super) enum Rule {
     Pan,
     ChangeMode,
     Entry(Entry),
+    Halt,
+    SynchronizeErrors,
     List {
         load: bool,
         pair: bool,
@@ -350,6 +352,8 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::Banked => self.banked(conditional, &mut emit),
             Rule::Coprocessor => self.coprocessor(conditional, &mut emit),
             Rule::Entry(entry) => self.exception(entry, conditional, &mut emit),
+            Rule::Halt => self.halt(conditional, &mut emit),
+            Rule::SynchronizeErrors => self.synchronize_errors(&mut emit),
             Rule::Status => self.status(conditional, &mut emit),
             Rule::It | Rule::Endian | Rule::Pan | Rule::ChangeMode => {
                 self.control(rule, conditional, &mut emit)

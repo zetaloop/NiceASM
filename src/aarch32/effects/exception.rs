@@ -18,6 +18,12 @@ pub enum ExceptionRegister {
     EsrEl2,
     EsrEl3,
     FarEl3,
+    DlrEl0,
+    DisrEl1,
+    VdisrEl2,
+    VsesrEl3,
+    VdisrEl3,
+    ScrEl3,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +32,7 @@ pub(in crate::aarch32) enum Entry {
     Hypervisor,
     Monitor,
     Breakpoint,
+    Debug(u8),
 }
 
 // Each bit represents one possible destination of the handoff.
@@ -55,6 +62,28 @@ impl<V: RegisterValues> Effects<'_, V> {
     ) -> u8 {
         let env = self.env;
         let hyp = targets(env.el2_aarch32, HYP, EL2);
+        if let Entry::Debug(level) = entry {
+            return match level {
+                1 if env.mode == Some(Mode::Hyp) => HYP,
+                1 => {
+                    let mut paths = targets(env.el1_aarch32, SVC, EL1);
+                    if env.mode.is_none() && env.levels() & 4 != 0 {
+                        paths |= HYP;
+                    }
+                    if env.mode.is_none_or(|m| m == Mode::User)
+                        && env.el2_enabled == Some(true)
+                        && self.system_bit(SysReg::HCR, 27) == Some(true)
+                    {
+                        paths &= if env.mode.is_none() { HYP | SVC } else { 0 };
+                    }
+                    paths
+                }
+                2 if env.el2_enabled == Some(false) => 0,
+                2 => hyp,
+                3 => targets(env.el3_aarch32, MON, EL3),
+                _ => unreachable!(),
+            };
+        }
         if entry == Entry::Hypervisor {
             return hyp;
         }
@@ -121,7 +150,11 @@ impl<V: RegisterValues> Effects<'_, V> {
         use ExceptionRegister::*;
         use Storage::{Banked, Exception, System};
         let mut paths = self.destinations(entry, conditional, emit);
-        if paths & SVC != 0 {
+        if paths == 0 {
+            return;
+        }
+        let debug = matches!(entry, Entry::Debug(_));
+        if !debug && paths & SVC != 0 {
             match self.system_bit(SysReg::SCTLR, 13) {
                 Some(true) => paths &= !LOW,
                 Some(false) => paths &= !HIGH,
@@ -130,8 +163,10 @@ impl<V: RegisterValues> Effects<'_, V> {
         }
         let breakpoint = entry == Entry::Breakpoint;
         let pc = Storage::Register(Register::PC);
-        emit(RegisterAccess::word(pc, false, conditional));
-        emit(RegisterAccess::word(pc, true, conditional));
+        if !debug {
+            emit(RegisterAccess::word(pc, false, conditional));
+            emit(RegisterAccess::word(pc, true, conditional));
+        }
         let mut field = |storage, write, on: u8, first, size| {
             if paths & on != 0 {
                 emit(RegisterAccess::new(
@@ -176,6 +211,40 @@ impl<V: RegisterValues> Effects<'_, V> {
         field(Exception(EsrEl1), true, EL1, 32, 32);
         field(Exception(EsrEl2), true, EL2, 32, 32);
         field(Exception(EsrEl3), true, EL3, 0, 64);
+        field(System(SysReg::SCTLR), false, SVC | MON, 25, 1);
+        field(System(SysReg::HSCTLR), false, HYP, 25, 1);
+        if debug {
+            field(System(SysReg::DLR), true, paths, 0, 32);
+            field(System(SysReg::DSPSR), true, paths, 0, 32);
+            field(Exception(DlrEl0), true, EL1 | EL2 | EL3, 32, 32);
+            field(
+                Storage::Cpsr,
+                true,
+                if entry == Entry::Debug(1) {
+                    paths & !HYP
+                } else {
+                    paths
+                },
+                0,
+                5,
+            );
+            field(Storage::Cpsr, true, SVC | HYP | MON, 9, 1);
+            if paths & (EL1 | EL2 | EL3) != 0 {
+                emit(RegisterAccess::word(System(SysReg::DSPSR2), true, true));
+            }
+            if paths & (SVC | MON | EL1 | EL2) != 0 {
+                RegisterAccess::mask(Storage::Cpsr, Access::ConditionalWrite, PAN, emit);
+            }
+            if self.env.mode == Some(Mode::Monitor) && paths & (SVC | MON) != 0 {
+                emit(RegisterAccess::new(
+                    System(SysReg::SCR),
+                    RegisterAccess::direction(true, conditional),
+                    0,
+                    1,
+                ));
+            }
+            return;
+        }
         field(System(SysReg::DFAR), true, EL1, 0, 32);
         field(
             System(SysReg::IFAR),
@@ -200,7 +269,6 @@ impl<V: RegisterValues> Effects<'_, V> {
         field(System(SysReg::SCTLR), false, SVC, 13, 1);
         for (reg, on) in [(SysReg::SCTLR, SVC | MON), (SysReg::HSCTLR, HYP)] {
             field(System(reg), false, on, 30, 1);
-            field(System(reg), false, on, 25, 1);
         }
         if paths & (SVC | MON) != 0
             && self.env.mode.is_none_or(|m| m == Mode::Monitor)
@@ -241,5 +309,75 @@ impl<V: RegisterValues> Effects<'_, V> {
             emit,
         );
         RegisterAccess::mask(Storage::Cpsr, Access::ConditionalWrite, optional, emit);
+    }
+
+    pub(super) fn halt(&self, conditional: bool, emit: &mut impl FnMut(RegisterAccess)) {
+        let read = RegisterAccess::direction(false, conditional);
+        let write = RegisterAccess::direction(true, conditional);
+        emit(RegisterAccess::word(
+            Storage::Register(Register::PC),
+            false,
+            conditional,
+        ));
+        for r in [SysReg::DLR, SysReg::DSPSR] {
+            emit(RegisterAccess::word(Storage::System(r), true, conditional));
+        }
+        emit(RegisterAccess::word(
+            Storage::System(SysReg::DSPSR2),
+            true,
+            true,
+        ));
+        RegisterAccess::mask(Storage::Cpsr, read, MODE | IT | IL | AIF | E | 1 << 5, emit);
+        RegisterAccess::mask(Storage::Cpsr, Access::ConditionalRead, SSBS_DIT | PAN, emit);
+        RegisterAccess::mask(Storage::Cpsr, write, IT | IL | AIF | 1 << 5, emit);
+        RegisterAccess::mask(Storage::Cpsr, Access::ConditionalWrite, 1u32 << 23, emit);
+    }
+
+    pub(super) fn synchronize_errors(&self, emit: &mut impl FnMut(RegisterAccess)) {
+        use Access::{ConditionalRead, ConditionalWrite};
+        use ExceptionRegister::*;
+        use Storage::{Exception, System};
+        let levels = self.env.levels();
+        let a32 = self.env.el1_aarch32;
+        let mut field = |s, a, b, n| emit(RegisterAccess::new(s, a, b, n));
+        field(Storage::Cpsr, ConditionalRead, 8, 1);
+        field(System(SysReg::DISR), ConditionalWrite, 0, 32);
+        field(System(SysReg::ISR), ConditionalWrite, 8, 1);
+        if a32 != Some(true) {
+            field(Exception(DisrEl1), ConditionalWrite, 32, 32);
+        }
+        let guest = levels & 3 != 0 && self.env.el2_enabled != Some(false);
+        let mut virtual_error = guest;
+        if guest {
+            for bit in [8, 27, 5] {
+                field(System(SysReg::HCR), ConditionalRead, bit, 1);
+                if bit == 5 && self.env.el2_aarch32 != Some(true) {
+                    break;
+                }
+                if self.system_bit(SysReg::HCR, bit) == Some(bit == 27) {
+                    virtual_error = false;
+                    break;
+                }
+            }
+        }
+        if virtual_error {
+            field(System(SysReg::HCR), ConditionalWrite, 8, 1);
+            field(System(SysReg::VDISR), ConditionalWrite, 0, 32);
+            if a32 == Some(true) {
+                field(System(SysReg::VDFSR), ConditionalRead, 12, 1);
+                field(System(SysReg::VDFSR), ConditionalRead, 14, 2);
+            } else {
+                field(System(SysReg::VDFSR), ConditionalRead, 0, 25);
+                field(Exception(VdisrEl2), ConditionalWrite, 32, 32);
+            }
+        }
+        if a32 != Some(false) && levels & !4 != 0 {
+            field(System(SysReg::TTBCR), ConditionalRead, 31, 1);
+        }
+        if self.env.el3_aarch32 != Some(true) && levels & 7 != 0 {
+            field(Exception(VsesrEl3), ConditionalRead, 0, 25);
+            field(Exception(VdisrEl3), ConditionalWrite, 0, 64);
+            field(Exception(ScrEl3), ConditionalWrite, 57, 1);
+        }
     }
 }

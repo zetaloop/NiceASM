@@ -492,6 +492,13 @@ def register_rule(f: Form, fp_memory: bool) -> str:
         return "Rfe"
     if "Rmode(13,mode)" in f.operation:
         return "Srs"
+    if "UpdateEDSCRFields()" in f.operation:
+        assert f.mnemonic.startswith("DCPS")
+        return f"Entry(effects::Entry::Debug({f.mnemonic[-1]}))"
+    if "Halt(DebugHalt_HaltInstruction" in f.operation:
+        return "Halt"
+    if "AArch32_ESBOperation()" in f.operation:
+        return "SynchronizeErrors"
     for call, entry in (
         ("AArch32_CallSupervisor", "Supervisor"),
         ("AArch32_CallHypervisor", "Hypervisor"),
