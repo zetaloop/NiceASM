@@ -3,7 +3,7 @@ use super::{Effects, FlagEffects, RegisterAccess, RegisterInput, RegisterValues}
 
 // Project the consumed result bits back through a barrel shift. Logical
 // flag-setting operations also consume the last bit shifted out.
-fn source(kind: ShiftKind, n: u8, mask: u32, carry: bool) -> u32 {
+pub(super) fn source(kind: ShiftKind, n: u8, mask: u32, carry: bool) -> u32 {
     use ShiftKind::*;
     let n = u32::from(n);
     if n == 0 {
@@ -36,6 +36,21 @@ impl Core {
 
     pub(super) fn write(&mut self, r: Register) {
         self.writes |= 1 << (r as u8);
+    }
+
+    pub(super) fn possible(
+        &self,
+        r: Register,
+        bits: u32,
+        mode: Option<Mode>,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        RegisterAccess::mask(
+            r.storage(mode),
+            Access::ConditionalRead,
+            bits & !self.reads[r as usize],
+            emit,
+        );
     }
 
     pub(super) fn emit(
@@ -266,10 +281,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             core.read(other, bits);
         }
         core.read(last, bits);
-        let extra = optional & !core.reads[last as usize];
-        if extra != 0 {
-            RegisterAccess::mask(last.storage(mode), Access::ConditionalRead, extra, emit);
-        }
+        core.possible(last, optional, mode, emit);
         if flags.written == FlagEffects::APSR
             && let Some(status) = Psr::SPSR.storage(mode)
         {

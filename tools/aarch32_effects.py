@@ -266,6 +266,32 @@ def packed_integer(f: Form) -> str:
     return f"Packed(effects::Inputs::{kind},{width})"
 
 
+def data_transfer(f: Form, slots: list[str]) -> str:
+    op = " ".join(f.operation.split())
+    if "Hint_Preload" in op:
+        return "Address(effects::Data::Preload)"
+    if "BranchWritePC(" in op:
+        assert "is_tbh" in op
+        kind = "Table"
+    elif "AArch32_SysReg" in op:
+        load = "AArch32_SysRegWriteM(" in op
+        assert load or "AArch32_SysRegRead(" in op
+        kind = f"Debug({str(load).lower()})"
+    else:
+        widths = {int(width) for width in re.findall(r"\bMem\w+\{(\d+)\}", op)}
+        assert widths and (len(widths) == 1 or widths == {32, 64})
+        size = max(widths) // 8
+        load = "R(t) =" in op
+        exclusive = "ExclusiveMonitorsPass(" in op or "SetExclusiveMonitors(" in op
+        pair = "R(t2)" in op
+        assert pair == (size == 8)
+        assert sum(s.startswith("Slot::Reg(") for s in slots) == 1 + int(
+            exclusive and not load
+        ) + int(pair and "Rt2" in f.fields)
+        kind = f"Core{{load:{str(load).lower()},bytes:{size},status:{str(exclusive and not load).lower()},unprivileged:{str('MemU_unpriv{' in op).lower()}}}"
+    return f"Address(effects::Data::{kind})"
+
+
 def integer(f: Form) -> str:
     op = f.operation
     slots = f.slots()
@@ -273,17 +299,17 @@ def integer(f: Form) -> str:
         pos, size = f.fields["op"]
         assert size == 1 and f.mask >> pos & 1
         return f"CompareBranch({str(bool(f.value >> pos & 1)).lower()})"
+    if any(s.startswith("Slot::Memory") for s in slots):
+        return data_transfer(f, slots)
     if "BranchWritePC(" in op or "BXWritePC(" in op:
-        if "MemU{" in op:
-            return "None"
         assert len(slots) == 1
         return f"Branch{{link:{str('LR() =' in op).lower()},relative:{str('BranchWritePC(' in op).lower()}}}"
+    if "Slot::Address" in slots:
+        return "Adr" if "ALUWritePC(" in op else data_transfer(f, slots)
     if not slots or not slots[0].startswith(("Slot::Reg(", "Slot::Fixed(")):
         return "None"
-    if any(s.startswith(("Slot::Memory", "Slot::Psr", "Slot::System")) for s in slots):
+    if any(s.startswith(("Slot::Psr", "Slot::System")) for s in slots):
         return "None"
-    if "Slot::Address" in slots:
-        return "Adr" if "ALUWritePC(" in op else "None"
     if slots[-1].startswith("Slot::Bits"):
         return f"BitField({str('R(d)[msbit:lsbit]' in op).lower()})"
     if "if PSTATE.GE[" in op:

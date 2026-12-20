@@ -1,4 +1,6 @@
 mod banked;
+mod data;
+pub(super) use data::Data;
 mod float;
 mod integer;
 mod multiple;
@@ -19,6 +21,7 @@ pub(super) enum Rule {
     SelectBytes,
     Upper,
     Adr,
+    Address(Data),
     Branch {
         link: bool,
         relative: bool,
@@ -310,6 +313,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::Integer(writes, reads) => {
                 self.integer(writes, reads, flags, count, conditional, &mut emit)
             }
+            Rule::Address(data) => self.data(data, conditional, &mut emit),
             Rule::BitField(insert) => self.bit_field(insert, conditional, &mut emit),
             Rule::SelectBytes => self.select_bytes(conditional, &mut emit),
             Rule::Upper => self.core(0, true, conditional, 0xffff0000, &mut emit),
