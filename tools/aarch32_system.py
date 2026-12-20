@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import NamedTuple
 from xml.etree import ElementTree as ET
 
-from . import aarch64_float, names
+from . import aarch64_effects, aarch64_float, names
 from .aarch64_system import value
 
 
@@ -220,6 +220,7 @@ def generate(source: Path, registers: Path) -> list[str]:
         "pub fn name(self)->Option<&'static str>{(self.0<Self::FP).then(|| Self::NAMES.get(self.0 as usize))}}"
     )
     lines.append(f"pub(super) const FP_ACCESS:[u16;2]={valid};")
+    lines.extend(aarch64_effects.sync_fields(descriptions, aarch32=True))
     fpscr = aarch64_float.fields(descriptions, "FPSCR", state="AArch32")
     lines.append(
         f"pub(super) const FP_VECTOR_MODE:u32={fpscr['Len'] | fpscr['Stride']:#x};"

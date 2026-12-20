@@ -50,7 +50,7 @@ impl Bank {
     }
 }
 
-impl<V> Effects<'_, V> {
+impl<V, C> Effects<'_, V, C> {
     pub(super) fn banked(&self, conditional: bool, emit: &mut impl FnMut(RegisterAccess)) {
         let (reg, bank, load) = match (self.instruction.operand(0), self.instruction.operand(1)) {
             (Some(Operand::Register(r)), Some(Operand::Banked(b))) => (r, b, true),

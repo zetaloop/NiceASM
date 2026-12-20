@@ -1,9 +1,10 @@
 mod banked;
+mod barrier;
 mod data;
 pub(super) use data::Data;
 mod exception;
+pub use exception::A64Register;
 pub(super) use exception::Entry;
-pub use exception::ExceptionRegister;
 mod float;
 mod integer;
 mod memory;
@@ -120,9 +121,15 @@ pub enum RegisterInput {
     Flag(Flag),
     /// One of CPSR.GE[3:0], returned in bit zero.
     Ge(u8),
-    /// One raw system register bit, returned in bit zero.
+    /// One raw storage bit, including architecturally mapped AArch64 fields.
+    /// Return the value in bit zero or `None` if the bit is not observable.
     System {
         register: super::SysReg,
+        bit: u32,
+    },
+    /// One bit of AArch64 storage without an AArch32 mapping.
+    A64 {
+        register: A64Register,
         bit: u32,
     },
     /// A complete element, indexed from the low end of its containing Q register.
@@ -161,11 +168,12 @@ pub(super) enum Original {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Effects<'a, V = ()> {
+pub struct Effects<'a, V = (), C = fn(super::Feature) -> Option<bool>> {
     instruction: &'a Instruction,
     env: Environment,
     pub(super) original: Original,
     values: V,
+    cpu: Option<&'a C>,
 }
 
 /// One direction of access in the coordinates of the backing register.
@@ -221,6 +229,7 @@ impl Instruction {
             env: Environment::default(),
             original: Original::Canonical,
             values: (),
+            cpu: None,
         }
     }
 }
@@ -238,7 +247,31 @@ pub struct FlagEffects {
     pub conditional_write: u32,
 }
 
-impl<'a, V: RegisterValues> Effects<'a, V> {
+impl<'a, V: RegisterValues, C> Effects<'a, V, C> {
+    fn feature(&self, f: super::Feature) -> Option<bool>
+    where
+        C: Fn(super::Feature) -> Option<bool>,
+    {
+        self.cpu.and_then(|read| read(f))
+    }
+
+    /// Supplies the target's hardware capabilities independently of execution state.
+    pub fn with_cpu<'b, F: Fn(super::Feature) -> Option<bool>>(
+        self,
+        target: &'b F,
+    ) -> Effects<'b, V, F>
+    where
+        'a: 'b,
+    {
+        Effects {
+            instruction: self.instruction,
+            env: self.env,
+            original: self.original,
+            values: self.values,
+            cpu: Some(target),
+        }
+    }
+
     pub fn with_mode(mut self, env: impl Into<Environment>) -> Self {
         self.env = env.into().effective();
         self
@@ -247,12 +280,13 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
     pub fn with_registers<F: Fn(RegisterInput) -> Option<u32>>(
         self,
         read: F,
-    ) -> Effects<'a, Snapshot<F>> {
+    ) -> Effects<'a, Snapshot<F>, C> {
         Effects {
             instruction: self.instruction,
             env: self.env,
             original: self.original,
             values: Snapshot(read),
+            cpu: self.cpu,
         }
     }
 
@@ -329,7 +363,10 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
         (flags, execute, count)
     }
 
-    pub fn registers(&self, mut emit: impl FnMut(RegisterAccess)) {
+    pub fn registers(&self, mut emit: impl FnMut(RegisterAccess))
+    where
+        C: Fn(super::Feature) -> Option<bool>,
+    {
         let rule = self.instruction.code.register_rule();
         let (flags, execute, count) = self.flag_access(!matches!(rule, Rule::None));
         for (mask, access) in [

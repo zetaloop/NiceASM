@@ -6,65 +6,7 @@ use crate::aarch64::SysOp;
 use ExceptionLevel::*;
 use generated::sync::*;
 
-/// Access types ordered before and after a data barrier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BarrierAccess {
-    /// Reads before, reads and writes after.
-    Reads,
-    /// Writes on both sides.
-    Writes,
-    /// Reads and writes on both sides.
-    All,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MaintenanceScope {
-    NonShareable,
-    InnerShareable,
-    OuterShareable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BarrierKind {
-    DataMemory(BarrierAccess),
-    DataSynchronization {
-        access: BarrierAccess,
-        maintenance: Option<MaintenanceScope>,
-        /// Effective nXS, including the EL2 override.
-        nxs: Option<bool>,
-    },
-    /// Context synchronization includes instruction fetch synchronization.
-    Context,
-    InstructionFetch,
-    Speculation,
-    StoreBypassVirtual,
-    StoreBypassPhysical,
-    Consumption,
-    Error,
-    Profiling,
-    Trace,
-    Gcs,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BarrierCondition {
-    Always,
-    Conditional,
-    /// On exception entry when context synchronization is disabled.
-    WithoutContext,
-    /// Test a bit of the logical entry extracted from this memory read.
-    Transition {
-        source: usize,
-        bit: u8,
-        requires_legal_return: bool,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BarrierEffect {
-    pub kind: BarrierKind,
-    pub condition: BarrierCondition,
-}
+pub use crate::arm::barrier::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::aarch64) enum Action {
@@ -78,31 +20,6 @@ pub(in crate::aarch64) enum Action {
     Return,
     Fault,
     Transition,
-}
-
-pub(super) fn and(a: Option<bool>, b: impl FnOnce() -> Option<bool>) -> Option<bool> {
-    match a {
-        Some(false) => Some(false),
-        Some(true) => b(),
-        None => b().filter(|v| !*v),
-    }
-}
-
-pub(super) fn or(a: Option<bool>, b: impl FnOnce() -> Option<bool>) -> Option<bool> {
-    match a {
-        Some(true) => Some(true),
-        Some(false) => b(),
-        None => b().filter(|v| *v),
-    }
-}
-
-fn merge(levels: u8, mut value: impl FnMut(ExceptionLevel) -> Option<bool>) -> Option<bool> {
-    let mut values = [EL1, EL2, EL3]
-        .into_iter()
-        .filter(|&el| levels & (1 << el as u8) != 0)
-        .map(&mut value);
-    let first = values.next()??;
-    values.all(|v| v == Some(first)).then_some(first)
 }
 
 impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
@@ -177,6 +94,11 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     }
 
     fn sync(&self, levels: u8, returning: bool, unique: bool) -> (Option<bool>, Option<bool>) {
+        let selected = || {
+            [EL1, EL2, EL3]
+                .into_iter()
+                .filter(|&el| levels & (1 << el as u8) != 0)
+        };
         let sctlr = |el: ExceptionLevel| {
             [SysReg::SCTLR_EL1, SysReg::SCTLR_EL2, SysReg::SCTLR_EL3][el as usize - 1]
         };
@@ -191,16 +113,16 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             )
         };
         let context = or(self.feature(Feature::EXS).map(|v| !v), || {
-            merge(levels, |el| {
+            merge(selected().map(|el| {
                 if unique {
                     second(el, if returning { SCTLR2_TEOS } else { SCTLR2_TEIS })
                 } else {
                     self.bit(sctlr(el), if returning { SCTLR_EOS } else { SCTLR_EIS })
                 }
-            })
+            }))
         });
         let errors = and(self.feature(Feature::IESB), || {
-            merge(levels, |el| {
+            merge(selected().map(|el| {
                 or(self.bit(sctlr(el), SCTLR_IESB), || {
                     if el == EL3 {
                         and(self.feature(Feature::DOUBLEFAULT), || {
@@ -222,7 +144,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                         })
                     }
                 })
-            })
+            }))
         });
         (context, errors)
     }
@@ -248,33 +170,12 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         match action {
             Action::Dmb | Action::Dsb | Action::Nxs => {
                 let option = inst.fields >> 8 & 15;
-                let access = match option & 3 {
-                    _ if action == Action::Nxs => BarrierAccess::All,
-                    1 => BarrierAccess::Reads,
-                    2 => BarrierAccess::Writes,
-                    _ => BarrierAccess::All,
-                };
-                if action == Action::Dmb {
-                    return single(B::DataMemory(access));
-                }
-                match option {
-                    0 => return single(B::StoreBypassVirtual),
-                    4 => return single(B::StoreBypassPhysical),
-                    _ => (),
-                }
-                let maintenance = (access == BarrierAccess::All).then_some(match option >> 2 {
-                    1 => MaintenanceScope::NonShareable,
-                    2 if option & 3 != 0 => MaintenanceScope::InnerShareable,
-                    _ => MaintenanceScope::OuterShareable,
-                });
-                single(B::DataSynchronization {
-                    access,
-                    maintenance,
-                    nxs: if action == Action::Nxs {
-                        Some(true)
-                    } else {
-                        self.nxs()
-                    },
+                single(match action {
+                    Action::Dmb => B::DataMemory(BarrierAccess::from_option(option)),
+                    Action::Nxs => B::dsb(option | 3, Some(true)),
+                    _ if option == 0 => B::StoreBypassVirtual,
+                    _ if option == 4 => B::StoreBypassPhysical,
+                    _ => B::dsb(option, self.nxs()),
                 });
             }
             Action::Debug => {

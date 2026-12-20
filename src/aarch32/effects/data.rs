@@ -15,7 +15,7 @@ pub(in crate::aarch32) enum Data {
     Debug(bool),
 }
 
-impl<V> Effects<'_, V> {
+impl<V, C> Effects<'_, V, C> {
     pub(super) fn data_registers(&self, first: usize, bytes: u8) -> u16 {
         let reg = self.reg(first) as u8;
         let mut data = 1u16 << reg;

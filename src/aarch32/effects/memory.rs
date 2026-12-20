@@ -153,7 +153,7 @@ impl MemoryAccess {
     }
 }
 
-impl<V: RegisterValues> Effects<'_, V> {
+impl<V: RegisterValues, C> Effects<'_, V, C> {
     pub(super) fn structure(&self, bytes: u8, elements: u8) -> (u8, bool) {
         match self.instruction.operand(0).unwrap() {
             Operand::Vector(_) => (1, false),

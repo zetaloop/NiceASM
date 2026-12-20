@@ -11,6 +11,9 @@ mod relative;
 mod system;
 
 pub use crate::Runs;
+pub use crate::arm::barrier::{
+    BarrierAccess, BarrierCondition, BarrierEffect, BarrierKind, MaintenanceScope,
+};
 pub use crate::arm::state::{StateAccess, StateOperation, StateResource};
 pub use crate::arm::{Access, Condition, Flag, FloatImm, MemoryDirection, MemoryOrder};
 pub use crate::arm::{cpu, features::Feature};
@@ -22,9 +25,8 @@ pub use block::{
 };
 use core::fmt;
 pub use effects::{
-    Effects, Environment, ExceptionRegister, FlagEffects, MemoryAccess, MemoryAddress,
-    MemoryOperation, MemoryRange, Mode, RegisterAccess, RegisterInput, RegisterValues, Snapshot,
-    Storage,
+    A64Register, Effects, Environment, FlagEffects, MemoryAccess, MemoryAddress, MemoryOperation,
+    MemoryRange, Mode, RegisterAccess, RegisterInput, RegisterValues, Snapshot, Storage,
 };
 use immediate::Expansion;
 pub use immediate::Imm;

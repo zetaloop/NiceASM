@@ -11,7 +11,7 @@ pub(super) const IL: u32 = 1 << 20;
 pub(super) const PAN: u32 = 1 << 22;
 pub(super) const SSBS_DIT: u32 = (1 << 23) | (1 << 21);
 
-impl<V> Effects<'_, V> {
+impl<V, C> Effects<'_, V, C> {
     /// Whether a CPS or MSR mode request can take effect in the issuing mode.
     pub(super) fn mode_change(&self, mode: Mode, next: Mode) -> Option<bool> {
         if mode == Mode::User || (next == Mode::Hyp) != (mode == Mode::Hyp) {
@@ -98,7 +98,7 @@ impl<V> Effects<'_, V> {
     }
 }
 
-impl<V: RegisterValues> Effects<'_, V> {
+impl<V: RegisterValues, C> Effects<'_, V, C> {
     pub(super) fn saved_mode(&self) -> Option<u32> {
         let Storage::Banked(reg) = Psr::SPSR.storage(self.env.mode)? else {
             return None;

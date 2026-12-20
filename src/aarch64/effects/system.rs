@@ -56,8 +56,8 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     }
 
     pub(super) fn entry_levels(&self) -> u8 {
-        use super::barrier::{and, or};
         use super::generated::sync::{HCR_TGE, MDCR_TDE};
+        use crate::arm::barrier::{and, or};
         use ExceptionLevel::*;
         let code = self.instruction.code();
         let levels = match (code, self.mode.el) {

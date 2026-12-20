@@ -9,7 +9,7 @@ impl MemoryAccess {
     }
 }
 
-impl<V: RegisterValues> Effects<'_, V> {
+impl<V: RegisterValues, C> Effects<'_, V, C> {
     /// Visits direct monitor and event operations on normal completion.
     pub fn state(&self, emit: impl FnMut(StateAccess)) {
         let inst = self.instruction;

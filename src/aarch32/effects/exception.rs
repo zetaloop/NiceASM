@@ -1,10 +1,11 @@
-use super::super::{BankedRegister as Bank, Register, SysReg};
+use super::super::generated::sync::{HCR_TGE, MDCR_TDE};
+use super::super::{BankedRegister as Bank, Feature, Register, SysReg};
 use super::{Access, Effects, Mode, RegisterAccess, RegisterValues, Storage, status::*};
 
-/// AArch64 exception state in its native bit coordinates. Architecturally
+/// AArch64 state in its native bit coordinates. Architecturally
 /// mapped fields use the corresponding AArch32 bank or system register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ExceptionRegister {
+pub enum A64Register {
     ElrEl1,
     ElrEl2,
     ElrEl3,
@@ -24,6 +25,10 @@ pub enum ExceptionRegister {
     VsesrEl3,
     VdisrEl3,
     ScrEl3,
+    HcrxEl2,
+    SctlrEl3,
+    Sctlr2El1,
+    Sctlr2El2,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,6 +50,30 @@ const EL1: u8 = 8;
 const EL2: u8 = 16;
 const EL3: u8 = 32;
 
+pub(super) struct Destinations {
+    paths: u8,
+    tge: Option<bool>,
+    tde: Option<bool>,
+}
+
+impl Destinations {
+    fn direct(paths: u8) -> Self {
+        Self {
+            paths,
+            tge: None,
+            tde: None,
+        }
+    }
+
+    pub(super) fn a32(&self) -> bool {
+        self.paths & (SVC | HYP | MON) != 0
+    }
+
+    pub(super) fn a64_levels(&self) -> u8 {
+        (self.paths & (EL1 | EL2 | EL3)) >> 2
+    }
+}
+
 fn targets(aarch32: Option<bool>, arm: u8, wide: u8) -> u8 {
     match aarch32 {
         Some(true) => arm,
@@ -53,7 +82,7 @@ fn targets(aarch32: Option<bool>, arm: u8, wide: u8) -> u8 {
     }
 }
 
-impl<V: RegisterValues> Effects<'_, V> {
+impl<V: RegisterValues, C: Fn(Feature) -> Option<bool>> Effects<'_, V, C> {
     pub(super) fn same_stack(&self, entry: Entry) -> bool {
         let same = match self.env.mode {
             Some(Mode::Supervisor) if entry != Entry::Breakpoint => SVC,
@@ -62,19 +91,50 @@ impl<V: RegisterValues> Effects<'_, V> {
             Some(Mode::Monitor) => MON,
             _ => return false,
         };
-        self.destinations(entry, false, &mut |_| {}) & !same == 0
+        self.destinations(entry, self.route_env()).paths & !same == 0
     }
 
-    fn destinations(
-        &self,
-        entry: Entry,
-        conditional: bool,
-        emit: &mut impl FnMut(RegisterAccess),
-    ) -> u8 {
-        let env = self.env;
+    pub(super) fn route_env(&self) -> super::Environment {
+        let mut env = self.env;
+        let Some(cpu) = self.cpu else { return env };
+        let state = |arm, wide| match (cpu(arm), cpu(wide)) {
+            (Some(false), Some(true)) => Some(false),
+            (Some(true), Some(false)) => Some(true),
+            _ => None,
+        };
+        env.el1_aarch32 = env
+            .el1_aarch32
+            .or_else(|| state(Feature::AA32EL1, Feature::AA64EL1));
+        let el2 = cpu(Feature::EL2);
+        if el2 == Some(false) {
+            env.el2_enabled = Some(false);
+        } else if env.el2_enabled != Some(false) {
+            env.el2_aarch32 = env
+                .el2_aarch32
+                .or_else(|| state(Feature::AA32EL2, Feature::AA64EL2));
+            if env.el2_enabled.is_none()
+                && el2 == Some(true)
+                && (env.secure == Some(false) || cpu(Feature::EL3) == Some(false))
+            {
+                env.el2_enabled = Some(true);
+            }
+        }
+        env.el3_aarch32 = env
+            .el3_aarch32
+            .or_else(|| state(Feature::AA32EL3, Feature::AA64EL3));
+        env.effective()
+    }
+
+    pub(super) fn destinations(&self, entry: Entry, env: super::Environment) -> Destinations {
+        if matches!(entry, Entry::Monitor | Entry::Debug(3))
+            && self.feature(Feature::EL3) == Some(false)
+            || entry == Entry::Hypervisor && env.el2_enabled == Some(false)
+        {
+            return Destinations::direct(0);
+        }
         let hyp = targets(env.el2_aarch32, HYP, EL2);
         if let Entry::Debug(level) = entry {
-            return match level {
+            return Destinations::direct(match level {
                 1 if env.mode == Some(Mode::Hyp) => HYP,
                 1 => {
                     let mut paths = targets(env.el1_aarch32, SVC, EL1);
@@ -83,7 +143,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                     }
                     if env.mode.is_none_or(|m| m == Mode::User)
                         && env.el2_enabled == Some(true)
-                        && self.system_bit(SysReg::HCR, 27) == Some(true)
+                        && self.system_bit(SysReg::HCR, HCR_TGE) == Some(true)
                     {
                         paths &= if env.mode.is_none() { HYP | SVC } else { 0 };
                     }
@@ -93,16 +153,16 @@ impl<V: RegisterValues> Effects<'_, V> {
                 2 => hyp,
                 3 => targets(env.el3_aarch32, MON, EL3),
                 _ => unreachable!(),
-            };
+            });
         }
         if entry == Entry::Hypervisor {
-            return hyp;
+            return Destinations::direct(hyp);
         }
         if entry == Entry::Monitor {
-            return targets(env.el3_aarch32, MON, EL3);
+            return Destinations::direct(targets(env.el3_aarch32, MON, EL3));
         }
         if env.mode == Some(Mode::Hyp) {
-            return HYP;
+            return Destinations::direct(HYP);
         }
         let mut result = if env.mode.is_none() && env.levels() & 4 != 0 {
             HYP
@@ -110,28 +170,19 @@ impl<V: RegisterValues> Effects<'_, V> {
             0
         };
         let breakpoint = entry == Entry::Breakpoint;
+        let mut destinations = Destinations::direct(0);
         let route = if env.el2_enabled == Some(false)
             || env.levels() & 3 == 0
             || !breakpoint && env.mode.is_some_and(|m| m != Mode::User)
         {
             Some(false)
         } else {
-            let maybe = conditional || env.el2_enabled.is_none() || env.mode.is_none();
-            emit(RegisterAccess::new(
-                Storage::System(SysReg::HCR),
-                RegisterAccess::direction(false, maybe),
-                27,
-                1,
-            ));
-            let tge = self.system_bit(SysReg::HCR, 27);
+            let maybe = env.el2_enabled.is_none() || env.mode.is_none();
+            destinations.tge = Some(maybe);
+            let tge = self.system_bit(SysReg::HCR, HCR_TGE);
             if breakpoint && tge != Some(true) {
-                emit(RegisterAccess::new(
-                    Storage::System(SysReg::HDCR),
-                    RegisterAccess::direction(false, maybe || tge.is_none()),
-                    8,
-                    1,
-                ));
-                match self.system_bit(SysReg::HDCR, 8) {
+                destinations.tde = Some(maybe || tge.is_none());
+                match self.system_bit(SysReg::HDCR, MDCR_TDE) {
                     Some(true) => Some(true),
                     Some(false) => tge,
                     None => None,
@@ -149,7 +200,8 @@ impl<V: RegisterValues> Effects<'_, V> {
             // A privileged AArch32 caller remaining below EL2 needs an AArch32 vector.
             result |= SVC;
         }
-        result
+        destinations.paths = result;
+        destinations
     }
 
     pub(super) fn exception(
@@ -158,9 +210,23 @@ impl<V: RegisterValues> Effects<'_, V> {
         conditional: bool,
         emit: &mut impl FnMut(RegisterAccess),
     ) {
-        use ExceptionRegister::*;
-        use Storage::{Banked, Exception, System};
-        let mut paths = self.destinations(entry, conditional, emit);
+        use A64Register::*;
+        use Storage::{A64, Banked, System};
+        let route = self.destinations(entry, self.route_env());
+        for (reg, bit, access) in [
+            (SysReg::HCR, HCR_TGE, route.tge),
+            (SysReg::HDCR, MDCR_TDE, route.tde),
+        ] {
+            if let Some(optional) = access {
+                emit(RegisterAccess::new(
+                    System(reg),
+                    RegisterAccess::direction(false, conditional || optional),
+                    bit,
+                    1,
+                ));
+            }
+        }
+        let mut paths = route.paths;
         if paths == 0 {
             return;
         }
@@ -211,23 +277,23 @@ impl<V: RegisterValues> Effects<'_, V> {
         field(Banked(Bank::SPSR_HYP), true, HYP | EL2, 0, 32);
         field(Banked(Bank::LR_MON), true, MON, 0, 32);
         field(Banked(Bank::SPSR_MON), true, MON, 0, 32);
-        field(Exception(ElrEl1), true, EL1, 0, 64);
-        field(Exception(ElrEl2), true, EL2, 32, 32);
-        field(Exception(ElrEl3), true, EL3, 0, 64);
-        field(Exception(SpsrEl1), true, EL1, 32, 32);
-        field(Exception(SpsrEl2), true, EL2, 32, 32);
-        field(Exception(SpsrEl3), true, EL3, 0, 64);
+        field(A64(ElrEl1), true, EL1, 0, 64);
+        field(A64(ElrEl2), true, EL2, 32, 32);
+        field(A64(ElrEl3), true, EL3, 0, 64);
+        field(A64(SpsrEl1), true, EL1, 32, 32);
+        field(A64(SpsrEl2), true, EL2, 32, 32);
+        field(A64(SpsrEl3), true, EL3, 0, 64);
         field(System(SysReg::DFSR), true, EL1, 0, 32);
         field(System(SysReg::HSR), true, HYP | EL2, 0, 32);
-        field(Exception(EsrEl1), true, EL1, 32, 32);
-        field(Exception(EsrEl2), true, EL2, 32, 32);
-        field(Exception(EsrEl3), true, EL3, 0, 64);
+        field(A64(EsrEl1), true, EL1, 32, 32);
+        field(A64(EsrEl2), true, EL2, 32, 32);
+        field(A64(EsrEl3), true, EL3, 0, 64);
         field(System(SysReg::SCTLR), false, SVC | MON, 25, 1);
         field(System(SysReg::HSCTLR), false, HYP, 25, 1);
         if debug {
             field(System(SysReg::DLR), true, paths, 0, 32);
             field(System(SysReg::DSPSR), true, paths, 0, 32);
-            field(Exception(DlrEl0), true, EL1 | EL2 | EL3, 32, 32);
+            field(A64(DlrEl0), true, EL1 | EL2 | EL3, 32, 32);
             field(
                 Storage::Cpsr,
                 true,
@@ -268,13 +334,13 @@ impl<V: RegisterValues> Effects<'_, V> {
         field(System(SysReg::HDFAR), true, far2, 0, 32);
         field(System(SysReg::HIFAR), true, far2, 0, 32);
         field(System(SysReg::HPFAR), true, HYP | EL2, 4, 28);
-        field(Exception(FarEl3), true, EL3, 0, 64);
+        field(A64(FarEl3), true, EL3, 0, 64);
         field(System(SysReg::RVBAR_MVBAR), false, MON, 5, 27);
-        field(Exception(VbarEl3), false, EL3, 11, 53);
+        field(A64(VbarEl3), false, EL3, 11, 53);
         field(System(SysReg::HVBAR), false, HYP, 5, 6);
         field(System(SysReg::HVBAR), false, HYP | EL2, 11, 21);
-        field(Exception(VbarEl2), false, EL2, 32, 32);
-        field(Exception(VbarEl1), false, EL1, 32, 32);
+        field(A64(VbarEl2), false, EL2, 32, 32);
+        field(A64(VbarEl1), false, EL1, 32, 32);
         field(System(SysReg::VBAR), false, LOW, 5, 6);
         field(System(SysReg::VBAR), false, LOW | EL1, 11, 21);
         field(System(SysReg::SCTLR), false, SVC, 13, 1);
@@ -345,9 +411,9 @@ impl<V: RegisterValues> Effects<'_, V> {
     }
 
     pub(super) fn synchronize_errors(&self, emit: &mut impl FnMut(RegisterAccess)) {
+        use A64Register::*;
         use Access::{ConditionalRead, ConditionalWrite};
-        use ExceptionRegister::*;
-        use Storage::{Exception, System};
+        use Storage::{A64, System};
         let levels = self.env.levels();
         let a32 = self.env.el1_aarch32;
         let mut field = |s, a, b, n| emit(RegisterAccess::new(s, a, b, n));
@@ -355,17 +421,17 @@ impl<V: RegisterValues> Effects<'_, V> {
         field(System(SysReg::DISR), ConditionalWrite, 0, 32);
         field(System(SysReg::ISR), ConditionalWrite, 8, 1);
         if a32 != Some(true) {
-            field(Exception(DisrEl1), ConditionalWrite, 32, 32);
+            field(A64(DisrEl1), ConditionalWrite, 32, 32);
         }
         let guest = levels & 3 != 0 && self.env.el2_enabled != Some(false);
         let mut virtual_error = guest;
         if guest {
-            for bit in [8, 27, 5] {
+            for bit in [8, HCR_TGE, 5] {
                 field(System(SysReg::HCR), ConditionalRead, bit, 1);
                 if bit == 5 && self.env.el2_aarch32 != Some(true) {
                     break;
                 }
-                if self.system_bit(SysReg::HCR, bit) == Some(bit == 27) {
+                if self.system_bit(SysReg::HCR, bit) == Some(bit == HCR_TGE) {
                     virtual_error = false;
                     break;
                 }
@@ -379,16 +445,16 @@ impl<V: RegisterValues> Effects<'_, V> {
                 field(System(SysReg::VDFSR), ConditionalRead, 14, 2);
             } else {
                 field(System(SysReg::VDFSR), ConditionalRead, 0, 25);
-                field(Exception(VdisrEl2), ConditionalWrite, 32, 32);
+                field(A64(VdisrEl2), ConditionalWrite, 32, 32);
             }
         }
         if a32 != Some(false) && levels & !4 != 0 {
             field(System(SysReg::TTBCR), ConditionalRead, 31, 1);
         }
         if self.env.el3_aarch32 != Some(true) && levels & 7 != 0 {
-            field(Exception(VsesrEl3), ConditionalRead, 0, 25);
-            field(Exception(VdisrEl3), ConditionalWrite, 0, 64);
-            field(Exception(ScrEl3), ConditionalWrite, 57, 1);
+            field(A64(VsesrEl3), ConditionalRead, 0, 25);
+            field(A64(VdisrEl3), ConditionalWrite, 0, 64);
+            field(A64(ScrEl3), ConditionalWrite, 57, 1);
         }
     }
 }

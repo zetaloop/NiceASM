@@ -259,16 +259,24 @@ def state(op: str) -> str:
     return action(op, calls)
 
 
-def sync_fields(rows: list[dict]) -> list[str]:
+def sync_fields(rows: list[dict], *, aarch32: bool = False) -> list[str]:
     lines = ["pub(super) mod sync {"]
-    for reg, names in [
-        ("SCTLR_EL1", ("EIS", "EOS", "IESB")),
-        ("SCTLR2_EL1", ("TEIS", "TEOS", "NMEA")),
-        ("HCR_EL2", ("TGE",)),
-        ("MDCR_EL2", ("TDE",)),
-        ("HCRX_EL2", ("FnXS", "SCTLR2En")),
-        ("SCR_EL3", ("HXEn", "SCTLR2En", "NS", "EEL2", "EA", "NMEA")),
-    ]:
+    fields = {
+        "SCTLR_EL1": ["EIS", "IESB"],
+        "SCTLR2_EL1": ["NMEA"],
+        "HCR_EL2": ["TGE"],
+        "MDCR_EL2": ["TDE"],
+        "HCRX_EL2": ["FnXS", "SCTLR2En"],
+        "SCR_EL3": ["HXEn", "SCTLR2En", "EA", "NMEA"],
+    }
+    if aarch32:
+        fields["SCTLR_EL1"].append("CP15BEN")
+        fields["HCR_EL2"].append("E2H")
+    else:
+        fields["SCTLR_EL1"].append("EOS")
+        fields["SCTLR2_EL1"].extend(["TEIS", "TEOS"])
+        fields["SCR_EL3"].extend(["NS", "EEL2"])
+    for reg, names in fields.items():
         bits = register_fields(rows, reg)
         for name in names:
             mask = bits[name]

@@ -52,7 +52,7 @@ impl Fields {
     }
 }
 
-impl<V: RegisterValues> Effects<'_, V> {
+impl<V: RegisterValues, C> Effects<'_, V, C> {
     fn fpscr(&self, bit: u32) -> Option<bool> {
         self.system_bit(SysReg::FPSCR, bit)
     }
@@ -253,7 +253,7 @@ impl Instruction {
     }
 }
 
-impl<V> Effects<'_, V> {
+impl<V, C> Effects<'_, V, C> {
     pub(super) fn fp_status(&self, conditional: bool, emit: &mut impl FnMut(RegisterAccess)) {
         let i = self.instruction;
         let write = i.fields & (1 << 20) == 0;

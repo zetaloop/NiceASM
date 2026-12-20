@@ -1,4 +1,5 @@
 use core::fmt;
+pub(crate) mod barrier;
 pub mod cpu;
 #[path = "aarch64/generated/features.rs"]
 pub(crate) mod features;
