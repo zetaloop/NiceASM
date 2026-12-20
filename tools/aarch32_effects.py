@@ -40,6 +40,9 @@ def selection(f: Form) -> str:
 
 def moves(f: Form) -> str | None:
     op = f.operation
+    if "StandardFPCR()" in op and ("FPConvert{" in op or "FPConvertBF(" in op):
+        assert len(f.slots()) == 2
+        return "Copy(effects::Part::Full,effects::Part::Full)"
     if "if to_arm_registers then" in op and "CheckVFPEnabled" in op:
         return "Pair"
     if "ZeroExtend{64}(imm)" in op or "D(d+r) = NOT(imm64)" in op:
@@ -73,6 +76,25 @@ def moves(f: Form) -> str | None:
         return None
     assert len(f.slots()) == 2
     return f"Copy(effects::Part::{dst},effects::Part::{src})"
+
+
+def fp_control(f: Form) -> str:
+    op = f.operation
+    if "FPConvert{" not in op and "FPConvertBF(" not in op:
+        return "None"
+    standard = "StandardFPCR()" in op
+    assert standard != ("EffectiveFPCR()" in op)
+    _, dst, src = f.mnemonic.split("_")
+    kind = {
+        ("F16", "F32"): "ToHalf",
+        ("F16", "F64"): "ToHalf",
+        ("F32", "F16"): "FromHalf",
+        ("F64", "F16"): "FromHalf",
+        ("F32", "F64"): "Narrow",
+        ("F64", "F32"): "Widen",
+        ("BF16", "F32"): "ToBfloat",
+    }[dst, src]
+    return f"Some((effects::Float::{kind},{str(standard).lower()}))"
 
 
 def scalar(f: Form) -> str:

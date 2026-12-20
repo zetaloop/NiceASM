@@ -3,6 +3,7 @@ mod float;
 mod multiple;
 mod storage;
 mod vector;
+pub(super) use float::Float;
 pub(super) use storage::Transfer;
 pub use storage::{Environment, Mode, Storage};
 
@@ -110,6 +111,16 @@ pub struct RegisterAccess {
 }
 
 impl RegisterAccess {
+    fn mask(storage: Storage, access: Access, mask: u32, emit: &mut impl FnMut(Self)) {
+        for bits in Runs::from_mask(mask.into()) {
+            emit(Self {
+                storage,
+                access,
+                bits,
+            });
+        }
+    }
+
     fn direction(write: bool, conditional: bool) -> Access {
         match (write, conditional) {
             (false, false) => Access::Read,
@@ -251,20 +262,15 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             (flags.written & !flags.conditional_write, Access::Write),
             (flags.conditional_write, Access::ConditionalWrite),
         ] {
-            if mask != 0 {
-                for bits in Runs::from_mask(mask.into()) {
-                    emit(RegisterAccess {
-                        storage: Storage::Cpsr,
-                        access,
-                        bits,
-                    });
-                }
-            }
+            RegisterAccess::mask(Storage::Cpsr, access, mask, &mut emit);
         }
         if execute == Some(false) || self.instruction.code.scalar_only() && !self.scalar_enabled() {
             return;
         }
         let conditional = execute.is_none();
+        if let Some((op, standard)) = self.instruction.code.fp_control() {
+            self.fp_control(op, standard, conditional, &mut emit);
+        }
         match rule {
             Rule::None => {}
             Rule::Banked => self.banked(conditional, &mut emit),

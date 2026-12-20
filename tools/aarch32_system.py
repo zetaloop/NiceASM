@@ -100,6 +100,14 @@ def generate(source: Path, registers: Path) -> list[str]:
     lines.append(
         f"pub(super) const FP_VECTOR_MODE:u32={fpscr['Len'] | fpscr['Stride']:#x};"
     )
+    lines.append("pub(super) mod fpscr {")
+    for name in ("AHP", "DN", "FZ", "RMode", "IOC", "OFC", "UFC", "IXC", "IDC"):
+        lines.append(f"pub const {name.upper()}:u32={fpscr[name]:#x};")
+    shift = fpscr["IOE"].bit_length() - fpscr["IOC"].bit_length()
+    for name in ("IO", "DZ", "OF", "UF", "IX", "ID"):
+        assert fpscr[name + "C"] << shift == fpscr[name + "E"]
+    lines.append(f"pub const ENABLE:u32={shift};")
+    lines.append("}")
     lines.append(
         f"pub(super) static SYSTEM_FIELDS: [[u16;2];{len(ids)}] = {[r[:2] for r in by_name.values()]};"
     )

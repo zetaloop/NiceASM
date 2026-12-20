@@ -1,5 +1,15 @@
-use super::super::{Instruction, Mode, Operand, Register, Storage, SysReg, generated};
+use super::super::{Access, Instruction, Mode, Operand, Register, Storage, SysReg, generated};
 use super::{Effects, FlagEffects, RegisterAccess, RegisterInput, RegisterValues, ResultKind};
+use generated::fpscr::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::aarch32) enum Float {
+    FromHalf,
+    ToHalf,
+    ToBfloat,
+    Widen,
+    Narrow,
+}
 
 impl<V: RegisterValues> Effects<'_, V> {
     fn fpscr(&self, bit: u32) -> Option<bool> {
@@ -20,6 +30,79 @@ impl<V: RegisterValues> Effects<'_, V> {
             fields &= fields - 1;
         }
         true
+    }
+
+    pub(super) fn fp_control(
+        &self,
+        op: Float,
+        standard: bool,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        use Float::*;
+        let mut read = 0;
+        let mut sometimes = DN;
+        let mut status = IOC;
+        let mut direct = 0;
+        let half = matches!(op, FromHalf | ToHalf);
+        if half {
+            // FPUnpackCV and FPRoundCV override FZ16 but retain AHP.
+            read |= AHP;
+        }
+        if op != FromHalf {
+            read |= FZ;
+            let flush = if standard {
+                Some(true)
+            } else {
+                self.fpscr(FZ.trailing_zeros())
+            };
+            if flush != Some(false) {
+                status |= IDC;
+            }
+            if op != Widen {
+                read |= RMODE;
+                status |= OFC | IXC;
+                match op {
+                    ToHalf => status |= UFC,
+                    // A tiny BF16 result already has a subnormal FP32 input.
+                    ToBfloat if flush == Some(true) => (),
+                    Narrow if flush != Some(false) => {
+                        direct |= UFC;
+                        if flush.is_none() {
+                            sometimes |= UFC << ENABLE;
+                        }
+                    }
+                    _ => status |= UFC,
+                }
+            }
+        }
+        if half && self.fpscr(AHP.trailing_zeros()) == Some(true) {
+            sometimes &= !DN;
+            status &= if op == FromHalf { 0 } else { !OFC };
+        }
+        if standard {
+            read &= AHP;
+            sometimes = 0;
+        } else {
+            sometimes |= status << ENABLE;
+            let mut mask = status;
+            while mask != 0 {
+                let bit = mask.trailing_zeros();
+                if self.fpscr(bit + ENABLE) == Some(true) {
+                    status &= !(1 << bit);
+                }
+                mask &= mask - 1;
+            }
+        }
+        let fpscr = Storage::System(SysReg::FPSCR);
+        RegisterAccess::mask(
+            fpscr,
+            RegisterAccess::direction(false, conditional),
+            read,
+            emit,
+        );
+        RegisterAccess::mask(fpscr, Access::ConditionalRead, sometimes, emit);
+        RegisterAccess::mask(fpscr, Access::ConditionalWrite, status | direct, emit);
     }
 }
 
