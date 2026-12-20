@@ -1,19 +1,6 @@
 use super::super::{BankedRegister as Bank, Mode::*, Psr, Register, Storage};
 use super::{Effects, Environment, Mode, Operand, RegisterAccess};
 
-impl Environment {
-    pub(super) fn modes(self) -> impl Iterator<Item = Mode> {
-        Mode::ALL.into_iter().filter(move |&m| {
-            self.mode.is_none_or(|expected| expected == m)
-                && match m {
-                    Hyp => self.secure != Some(true),
-                    Monitor => self.secure != Some(false) && self.el3_aarch32 != Some(false),
-                    _ => true,
-                }
-        })
-    }
-}
-
 #[derive(Default)]
 struct Paths {
     transfer: bool,

@@ -38,8 +38,80 @@ impl Mode {
 pub struct Environment {
     pub mode: Option<Mode>,
     pub secure: Option<bool>,
+    pub el1_aarch32: Option<bool>,
+    /// Effective EL2 enablement for the current security state.
+    pub el2_enabled: Option<bool>,
+    pub el2_aarch32: Option<bool>,
     /// Whether EL3 is using AArch32 (`false` means AArch64).
     pub el3_aarch32: Option<bool>,
+}
+
+impl Environment {
+    pub(super) fn effective(mut self) -> Self {
+        use Mode::*;
+        match self.mode {
+            Some(Hyp) => {
+                self.secure = Some(false);
+                self.el2_enabled = Some(true);
+                self.el2_aarch32 = Some(true);
+            }
+            Some(Monitor) => {
+                self.secure = Some(true);
+                self.el3_aarch32 = Some(true);
+            }
+            None if self.el1_aarch32 == Some(false) => self.mode = Some(User),
+            _ => {}
+        }
+        if self.el3_aarch32 == Some(true) {
+            self.el2_aarch32 = Some(true);
+        }
+        if self.el2_aarch32 == Some(true) || self.mode.is_some_and(|m| m != User) {
+            self.el1_aarch32 = Some(true);
+        }
+        if self.el1_aarch32 == Some(false) {
+            self.el2_aarch32 = Some(false);
+        }
+        if self.secure == Some(true) && self.mode != Some(Monitor) {
+            if self.el2_aarch32 == Some(true) {
+                self.el2_enabled = Some(false);
+            } else if self.el2_enabled == Some(true) {
+                self.el2_aarch32 = Some(false);
+            }
+        }
+        if self.el2_aarch32 == Some(false) {
+            self.el3_aarch32 = Some(false);
+        }
+        self
+    }
+
+    pub(super) fn modes(self) -> impl Iterator<Item = Mode> {
+        Mode::ALL.into_iter().filter(move |&m| {
+            self.mode.is_none_or(|expected| expected == m)
+                && match m {
+                    Mode::Hyp => {
+                        self.secure != Some(true)
+                            && self.el2_enabled != Some(false)
+                            && self.el2_aarch32 != Some(false)
+                    }
+                    Mode::Monitor => self.secure != Some(false) && self.el3_aarch32 != Some(false),
+                    _ => true,
+                }
+        })
+    }
+
+    pub(super) fn levels(self) -> u8 {
+        self.modes().fold(0, |levels, mode| {
+            levels
+                | match mode {
+                    Mode::User => 1,
+                    Mode::Hyp => 4,
+                    Mode::Monitor => 8,
+                    _ if self.secure == Some(true) && self.el3_aarch32 == Some(true) => 8,
+                    _ if self.secure == Some(false) || self.el3_aarch32 == Some(false) => 2,
+                    _ => 2 | 8,
+                }
+        })
+    }
 }
 
 impl From<Mode> for Environment {
@@ -153,11 +225,7 @@ pub(in crate::aarch32) enum Transfer {
 impl Transfer {
     pub(super) fn permitted(self, env: Environment) -> Option<bool> {
         Some(match self {
-            Self::Hypervisor => {
-                // Secure privileged modes run at EL3 when EL3 uses AArch32.
-                !matches!(env.mode, Some(Mode::User | Mode::Monitor))
-                    && !(env.secure == Some(true) && env.el3_aarch32 == Some(true))
-            }
+            Self::Hypervisor => env.el2_enabled != Some(false) && env.levels() & 6 != 0,
             Self::Monitor => env.mode != Some(Mode::User),
             _ => match env.mode? {
                 Mode::User => false,

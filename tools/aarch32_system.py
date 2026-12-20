@@ -81,15 +81,17 @@ class Usage(NamedTuple):
     indirect: int
     optional: int
     role: str
+    el3: str
 
     def merge(self, other: Usage) -> Usage:
-        assert self.role == other.role
+        assert self.role == other.role and self.el3 == other.el3
         return Usage(
             self.mask | other.mask,
             self.levels | other.levels,
             self.indirect | other.indirect,
             self.optional | other.optional,
             self.role,
+            self.el3,
         )
 
 
@@ -105,9 +107,26 @@ def system_access(reg: dict, access: dict, write: int) -> Usage:
     branches = access["access"]["access"]
     permitted = indirect = optional = 0
     calls: set[str] = set()
+    el3 = "Always"
     for branch in branches:
         cond = branch["condition"]
         active = levels(cond)
+        if active == 8 and isinstance(branch["access"], list):
+            first = branch["access"][0]
+            check, result = first["condition"], first["access"]
+            if isinstance(result, dict) and result.get("name") == "Undefined":
+                if check.get("left", {}).get("value") == {
+                    "name": "SCR",
+                    "field": "NS",
+                    "instance": None,
+                    "state": "AArch32",
+                    "slices": None,
+                }:
+                    assert check["op"] == "==" and check["right"]["value"] == "'0'"
+                    el3 = "NonSecureBank"
+                if check.get("expr", {}).get("name") == "EL2Enabled":
+                    assert check["op"] == "!"
+                    el3 = "El2Enabled"
         sources = set()
         for action in actions(branch):
             op = action.get("name", action["_type"])
@@ -139,7 +158,7 @@ def system_access(reg: dict, access: dict, write: int) -> Usage:
     else:
         assert access["name"] == "A32.MCR"
         role = "Operation"
-    return Usage(mask, permitted, indirect, optional, role)
+    return Usage(mask, permitted, indirect, optional, role, el3)
 
 
 def generate(source: Path, registers: Path) -> list[str]:
@@ -230,9 +249,9 @@ def generate(source: Path, registers: Path) -> list[str]:
     lines.append(
         f"pub(super) static SYSTEM_RULES:[effects::SystemAccess;{len(profiles)}]=["
     )
-    for bits, permitted, indirect, optional, role in profiles:
+    for bits, permitted, indirect, optional, role, el3 in profiles:
         lines.append(
-            f"effects::SystemAccess{{mask:{bits:#x},levels:{permitted},indirect:{indirect},optional:{optional},role:effects::SystemRole::{role}}},"
+            f"effects::SystemAccess{{mask:{bits:#x},levels:{permitted},indirect:{indirect},optional:{optional},role:effects::SystemRole::{role},el3:effects::El3Access::{el3}}},"
         )
     lines.append("];")
     lines.append(

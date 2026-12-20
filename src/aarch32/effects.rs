@@ -9,7 +9,7 @@ pub(super) use shift::{Motion, ShiftRule};
 mod status;
 mod storage;
 mod system;
-pub(super) use system::{SystemAccess, SystemRole};
+pub(super) use system::{El3Access, SystemAccess, SystemRole};
 mod vector;
 pub(super) use float::{Control, Float};
 pub(super) use storage::Transfer;
@@ -218,7 +218,7 @@ pub struct FlagEffects {
 
 impl<'a, V: RegisterValues> Effects<'a, V> {
     pub fn with_mode(mut self, env: impl Into<Environment>) -> Self {
-        self.env = env.into();
+        self.env = env.into().effective();
         self
     }
 
@@ -241,6 +241,12 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
 
     fn test(&self, c: Condition) -> Option<bool> {
         c.evaluate(|f| self.values.read(RegisterInput::Flag(f)).map(|v| v & 1 != 0))
+    }
+
+    fn system_bit(&self, register: super::SysReg, bit: u32) -> Option<bool> {
+        self.values
+            .read(RegisterInput::System { register, bit })
+            .map(|v| v & 1 != 0)
     }
 
     fn flag_access(&self, evaluate: bool) -> (FlagEffects, Option<bool>, Option<u8>) {

@@ -1,5 +1,11 @@
 use super::super::{Operand, SysReg, generated};
-use super::{Effects, Environment, FlagEffects, Mode, RegisterAccess, Storage};
+use super::{Effects, FlagEffects, Mode, RegisterAccess, RegisterValues, Storage};
+
+pub(in crate::aarch32) enum El3Access {
+    Always,
+    NonSecureBank,
+    El2Enabled,
+}
 
 pub(in crate::aarch32) enum SystemRole {
     Register,
@@ -13,25 +19,29 @@ pub(in crate::aarch32) struct SystemAccess {
     pub indirect: u8,
     pub optional: u8,
     pub role: SystemRole,
+    pub el3: El3Access,
 }
 
-impl Environment {
-    fn levels(self) -> u8 {
-        match self.mode {
-            Some(Mode::User) => 1,
-            Some(Mode::Hyp) => 4,
-            Some(Mode::Monitor) => 8,
-            Some(_) => match (self.secure, self.el3_aarch32) {
-                (Some(true), Some(true)) => 8,
-                (Some(false), _) | (_, Some(false)) => 2,
-                _ => 2 | 8,
-            },
-            None => 15,
+impl<V: RegisterValues> Effects<'_, V> {
+    fn system_levels(&self, rule: &SystemAccess) -> u8 {
+        let levels = self.env.levels() & rule.levels;
+        if levels & 8 == 0 || matches!(rule.el3, El3Access::Always) {
+            return levels;
         }
+        // In Monitor mode SCR.NS selects the lower bank, not the current security state.
+        let monitor = self.env.mode.is_none_or(|m| m == Mode::Monitor);
+        let enabled = self.env.el2_enabled;
+        if !monitor
+            || matches!(rule.el3, El3Access::El2Enabled) && enabled == Some(false)
+            || levels == 8
+                && enabled != Some(true)
+                && self.system_bit(SysReg::SCR, 0) == Some(false)
+        {
+            return levels & !8;
+        }
+        levels
     }
-}
 
-impl<V> Effects<'_, V> {
     pub(super) fn coprocessor(&self, conditional: bool, emit: &mut impl FnMut(RegisterAccess)) {
         let inst = self.instruction;
         let write = inst.fields & (1 << 20) == 0;
@@ -43,7 +53,6 @@ impl<V> Effects<'_, V> {
         if apsr && !generated::apsr_source(inst.fields) {
             return;
         }
-        let levels = self.env.levels();
         let mut bits = if count == 1 {
             u64::from(u32::MAX)
         } else {
@@ -81,7 +90,7 @@ impl<V> Effects<'_, V> {
         } else {
             let index = generated::SYSTEM_USAGE[reg.0 as usize][usize::from(write)];
             let rule = &generated::SYSTEM_RULES[index as usize];
-            let eligible = levels & rule.levels;
+            let eligible = self.system_levels(rule);
             if eligible == 0 {
                 return;
             }
@@ -103,6 +112,25 @@ impl<V> Effects<'_, V> {
                         64,
                     ));
                     return;
+                }
+                SystemRole::Register
+                    if matches!(reg, SysReg::MIDR | SysReg::MPIDR) && eligible & 2 != 0 =>
+                {
+                    match self.env.el2_enabled {
+                        Some(false) => Storage::System(reg),
+                        Some(true) if eligible == 2 => Storage::System(if reg == SysReg::MIDR {
+                            SysReg::VPIDR
+                        } else {
+                            SysReg::VMPIDR
+                        }),
+                        _ => Storage::Selector(reg),
+                    }
+                }
+                SystemRole::Register
+                    if matches!(reg, SysReg::VPIDR | SysReg::VMPIDR)
+                        && self.env.el2_enabled == Some(true) =>
+                {
+                    Storage::System(reg)
                 }
                 SystemRole::Register if eligible & rule.indirect != 0 => Storage::Selector(reg),
                 SystemRole::Register => Storage::System(reg),

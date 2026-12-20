@@ -1,5 +1,5 @@
 use super::super::{Access, Instruction, Mode, Operand, Register, Storage, SysReg, generated};
-use super::{Effects, FlagEffects, RegisterAccess, RegisterInput, RegisterValues, ResultKind};
+use super::{Effects, FlagEffects, RegisterAccess, RegisterValues, ResultKind};
 use generated::fpscr::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,12 +54,7 @@ impl Fields {
 
 impl<V: RegisterValues> Effects<'_, V> {
     fn fpscr(&self, bit: u32) -> Option<bool> {
-        self.values
-            .read(RegisterInput::System {
-                register: SysReg::FPSCR,
-                bit,
-            })
-            .map(|v| v & 1 != 0)
+        self.system_bit(SysReg::FPSCR, bit)
     }
 
     pub(super) fn scalar_enabled(&self) -> bool {
