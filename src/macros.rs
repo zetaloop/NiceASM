@@ -17,11 +17,11 @@ macro_rules! __niceasm {
     ($arch:ident $emit:ident $block:expr; $(
         $(@ $($local:ident)? $({$external:expr})? :)*
         $(
-            $(.)? $op:ident $(.$suffix:ident)?
+            $(.)? $op:ident $(.$suffix:tt)*
             $(
                 $(
-                    $(:$rel:ident:)? $($name:ident $(.$arr:tt)? $(/ $pred:ident)?)?
-                    $(# $explicit:tt)? $($value:literal)? $({$expr:expr})? $([$($addr:tt)*])?
+                    $(:$rel:ident:)? $($name:ident $(.$arr:tt)? $(/ $pred:ident)? $($shift:ident)?)?
+                    $(# $explicit:tt)? $($value:literal)? $($({$($input:tt)*})?)^+ $([$($addr:tt)*])?
                     $(@$target:tt $(+ $add:literal)? $(- $sub:literal)?)?
                 )!+
             ),+
@@ -31,9 +31,9 @@ macro_rules! __niceasm {
         $crate::__niceasm!(@lines $arch $emit $block; [$($($(stringify!($local),)?)*)*]
         $(
             $(@($($local)? $({$external})?))*
-            $([$op $(.$suffix)?
+            $([$op $(.$suffix)*
                 $(( $(
-                    $(:$rel:)? $($name $(.$arr)? $(/ $pred)?)? $(# $explicit)? $($value)? $({$expr})? $([$($addr)*])?
+                    $(:$rel:)? $($name $(.$arr)? $(/ $pred)? $($shift)?)? $(# $explicit)? $($value)? $($({$($input)*})?)^+ $([$($addr)*])?
                     $(@$target $(+ $add)? $(- $sub)?)?
                 )!+ ))+
                 $(=> $config)?

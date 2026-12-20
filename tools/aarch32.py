@@ -1190,15 +1190,71 @@ def selectors(source: Path, ty: str, pages: tuple[str, str]) -> list[str]:
     lines.extend(
         f"pub const {name}:Self=Self({bits});" for bits, name in options.items()
     )
+    lines.append(
+        names.lookup(list(options.values()), f"Self({list(options)}[i as usize])")
+    )
     lines.append("pub fn name(self)->Option<&'static str> {match self.0 {")
     lines.extend(f'{bits}=>Some("{name.lower()}"),' for bits, name in options.items())
     lines.append("_ => None }}}")
     return lines
 
 
+def list_syntax(rows: list[Form]) -> list[str]:
+    # A single register in braces can also be a Rust variable. Resolve its
+    # position during macro expansion, before Rust tries to resolve the name.
+    positions: dict[int, set[str]] = {0: {"VPUSH", "VPOP"}, 1: set()}
+    structures = set()
+    for form in rows:
+        for i, slot in enumerate(form.slots()):
+            if slot.startswith("Slot::Structure("):
+                structures.add(form.mnemonic)
+            if slot.startswith(
+                (
+                    "Slot::Registers(",
+                    "Slot::StackList(",
+                    "Slot::Vectors{",
+                    "Slot::Structure(",
+                )
+            ):
+                positions[i].add(form.mnemonic)
+    lines = ["#[doc(hidden)] #[macro_export] macro_rules! __aarch32_braces {"]
+    for i, mnemonics in positions.items():
+        stems = {name.split("_")[0] for name in mnemonics}
+        conditions = [
+            "",
+            *"eq ne cs hs cc lo mi pl vs vc hi ls ge lt gt le al nv".split(),
+        ]
+        names = [n + c for n in sorted(stems) for c in conditions]
+        choices = "".join(f"$({op})?" for n in names for op in (n.lower(), n.upper()))
+        prefix = "[]" if i == 0 else "[$first:tt]"
+        lines.append(
+            f"({prefix} ({choices}) $request:expr, $args:tt)=>{{$crate::aarch32!(@list $args)}};"
+        )
+    lines.append(
+        "($pos:tt $op:tt $request:expr, $args:tt)=>{$crate::aarch32!(@value $request, $pos $args)};}"
+    )
+    lines.append(
+        "#[doc(hidden)] impl Mnemonic {pub const fn list_at(self,index:usize)->bool {matches!((self,index),"
+    )
+    lines.append(
+        "|".join(
+            "(" + "|".join("Self::" + key for key in sorted(group)) + f",{i})"
+            for i, group in positions.items()
+        )
+    )
+    lines.append(")}}")
+    lines.append(
+        "impl Mnemonic {pub(super) const fn structure(self)->bool {matches!(self,"
+        + "|".join("Self::" + key for key in sorted(structures))
+        + ")}}"
+    )
+    return lines
+
+
 def generate(source: Path, registers: Path, output: Path) -> None:
     rows = list(forms(source))
     lines = ["use super::*;"]
+    lines.extend(list_syntax(rows))
     vector = [
         f"{kind}{i}" for kind, n in (("S", 32), ("D", 32), ("Q", 16)) for i in range(n)
     ]
@@ -1365,6 +1421,14 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         for alias, (base, width) in sorted(complements.items())
     )
     lines.append("_=>None}}")
+    addresses = sorted(
+        {f.mnemonic for f in rows if f.slots()[-1:] == ["Slot::Address"]}
+    )
+    lines.append(
+        "pub(super) fn takes_target(self)->bool{matches!(self,"
+        + "|".join(f"Self::{key}" for key in addresses)
+        + ")}"
+    )
     lines.append("pub(super) fn candidates(self)->&'static [Code]{match self {")
     for m in mnemonics:
         candidates = [f for f in rows if m in (f.mnemonic, f.spelling())]

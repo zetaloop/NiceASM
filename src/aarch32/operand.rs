@@ -353,6 +353,42 @@ pub enum Operand {
     It(ItState),
 }
 
+impl Operand {
+    pub const fn from_name(name: &str) -> Option<Self> {
+        if let Some(register) = Register::from_name(name) {
+            return Some(Self::Register(register));
+        }
+        if let Some(register) = VReg::from_name(name) {
+            return Some(Self::Vector(register));
+        }
+        if let Some(scope) = Barrier::from_name(name) {
+            return Some(Self::Barrier(scope));
+        }
+        if let Some(r) = BankedRegister::from_name(name) {
+            return Some(Self::Banked(r));
+        }
+        if let Some(r) = SysReg::from_name(name) {
+            return Some(Self::System(r));
+        }
+        if name.eq_ignore_ascii_case("rrx") {
+            return Some(Self::Shift(Shift::Rrx));
+        }
+        if name.eq_ignore_ascii_case("apsr_nzcv") {
+            return Some(Self::ApsrNzcv);
+        }
+        let (letter, index) = match name.as_bytes() {
+            [c, n @ b'0'..=b'9'] => (*c, *n - b'0'),
+            [c, b'1', n @ b'0'..=b'5'] => (*c, 10 + *n - b'0'),
+            _ => return None,
+        };
+        match letter.to_ascii_lowercase() {
+            b'p' => Some(Self::Coprocessor(index)),
+            b'c' => Some(Self::CpRegister(index)),
+            _ => None,
+        }
+    }
+}
+
 impl From<Memory> for Operand {
     fn from(m: Memory) -> Self {
         Self::Memory(m)

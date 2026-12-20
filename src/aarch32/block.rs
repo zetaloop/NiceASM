@@ -325,6 +325,11 @@ impl Block {
         self
     }
 
+    #[doc(hidden)]
+    pub fn operand_error(&mut self) -> &mut Self {
+        self.error(BlockErrorKind::Encode(Error::Operand), None)
+    }
+
     fn append(&mut self, input: Input, target: Option<Target>) -> &mut Self {
         let inst = input.inst();
         if self.isa != inst.code.isa() {

@@ -5,6 +5,7 @@ mod effects;
 mod generated;
 mod immediate;
 mod it;
+mod macros;
 mod memory;
 mod operand;
 mod record;
