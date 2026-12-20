@@ -27,6 +27,10 @@ impl Mode {
         Self::Hyp,
         Self::Monitor,
     ];
+
+    pub(super) fn from_bits(value: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| *m as u32 == value & 31)
+    }
 }
 
 /// Execution state before the instruction. An omitted field is unknown.

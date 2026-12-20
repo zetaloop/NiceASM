@@ -6,6 +6,7 @@ mod integer;
 mod multiple;
 mod shift;
 pub(super) use shift::{Motion, ShiftRule};
+mod status;
 mod storage;
 mod system;
 pub(super) use system::{SystemAccess, SystemRole};
@@ -31,6 +32,11 @@ pub(super) enum Rule {
     CompareBranch(bool),
     Banked,
     Coprocessor,
+    Status,
+    It,
+    Endian,
+    Pan,
+    ChangeMode,
     List {
         load: bool,
         pair: bool,
@@ -333,6 +339,10 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::CompareBranch(nonzero) => self.compare_branch(nonzero, conditional, &mut emit),
             Rule::Banked => self.banked(conditional, &mut emit),
             Rule::Coprocessor => self.coprocessor(conditional, &mut emit),
+            Rule::Status => self.status(conditional, &mut emit),
+            Rule::It | Rule::Endian | Rule::Pan | Rule::ChangeMode => {
+                self.control(rule, conditional, &mut emit)
+            }
             Rule::List { load, pair } => self.multiple(load, pair, conditional, &mut emit),
             Rule::Vectors { load, limit } => self.vectors(load, limit, conditional, &mut emit),
             Rule::VectorMemory { load, width } => {

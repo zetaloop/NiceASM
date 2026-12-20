@@ -308,9 +308,17 @@ def integer(f: Form) -> str:
         return "Adr" if "ALUWritePC(" in op else data_transfer(f, slots)
     if any(s.startswith("Slot::System") for s in slots):
         return "Coprocessor"
-    if not slots or not slots[0].startswith(("Slot::Reg(", "Slot::Fixed(")):
-        return "None"
     if any(s.startswith("Slot::Psr") for s in slots):
+        return "Status"
+    if "PSTATE.IT[7:0] =" in op:
+        return "It"
+    if "AArch32_CheckSETENDEnabled()" in op:
+        return "Endian"
+    if "PSTATE.PAN = value" in op:
+        return "Pan"
+    if "AArch32_WriteModeByInstr(" in op:
+        return "ChangeMode"
+    if not slots or not slots[0].startswith(("Slot::Reg(", "Slot::Fixed(")):
         return "None"
     if slots[-1].startswith("Slot::Bits"):
         return f"BitField({str('R(d)[msbit:lsbit]' in op).lower()})"

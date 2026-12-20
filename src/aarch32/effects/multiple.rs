@@ -114,9 +114,7 @@ impl<V> Effects<'_, V> {
         if matches!(mode, Some(Mode::User | Mode::System | Mode::Hyp)) {
             return;
         }
-        let target = Mode::ALL
-            .into_iter()
-            .find(|m| *m as u32 == self.instruction.fields & 31);
+        let target = Mode::from_bits(self.instruction.fields);
         conditional |= mode.is_none() || target.is_none();
         match target {
             Some(Mode::Hyp) => return,

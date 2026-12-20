@@ -1,0 +1,174 @@
+use super::{
+    Access, Effects, FlagEffects, Mode, Operand, RegisterAccess, RegisterInput, RegisterValues,
+    Rule, Storage,
+};
+
+const MODE: u32 = 31;
+const AIF: u32 = 7 << 6;
+const E: u32 = 1 << 9;
+const IT: u32 = (3 << 25) | (63 << 10);
+const IL: u32 = 1 << 20;
+const PAN: u32 = 1 << 22;
+const SSBS_DIT: u32 = (1 << 23) | (1 << 21);
+
+impl<V> Effects<'_, V> {
+    fn write_mode(
+        &self,
+        value: Option<u32>,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let mut valid = value.is_none();
+        let mut illegal = value.is_none();
+        if let Some(bits) = value {
+            let target = Mode::from_bits(bits);
+            for mode in self.env.modes().filter(|m| *m != Mode::User) {
+                match target {
+                    None => illegal = true,
+                    Some(next) if (next == Mode::Hyp) != (mode == Mode::Hyp) => illegal = true,
+                    Some(Mode::Monitor) if mode != Mode::Monitor => {
+                        valid |=
+                            self.env.secure != Some(false) && self.env.el3_aarch32 != Some(false);
+                        illegal |=
+                            self.env.secure != Some(true) || self.env.el3_aarch32 != Some(true);
+                    }
+                    Some(next) => {
+                        valid = true;
+                        // A Monitor return to EL1 can be blocked by HCR.TGE.
+                        illegal |=
+                            mode == Mode::Monitor && !matches!(next, Mode::Monitor | Mode::User);
+                    }
+                }
+            }
+        }
+        let access = RegisterAccess::direction(true, conditional || valid && illegal);
+        if valid {
+            RegisterAccess::mask(Storage::Cpsr, access, MODE, emit);
+        }
+        if illegal {
+            RegisterAccess::mask(Storage::Cpsr, access, IL, emit);
+        }
+    }
+
+    pub(super) fn control(
+        &self,
+        rule: Rule,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let privileged = matches!(rule, Rule::Pan | Rule::ChangeMode);
+        if privileged && self.env.mode == Some(Mode::User) {
+            return;
+        }
+        let conditional = conditional
+            || self.instruction.unpredictable()
+            || privileged && self.env.mode.is_none();
+        let bits = match rule {
+            Rule::It => IT,
+            Rule::Endian => E,
+            Rule::Pan => PAN,
+            Rule::ChangeMode => {
+                let mut bits = 0;
+                for op in self.instruction.operands() {
+                    match op {
+                        Operand::Interrupts(mask) => {
+                            bits = if mask == 0 { AIF } else { u32::from(mask) << 6 }
+                        }
+                        Operand::Immediate(v) => {
+                            self.write_mode(Some(v.value() as u32), conditional, emit)
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                bits
+            }
+            _ => unreachable!(),
+        };
+        RegisterAccess::mask(
+            Storage::Cpsr,
+            RegisterAccess::direction(true, conditional),
+            bits,
+            emit,
+        );
+    }
+}
+
+impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn status(&self, conditional: bool, emit: &mut impl FnMut(RegisterAccess)) {
+        let inst = self.instruction;
+        let (psr, data) = match (inst.operand(0), inst.operand(1)) {
+            (Some(Operand::Psr(psr)), Some(data)) | (Some(data), Some(Operand::Psr(psr))) => {
+                (psr, data)
+            }
+            _ => unreachable!(),
+        };
+        let mode = self.env.mode;
+        let Some(storage) = psr.storage(mode) else {
+            return;
+        };
+        let conditional = conditional || inst.unpredictable() || psr.saved && mode.is_none();
+        let write = psr.mask.is_some();
+        let selected = psr.mask.map_or(u32::MAX, |mask| {
+            let mut bits = 0;
+            for i in 0..4 {
+                if mask & (1 << i) != 0 {
+                    bits |= 255 << (i * 8);
+                }
+            }
+            bits
+        });
+        // CPSR flag fields are already reported by flags().
+        let (mut required, mut optional) = if psr.saved {
+            (selected, 0)
+        } else {
+            let mut common = FlagEffects::APSR | if write { E } else { 0 };
+            let privileged = MODE | AIF | PAN | if write { 0 } else { E };
+            let mut optional = SSBS_DIT;
+            match mode {
+                Some(Mode::User) => (),
+                None => optional |= privileged,
+                _ => common |= privileged,
+            }
+            (selected & common, selected & optional)
+        };
+        if conditional {
+            optional |= required;
+            required = 0;
+        }
+        if let Operand::Register(r) = data {
+            if write {
+                let source = r.storage(mode);
+                RegisterAccess::mask(source, Access::Read, required, emit);
+                RegisterAccess::mask(source, Access::ConditionalRead, optional, emit);
+            } else {
+                emit(RegisterAccess::word(r.storage(mode), true, conditional));
+            }
+        }
+        if !psr.saved {
+            if write && (required | optional) & MODE != 0 {
+                let value = match data {
+                    Operand::Register(r) => self.values.read(RegisterInput::Register(r)),
+                    Operand::Immediate(v) => Some(v.value() as u32),
+                    _ => unreachable!(),
+                };
+                self.write_mode(value, conditional || mode.is_none(), emit);
+                required &= !MODE;
+                optional &= !MODE;
+            }
+            required &= !FlagEffects::APSR;
+            optional &= !FlagEffects::APSR;
+        }
+        RegisterAccess::mask(
+            storage,
+            RegisterAccess::direction(write, false),
+            required,
+            emit,
+        );
+        RegisterAccess::mask(
+            storage,
+            RegisterAccess::direction(write, true),
+            optional,
+            emit,
+        );
+    }
+}
