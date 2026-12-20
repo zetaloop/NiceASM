@@ -14,6 +14,7 @@ pub(super) enum Rule {
     Vectors { load: bool, limit: u16 },
     VectorMemory { load: bool, width: u8 },
     Lookup { extend: bool },
+    Select(Condition, u8),
     Eret,
     Rfe,
     Srs,
@@ -142,6 +143,10 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
         self.flag_access(false).0
     }
 
+    fn test(&self, c: Condition) -> Option<bool> {
+        c.evaluate(|f| self.values.read(RegisterInput::Flag(f)).map(|v| v & 1 != 0))
+    }
+
     fn flag_access(&self, evaluate: bool) -> (FlagEffects, Option<bool>) {
         let inst = self.instruction;
         let mut flags = inst.code.flag_effects(inst);
@@ -169,8 +174,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             if execute != Some(false)
                 && (evaluate || flags.written != 0 || flags.read & !required != 0)
             {
-                let taken =
-                    c.evaluate(|f| self.values.read(RegisterInput::Flag(f)).map(|v| v & 1 != 0));
+                let taken = self.test(c);
                 flags.guard(taken);
                 if taken != Some(true) {
                     execute = taken;
@@ -230,6 +234,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
                 self.vector_memory(load, width, conditional, &mut emit)
             }
             Rule::Lookup { extend } => self.lookup(extend, conditional, &mut emit),
+            Rule::Select(c, width) => self.select(c, width, conditional, &mut emit),
             Rule::Eret => self.eret(conditional, &mut emit),
             Rule::Rfe => self.rfe(conditional, &mut emit),
             Rule::Srs => self.srs(conditional, &mut emit),

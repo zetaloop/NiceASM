@@ -1,5 +1,5 @@
 use super::super::{Access, Offset, Operand, RegList, Register, Storage, VReg, Writeback};
-use super::{Effects, RegisterAccess, RegisterInput, RegisterValues, Runs};
+use super::{Condition, Effects, RegisterAccess, RegisterInput, RegisterValues, Runs};
 
 impl RegList {
     pub(in crate::aarch32) fn exceeds(self, limit: u16) -> bool {
@@ -44,6 +44,43 @@ fn bytes(q: VReg, mask: u16, access: Access, emit: &mut impl FnMut(RegisterAcces
 }
 
 impl<V: RegisterValues> Effects<'_, V> {
+    pub(super) fn select(
+        &self,
+        c: Condition,
+        width: u8,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let [dst, left, right] = [0, 1, 2].map(|i| {
+            let Some(Operand::Vector(r)) = self.instruction.operand(i) else {
+                unreachable!()
+            };
+            r
+        });
+        let select = if left == right {
+            Some(true)
+        } else {
+            self.test(c)
+        };
+        let access = RegisterAccess::direction(false, conditional || select.is_none());
+        for (r, take) in [(left, true), (right, false)] {
+            if select.is_none_or(|v| v == take) {
+                emit(RegisterAccess::new(
+                    r.storage(),
+                    access,
+                    r.bit_offset(),
+                    width.into(),
+                ));
+            }
+        }
+        emit(RegisterAccess::new(
+            dst.storage(),
+            RegisterAccess::direction(true, conditional),
+            dst.bit_offset(),
+            dst.bits().into(),
+        ));
+    }
+
     pub(super) fn lookup(
         &self,
         extend: bool,

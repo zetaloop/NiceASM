@@ -14,7 +14,23 @@ def list_limit(f: Form) -> int:
     return 32
 
 
+def element_bits(f: Form) -> int:
+    pos, size = f.fields["size"]
+    assert size == 2 and f.mask >> pos & 3 == 3
+    return 8 << (f.value >> pos & 3)
+
+
+def selection(f: Form) -> str:
+    assert "cc::(cc[1] XOR cc[0])::'0'" in f.decode
+    pos, width = f.fields["cc"]
+    assert width == 2 and f.mask >> pos & 3 == 3
+    cc = f.value >> pos & 3
+    return f"Condition::ALL[{cc * 4 + cc.bit_count() % 2 * 2}]"
+
+
 def register_rule(f: Form, fp_memory: bool) -> str:
+    if "ConditionHolds(condition)" in f.operation:
+        return f"Select({selection(f)},{element_bits(f)})"
     if fp_memory and "reglist>" in f.template:
         load = "S(d+r) =" in f.operation
         assert load != ("= S(d+r)" in f.operation)
@@ -26,9 +42,7 @@ def register_rule(f: Form, fp_memory: bool) -> str:
         if f.structure:
             width = int(f.mnemonic.split("_")[-1]) if "index_align" in f.fields else 64
         else:
-            pos, size = f.fields["size"]
-            assert size == 2 and f.mask >> pos & 3 == 3
-            width = 8 << (f.value >> pos & 3)
+            width = element_bits(f)
         return f"VectorMemory{{load:{str(load).lower()},width:{width}}}"
     if "let is_vtbl :" in f.decode:
         pos, width = f.fields["op"]
@@ -99,11 +113,7 @@ def flags(f: Form) -> str:
     carry = "Flag::C.mask()"
     nzcv = "FlagEffects::NZCV"
     if "ConditionHolds(condition)" in op:
-        assert "cc::(cc[1] XOR cc[0])::'0'" in f.decode
-        pos, width = f.fields["cc"]
-        assert width == 2 and f.mask >> pos & 3 == 3
-        cc = f.value >> pos & 3
-        return f"FlagEffects::access(Condition::ALL[{cc * 4 + cc.bit_count() % 2 * 2}].flags_read(),0)"
+        return f"FlagEffects::access({selection(f)}.flags_read(),0)"
     if "PSTATE.GE" in op:
         if "if PSTATE.GE[" in op:
             return "FlagEffects::access(FlagEffects::GE,0)"
