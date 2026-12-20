@@ -486,7 +486,7 @@ impl<V> Effects<'_, V> {
     }
 }
 
-fn repeated(mut mask: u128, mut step: u8) -> u128 {
+pub(super) fn repeated(mut mask: u128, mut step: u8) -> u128 {
     while step < 128 {
         mask |= mask << step;
         step *= 2;

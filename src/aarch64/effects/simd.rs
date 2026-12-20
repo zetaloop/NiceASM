@@ -78,25 +78,8 @@ fn shifted(
         }
         return data;
     };
-    let amount = count.unsigned_abs().min(u64::from(width) + 1) as u32;
-    if count >= 0 {
-        return Coverage::range(
-            0,
-            if saturate {
-                width
-            } else {
-                width.saturating_sub(amount)
-            },
-        );
-    }
-    let first = if signed && !rounded {
-        amount.min(width - 1)
-    } else if signed && amount >= width {
-        width
-    } else {
-        (amount - u32::from(rounded)).min(width)
-    };
-    Coverage::range(first, width - first)
+    let bits = crate::arm::shifted_bits(width, count, signed, rounded, saturate);
+    Coverage::range(bits.start, bits.end - bits.start)
 }
 
 impl Shift {

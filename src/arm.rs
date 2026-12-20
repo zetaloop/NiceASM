@@ -1,5 +1,30 @@
 use core::fmt;
 
+pub(crate) fn shifted_bits(
+    width: u32,
+    count: i64,
+    signed: bool,
+    rounded: bool,
+    saturate: bool,
+) -> core::ops::Range<u32> {
+    let amount = count.unsigned_abs().min(u64::from(width) + 1) as u32;
+    if count >= 0 {
+        return 0..if saturate {
+            width
+        } else {
+            width.saturating_sub(amount)
+        };
+    }
+    let first = if signed && !rounded {
+        amount.min(width - 1)
+    } else if signed && amount >= width {
+        width
+    } else {
+        (amount - u32::from(rounded)).min(width)
+    };
+    first..width
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Access {
     Read,

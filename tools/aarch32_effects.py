@@ -201,7 +201,7 @@ def scalar(f: Form) -> str:
 
 
 def saturation(f: Form) -> str:
-    if "FPSCR().QC =" not in f.operation:
+    if "FPSCR().QC =" not in f.operation or "shift" in f.operation:
         return "false"
     if "SatQ{esize}(diff," in f.operation:
         assert "diff : integer = element1 - element2" in f.operation
@@ -209,9 +209,37 @@ def saturation(f: Form) -> str:
     return "true"
 
 
+def vector_shift(f: Form) -> str:
+    op = f.operation
+    if len(f.slots()) == 2 or "result[2*esize-1:0]" in op:
+        return "Copy(effects::Part::Full,effects::Part::Full)"
+    typ = f.mnemonic.split("_")[-1]
+    width = int(typ.lstrip("IUS"))
+    signed = typ.startswith("S")
+    rounded = "RShr(" in op or "shift = -shift;" in op
+    saturate = "FPSCR().QC =" in op
+    if "[e*:esize][7:0]" in op:
+        kind = "Variable"
+    elif "Qin(m>>1)" in op:
+        kind = "Narrow"
+    elif "NOT(mask)" in op:
+        kind = "InsertLeft" if "LSL" in op else "InsertRight"
+    elif "element << shift_amount" in op or "LSL" in op:
+        kind = "Left"
+    else:
+        assert "element >> shift_amount" in op or "RShr(" in op
+        kind = "Accumulate" if " + result" in op else "Right"
+    convert = (
+        "src_unsigned" in op
+        and signed
+        and f.mnemonic.split("_")[0].endswith(("U", "UN"))
+    )
+    return f"Shift(effects::ShiftRule{{kind:effects::Motion::{kind},width:{width},signed:{str(signed).lower()},rounded:{str(rounded).lower()},saturate:{str(saturate).lower()},convert:{str(convert).lower()}}})"
+
+
 def packed_integer(f: Form) -> str:
     op = f.operation
-    if "D(n+r)[e*:esize][7:0]" in op or "VBitOps_" in op:
+    if "VBitOps_" in op:
         return "None"
     if "d == m then" in op:
         if "D(d+r)[(2*e+1)*:esize]" in op:
@@ -293,6 +321,11 @@ def register_rule(f: Form, fp_memory: bool) -> str:
         return f"Packed(effects::Inputs::{kind},{size})"
     if "ConditionHolds(condition)" in f.operation:
         return f"Select({selection(f)},{element_bits(f)})"
+    if (
+        f.group in {"simd2reg_shift", "simd_2r_shift"}
+        or "D(n+r)[e*:esize][7:0]" in f.operation
+    ):
+        return vector_shift(f)
     if f.group in {
         "simd3reg_same",
         "simd_3same",

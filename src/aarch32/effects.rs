@@ -1,6 +1,8 @@
 mod banked;
 mod float;
 mod multiple;
+mod shift;
+pub(super) use shift::{Motion, ShiftRule};
 mod storage;
 mod vector;
 pub(super) use float::{Control, Float};
@@ -34,6 +36,7 @@ pub(super) enum Rule {
     FloatStatus,
     Packed(Inputs, u8),
     Exchange(u8),
+    Shift(ShiftRule),
     Scalar {
         inputs: u8,
         width: u8,
@@ -124,7 +127,7 @@ pub struct RegisterAccess {
 }
 
 impl RegisterAccess {
-    fn mask(storage: Storage, access: Access, mask: u32, emit: &mut impl FnMut(Self)) {
+    fn mask(storage: Storage, access: Access, mask: impl Into<u128>, emit: &mut impl FnMut(Self)) {
         for bits in Runs::from_mask(mask.into()) {
             emit(Self {
                 storage,
@@ -300,6 +303,7 @@ impl<'a, V: RegisterValues> Effects<'a, V> {
             Rule::FloatStatus => self.fp_status(conditional, &mut emit),
             Rule::Packed(inputs, width) => self.packed(inputs, width, conditional, &mut emit),
             Rule::Exchange(width) => self.exchange(width, conditional, &mut emit),
+            Rule::Shift(rule) => self.vector_shift(rule, conditional, &mut emit),
             Rule::Scalar {
                 inputs,
                 width,
