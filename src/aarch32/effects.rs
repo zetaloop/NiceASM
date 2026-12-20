@@ -47,6 +47,7 @@ pub(super) enum Inputs {
     Whole,
     Magnitude,
     Accumulate,
+    Interleaved(bool),
     Complex(u8),
 }
 

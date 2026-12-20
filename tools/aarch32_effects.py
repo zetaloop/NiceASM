@@ -86,6 +86,12 @@ def arithmetic(f: Form) -> str | None:
         return "Compare"
     if "FPSqrt{" in op:
         return "Sqrt"
+    if "FPRecipEstimate{" in op:
+        return "Reciprocal"
+    if "FPRSqrtEstimate{" in op:
+        return "ReciprocalSqrt"
+    if "FPMulAddH(" in op:
+        return "LongProduct"
     if "FPDiv{" in op:
         return "Divide"
     if (
@@ -124,6 +130,8 @@ def fp_control(f: Form) -> str:
             ("F64", "F32"): "Widen",
             ("BF16", "F32"): "ToBfloat",
         }[dst, src]
+    elif f.mnemonic.endswith("_BF16") and "FPMulAdd{" in op:
+        kind = "Product"
     elif kind := arithmetic(f):
         half = f.mnemonic.endswith("_F16")
         if "FPRecipStep{" in op or "FPRSqrtStep{" in op:
@@ -211,6 +219,22 @@ def register_rule(f: Form, fp_memory: bool) -> str:
     if integer_conversion(f):
         assert "StandardFPCR()" in f.operation
         return "Copy(effects::Part::Full,effects::Part::Full)"
+    if f.mnemonic.endswith("_BF16"):
+        if "FPMulAdd{" in f.operation:
+            assert "sel : integer = UInt(Q)" in f.decode
+            pos, bits = f.fields["Q"]
+            assert bits == 1 and f.mask & (1 << pos)
+            return f"Packed(effects::Inputs::Interleaved({str(bool(f.value & (1 << pos))).lower()}),16)"
+        assert "BFMulH(" in f.operation or "BFMatMulAddH(" in f.operation
+        return "Packed(effects::Inputs::Accumulate,32)"
+    if f.mnemonic.endswith(("_F16", "_F32")) and f.group in (
+        "simd2reg_misc",
+        "simd_2r_misc",
+    ):
+        if "FPAbs{" in f.operation:
+            return f"Packed(effects::Inputs::Magnitude,{f.mnemonic[-2:]})"
+        if "FPNeg{" in f.operation:
+            return "Copy(effects::Part::Full,effects::Part::Full)"
     if arithmetic(f):
         slots = f.slots()
         assert slots[0].startswith("Slot::Vector") and slots[1].startswith(

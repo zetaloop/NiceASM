@@ -175,23 +175,24 @@ impl<V> Effects<'_, V> {
         let i = self.instruction;
         let mut reads = [(Storage::Vector(VReg::Q0), 0u128); 3];
         for (index, op) in i.operands().take(3).enumerate() {
-            if index == 0 && !matches!(inputs, Inputs::Accumulate | Inputs::Complex(_)) {
+            if index == 0 && matches!(inputs, Inputs::Whole | Inputs::Magnitude) {
                 continue;
             }
             let (r, mask) = match op {
                 Operand::Vector(r) => {
                     let all = u128::MAX >> (128 - r.bits());
-                    let mask = match inputs {
-                        Inputs::Magnitude => all & !(repeated(1, width) << (width - 1)),
-                        Inputs::Complex(pos) if index == 1 => {
-                            let even = all & repeated((1u128 << width) - 1, 2 * width);
-                            if i.fields & (1 << pos) != 0 {
-                                even << width
-                            } else {
-                                even
-                            }
-                        }
-                        _ => all,
+                    let odd = match inputs {
+                        Inputs::Complex(pos) if index == 1 => Some(i.fields & (1 << pos) != 0),
+                        Inputs::Interleaved(high) if index != 0 => Some(high),
+                        _ => None,
+                    };
+                    let mask = if let Some(high) = odd {
+                        all & (repeated((1u128 << width) - 1, 2 * width)
+                            << (u8::from(high) * width))
+                    } else if matches!(inputs, Inputs::Magnitude) {
+                        all & !(repeated(1, width) << (width - 1))
+                    } else {
+                        all
                     };
                     (r, mask)
                 }

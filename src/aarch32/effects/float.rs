@@ -11,6 +11,9 @@ pub(in crate::aarch32) enum Float {
     Narrow,
     Add,
     Product,
+    LongProduct,
+    Reciprocal,
+    ReciprocalSqrt,
     Divide,
     Sqrt,
     Extremum,
@@ -146,6 +149,13 @@ impl<V: RegisterValues> Effects<'_, V> {
             return f;
         }
         f.exceptions = IOC;
+        // A half product is exact at FP32 precision and cannot overflow
+        // or underflow an FP32 accumulator with standard rounding.
+        if op == LongProduct {
+            f.read = FZ16;
+            f.exceptions |= IDC | IXC;
+            return f;
+        }
         // FPUnpackCV and FPRoundCV override FZ16 but retain AHP.
         if matches!(op, FromHalf | ToHalf) {
             f.read |= AHP;
@@ -172,7 +182,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             Some(true)
         } else if half
             && (matches!(op, Sqrt | Compare | Round { .. } | ToFixed { .. })
-                || standard && op != Add)
+                || standard && !matches!(op, Add | Reciprocal))
         {
             None
         } else {
@@ -183,6 +193,16 @@ impl<V: RegisterValues> Effects<'_, V> {
         }
         match op {
             Compare | Widen => (),
+            ReciprocalSqrt => f.exceptions |= DZC,
+            Reciprocal => {
+                f.exceptions |= DZC;
+                if flush != Some(true) {
+                    f.exceptions |= OFC | IXC;
+                }
+                if flush != Some(false) {
+                    f.direct |= UFC;
+                }
+            }
             ToFixed { rounding } | Round { rounding, .. } => {
                 if rounding {
                     f.read |= RMODE;
@@ -210,7 +230,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 // BF16 result already has a subnormal FP32 input.
                 f.tiny(flush, op != Add, op != ToBfloat);
             }
-            FromHalf | FromFixed { .. } => unreachable!(),
+            LongProduct | FromHalf | FromFixed { .. } => unreachable!(),
         }
         f
     }
