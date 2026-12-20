@@ -108,6 +108,10 @@ impl Requirements {
         inputs: &mut Inputs,
     ) -> Option<bool> {
         use requirements::{GROUPS, OFFSETS, TESTS};
+        let state = inputs.read(Feature::AA64, || target.feature(Feature::AA64));
+        if state == Some(false) {
+            return state;
+        }
         let i = usize::from(self.id);
         let mut result = Some(false);
         let mut resource = None;
@@ -141,7 +145,7 @@ impl Requirements {
                 }
             }
             if group == Some(true) {
-                return group;
+                return state;
             }
             if group.is_none() {
                 result = None;
@@ -153,7 +157,7 @@ impl Requirements {
 
 /// Feature operands shared between alternative encodings and execution checks.
 #[derive(Default)]
-pub(super) struct Inputs([Option<(Feature, Option<bool>)>; requirements::INPUTS]);
+pub(super) struct Inputs([Option<(Feature, Option<bool>)>; requirements::INPUTS + 1]);
 
 impl Inputs {
     pub fn get(&self, feature: Feature) -> Option<Option<bool>> {

@@ -1019,7 +1019,7 @@ def forms(
                         aarch64_effects.transition(operation_asl, fields),
                         aarch64_effects.execution(operation_asl, decode, fields),
                         aarch64_requirements.encoding(
-                            cls, enc, decode, fields, fixed, bits
+                            cls, enc, decode, operation_asl, fields, fixed, bits
                         ),
                         aarch64_registers.choice(entry[0], spelling, operation_asl),
                         aarch64_registers.pc_access(

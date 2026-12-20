@@ -54,7 +54,13 @@ def features(expr: str) -> Groups:
 
 
 def encoding(
-    cls: ET.Element, enc: ET.Element, decode: str, fields: Spans, mask: int, word: int
+    cls: ET.Element,
+    enc: ET.Element,
+    decode: str,
+    operation: str,
+    fields: Spans,
+    mask: int,
+    word: int,
 ) -> Encoding:
     variants = enc.findall("arch_variants/arch_variant") or cls.findall(
         "arch_variants/arch_variant"
@@ -63,6 +69,11 @@ def encoding(
     # Size-dependent features occur both in arch_variant and in the Decode ASL.
     expr = re.sub(r" && \(\w+ == '0' \|\| FEAT_\w+\)", "", expr)
     base = features(expr) if expr else YES
+    if not all("FP" in group or "ADVSIMD" in group for group in base):
+        if "AArch64_CheckFPAdvSIMDEnabled()" in operation:
+            base = both(base, (("ADVSIMD",),))
+        elif "AArch64_CheckFPEnabled()" in operation:
+            base = both(base, (("FP",),))
     extra = []
     for line in decode.splitlines():
         feature = re.search(r"!IsFeatureImplemented\(FEAT_(\w+)\)", line)

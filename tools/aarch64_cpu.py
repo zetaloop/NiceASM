@@ -35,7 +35,11 @@ def dependencies(
     names = {p["name"] for p in parameters}
     features = {name for name in names if name.startswith("FEAT_")}
     versions = names - features
-    rules: set[Rule] = set()
+    # Arm ARM A1.5 and A2: these extensions require the SIMD register file.
+    rules: set[Rule] = {
+        (frozenset([f"FEAT_{name}"]), "FEAT_AdvSIMD")
+        for name in ("Crypto", "BF16", "DotProd", "I8MM", "RDM")
+    }
     revisions: set[Rule] = set()
     guarded = set()
     exclusions: set[tuple[str, str]] = set()
