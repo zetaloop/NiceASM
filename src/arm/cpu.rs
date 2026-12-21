@@ -1,4 +1,4 @@
-use super::features::{COMBINED, Feature, IMPLIED, OFFSETS, WORDS};
+use super::generated::{COMBINED, Feature, IMPLIED, OFFSETS, WORDS};
 
 #[derive(Clone, Copy, Default)]
 struct Features([u64; WORDS]);

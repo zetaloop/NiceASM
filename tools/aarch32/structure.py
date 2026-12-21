@@ -2,7 +2,7 @@ import re
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from ..aarch64.memory import declarations, span
+from ..arm.fields import declarations, span
 
 if TYPE_CHECKING:
     from . import Form

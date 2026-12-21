@@ -1,7 +1,7 @@
 import re
 from xml.etree import ElementTree as ET
 
-from .memory import Spans, span
+from ..arm.fields import Spans, span
 
 
 def operand(term: str, fields: Spans, definitions: dict[str, ET.Element]) -> str:

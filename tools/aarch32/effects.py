@@ -1,7 +1,7 @@
 import re
 from typing import TYPE_CHECKING
 
-from ..aarch64.registers import word_slices
+from ..arm.fields import word_slices
 
 if TYPE_CHECKING:
     from . import Form

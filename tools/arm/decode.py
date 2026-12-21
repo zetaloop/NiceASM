@@ -1,0 +1,109 @@
+import re
+from collections import defaultdict
+from xml.etree import ElementTree as ET
+
+
+def diagram(
+    boxes: list[ET.Element],
+) -> tuple[int, int, dict[str, tuple[int, int]], tuple[int, int]]:
+    mask = value = should = default = 0
+    fields: dict[str, tuple[int, int]] = {}
+    for box in boxes:
+        width = int(box.get("width", "1"))
+        start = int(box.attrib["hibit"]) + 1 - width
+        if name := box.get("name"):
+            fields[name] = start, width
+        bits = "".join(
+            c.text or "x" * int(c.get("colspan", "1")) for c in box.findall("c")
+        )
+        if bits.startswith("!= ") or set(bits) <= {"N", "Z"}:
+            # The encoding index supplies the complete negated field comparison.
+            continue
+        cells = re.findall(r"\([01]\)|[x01]", bits)
+        assert len(cells) == width and "".join(cells) == bits
+        should |= (
+            int("".join("1" if c.startswith("(") else "0" for c in cells), 2) << start
+        )
+        default |= int("".join("1" if c == "(1)" else "0" for c in cells), 2) << start
+        bits = "".join(c if len(c) == 1 else "x" for c in cells)
+        fixed = int("".join("0" if bit == "x" else "1" for bit in bits), 2) << start
+        ones = int(bits.replace("x", "0"), 2) << start
+        assert not (value ^ ones) & mask & fixed
+        mask |= fixed
+        value |= ones
+    return mask, value, fields, (should & ~mask, default & ~mask)
+
+
+def pattern(bits: str, start: int) -> tuple[int, int]:
+    mask = int("".join("0" if bit == "x" else "1" for bit in bits), 2)
+    return mask << start, int(bits.replace("x", "0"), 2) << start
+
+
+def remaining(
+    mask: int, value: int, excluded: list[tuple[int, int]] | tuple[tuple[int, int], ...]
+) -> list[tuple[int, int]]:
+    patterns = [(mask, value)]
+    for bits, ones in excluded:
+        split = []
+        for mask, value in patterns:
+            if (ones ^ value) & bits & mask:
+                split.append((mask, value))
+                continue
+            free = bits & ~mask
+            while free:
+                bit = 1 << (free.bit_length() - 1)
+                mask |= bit
+                free ^= bit
+                value |= ones & bit
+                split.append((mask, value ^ bit))
+        patterns = split
+    return patterns
+
+
+def dispatch(
+    matches: dict[int, list[tuple[int, str]]], fallback: list[str]
+) -> list[str]:
+    lines = []
+    if default := matches.get(0):
+        ((_, target),) = default
+        fallback = [target]
+    for mask, values in matches.items():
+        if not mask:
+            continue
+        if len(values) == 1:
+            value, target = values[0]
+            lines.append(f"if word & {mask:#x} == {value:#x} {{ return {target}; }}")
+        else:
+            lines.append(f"match word & {mask:#x} {{")
+            lines.extend(f"{value:#x} => return {target}," for value, target in values)
+            lines.append("_ => {} }")
+    return lines + fallback
+
+
+def node_dispatch(
+    matches: dict[int, list[tuple[int, str]]], fallback: list[str]
+) -> list[str]:
+    common = 0xFFFF_FFFF
+    for mask in matches:
+        common &= mask
+    groups: defaultdict[int, defaultdict[int, list[tuple[int, str]]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    if common and len(matches) > 1:
+        for mask, entries in matches.items():
+            for value, target in entries:
+                groups[value & common][mask & ~common].append((value & ~common, target))
+    if len(groups) < 2:
+        return dispatch(matches, fallback)
+    lines = [f"match word & {common:#x} {{"]
+    for value, group in groups.items():
+        if len(group) == 1 and len(entries := next(iter(group.values()))) == 1:
+            (mask,) = group
+            ((bits, target),) = entries
+            guard = f" if word & {mask:#x} == {bits:#x}" if mask else ""
+            lines.append(f"{value:#x}{guard} => return {target},")
+        else:
+            lines.append(f"{value:#x} => {{")
+            lines.extend(dispatch(group, []))
+            lines.append("}")
+    return [*lines, "_ => {} }", *fallback]

@@ -6,10 +6,8 @@ from typing import TYPE_CHECKING, NamedTuple
 from xml.etree import ElementTree as ET
 
 from .. import names
-from ..aarch64.effects import sync_fields
-from ..aarch64.float import fields as register_fields
-from ..aarch64.requirements import Groups, both, condition, either, extent
-from ..aarch64.system import value
+from ..arm.requirements import Groups, both, condition, either, extent
+from ..arm.system import register_fields, sync_fields, value
 from . import requirements
 
 if TYPE_CHECKING:

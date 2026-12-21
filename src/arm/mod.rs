@@ -1,8 +1,8 @@
 use core::fmt;
 pub(crate) mod barrier;
 pub mod cpu;
-#[path = "aarch64/generated/features.rs"]
-pub(crate) mod features;
+mod generated;
+pub use generated::Feature;
 pub(crate) mod state;
 
 pub(crate) fn shifted_bits(

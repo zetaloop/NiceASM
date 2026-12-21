@@ -1,9 +1,9 @@
 import re
 from xml.etree import ElementTree as ET
 
+from ..arm.decode import pattern
+from ..arm.fields import Spans, constant, declarations, span
 from . import matrix
-from .decode import pattern
-from .memory import Spans, constant, declarations, span
 
 type Wire = tuple[tuple[int, int], ...]
 type Lanes = dict[Wire | int | None, int]

@@ -13,9 +13,8 @@ import urllib.request
 from http.client import HTTPResponse
 from pathlib import Path
 
-from tools import aarch32, aarch64
-from tools.aarch64 import cpu
-from tools.x86 import generate
+from tools import aarch32, aarch64, x86
+from tools.arm import cpu
 
 ROOT = Path(__file__).parent
 SOURCES = ROOT / "sources.json"
@@ -122,7 +121,7 @@ subprocess.run(
     check=True,
 )
 generated = ROOT / "src/x86/generated"
-generate(xed, mbuild, generated)
+x86.generate(xed, mbuild, generated)
 (generated / "LICENSE").write_text((xed / "LICENSE").read_text())
 release = revisions["arm"]
 isa = f"ISA_A64_xml_A_profile_FAT-{release}"
@@ -141,11 +140,14 @@ descriptions = arm_source(
     "Features.json",
     "docs/notice.html",
 )
-destination = ROOT / "src/aarch64/generated"
-aarch64.generate(source, descriptions / "Registers.json", destination)
-cpu.generate(descriptions / "Features.json", destination / "features.rs")
+destination = ROOT / "src/arm/generated"
+destination.mkdir(parents=True, exist_ok=True)
+cpu.generate(descriptions / "Features.json", destination / "mod.rs")
 (destination / "NOTICE.html").write_bytes(
     (descriptions / "docs/notice.html").read_bytes()
+)
+aarch64.generate(
+    source, descriptions / "Registers.json", ROOT / "src/aarch64/generated"
 )
 isa = f"ISA_AArch32_xml_A_profile-{revisions['aarch32']}"
 source = arm_source(cache, isa, "Exploration-Tools-AArch32-ISA/ISA_AArch32", Path(isa))

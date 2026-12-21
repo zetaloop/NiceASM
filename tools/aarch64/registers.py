@@ -5,10 +5,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
+from ..arm.fields import Spans, constant, declarations, decode_values, word_slices
+from ..arm.requirements import extent
+from ..arm.system import register_fields
 from . import float as fp
 from .effects import branch_test
-from .memory import Spans, constant, declarations, decode_values, read_address
-from .requirements import extent
+from .memory import read_address
 from .system import FIELDS, System
 
 if TYPE_CHECKING:
@@ -229,7 +231,7 @@ def emit(
     by_code("simd", "Operation", ((f, f.simd) for f in forms))
     lines.append("use crate::aarch64::effects::lookup::Lookup;")
     by_code("lookup", "Lookup", ((f, f.lookup) for f in forms))
-    qc = fp.fields(system.descriptions, "FPSR")["QC"]
+    qc = register_fields(system.descriptions, "FPSR")["QC"]
     lines.append(f"pub(in crate::aarch64) const QC:u32={qc.bit_length() - 1};")
     by_word("shift", "(Coverage,Coverage,bool)", ((f, f.shift) for f in forms))
     lines.append("use crate::aarch64::effects::matrix::Matrix;")
@@ -386,34 +388,6 @@ def lanes(op: str, decode: str, fields: Spans, mask: int, word: int) -> str:
     broadcast = role == "Load" and op.index("Mem{") < scan.start()
     registers = int(names.get("nreg", "1"))
     return f"Lanes{{step:{step},bits:{size},registers:{registers},limit:{limit},usage:Use::{role},check_sp:{str(check).lower()},broadcast:{str(broadcast).lower()}}}"
-
-
-def word_slices(op: str) -> Iterator[tuple[str, int]]:
-    for source in re.finditer(
-        r"\b(\w+)\s*(?::\s*bits\(128\))?\s*=\s*(?:V\{(?:128)?\}|Q)\(([dnma])(?:>>1)?\);",
-        op,
-    ):
-        variable = source[1]
-        tail = op[source.end() :]
-        # An assignment can still read the original value on its right-hand side.
-        if update := re.search(rf"\b{variable}\s*=(?!=)([^;]*);", tail):
-            tail = tail[: update.start()] + update[1]
-        uses = re.findall(rf"\b{variable}\b(?:\[([^]]+)\])?", tail)
-        if remove := re.search(rf"LSR\({variable}, (\d+)\)", tail):
-            assert uses == [""]
-            uses = [f"127:{remove[1]}"]
-        if not uses or not all(re.fullmatch(r"\d+:\d+", u) for u in uses):
-            continue
-        bits = 0
-        for use in uses:
-            high, low = map(int, use.split(":"))
-            bits |= ((1 << (high + 1)) - 1) ^ ((1 << low) - 1)
-        if bits != (1 << 128) - 1:
-            assert all(
-                (bits >> (32 * i)) & 0xFFFFFFFF in (0, 0xFFFFFFFF) for i in range(4)
-            )
-            words = sum(((bits >> (32 * i)) & 1) << i for i in range(4))
-            yield source[2], words
 
 
 def matrix(group: str, op: str) -> str:
@@ -1275,7 +1249,7 @@ def system_access(system: System, helpers: dict[str, str]) -> list[str]:
     ]
     pending = {}
     for reg, field in [("ISR_EL1", "A"), ("HCR_EL2", "VSE"), ("SCR_EL3", "DSE")]:
-        bit = fp.fields(system.descriptions, reg)[field]
+        bit = register_fields(system.descriptions, reg)[field]
         assert bit.bit_count() == 1
         pending["SERROR" if field == "A" else field] = bit.bit_length() - 1
     register_plans = {}

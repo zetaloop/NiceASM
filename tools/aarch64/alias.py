@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
+from ..arm.decode import pattern
+from ..arm.fields import Spans, span
 from . import vector
-from .decode import pattern
-from .memory import Spans, span
 
 if TYPE_CHECKING:
     from . import Form

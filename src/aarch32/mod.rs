@@ -17,9 +17,10 @@ pub use crate::Runs;
 pub use crate::arm::barrier::{
     BarrierAccess, BarrierCondition, BarrierEffect, BarrierKind, MaintenanceScope,
 };
-pub use crate::arm::features::Feature;
 pub use crate::arm::state::{StateAccess, StateOperation, StateResource};
-pub use crate::arm::{Access, Condition, Flag, FloatImm, Imm, MemoryDirection, MemoryOrder};
+pub use crate::arm::{
+    Access, Condition, Feature, Flag, FloatImm, Imm, MemoryDirection, MemoryOrder,
+};
 use alias::Binding;
 pub use alias::{Assembly, AssemblyTarget, Preferred, ThumbWidth, assemble};
 pub use block::{

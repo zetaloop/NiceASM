@@ -1,7 +1,7 @@
 import re
 from typing import TYPE_CHECKING
 
-from ..aarch64.requirements import RESOURCE, YES, Groups, either
+from ..arm.requirements import RESOURCE, YES, Groups, assuming
 from .vector import enabled
 
 if TYPE_CHECKING:
@@ -65,7 +65,7 @@ def generate(rows: list[Form], systems: list[list[Groups]]) -> list[str]:
 
     def rule(groups: Groups) -> int:
         return rules.setdefault(
-            either(tuple(tuple(t for t in g if t != "AA32") for g in groups)),
+            assuming(groups, {"AA32"}),
             len(rules),
         )
 

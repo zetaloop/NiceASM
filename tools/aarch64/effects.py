@@ -2,8 +2,7 @@ import re
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from .float import fields as register_fields
-from .memory import Spans, constant, declarations, span
+from ..arm.fields import Spans, constant, declarations, span
 
 if TYPE_CHECKING:
     from . import Form
@@ -257,34 +256,6 @@ def state(op: str) -> str:
         "Hint_WFET": "Wait",
     }
     return action(op, calls)
-
-
-def sync_fields(rows: list[dict], *, aarch32: bool = False) -> list[str]:
-    lines = ["pub(super) mod sync {"]
-    fields = {
-        "SCTLR_EL1": ["EIS", "IESB"],
-        "SCTLR2_EL1": ["NMEA"],
-        "HCR_EL2": ["TGE"],
-        "MDCR_EL2": ["TDE"],
-        "HCRX_EL2": ["FnXS", "SCTLR2En"],
-        "SCR_EL3": ["HXEn", "SCTLR2En", "EA", "NMEA"],
-    }
-    if aarch32:
-        fields["SCTLR_EL1"].append("CP15BEN")
-        fields["HCR_EL2"].append("E2H")
-    else:
-        fields["SCTLR_EL1"].append("EOS")
-        fields["SCTLR2_EL1"].extend(["TEIS", "TEOS"])
-        fields["SCR_EL3"].extend(["NS", "EEL2"])
-    for reg, names in fields.items():
-        bits = register_fields(rows, reg)
-        for name in names:
-            mask = bits[name]
-            assert mask.bit_count() == 1
-            lines.append(
-                f"pub const {reg.split('_')[0]}_{name.upper()}:u32={mask.bit_length() - 1};"
-            )
-    return [*lines, "}"]
 
 
 def dispatch(module: str, groups: dict[str, list[str]]) -> list[str]:

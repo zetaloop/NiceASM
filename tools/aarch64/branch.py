@@ -1,6 +1,6 @@
 import re
 
-from .memory import Spans
+from ..arm.fields import Spans
 
 
 def expansion(group: str, decode: str, fields: Spans, value: int) -> str:

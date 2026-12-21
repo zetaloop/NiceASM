@@ -6,6 +6,9 @@ from itertools import pairwise
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ..arm.decode import diagram, pattern, remaining
+from ..arm.fields import declarations, span
+from ..arm.system import register_fields, sync_fields
 from . import (
     alias,
     effects,
@@ -20,7 +23,7 @@ from . import (
 from . import float as fp
 from . import format as formatter
 from .branch import expansion
-from .decode import Patterns, diagram, identify, pattern, remaining
+from .decode import Patterns, identify
 from .requirements import Encoding
 from .selector import Selector
 from .vector import wire
@@ -413,7 +416,7 @@ def forms(
                 symbols = [
                     (
                         text(a),
-                        tuple(memory.span(f, fields) for f in references[text(a)]),
+                        tuple(span(f, fields) for f in references[text(a)]),
                     )
                     for a in syntax
                 ]
@@ -477,7 +480,7 @@ def forms(
                     target, branch = None, False
                 elif addressed:
                     body = decode + "\n" + post
-                    names = constants | memory.declarations(body)
+                    names = constants | declarations(body)
                     before, _, address = (
                         text(template).split(maxsplit=1)[1].rpartition("[")
                     )
@@ -621,7 +624,7 @@ def forms(
                     assert tuple(s for s, _ in symbols[-2:]) == ("<imm>", "<shift>")
                     ((_, width),) = symbols[-2][1]
                     ((select, count),) = symbols[-1][1]
-                    names = memory.declarations(decode)
+                    names = declarations(decode)
                     if match := re.fullmatch(
                         r"if (\w+) == '0' then Zeros\{(\d+)\}::(\w+) else \3::Zeros\{\2\}",
                         names["imm"],
@@ -732,7 +735,7 @@ def forms(
                     )
                     if "<imm>" in roles:
                         imm = definitions["<imm>"].attrib["encodedin"]
-                        assert memory.declarations(decode)["imm"] == f"UInt({imm}) + 1"
+                        assert declarations(decode)["imm"] == f"UInt({imm}) + 1"
                         defaults.append((roles["<imm>"], 0, "Operand::Immediate(1)"))
                         pattern_slots.append(f"Slot::Biased({wire(roles['<imm>'])},1)")
                     slots = tuple(pattern_slots)
@@ -863,7 +866,7 @@ def forms(
                     excluded = tuple(dict.fromkeys(reserved))
                     target, branch = None, False
                 elif entry[0] in {"floatimm", "float2fix"}:
-                    names = memory.declarations(decode)
+                    names = declarations(decode)
                     symbol, parts = symbols[-1]
                     if symbol == "<fbits>":
                         relation = re.fullmatch(
@@ -1342,10 +1345,10 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
     lines.extend(formatter.generate(rows))
     output.mkdir(parents=True, exist_ok=True)
     sysregs = system.generate(register_source, source, output / "system.rs")
-    lines.extend(effects.sync_fields(sysregs.descriptions))
+    lines.extend(sync_fields(sysregs.descriptions))
     lines.extend(memory.transfers(rows, sysregs))
     requirements.generate(rows, sysregs, source, output / "requirements.rs")
-    nep = fp.fields(sysregs.descriptions, "FPCR")["NEP"]
+    nep = register_fields(sysregs.descriptions, "FPCR")["NEP"]
     lines.append(f"pub(super) const NEP:u32={nep.bit_length() - 1};")
     registers.emit(
         rows, int(constants["MAX_PL"]), output / "registers.rs", sysregs, shared

@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
-from ..aarch64.decode import pattern
+from ..arm.decode import pattern
 
 if TYPE_CHECKING:
     from . import Form

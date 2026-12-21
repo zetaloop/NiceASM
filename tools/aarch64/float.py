@@ -3,7 +3,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .memory import Spans, declarations, span
+from ..arm.fields import Spans, declarations, span
+from ..arm.system import register_fields
 
 if TYPE_CHECKING:
     from . import Form
@@ -363,31 +364,6 @@ def merge(op: str, decode: str, fields: Spans) -> tuple[int, bool] | None:
     return pos, accumulator
 
 
-def fields(
-    rows: list[dict],
-    register: str,
-    features: dict[str, int] | None = None,
-    *,
-    state: str = "AArch64",
-) -> dict[str, int]:
-    (reg,) = (r for r in rows if r.get("state") == state and r["name"] == register)
-    result = {}
-    for layout in reg["fieldsets"]:
-        for entry in layout["values"]:
-            (part,) = entry["rangeset"]
-            for f in [entry, *(a["field"] for a in entry.get("fields", ()))]:
-                if f.get("name"):
-                    result[f["name"]] = ((1 << part["width"]) - 1) << part["start"]
-            if features is not None:
-                for alt in entry.get("fields", ()):
-                    if name := alt["field"].get("name"):
-                        test = alt["condition"]
-                        assert test["name"] == "IsFeatureImplemented"
-                        feature = test["arguments"][0]["value"].removeprefix("FEAT_")
-                        features[feature] = features.get(feature, 0) | result[name]
-    return result
-
-
 def product(op: str, decode: str) -> str:
     if "ZAvector{" in op:
         if "FP16FP8DotAddFP16_ZA(" in op:
@@ -430,9 +406,9 @@ def product(op: str, decode: str) -> str:
 
 def generate(forms: list[Form], rows: list[dict], helpers: dict[str, str]) -> list[str]:
     features: dict[str, int] = {}
-    control = fields(rows, "FPCR", features)
-    status = fields(rows, "FPSR")
-    fpmr = fields(rows, "FPMR")
+    control = register_fields(rows, "FPCR", features)
+    status = register_fields(rows, "FPSR")
+    fpmr = register_fields(rows, "FPMR")
     products: defaultdict[str, list[str]] = defaultdict(list)
     for form in forms:
         if form.product:

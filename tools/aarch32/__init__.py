@@ -5,7 +5,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .. import names
-from ..aarch64.decode import diagram, node_dispatch, pattern
+from ..arm.decode import diagram, node_dispatch, pattern
 from . import effects, structure, system, vector
 
 type Fields = dict[str, tuple[int, int]]

@@ -3,8 +3,8 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+from ..arm.decode import diagram
 from .alias import Alias, SystemSpelling, document
-from .decode import diagram
 
 
 @dataclass(frozen=True)

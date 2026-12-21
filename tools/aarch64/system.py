@@ -4,35 +4,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ..arm.decode import pattern
+from ..arm.fields import Spans, span
+from ..arm.system import value
 from . import storage
 from .alias import Alias, condition, document
-from .decode import pattern
-from .memory import Spans, span
 from .sysop import operations
 
 FIELDS = ("op0", "op1", "CRn", "CRm", "op2")
-
-
-def value(node: dict, variable: str, index: int) -> int:
-    expr = node["value"]
-    if node["_type"] == "Values.EquationValue":
-        assert expr == variable
-        (part,) = node["slice"]
-        return index >> part["start"] & ((1 << part["width"]) - 1)
-    parts = re.findall(r"'[01]+'|\w+\[\d+(?::\d+)?\]", expr)
-    assert ":".join(parts) == expr
-    result = 0
-    for part in parts:
-        if part.startswith("'"):
-            literal = part.strip("'")
-            result = result << len(literal) | int(literal, 2)
-        else:
-            m = re.fullmatch(r"(\w+)\[(\d+)(?::(\d+))?\]", part)
-            assert m is not None and m[1] == variable
-            end, start = int(m[2]), int(m[3] or m[2])
-            width = end - start + 1
-            result = result << width | (index >> start & ((1 << width) - 1))
-    return result
 
 
 def registers(

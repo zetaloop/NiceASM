@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from xml.etree import ElementTree as ET
 
-from .memory import Spans, declarations, span
+from ..arm.fields import Spans, declarations, span
 
 type Wire = tuple[tuple[int, int], ...]
 
