@@ -303,6 +303,13 @@ impl Preferred<'_> {
         self.name
     }
 
+    pub(super) fn wide_suffix(&self) -> bool {
+        // Narrow PUSH and POP require aligned accesses, unlike single-register STR and LDR.
+        self.inst.code.wide_suffix()
+            || matches!(self.args, Arguments::Stack(list) if list.is_power_of_two())
+                && self.inst.code.form().encoding == super::Encoding::Wide
+    }
+
     pub(super) fn invalid_bits(&self) -> bool {
         matches!(self.args, Arguments::Bits(bits) if !bits.valid())
     }

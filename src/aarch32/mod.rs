@@ -386,7 +386,7 @@ impl fmt::Display for Instruction {
         {
             write!(f, "{c}")?;
         }
-        if self.code.wide_suffix() {
+        if preferred.wide_suffix() {
             f.write_str(".w")?;
         }
         f.write_str(suffix)?;
