@@ -355,7 +355,7 @@ impl fmt::Display for Instruction {
                 let list = self.list();
                 list.count == 0 || list.registers().is_none()
             }
-            || preferred.bits.is_some_and(|bits| !bits.valid())
+            || preferred.invalid_bits()
             || matches!(self.code.binding(), Binding::Repeated)
                 && matches!(self.operand(1), Some(Operand::Immediate(n)) if (n.value() as i64) < 0)
             || matches!(self.code.binding(), Binding::Singles) && preferred.operands().len() == 3

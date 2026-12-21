@@ -150,99 +150,150 @@ impl ShiftKind {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Arguments {
+    Direct,
+    Stack(u16),
+    CoprocessorMemory,
+    Coprocessor,
+    Shift(Shift),
+    Multiply,
+    Repeat,
+    Singles(u8),
+    Pair(Register),
+    Bits(BitRange),
+}
+
 /// Assembly spelling of an instruction, including tied and implicit operands.
 pub struct Preferred<'a> {
     inst: &'a Instruction,
     name: Mnemonic,
-    count: usize,
-    stack: Option<u16>,
-    pub(super) bits: Option<BitRange>,
+    slots: &'static [Slot],
+    count: u8,
+    args: Arguments,
 }
 
 impl Instruction {
     pub fn preferred(&self) -> Preferred<'_> {
-        let mut name = self.mnemonic();
         use Mnemonic as M;
-        let mut count = self.code.slots().len();
-        let last = match name {
+        let mut name = self.mnemonic();
+        let mut slots = self.code.slots();
+        let mut count = slots.len();
+        let mut args = Arguments::Direct;
+        match name {
             M::LDC | M::STC => {
                 count += 2;
-                None
+                args = Arguments::CoprocessorMemory;
             }
-            M::MRC | M::MCR => {
-                count = 6;
-                None
+            M::MRC | M::MCR | M::MRRC | M::MCRR => {
+                count = if matches!(name, M::MRC | M::MCR) {
+                    6
+                } else {
+                    5
+                };
+                args = Arguments::Coprocessor;
             }
-            M::MRRC | M::MCRR => {
-                count = 5;
-                None
+            M::VLDM | M::VSTMDB if slots[0].read(self) == Register::SP.writeback() => {
+                name = if name == M::VLDM { M::VPOP } else { M::VPUSH };
+                slots = &slots[1..];
+                count = 1;
             }
-            _ => self.operands().next_back(),
-        };
-        let mut bits = None;
-        let mut stack = None;
-        if matches!(name, M::VLDM | M::VSTMDB) && self.operand(0) == Some(Register::SP.writeback())
-        {
-            name = if name == M::VLDM { M::VPOP } else { M::VPUSH };
-            count = 1;
-        } else if let Some(Operand::List(list)) = last
-            && matches!(name, M::LDM | M::STMDB)
-            && self.operand(0) == Some(Register::SP.writeback())
-            && list.count_ones() > 1
-        {
-            name = if name == M::LDM { M::POP } else { M::PUSH };
-            count = 1;
-            stack = Some(list);
-        } else if let Some(Operand::Memory(mem)) = last
-            && ((name == M::LDR && mem == Memory::post(Register::SP, 4))
-                || (name == M::STR && mem == Memory::pre(Register::SP, -4)))
-            && let Some(Operand::Register(rt)) = self.operand(0)
-        {
-            name = if name == M::LDR { M::POP } else { M::PUSH };
-            count = 1;
-            stack = Some(1 << rt as u8);
-        } else if let Some(Operand::Bits(range)) = last {
-            bits = Some(range);
-            count += usize::from(range.valid());
-        } else if let Some(Operand::Shift(Shift::Immediate(ShiftKind::Lsl | ShiftKind::Ror, 0))) =
-            last
-        {
-            count -= 1;
-        } else if name == Mnemonic::MOV || name == Mnemonic::MOVS {
-            let flags = name == Mnemonic::MOVS;
-            match last {
-                Some(Operand::Shift(Shift::Rrx)) => {
-                    name = if flags { Mnemonic::RRXS } else { Mnemonic::RRX };
-                    count -= 1;
+            M::LDM | M::STMDB => {
+                if slots[0].read(self) == Register::SP.writeback()
+                    && let Operand::List(list) = slots[1].read(self)
+                    && list.count_ones() > 1
+                {
+                    name = if name == M::LDM { M::POP } else { M::PUSH };
+                    count = 1;
+                    args = Arguments::Stack(list);
                 }
-                Some(Operand::Shift(Shift::Immediate(k, _) | Shift::Register(k, _))) => {
-                    name = k.mnemonic(flags)
+            }
+            M::LDR | M::STR => {
+                if let Operand::Memory(mem) = slots[1].read(self)
+                    && ((name == M::LDR && mem == Memory::post(Register::SP, 4))
+                        || (name == M::STR && mem == Memory::pre(Register::SP, -4)))
+                    && let Operand::Register(rt) = slots[0].read(self)
+                {
+                    name = if name == M::LDR { M::POP } else { M::PUSH };
+                    count = 1;
+                    args = Arguments::Stack(1 << rt as u8);
                 }
-                _ => {}
             }
-        } else if name == M::VORR && self.operand(1) == last {
-            name = M::VMOV;
-            count = 2;
-        } else if self.code == Code::MUL_T1 || matches!(self.code.binding(), Binding::Repeated) {
-            count = 3;
-        } else if matches!(self.code.binding(), Binding::Singles) {
-            if !self
-                .operands()
-                .any(|r| r == Operand::Vector(super::VReg::S31))
-            {
-                count += 1;
+            M::VORR if slots[1].read(self) == slots[2].read(self) => {
+                name = M::VMOV;
+                count = 2;
             }
-        } else if matches!(self.code.binding(), Binding::Pair)
-            && self.operand(count - 2) != Some(Register::PC.into())
-        {
-            count += 1;
+            _ if self.code == Code::MUL_T1 => {
+                count = 3;
+                args = Arguments::Multiply;
+            }
+            _ => match slots.last() {
+                Some(s @ Slot::Bits { .. }) => {
+                    let Operand::Bits(range) = s.read(self) else {
+                        unreachable!()
+                    };
+                    count += usize::from(range.valid());
+                    args = Arguments::Bits(range);
+                }
+                Some(
+                    s @ (Slot::Shift(..)
+                    | Slot::FixedShift(..)
+                    | Slot::Rotate(..)
+                    | Slot::Variable(..)
+                    | Slot::RegShift(_)),
+                ) => {
+                    let Operand::Shift(shift) = s.read(self) else {
+                        unreachable!()
+                    };
+                    let flags = name == M::MOVS;
+                    match shift {
+                        Shift::Immediate(ShiftKind::Lsl | ShiftKind::Ror, 0) => count -= 1,
+                        Shift::Rrx if flags || name == M::MOV => {
+                            name = if flags { M::RRXS } else { M::RRX };
+                            count -= 1;
+                        }
+                        Shift::Immediate(k, _) | Shift::Register(k, _)
+                            if flags || name == M::MOV =>
+                        {
+                            name = k.mnemonic(flags);
+                            args = Arguments::Shift(shift);
+                        }
+                        _ => {}
+                    }
+                }
+                _ => match self.code.binding() {
+                    Binding::Repeated => {
+                        count = 3;
+                        args = Arguments::Repeat;
+                    }
+                    Binding::Singles => {
+                        let first = if matches!(slots[0], Slot::Vector(..)) {
+                            0
+                        } else {
+                            2
+                        };
+                        if slots[first].read(self) != Operand::Vector(super::VReg::S31) {
+                            count += 1;
+                            args = Arguments::Singles(first as u8);
+                        }
+                    }
+                    Binding::Pair
+                        if let Operand::Register(r) = slots[count - 2].read(self)
+                            && r != Register::PC =>
+                    {
+                        count += 1;
+                        args = Arguments::Pair(Register::ALL[r as usize + 1]);
+                    }
+                    _ => {}
+                },
+            },
         }
         Preferred {
             inst: self,
             name,
-            count,
-            stack,
-            bits,
+            slots,
+            count: count as u8,
+            args,
         }
     }
 }
@@ -251,86 +302,56 @@ impl Preferred<'_> {
     pub fn mnemonic(&self) -> Mnemonic {
         self.name
     }
+
+    pub(super) fn invalid_bits(&self) -> bool {
+        matches!(self.args, Arguments::Bits(bits) if !bits.valid())
+    }
+
     pub fn operand(&self, i: usize) -> Option<Operand> {
-        if i >= self.count {
+        let count = usize::from(self.count);
+        if i >= count {
             return None;
         }
-        if let Some(list) = self.stack {
-            return Some(Operand::List(list));
-        }
-        if matches!(self.name, Mnemonic::VPUSH | Mnemonic::VPOP) {
-            return self.inst.operand(1);
-        }
-        if matches!(self.name, Mnemonic::LDC | Mnemonic::STC) {
-            return match i {
-                0 => Some(Operand::Coprocessor(14)),
-                1 => Some(Operand::CpRegister(5)),
-                _ => self.inst.operand(i - 2),
-            };
-        }
-        if matches!(
-            self.name,
-            Mnemonic::MRC | Mnemonic::MCR | Mnemonic::MRRC | Mnemonic::MCRR
-        ) {
-            return Some(self.inst.coprocessor_operand(i));
-        }
-        if self.inst.code == Code::MUL_T1 && i == 2 {
-            return self.inst.operand(0);
-        }
-        if matches!(self.inst.code.binding(), Binding::Repeated) {
-            return self.inst.operand(i.saturating_sub(1));
-        }
-        if matches!(self.inst.code.binding(), Binding::Singles) && self.count == 4 {
-            let first = if matches!(self.inst.operand(0), Some(Operand::Vector(_))) {
-                0
-            } else {
-                2
-            };
-            if i == first + 1 {
-                let Operand::Vector(r) = self.inst.operand(first)? else {
-                    unreachable!()
-                };
-                return Some(r.next_single()?.into());
-            }
-            return self.inst.operand(i - usize::from(i > first + 1));
-        }
-        if matches!(self.inst.code.binding(), Binding::Pair)
-            && self.count > self.inst.code.slots().len()
-        {
-            if i + 1 == self.count {
-                return self.inst.operand(i - 1);
-            }
-            if i + 2 == self.count {
-                let Operand::Register(r) = self.inst.operand(i - 1)? else {
-                    unreachable!()
-                };
-                return Some(Register::ALL[r as usize + 1].into());
-            }
-        }
-        if let Some(bits) = self.bits
-            && bits.valid()
-            && i + 2 >= self.count
-        {
-            return Some(Operand::from(if i + 1 == self.count {
-                bits.msb - bits.lsb + 1
-            } else {
-                bits.lsb
-            }));
-        }
-        let op = self.inst.operand(i)?;
-        if self.name != self.inst.mnemonic() {
-            match op {
-                Operand::Shift(Shift::Immediate(_, v)) => {
-                    return Some(v.into());
+        let read = |i: usize| self.slots[i].read(self.inst);
+        Some(match self.args {
+            Arguments::Direct => read(i),
+            Arguments::Stack(list) => Operand::List(list),
+            Arguments::CoprocessorMemory => match i {
+                0 => Operand::Coprocessor(14),
+                1 => Operand::CpRegister(5),
+                _ => read(i - 2),
+            },
+            Arguments::Coprocessor => self.inst.coprocessor_operand(i),
+            Arguments::Multiply => read(if i == 2 { 0 } else { i }),
+            Arguments::Repeat => read(i.saturating_sub(1)),
+            Arguments::Singles(first) => {
+                let first = usize::from(first);
+                if i == first + 1 {
+                    let Operand::Vector(reg) = read(first) else {
+                        unreachable!()
+                    };
+                    reg.next_single()?.into()
+                } else {
+                    read(i - usize::from(i > first + 1))
                 }
-                Operand::Shift(Shift::Register(_, r)) => return Some(r.into()),
-                _ => {}
             }
-        }
-        Some(op)
+            Arguments::Pair(second) if i + 2 == count => second.into(),
+            Arguments::Pair(_) => read(i - usize::from(i + 1 == count)),
+            Arguments::Bits(bits) if bits.valid() && i + 2 >= count => {
+                Operand::from(if i + 1 == count {
+                    bits.msb - bits.lsb + 1
+                } else {
+                    bits.lsb
+                })
+            }
+            Arguments::Shift(Shift::Immediate(_, n)) if i + 1 == count => n.into(),
+            Arguments::Shift(Shift::Register(_, r)) if i + 1 == count => r.into(),
+            _ => read(i),
+        })
     }
+
     pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + DoubleEndedIterator + '_ {
-        (0..self.count).map(|i| self.operand(i).unwrap())
+        (0..usize::from(self.count)).map(|i| self.operand(i).unwrap())
     }
 }
 
