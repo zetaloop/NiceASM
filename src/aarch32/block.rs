@@ -148,6 +148,7 @@ impl BlockLayout {
 #[derive(Clone, Copy)]
 enum Input {
     Original(Decoded),
+    Raw(Decoded),
     Exact(Instruction),
     Flexible(Instruction, Option<super::ThumbWidth>),
     Offset(Instruction),
@@ -156,7 +157,7 @@ enum Input {
 impl Input {
     fn inst(&self) -> &Instruction {
         match self {
-            Self::Original(r) => r.instruction(),
+            Self::Original(r) | Self::Raw(r) => r.instruction(),
             Self::Exact(i) | Self::Flexible(i, _) | Self::Offset(i) => i,
         }
     }
@@ -208,13 +209,17 @@ impl Input {
                 }
             }
         }
-        if inst.bx_pc() {
+        if inst.bx_pc() && !matches!(self, Self::Raw(_)) {
             let dest = inst.branch_at(ip).ok_or(Encode(Error::Alignment))?;
             if destination.is_some() && inst.target != dest {
                 return Err(Encode(Error::Displacement));
             }
         }
         let bytes = match self {
+            Self::Raw(r) => {
+                out.extend_from_slice(r.bytes());
+                return Ok(());
+            }
             Self::Original(r) => r.rebuild(&inst, ip),
             Self::Exact(_) => encode(&inst, ip),
             Self::Flexible(..) => inst.relaxed(ip, size, out),
@@ -286,6 +291,41 @@ impl Block {
 
     pub fn is_empty(&self) -> bool {
         self.nodes.iter().all(|n| matches!(n, Node::Place(_)))
+    }
+
+    /// Appends assembly in the current ISA and IT state. Labels are local to this source.
+    pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
+        let (nodes, data, alternatives) =
+            (self.nodes.len(), self.data.len(), self.alternatives.len());
+        let (labels, state, aligned) = (self.labels, self.state, self.aligned_in_it);
+        if let Err(error) = super::text::append(self, self.isa, source) {
+            self.nodes.truncate(nodes);
+            self.data.truncate(data);
+            self.alternatives.truncate(alternatives);
+            self.labels = labels;
+            self.state = state;
+            self.aligned_in_it = aligned;
+            return Err(error);
+        }
+        Ok(self)
+    }
+
+    pub(super) fn assembly_error(&self) -> bool {
+        matches!(self.nodes.last(), Some(Node::Error(..)))
+    }
+
+    pub(super) fn raw_thumb(&mut self, word: u32, len: usize) -> crate::text::Result<()> {
+        let bits = if len == 4 { word.rotate_left(16) } else { word };
+        let bytes = bits.to_le_bytes();
+        let mut decoder = super::Decoder::thumb(&bytes[..len], 0, self.state);
+        let record = decoder
+            .decode_record()
+            .map_err(|_| "invalid Thumb instruction word")?;
+        if len != decoder.position() || len == 2 && word > u16::MAX.into() {
+            return Err("incorrect Thumb width");
+        }
+        self.append(Input::Raw(record), None);
+        Ok(())
     }
 
     pub fn label(&mut self) -> Label {

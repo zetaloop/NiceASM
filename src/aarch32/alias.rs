@@ -345,6 +345,27 @@ impl Code {
         let build = |args: &[Operand]| Instruction::new(self, slot, cond, args);
         let slots = self.slots();
         if let [
+            prefix @ ..,
+            Operand::Immediate(byte),
+            Operand::Immediate(rotation),
+        ] = ops
+            && prefix.len() + 1 == slots.len()
+            && matches!(self.expansion(), Some(super::Expansion::Arm))
+            && matches!(slots.last(), Some(Slot::Modified))
+        {
+            let n = rotation.value();
+            if byte.value() > 255 || n > 30 || n & 1 != 0 {
+                return Err(Error::Operand);
+            }
+            let value = (byte.value() as u32).rotate_right(n as u32);
+            let op = if n != 0 && value <= 255 {
+                Operand::RotatedImmediate(value as u8)
+            } else {
+                value.into()
+            };
+            return Instruction::build(self, slot, cond, |i| prefix.get(i).copied().unwrap_or(op));
+        }
+        if let [
             Operand::Coprocessor(cp),
             Operand::Immediate(opc1),
             rt,

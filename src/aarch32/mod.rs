@@ -11,6 +11,7 @@ mod operand;
 mod record;
 mod relative;
 mod system;
+pub mod text;
 
 pub use crate::Runs;
 pub use crate::arm::barrier::{
