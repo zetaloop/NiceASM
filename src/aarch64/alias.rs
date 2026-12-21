@@ -62,9 +62,14 @@ impl Preferred<'_> {
 impl Instruction {
     #[inline]
     pub fn preferred(&self) -> Preferred<'_> {
+        let code = self.code.0 as usize;
         Preferred {
             instruction: self,
-            spelling: generated::preferred(self),
+            spelling: if generated::ALIAS_CODES[code >> 6] & (1 << (code & 63)) == 0 {
+                Spelling(self.code.0)
+            } else {
+                generated::preferred(self)
+            },
         }
     }
 

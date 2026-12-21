@@ -519,6 +519,10 @@ def emit(
     spellings = [(f.mnemonic, f.readers) for f in rows]
     indices = {spelling: i for i, spelling in enumerate(spellings)}
     preferred = []
+    aliases = [0] * ((len(rows) + 63) // 64)
+    for i, f in enumerate(rows):
+        if any(a.preferred for a in f.aliases):
+            aliases[i >> 6] |= 1 << (i & 63)
     system: defaultdict[str, list[str]] = defaultdict(list)
     recipes: defaultdict[
         tuple[str, str, int], list[tuple[tuple[str, ...], tuple[str, ...]]]
@@ -630,6 +634,7 @@ def emit(
     lines.extend(
         [
             "]; let (n,row)=&OPERANDS[self.0 as usize]; &row[..*n as usize] } }",
+            f"pub(super) static ALIAS_CODES: [u64; {len(aliases)}] = {aliases};",
             "pub(super) fn preferred(inst: &Instruction) -> Spelling {",
             "let bits = inst.fields; match inst.code {",
             *preferred,
