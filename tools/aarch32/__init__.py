@@ -730,6 +730,7 @@ class Form:
         if not checks:
             return ""
         (test,) = checks
+        assert self.encoding == "Arm" or "InITBlock()" in test
         if self.group in VECTOR | FP_MEMORY:
             return vector.constraints(self, checks)
         if test == "cond != '1110'":
@@ -1349,10 +1350,13 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         lines.append(
             "pub fn name(self)->&'static str {Self::NAMES.get(self.0 as usize)} }"
         )
+    flags = [effects.flags(f) for f in rows]
+    constraints = [f.execution_constraint() or "false" for f in rows]
     lines.append(f"pub(super) static FORMS: [Form;{len(rows)}] = [")
-    for f in rows:
+    for f, rule, constraint in zip(rows, flags, constraints, strict=True):
         lines.append(
-            f"Form{{encoding:Encoding::{f.encoding},value:{f.value | f.default:#x},mnemonic:Mnemonic::{f.mnemonic},predicate:Predicate::{f.predicate()}}},"
+            f"Form{{encoding:Encoding::{f.encoding},value:{f.value | f.default:#x},mnemonic:Mnemonic::{f.mnemonic},predicate:Predicate::{f.predicate()},"
+            f"has_flags:{str(rule != 'FlagEffects::default()').lower()},constrained_condition:{str(constraint != 'false').lower()}}},"
         )
     lines.append("];")
     lines.append("impl Code {")
@@ -1407,7 +1411,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         ),
         (
             "flag_effects(self,inst:&Instruction)->FlagEffects",
-            [effects.flags(f) for f in rows],
+            flags,
             "FlagEffects::default()",
         ),
         (
@@ -1432,7 +1436,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         ),
         (
             "execution_constraint(self,inst:&Instruction)->bool",
-            [f.execution_constraint() or "false" for f in rows],
+            constraints,
             "false",
         ),
         (

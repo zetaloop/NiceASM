@@ -25,7 +25,8 @@ pub(super) use storage::Transfer;
 pub use storage::{Environment, Mode, Storage};
 
 use super::{
-    Access, Condition, Flag, Instruction, Operand, Psr, Register, Runs, Shift, ShiftKind, cpu,
+    Access, Condition, Encoding, Flag, Instruction, ItSlot, Operand, Psr, Register, Runs, Shift,
+    ShiftKind, cpu,
 };
 
 pub(super) enum Rule {
@@ -225,6 +226,12 @@ impl RegisterAccess {
 }
 
 impl Instruction {
+    fn checks_execution(&self) -> bool {
+        let form = self.code.form();
+        form.constrained_condition
+            && (form.encoding == Encoding::Arm || self.slot != ItSlot::Outside)
+    }
+
     pub fn effects(&self) -> Effects<'_> {
         Effects {
             instruction: self,
@@ -304,7 +311,18 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     }
 
     pub fn flags(&self) -> FlagEffects {
-        self.flag_access(false).0
+        let inst = self.instruction;
+        if inst.code.form().has_flags
+            || inst.checks_execution()
+            || matches!(self.original, Original::Condition(_))
+        {
+            return self.flag_access(false).0;
+        }
+        let read = inst.condition().map_or(0, Condition::flags_read);
+        if read == 0 || self.unsupported(&mut cpu::Inputs::default()) {
+            return FlagEffects::default();
+        }
+        FlagEffects::access(read, 0)
     }
 
     fn flag_access(&self, test_condition: bool) -> (FlagEffects, Option<bool>, Option<u8>) {
@@ -316,7 +334,12 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
 
     fn evaluate(&self, test_condition: bool) -> (FlagEffects, Option<bool>, Option<u8>) {
         let inst = self.instruction;
-        let mut flags = inst.code.flag_effects(inst);
+        let form = inst.code.form();
+        let mut flags = if form.has_flags {
+            inst.code.flag_effects(inst)
+        } else {
+            FlagEffects::default()
+        };
         let mut execute = Some(true);
         if (flags.written == FlagEffects::APSR || flags.read == FlagEffects::APSR)
             && let Some(transfer) = inst.code.transfer(inst)
@@ -329,7 +352,9 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             Original::Condition(c) => Some(c),
             _ => None,
         };
-        if raw_condition.is_some() || inst.code.execution_constraint(inst) {
+        if raw_condition.is_some()
+            || inst.checks_execution() && inst.code.execution_constraint(inst)
+        {
             if execute != Some(false) {
                 let c = raw_condition
                     .or_else(|| inst.condition())

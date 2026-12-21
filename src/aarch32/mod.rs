@@ -112,6 +112,8 @@ struct Form {
     value: u32,
     mnemonic: Mnemonic,
     predicate: Predicate,
+    has_flags: bool,
+    constrained_condition: bool,
 }
 
 impl Code {
