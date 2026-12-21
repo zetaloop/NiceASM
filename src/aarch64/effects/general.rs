@@ -87,8 +87,8 @@ impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
             }
             _ => None,
         };
-        let mode = self.mode;
-        let lengths = VectorLengths::current(mode.vl_bytes);
+        let env = self.env;
+        let lengths = VectorLengths::current(env.vl_bytes);
         let conditional = matches!(plan, Load) && inst.unpredictable();
         Some(
             group
@@ -96,7 +96,7 @@ impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
                 .chain(second)
                 .enumerate()
                 .flat_map(move |(i, r)| {
-                    let storage = r.register.storage(mode).unwrap();
+                    let storage = r.register.storage(env).unwrap();
                     let write = matches!(plan, Load) || matches!(plan, Exchange(_)) && i == 1;
                     let read = if let Some(index) = r.index() {
                         let size = 8 * u32::from(r.arrangement().unwrap().element_bytes());
@@ -128,8 +128,8 @@ impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
     }
 
     pub(super) fn general(&self) -> impl Iterator<Item = RegisterAccess<Runs>> {
-        let mode = self.mode;
-        let lengths = VectorLengths::current(mode.vl_bytes);
+        let env = self.env;
+        let lengths = VectorLengths::current(env.vl_bytes);
         let inst = self.instruction;
         let word = inst.fields;
         let plan = registers::general(inst.code);
@@ -144,7 +144,7 @@ impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
             .enumerate()
             .filter_map(move |(i, &(field, role))| {
                 let reg = field.register(word);
-                let storage = reg.storage(mode)?;
+                let storage = reg.storage(env)?;
                 if taken == Some(false) || terms[..i].iter().any(|(f, _)| f.register(word) == reg) {
                     return None;
                 }
@@ -159,7 +159,7 @@ impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
         let writes = plan.writes;
         let writes = writes.iter().enumerate().filter_map(move |(i, &field)| {
             let reg = field.register(word);
-            let storage = reg.storage(mode)?;
+            let storage = reg.storage(env)?;
             if taken == Some(false) || writes[..i].iter().any(|f| f.register(word) == reg) {
                 return None;
             }

@@ -40,7 +40,7 @@ pub enum ExceptionLevel {
 
 /// Known execution state for resolving architectural register accesses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Mode {
+pub struct Environment {
     pub el: Option<ExceptionLevel>,
     pub spsel: Option<bool>,
     /// Effective host state of EL2 (ELIsInHost(EL2)).
@@ -115,13 +115,13 @@ impl Paths {
     }
 }
 
-impl Default for Mode {
+impl Default for Environment {
     fn default() -> Self {
         Self::UNKNOWN
     }
 }
 
-impl Mode {
+impl Environment {
     const UNKNOWN: Self = Self {
         el: None,
         spsel: None,
@@ -172,9 +172,9 @@ impl Mode {
 }
 
 impl Register {
-    pub const fn storage(self, mode: Mode) -> Option<Storage> {
+    pub const fn storage(self, env: Environment) -> Option<Storage> {
         match self.root() {
-            Some(Self::SP) => Some(mode.stack_pointer()),
+            Some(Self::SP) => Some(env.stack_pointer()),
             Some(r) => Some(Storage::Register(r)),
             None => None,
         }
@@ -202,7 +202,7 @@ impl Binding {
 }
 
 impl SysReg {
-    const fn binding(self, mode: Mode, write: Option<bool>) -> Option<Binding> {
+    const fn binding(self, env: Environment, write: Option<bool>) -> Option<Binding> {
         use generated::system::{CONTEXTS, OFFSETS, ROUTES};
         if self.0 & 0x8000 != 0 {
             return Some(Binding::Register(self));
@@ -212,7 +212,7 @@ impl SysReg {
         if i == end {
             return Some(Binding::Register(self));
         }
-        let contexts = mode.contexts();
+        let contexts = env.contexts();
         let mut result = None;
         while i < end {
             let (mask, binding) = ROUTES[i];
@@ -234,13 +234,13 @@ impl SysReg {
     }
 
     /// Resolves the selected bank. A memory redirection or an unavailable route has no register storage.
-    pub const fn storage(self, mode: Mode) -> Option<Storage> {
+    pub const fn storage(self, env: Environment) -> Option<Storage> {
         let register = if self.0 & 0x8000 != 0 {
             Self::lookup(self.0, 3)
         } else {
             self
         };
-        match register.binding(mode, None) {
+        match register.binding(env, None) {
             Some(binding) => binding.storage(register),
             None => None,
         }
@@ -251,7 +251,7 @@ impl SysReg {
 #[derive(Debug, Clone, Copy)]
 pub struct Effects<'a, V = (), C = fn(Feature) -> Option<bool>> {
     instruction: &'a Instruction,
-    mode: Mode,
+    env: Environment,
     values: V,
     cpu: Option<&'a C>,
 }
@@ -260,7 +260,7 @@ impl Instruction {
     pub const fn effects(&self) -> Effects<'_> {
         Effects {
             instruction: self,
-            mode: Mode::UNKNOWN,
+            env: Environment::UNKNOWN,
             values: (),
             cpu: None,
         }
@@ -309,37 +309,37 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
         if paths.empty() {
             return None;
         }
-        let mut mode = self.mode;
+        let mut env = self.env;
         let tables = if let Some(kind) = execution.transition {
             let tables = self.transition(kind)?;
             if let Some(el) = tables.level() {
-                mode.el = Some(el);
+                env.el = Some(el);
             }
             Some(tables)
         } else {
             None
         };
         if execution.gcs.is_some()
-            && mode.gcs != Some(false)
+            && env.gcs != Some(false)
             && self.feature(Feature::GCS) == Some(false)
         {
-            mode.gcs = Some(false);
+            env.gcs = Some(false);
         }
         if !paths.normal {
-            mode.streaming = Some(true);
-            mode.vl_bytes = mode.vl_bytes.or(mode.svl_bytes);
-            mode.svl_bytes = mode.vl_bytes;
+            env.streaming = Some(true);
+            env.vl_bytes = env.vl_bytes.or(env.svl_bytes);
+            env.svl_bytes = env.vl_bytes;
         } else if !(paths.full || paths.restricted) {
-            mode.streaming = Some(false);
+            env.streaming = Some(false);
         }
         if paths.full != paths.restricted {
-            mode.full_a64 = Some(paths.full);
+            env.full_a64 = Some(paths.full);
         }
         Some((
             Effects {
                 instruction: self.instruction,
                 values: &self.values,
-                mode,
+                env,
                 cpu: self.cpu,
             },
             tables,
@@ -347,7 +347,7 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     }
 
     fn execution(&self, execution: &Execution, inputs: &mut cpu::Inputs) -> Paths {
-        let mode = self.mode;
+        let env = self.env;
         if let Some(cpu) = self.cpu
             && self.instruction.requirements().evaluate(cpu, inputs) == Some(false)
         {
@@ -361,13 +361,13 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
             |feature| inputs.get(feature).unwrap_or_else(|| self.feature(feature)) != Some(false);
         let needs_sme = execution.za || execution.streaming;
         let allowed = (execution.mops.is_none() || !self.instruction.unpredictable())
-            && execution.rcw.is_none_or(|rcw| rcw.allowed(mode, available))
+            && execution.rcw.is_none_or(|rcw| rcw.allowed(env, available))
             && (!execution.gm
-                || mode.el != Some(ExceptionLevel::EL0)
-                || (mode.gm0 != Some(false) && available(Feature::MTE_GM0)))
-            && !(execution.privileged && mode.el == Some(ExceptionLevel::EL0)
-                || execution.za && mode.za == Some(false)
-                || execution.streaming && mode.streaming == Some(false))
+                || env.el != Some(ExceptionLevel::EL0)
+                || (env.gm0 != Some(false) && available(Feature::MTE_GM0)))
+            && !(execution.privileged && env.el == Some(ExceptionLevel::EL0)
+                || execution.za && env.za == Some(false)
+                || execution.streaming && env.streaming == Some(false))
             && (!execution.zt0 || available(Feature::SME2))
             && (!needs_sme || available(Feature::SME));
         let varies = execution.sve
@@ -375,21 +375,21 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
             || execution.full
             || execution.restricted_requires.is_some();
         let streaming = allowed
-            && mode.streaming != Some(false)
-            && !matches!((mode.vl_bytes, mode.svl_bytes), (Some(vl), Some(svl)) if vl != svl)
+            && env.streaming != Some(false)
+            && !matches!((env.vl_bytes, env.svl_bytes), (Some(vl), Some(svl)) if vl != svl)
             && (needs_sme || !varies || available(Feature::SME));
         let restricted = streaming
-            && mode.full_a64 != Some(true)
+            && env.full_a64 != Some(true)
             && !execution.full
             && execution.restricted_requires.is_none_or(available);
         Paths {
             normal: allowed
-                && mode.streaming != Some(true)
+                && env.streaming != Some(true)
                 && !execution.streaming
                 && (!execution.sve || available(Feature::SVE))
                 && execution.normal_requires.is_none_or(available),
             full: streaming
-                && mode
+                && env
                     .full_a64
                     .unwrap_or_else(|| !varies || available(Feature::SME_FA64)),
             restricted,
@@ -397,8 +397,8 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     }
 
     /// Supplies the execution state shared by the instruction's effect queries.
-    pub fn with_mode(mut self, mode: Mode) -> Self {
-        self.mode = mode;
+    pub fn with_env(mut self, env: Environment) -> Self {
+        self.env = env;
         self
     }
 
@@ -409,7 +409,7 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     {
         Effects {
             instruction: self.instruction,
-            mode: self.mode,
+            env: self.env,
             values: self.values,
             cpu: Some(read),
         }
@@ -422,7 +422,7 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     ) -> Effects<'a, Snapshot<F>, C> {
         Effects {
             instruction: self.instruction,
-            mode: self.mode,
+            env: self.env,
             values: Snapshot(read),
             cpu: self.cpu,
         }

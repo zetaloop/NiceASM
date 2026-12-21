@@ -355,7 +355,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             return;
         };
         let levels = if let Some(tables) = tables {
-            tables.registers(effects.mode, &mut emit);
+            tables.registers(effects.env, &mut emit);
             tables.levels()
         } else {
             0xf
@@ -366,7 +366,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         let plan = generated::registers::plan(inst.code());
         if plan.control {
             if let Some(op) = execution.gcs {
-                op.registers(effects.mode, &mut emit);
+                op.registers(effects.env, &mut emit);
             }
             if let Some(op) = execution.mops {
                 op.registers(&effects, &mut emit);
@@ -376,7 +376,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 effects.rcw_masks(rcw, &mut emit);
             }
             generated::registers::control(inst, &self.values)
-                .accesses(VectorLengths::current(effects.mode.vl_bytes))
+                .accesses(VectorLengths::current(effects.env.vl_bytes))
                 .map(Into::into)
                 .for_each(&mut emit);
         }
@@ -406,23 +406,23 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             }
         }
         let inst = self.instruction;
-        let mode = self.mode;
+        let env = self.env;
         match self.values.snapshot() {
-            Some(values) => extended(inst, mode, values, emit, absent),
-            None => extended(inst, mode, &(), emit, absent),
+            Some(values) => extended(inst, env, values, emit, absent),
+            None => extended(inst, env, &(), emit, absent),
         }
     }
 }
 
 fn extended(
     inst: &crate::aarch64::Instruction,
-    mode: crate::aarch64::Mode,
+    env: crate::aarch64::Environment,
     values: &(impl RegisterValues + ?Sized),
     emit: &mut dyn FnMut(RegisterAccess),
     absent: u32,
 ) {
     inst.effects()
-        .with_mode(mode)
+        .with_env(env)
         .with_registers(|r| {
             if let super::RegisterInput::System {
                 register: SysReg::FPCR,
@@ -447,7 +447,7 @@ pub(in crate::aarch64) struct Plan {
 impl<V: RegisterValues> Effects<'_, V> {
     fn emit(&self, mut emit: impl FnMut(RegisterAccess), absent: u32) {
         let inst = self.instruction;
-        let mode = self.mode;
+        let env = self.env;
         if let Some(op) = generated::registers::simd(inst.code()) {
             self.simd(op, emit);
             return;
@@ -461,7 +461,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             return;
         }
         if let Some((old, source, saturate)) = generated::registers::shift(inst) {
-            let lengths = VectorLengths::current(mode.vl_bytes);
+            let lengths = VectorLengths::current(env.vl_bytes);
             let vector = |number| {
                 Storage::Register(Register {
                     class: crate::aarch64::RegisterClass::Z,
@@ -495,11 +495,11 @@ impl<V: RegisterValues> Effects<'_, V> {
             return;
         }
         if let Some(choice) = generated::registers::choice(inst) {
-            choice.registers(mode, &self.values, emit);
+            choice.registers(env, &self.values, emit);
             return;
         }
         if let Some(memory) = self.lanes() {
-            memory.registers(mode).for_each(emit);
+            memory.registers(env).for_each(emit);
             return;
         }
         if let Some(rows) = self.address_use() {
@@ -558,7 +558,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             return None;
         };
         let region = generated::registers::region(inst.code(), src)?;
-        let mut lengths = VectorLengths::current(self.mode.vl_bytes);
+        let mut lengths = VectorLengths::current(self.env.vl_bytes);
         let mut reads = lengths;
         match region {
             Selection::VectorHalf { element, .. } | Selection::Alternating { element, .. } => {
@@ -573,7 +573,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             }
             _ => (),
         }
-        let bits = match self.mode.vl_bytes {
+        let bits = match self.env.vl_bytes {
             Some(n) if reads.0 != 0 => {
                 Selection::Fixed(region.resolve(n, 0, |_| unreachable!())?)
             }

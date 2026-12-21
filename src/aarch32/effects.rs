@@ -3,7 +3,7 @@ mod barrier;
 mod data;
 pub(super) use data::Data;
 mod exception;
-pub use exception::A64Register;
+pub use exception::A64SysReg;
 pub(super) use exception::Entry;
 mod float;
 mod integer;
@@ -116,7 +116,7 @@ pub(super) enum Part {
 pub enum RegisterInput {
     Register(Register),
     /// An explicitly selected register bank, independent of the current mode.
-    Banked(super::BankedRegister),
+    Banked(super::BankedReg),
     /// One NZCV bit in bit zero.
     Flag(Flag),
     /// One of CPSR.GE[3:0], returned in bit zero.
@@ -129,7 +129,7 @@ pub enum RegisterInput {
     },
     /// One bit of AArch64 storage without an AArch32 mapping.
     A64 {
-        register: A64Register,
+        register: A64SysReg,
         bit: u32,
     },
     /// A complete element, indexed from the low end of its containing Q register.
@@ -262,7 +262,7 @@ impl<'a, V: RegisterValues, C> Effects<'a, V, C> {
         }
     }
 
-    pub fn with_mode(mut self, env: impl Into<Environment>) -> Self {
+    pub fn with_env(mut self, env: impl Into<Environment>) -> Self {
         self.env = env.into().effective();
         self
     }

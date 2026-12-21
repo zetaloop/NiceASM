@@ -1,11 +1,11 @@
 use super::super::{Feature as F, Mnemonic, Operand, SysReg, generated::sync::*};
-use super::{A64Register, Effects, Entry, RegisterInput, RegisterValues, Rule, Transfer};
+use super::{A64SysReg, Effects, Entry, RegisterInput, RegisterValues, Rule, Transfer};
 use crate::arm::barrier::*;
-use A64Register::*;
+use A64SysReg::*;
 use core::cell::OnceCell;
 
 impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
-    fn a64_bit(&self, register: A64Register, bit: u32) -> Option<bool> {
+    fn a64_bit(&self, register: A64SysReg, bit: u32) -> Option<bool> {
         self.values
             .read(RegisterInput::A64 { register, bit })
             .map(|v| v & 1 != 0)

@@ -1,7 +1,7 @@
 use super::{
-    Access, ExceptionLevel, MemoryAccess, MemoryAddress, MemoryDirection, MemoryOperation,
-    MemoryOrder, MemoryRange, Mode, RegisterAccess, Selection, Storage, SysReg, VectorLengths,
-    general::Field, generated::registers::BANKS,
+    Access, Environment, ExceptionLevel, MemoryAccess, MemoryAddress, MemoryDirection,
+    MemoryOperation, MemoryOrder, MemoryRange, RegisterAccess, Selection, Storage, SysReg,
+    VectorLengths, general::Field, generated::registers::BANKS,
 };
 use crate::aarch64::{Runs, SysOp};
 
@@ -48,16 +48,16 @@ impl Gcs {
         )
     }
 
-    fn active(self, mode: Mode) -> bool {
-        mode.gcs != Some(false) && !(self.exception() && mode.el == Some(ExceptionLevel::EL0))
+    fn active(self, env: Environment) -> bool {
+        env.gcs != Some(false) && !(self.exception() && env.el == Some(ExceptionLevel::EL0))
     }
 
-    pub(super) fn registers(self, mode: Mode, emit: &mut dyn FnMut(RegisterAccess)) -> bool {
-        if !self.active(mode) {
+    pub(super) fn registers(self, env: Environment, emit: &mut dyn FnMut(RegisterAccess)) -> bool {
+        if !self.active(env) {
             return false;
         }
-        let lengths = VectorLengths::current(mode.vl_bytes);
-        let definite = mode.gcs == Some(true) && mode.el.is_some();
+        let lengths = VectorLengths::current(env.vl_bytes);
+        let definite = env.gcs == Some(true) && env.el.is_some();
         let read = if definite {
             Access::Read
         } else {
@@ -70,7 +70,7 @@ impl Gcs {
         };
         use ExceptionLevel::*;
         for el in [EL0, EL1, EL2, EL3] {
-            if mode.el.is_some_and(|level| level != el) || el == EL0 && self.exception() {
+            if env.el.is_some_and(|level| level != el) || el == EL0 && self.exception() {
                 continue;
             }
             for access in [read, write] {
@@ -101,23 +101,23 @@ impl Gcs {
         true
     }
 
-    pub(super) fn memory(self, word: u32, mode: Mode, emit: &mut dyn FnMut(MemoryAccess)) {
-        if !self.active(mode) {
+    pub(super) fn memory(self, word: u32, env: Environment, emit: &mut dyn FnMut(MemoryAccess)) {
+        if !self.active(env) {
             return;
         }
         let direction = MemoryDirection {
             order: MemoryOrder::Relaxed,
-            conditional: mode.gcs.is_none(),
+            conditional: env.gcs.is_none(),
         };
         let mut access = MemoryAccess {
             address: MemoryAddress::Gcs {
-                el: mode.el,
+                el: env.el,
                 offset: 0,
             },
             range: MemoryRange::single(8),
             operation: MemoryOperation::Gcs,
             atomic_to_zero: false,
-            lengths: VectorLengths::current(mode.vl_bytes),
+            lengths: VectorLengths::current(env.vl_bytes),
             read: Some(direction),
             write: None,
         };
@@ -135,7 +135,7 @@ impl Gcs {
             access.range = MemoryRange::contiguous(8, 1, entries);
             if matches!(self, Self::Call | Self::Push | Self::PushException) {
                 access.address = MemoryAddress::Gcs {
-                    el: mode.el,
+                    el: env.el,
                     offset: -8 * (entries as i8),
                 };
                 access.read = None;

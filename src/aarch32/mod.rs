@@ -30,7 +30,7 @@ pub use block::{
 use core::fmt;
 pub use cpu::Requirements;
 pub use effects::{
-    A64Register, Effects, Environment, FlagEffects, MemoryAccess, MemoryAddress, MemoryOperation,
+    A64SysReg, Effects, Environment, FlagEffects, MemoryAccess, MemoryAddress, MemoryOperation,
     MemoryRange, Mode, RegisterAccess, RegisterInput, RegisterValues, Snapshot, Storage,
 };
 use immediate::Expansion;
@@ -38,7 +38,7 @@ pub use it::{ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};
 pub use memory::{Memory, Offset, Writeback};
 pub use operand::{
-    BankedRegister, Barrier, BitRange, Operand, Psr, RegList, Register, Shift, ShiftKind, VReg,
+    BankedReg, Barrier, BitRange, Operand, Psr, RegList, Register, Shift, ShiftKind, VReg,
 };
 use operand::{Base, Slot, Structure};
 pub use record::{Decoder, Encoded, Record, encode};

@@ -1,11 +1,11 @@
 use super::super::generated::sync::{HCR_TGE, MDCR_TDE};
-use super::super::{BankedRegister as Bank, Feature, Register, SysReg};
+use super::super::{BankedReg as Bank, Feature, Register, SysReg};
 use super::{Access, Effects, Mode, RegisterAccess, RegisterValues, Storage, status::*};
 
 /// AArch64 state in its native bit coordinates. Architecturally
 /// mapped fields use the corresponding AArch32 bank or system register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum A64Register {
+pub enum A64SysReg {
     ElrEl1,
     ElrEl2,
     ElrEl3,
@@ -210,7 +210,7 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
         conditional: bool,
         emit: &mut impl FnMut(RegisterAccess),
     ) {
-        use A64Register::*;
+        use A64SysReg::*;
         use Storage::{A64, Banked, System};
         let route = self.destinations(entry, self.route_env());
         for (reg, bit, access) in [
@@ -411,7 +411,7 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
     }
 
     pub(super) fn synchronize_errors(&self, emit: &mut impl FnMut(RegisterAccess)) {
-        use A64Register::*;
+        use A64SysReg::*;
         use Access::{ConditionalRead, ConditionalWrite};
         use Storage::{A64, System};
         let levels = self.env.levels();

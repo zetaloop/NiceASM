@@ -2,8 +2,8 @@ use super::predicate::{CounterLanes, MIN_PL, Predicate};
 use super::ranges::{Access, RegisterAccess, Selection, VectorLengths};
 use super::{RegisterValues, Storage, generated::registers::LENGTHS, input};
 use crate::aarch64::{
-    Arrangement, Condition, Mode, Operand, Predication, RegList, Register, RegisterClass, Runs,
-    SysReg,
+    Arrangement, Condition, Environment, Operand, Predication, RegList, Register, RegisterClass,
+    Runs, SysReg,
 };
 
 #[derive(Clone, Copy)]
@@ -82,13 +82,13 @@ impl Choice {
 
     pub(super) fn registers(
         self,
-        mode: Mode,
+        env: Environment,
         values: &impl RegisterValues,
         mut emit: impl FnMut(RegisterAccess),
     ) {
         use Access::*;
         let same = self.left == self.right;
-        let vl = mode.vl_bytes;
+        let vl = env.vl_bytes;
         let lengths = VectorLengths::current(vl);
         let slice = |first, size| {
             Some(Selection::Fixed(Runs {
@@ -161,7 +161,7 @@ impl Choice {
             }
             for (member, operand) in group.registers().enumerate() {
                 let reg = operand.register;
-                let Some(storage) = reg.storage(mode) else {
+                let Some(storage) = reg.storage(env) else {
                     continue;
                 };
                 if let Control::Flags(_) = self.control {
@@ -241,7 +241,7 @@ impl Choice {
             }
         }
         for op in self.dest.registers() {
-            if let Some(storage) = op.register.storage(mode) {
+            if let Some(storage) = op.register.storage(env) {
                 emit(role(storage, Write, None, lengths))
             }
         }

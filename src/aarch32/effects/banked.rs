@@ -1,4 +1,4 @@
-use super::super::{BankedRegister as Bank, Mode::*, Psr, Register, Storage};
+use super::super::{BankedReg as Bank, Mode::*, Psr, Register, Storage};
 use super::{Effects, Environment, Mode, Operand, RegisterAccess};
 
 #[derive(Default)]

@@ -49,7 +49,7 @@ impl<V: RegisterValues> Effects<'_, V> {
         absent: u32,
         mut emit: impl FnMut(RegisterAccess),
     ) {
-        let vl = self.mode.vl_bytes;
+        let vl = self.env.vl_bytes;
         let lengths = VectorLengths::current(vl);
         let reg = |o| match o {
             Operand::Register(r) => r,
@@ -275,7 +275,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                         ));
                     }
                 }
-                if let Some(storage) = src.storage(self.mode)
+                if let Some(storage) = src.storage(self.env)
                     && (!insert || storage != Storage::Register(dest.first.register))
                 {
                     emit(RegisterAccess {
@@ -1320,7 +1320,7 @@ impl<V: RegisterValues> Effects<'_, V> {
         step: u32,
         mut emit: impl FnMut(RegisterAccess),
     ) {
-        let vl = self.mode.vl_bytes;
+        let vl = self.env.vl_bytes;
         let common = vl.unwrap_or(MIN_PL);
         let lengths = VectorLengths::current(vl);
         let role = |r, access, bits, lengths| RegisterAccess {
@@ -1398,7 +1398,7 @@ impl<V: RegisterValues> Effects<'_, V> {
         (kind, absent): (super::float::Product, u32),
         mut emit: impl FnMut(RegisterAccess),
     ) {
-        let vl = self.mode.vl_bytes;
+        let vl = self.env.vl_bytes;
         let common = vl.unwrap_or(MIN_PL);
         let lengths = VectorLengths::current(vl);
         let tied = sources[0] == sources[1];
@@ -1557,7 +1557,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             unreachable!()
         };
         let tied = s.register == n.register;
-        let vl = self.mode.vl_bytes;
+        let vl = self.env.vl_bytes;
         let lengths = VectorLengths::current(vl);
         let input = s.index.root()?;
         let index = self
@@ -1671,7 +1671,7 @@ pub(in crate::aarch64) enum Ffr {
 impl<V: RegisterValues> Effects<'_, V> {
     pub(super) fn ffr(&self) -> Option<impl Iterator<Item = RegisterAccess> + use<V>> {
         let action = super::generated::registers::ffr(self.instruction)?;
-        let vl = self.mode.vl_bytes;
+        let vl = self.env.vl_bytes;
         use Access::*;
         use Storage::Register as Reg;
         let (src, dest, guard) = match action {

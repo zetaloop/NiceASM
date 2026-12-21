@@ -1,6 +1,6 @@
 use super::{
-    Effects, Mode, MopsProgress, RegisterInput, RegisterValues, VectorLengths, cpu, generated,
-    ranges::Coverage,
+    Effects, Environment, MopsProgress, RegisterInput, RegisterValues, VectorLengths, cpu,
+    generated, ranges::Coverage,
 };
 use crate::aarch64::{
     Feature, Memory, Offset, Operand, RegOperand, Register, RegisterClass, SysReg, Writeback,
@@ -98,13 +98,13 @@ pub enum VectorUnit {
 }
 
 impl VectorUnit {
-    fn bytes(self, mode: Mode) -> Option<u32> {
+    fn bytes(self, env: Environment) -> Option<u32> {
         Some(match self {
-            Self::Vl => mode.vl_bytes?,
-            Self::Half => mode.vl_bytes? / 2,
-            Self::Quarter => mode.vl_bytes? / 4,
-            Self::Eighth => mode.vl_bytes? / 8,
-            Self::Svl => mode.svl_bytes?,
+            Self::Vl => env.vl_bytes?,
+            Self::Half => env.vl_bytes? / 2,
+            Self::Quarter => env.vl_bytes? / 4,
+            Self::Eighth => env.vl_bytes? / 8,
+            Self::Svl => env.svl_bytes?,
         })
     }
 }
@@ -429,15 +429,15 @@ impl MemoryAccess {
 
     /// Specializes the recorded geometry without consulting any new register values.
     pub fn resolve(self, vl_bytes: u32, svl_bytes: u32) -> Option<Self> {
-        self.at(Mode {
+        self.at(Environment {
             vl_bytes: Some(vl_bytes),
             svl_bytes: Some(svl_bytes),
-            ..Mode::default()
+            ..Environment::default()
         })
     }
 
-    pub(super) fn at(mut self, mode: Mode) -> Option<Self> {
-        self.lengths.0 &= VectorLengths::current(mode.vl_bytes).0;
+    pub(super) fn at(mut self, env: Environment) -> Option<Self> {
+        self.lengths.0 &= VectorLengths::current(env.vl_bytes).0;
         if self.lengths.0 == 0 {
             return None;
         }
@@ -447,7 +447,7 @@ impl MemoryAccess {
             coefficient,
             bytes,
         } = self.address
-            && let Some(scale) = unit.bytes(mode)
+            && let Some(scale) = unit.bytes(env)
         {
             let offset = i64::from(coefficient) * i64::from(scale) + i64::from(bytes);
             self.address = MemoryAddress::Base(Memory::new(base, offset));
@@ -459,7 +459,7 @@ impl MemoryAccess {
             vectors,
             skip,
         } = self.range
-            && let Some(bytes) = unit.bytes(mode)
+            && let Some(bytes) = unit.bytes(env)
         {
             let total = bytes * u32::from(vectors) / u32::from(element_bytes);
             if total <= skip {
@@ -472,7 +472,7 @@ impl MemoryAccess {
             ref mut lanes,
             ..
         } = self.range
-            && let Some(vl) = mode.vl_bytes
+            && let Some(vl) = env.vl_bytes
         {
             *lanes &= u64::MAX >> (64 - vl / u32::from(step));
             if *lanes == 0 {
@@ -579,9 +579,9 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 return execution
                     .gcs
                     .unwrap()
-                    .memory(inst.fields, effects.mode, &mut emit);
+                    .memory(inst.fields, effects.env, &mut emit);
             }
-            Plan::GuardedSystem(op) => return op.memory(inst.fields, effects.mode, &mut emit),
+            Plan::GuardedSystem(op) => return op.memory(inst.fields, effects.env, &mut emit),
             Plan::Mops => {
                 execution.mops.unwrap().memory(&effects, &mut emit);
                 return;
@@ -624,7 +624,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             }
             Plan::Whole => {
                 let (usage, memory) = generated::registers::address_use(inst).unwrap();
-                if let Some(access) = usage.memory(memory, effects.mode) {
+                if let Some(access) = usage.memory(memory, effects.env) {
                     emit(access);
                 }
                 return;
@@ -645,7 +645,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             || execution.rcw.is_some_and(|rcw| !effects.rcw_store(rcw));
         let mut access = MemoryAccess {
             address,
-            lengths: VectorLengths::current(effects.mode.vl_bytes),
+            lengths: VectorLengths::current(effects.env.vl_bytes),
             range: transfer.range,
             operation: transfer.operation,
             atomic_to_zero: transfer.atomic_to_zero,

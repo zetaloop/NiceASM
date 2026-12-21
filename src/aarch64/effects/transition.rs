@@ -1,5 +1,5 @@
 use super::{
-    Access, Effects, ExceptionLevel, Mode, RegisterAccess, RegisterInput, RegisterValues,
+    Access, Effects, Environment, ExceptionLevel, RegisterAccess, RegisterInput, RegisterValues,
     Selection, Storage, SysReg, VectorLengths, cpu, general::Field, generated::registers::BANKS,
     memory::effective_base,
 };
@@ -178,8 +178,8 @@ impl TransitionTable {
 }
 
 impl Tables {
-    pub(super) fn registers(self, mode: Mode, emit: &mut dyn FnMut(RegisterAccess)) {
-        let lengths = VectorLengths::current(mode.vl_bytes);
+    pub(super) fn registers(self, env: Environment, emit: &mut dyn FnMut(RegisterAccess)) {
+        let lengths = VectorLengths::current(env.vl_bytes);
         let mut access = |register, access, first, size| {
             emit(RegisterAccess {
                 storage: Storage::System(register),
@@ -264,7 +264,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     #[inline(never)]
     pub(super) fn transition(&self, kind: Transition) -> Option<Tables> {
         let unique = matches!(kind, Transition::Enter | Transition::Exit);
-        let mut banks = match self.mode.el {
+        let mut banks = match self.env.el {
             Some(EL0) => USER,
             Some(el) => 2 << el as u8,
             None => (1 << TABLES.len()) - 1,
@@ -272,7 +272,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         if unique {
             banks &= !USER;
         }
-        if self.mode.el2_host == Some(false) {
+        if self.env.el2_host == Some(false) {
             banks &= !USER_EL2;
         }
         if banks & EL2_TABLES != 0 && !self.have_el(EL2) {
@@ -282,7 +282,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             banks &= !EL3_TABLE;
         }
         let host = if banks & USER_EL2 != 0 && self.feature(Feature::VHE) != Some(false) {
-            self.mode.el2_host
+            self.env.el2_host
         } else {
             banks &= !USER_EL2;
             Some(false)

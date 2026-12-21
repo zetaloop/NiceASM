@@ -835,7 +835,7 @@ class Form:
             if "<banked_reg>" in self.template:
                 wire = self.wire("R", "M", "M1")
                 tests.append(
-                    f"BankedRegister(operand::read({wire},inst.fields) as u8).name().is_none()"
+                    f"BankedReg(operand::read({wire},inst.fields) as u8).name().is_none()"
                 )
             return " || ".join(tests)
         if self.group in MULTIPLE:
@@ -1184,7 +1184,7 @@ def selectors(source: Path, ty: str, pages: tuple[str, str]) -> list[str]:
         options = values
     assert options
     lines = [f"impl {ty} {{"]
-    if ty == "BankedRegister":
+    if ty == "BankedReg":
         lines.append(
             f"pub(super) const ALLOCATED:u64={sum(1 << b for b in options):#x};"
         )
@@ -1317,7 +1317,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         wires.append(wire)
     lines.append(f"pub(super) const CP_FIELDS:[operand::Wire;2]=[{','.join(wires)}];")
     lines.extend(selectors(source, "Barrier", ("dmb", "dsb")))
-    lines.extend(selectors(source, "BankedRegister", ("mrs_br", "msr_br")))
+    lines.extend(selectors(source, "BankedReg", ("mrs_br", "msr_br")))
     lines.append("impl Psr {")
     for mask in range(1, 16):
         letters = "".join(c for i, c in enumerate("FSXC") if mask & (8 >> i))

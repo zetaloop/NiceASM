@@ -30,7 +30,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     }
 
     pub(super) fn el2_enabled(&self) -> Option<bool> {
-        if self.mode.el == Some(EL2) || self.mode.el2_host == Some(true) {
+        if self.env.el == Some(EL2) || self.env.el2_host == Some(true) {
             return Some(true);
         }
         if !self.have_el(EL2) {
@@ -68,10 +68,10 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     }
 
     fn nxs(&self) -> Option<bool> {
-        if matches!(self.mode.el, Some(EL2 | EL3)) {
+        if matches!(self.env.el, Some(EL2 | EL3)) {
             return Some(false);
         }
-        let lower = self.mode.el.map(|_| true);
+        let lower = self.env.el.map(|_| true);
         and(lower, || {
             and(self.feature(Feature::XS), || {
                 and(self.el2_enabled(), || self.hcrx(HCRX_FNXS))
@@ -184,7 +184,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 }
             }
             Action::Fixed(kind) => single(kind),
-            Action::System => match e.mode.gcs {
+            Action::System => match e.env.gcs {
                 Some(false) => (),
                 Some(true) => single(B::Gcs),
                 None => report(B::Gcs, Conditional),
@@ -214,7 +214,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                     }
                     t.levels()
                 } else if returning {
-                    e.available_levels(e.mode.el.map_or(14, |el| 1 << el as u8))
+                    e.available_levels(e.env.el.map_or(14, |el| 1 << el as u8))
                 } else {
                     e.entry_levels()
                 };

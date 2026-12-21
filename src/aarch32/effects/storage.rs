@@ -1,4 +1,4 @@
-use super::super::{BankedRegister as Bank, Psr, Register, SysReg, VReg};
+use super::super::{BankedReg as Bank, Psr, Register, SysReg, VReg};
 
 /// Processor mode, encoded as CPSR.M.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,7 +136,7 @@ pub enum Storage {
     /// A system access whose backing resource depends on the implementation or execution state.
     Selector(SysReg),
     /// AArch64 register bits with no AArch32 mapping.
-    A64(super::A64Register),
+    A64(super::A64SysReg),
 }
 
 impl Register {

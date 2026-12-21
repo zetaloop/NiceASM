@@ -17,14 +17,14 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         let i = self.instruction;
         let (e, tables) =
             self.executing(&super::generated::execution(i), &mut cpu::Inputs::default())?;
-        let mode = e.mode;
+        let env = e.env;
         match i.code() {
             Code::MSR_SI_PSTATE => {
-                if mode.el == Some(ExceptionLevel::EL0) && i.fields >> 16 & 7 != 3 {
+                if env.el == Some(ExceptionLevel::EL0) && i.fields >> 16 & 7 != 3 {
                     return None;
                 }
                 if PstateField::read(i.fields) == Some(PstateField::SpSel) {
-                    return (mode.spsel? == (i.fields >> 8 & 1 != 0)).then_some(0);
+                    return (env.spsel? == (i.fields >> 8 & 1 != 0)).then_some(0);
                 }
             }
             Code::MSR_SR_SYSTEMMOVE | Code::MRS_RS_SYSTEMMOVE => {
@@ -38,7 +38,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                     e.transfer()?;
                     if reg == SysReg::SPSEL && write {
                         let r = Register::new(RegisterClass::X, (i.fields & 31) as u8)?;
-                        return (mode.spsel? == (input::scalar(e.values, r.into())? & 1 != 0))
+                        return (env.spsel? == (input::scalar(e.values, r.into())? & 1 != 0))
                             .then_some(0);
                     }
                 }
@@ -48,10 +48,10 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             | Code::ERETAB_64E_BRANCH_REG
             | Code::DRPS_64E_BRANCH_REG
             | Code::TEXIT_TE_BRANCH_REG => {
-                let selected = mode.spsel?;
+                let selected = env.spsel?;
                 let levels = match tables {
                     Some(t) => t.levels(),
-                    None => 1 << mode.el? as u8,
+                    None => 1 << env.el? as u8,
                 };
                 for (bank, [_, register, ..]) in registers::BANKS.into_iter().enumerate() {
                     let el = bank + 1;
@@ -72,10 +72,10 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 }
             }
             Code::DCPS1_DC_EXCEPTION | Code::DCPS2_DC_EXCEPTION | Code::DCPS3_DC_EXCEPTION => {
-                return (mode.spsel? && mode.el? as u32 >= i.fields & 3 && e.debug_levels() != 0)
+                return (env.spsel? && env.el? as u32 >= i.fields & 3 && e.debug_levels() != 0)
                     .then_some(0);
             }
-            Code::TENTER_TE_EXCEPTION => return mode.spsel?.then_some(0),
+            Code::TENTER_TE_EXCEPTION => return env.spsel?.then_some(0),
             Code::SMC_EX_EXCEPTION
             | Code::HVC_EX_EXCEPTION
             | Code::SVC_EX_EXCEPTION
@@ -104,9 +104,9 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     }
 
     fn same_stack(&self) -> bool {
-        self.mode.spsel == Some(true)
+        self.env.spsel == Some(true)
             && self
-                .mode
+                .env
                 .el
                 .is_some_and(|el| el != ExceptionLevel::EL0 && self.entry_levels() == 1 << el as u8)
     }
@@ -130,10 +130,10 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 Operand::Immediate(n),
             ) if n != 0 => {
                 let length = match mnemonic {
-                    Mnemonic::ADDVL => self.mode.vl_bytes?,
-                    Mnemonic::ADDPL => self.mode.vl_bytes? / 8,
-                    Mnemonic::ADDSVL => self.mode.svl_bytes?,
-                    _ => self.mode.svl_bytes? / 8,
+                    Mnemonic::ADDVL => self.env.vl_bytes?,
+                    Mnemonic::ADDPL => self.env.vl_bytes? / 8,
+                    Mnemonic::ADDSVL => self.env.svl_bytes?,
+                    _ => self.env.svl_bytes? / 8,
                 };
                 n.wrapping_mul(length.into())
             }

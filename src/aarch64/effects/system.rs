@@ -49,7 +49,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         if levels & (1 << requested) == 0 {
             return 0;
         }
-        match self.mode.el {
+        match self.env.el {
             Some(el) => levels & (1 << (el as u8).max(requested)),
             None => levels & (u8::MAX << requested),
         }
@@ -60,7 +60,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         use crate::arm::barrier::{and, or};
         use ExceptionLevel::*;
         let code = self.instruction.code();
-        let levels = match (code, self.mode.el) {
+        let levels = match (code, self.env.el) {
             (Code::SMC_EX_EXCEPTION, _) | (_, Some(EL3)) => 0b1000,
             (Code::HVC_EX_EXCEPTION, None) => 0b1100,
             (Code::HVC_EX_EXCEPTION, _) | (_, Some(EL2)) => 0b0100,
@@ -88,7 +88,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     fn exception_entry(&self, levels: u8, emit: &mut dyn FnMut(RegisterAccess)) {
         use Access::*;
         let inst = self.instruction;
-        let lengths = VectorLengths::current(self.mode.vl_bytes);
+        let lengths = VectorLengths::current(self.env.vl_bytes);
         let control = rules::control(inst, &self.values);
         let taken = control.taken;
         control
@@ -98,7 +98,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         // A conditional fault still reads its comparison operands when it falls through.
         if rules::fault(inst.code()) {
             inst.effects()
-                .with_mode(self.mode)
+                .with_env(self.env)
                 .general()
                 .map(Into::into)
                 .for_each(&mut *emit);
@@ -186,7 +186,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         use Access::*;
         use ExceptionLevel::*;
         let code = self.instruction.code();
-        let lengths = VectorLengths::current(self.mode.vl_bytes);
+        let lengths = VectorLengths::current(self.env.vl_bytes);
         let mut record = |reg, access, bits: Option<(u32, u32)>| {
             emit(RegisterAccess {
                 storage: Storage::System(reg),
@@ -195,7 +195,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 bits: bits.map(|b| Selection::Fixed(interval(b))),
             })
         };
-        let el = self.mode.el;
+        let el = self.env.el;
         let debug = match code {
             Code::SYS_CR_SYSTEMINSTRS
             | Code::SYSL_RC_SYSTEMINSTRS
@@ -316,7 +316,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 (Feature::PAN, SysReg::PAN),
             ] {
                 if feature == Feature::PAN
-                    && (low == 3 || low == 2 && self.mode.el2_host == Some(false))
+                    && (low == 3 || low == 2 && self.env.el2_host == Some(false))
                 {
                     continue;
                 }
@@ -334,7 +334,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
 
     fn svcr(&self, emit: &mut dyn FnMut(RegisterAccess)) -> bool {
         let inst = self.instruction;
-        let lengths = VectorLengths::current(self.mode.vl_bytes);
+        let lengths = VectorLengths::current(self.env.vl_bytes);
         let svcr = Storage::System(SysReg::SVCR);
         let (fields, value) = match inst.code() {
             Code::MSR_SI_PSTATE => {
@@ -370,10 +370,10 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                     None
                 } else if r.root().is_none() {
                     Some(0)
-                } else if self.mode.streaming.is_some()
-                    || self.mode.za.is_some()
+                } else if self.env.streaming.is_some()
+                    || self.env.za.is_some()
                     || self
-                        .mode
+                        .env
                         .svl_bytes
                         .is_some_and(|svl| lengths.iter().any(|vl| vl != svl))
                 {
@@ -404,11 +404,11 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             let mut present = None;
             for (lengths, change) in lengths.groups(|vl| {
                 let old = if bit == 1 {
-                    self.mode.za
-                } else if self.mode.svl_bytes.is_some_and(|svl| vl != svl) {
+                    self.env.za
+                } else if self.env.svl_bytes.is_some_and(|svl| vl != svl) {
                     Some(false)
                 } else {
-                    self.mode.streaming
+                    self.env.streaming
                 };
                 changed(old, bit)
             }) {
@@ -498,7 +498,7 @@ impl Transfer {
 
 impl<V, C> Effects<'_, V, C> {
     fn role(&self, id: u8) -> Option<(Argument, Access)> {
-        PLANS[usize::from(id)][self.mode.el.map_or(0, |el| el as usize + 1)]
+        PLANS[usize::from(id)][self.env.el.map_or(0, |el| el as usize + 1)]
     }
 
     fn operation(&self, emit: &mut dyn FnMut(RegisterAccess)) {
@@ -506,13 +506,13 @@ impl<V, C> Effects<'_, V, C> {
         let op = SysOp::read(inst.fields);
         let role = if let Some(&id) = rules::OPERATIONS.get(usize::from(op.0)) {
             let gcs = super::gcs::Gcs::system(op);
-            if gcs.is_some_and(|g| !g.registers(self.mode, emit)) {
+            if gcs.is_some_and(|g| !g.registers(self.env, emit)) {
                 return;
             }
             let Some((arg, mut access)) = self.role(id) else {
                 return;
             };
-            if gcs.is_some() && self.mode.gcs == Some(true) {
+            if gcs.is_some() && self.env.gcs == Some(true) {
                 access = match access {
                     Access::ConditionalRead => Access::Read,
                     Access::ConditionalWrite => Access::Write,
@@ -531,19 +531,15 @@ impl<V, C> Effects<'_, V, C> {
                 _ => (Argument::Single, Access::ConditionalRead),
             }
         };
-        Transfer::new(
-            inst.fields,
-            role,
-            VectorLengths::current(self.mode.vl_bytes),
-        )
-        .registers()
-        .map(Into::into)
-        .for_each(emit);
+        Transfer::new(inst.fields, role, VectorLengths::current(self.env.vl_bytes))
+            .registers()
+            .map(Into::into)
+            .for_each(emit);
     }
 
     pub(super) fn transfer(&self) -> Option<Transfer> {
-        let mode = self.mode;
-        let lengths = VectorLengths::current(mode.vl_bytes);
+        let env = self.env;
+        let lengths = VectorLengths::current(env.vl_bytes);
         let word = self.instruction.fields;
         let code = self.instruction.code;
         let (write, pair) = match code {
@@ -555,7 +551,7 @@ impl<V, C> Effects<'_, V, C> {
         };
         let raw = (word >> 5) as u16 | 0x8000;
         let selector = SysReg::decode(raw, write);
-        if selector == SysReg::SP_EL0 && mode.spsel == Some(false) {
+        if selector == SysReg::SP_EL0 && env.spsel == Some(false) {
             return None;
         }
         let role = if let Some(one) = rules::MOVES.get(usize::from(selector.0)) {
@@ -589,7 +585,7 @@ impl<V, C> Effects<'_, V, C> {
             Access::ConditionalRead => Access::ConditionalWrite,
             Access::ConditionalWrite => Access::ConditionalRead,
         };
-        let binding = selector.binding(mode, Some(write))?;
+        let binding = selector.binding(env, Some(write))?;
         transfer.system = Some(if let Binding::Memory(offset) = binding {
             transfer.offset = Some(offset);
             RegisterAccess {

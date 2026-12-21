@@ -5,7 +5,7 @@ use super::memory::{
 };
 use super::predicate::{CounterLanes, MIN_PL, Predicate};
 use super::ranges::{Access, Coverage, RegisterAccess, Selection, VectorLengths};
-use super::{Effects, Mode, RegisterInput, RegisterValues, Storage};
+use super::{Effects, Environment, RegisterInput, RegisterValues, Storage};
 use crate::aarch64::{
     Arrangement, Memory, ModifierKind, Offset, Operand, RegOperand, Register, RegisterClass, Runs,
     TileSlice,
@@ -34,16 +34,16 @@ impl Lanes {
         &self,
         values: &impl RegisterValues,
         control: Register,
-        mode: Mode,
+        env: Environment,
     ) -> Option<(Predicate, VectorLengths)> {
-        let mut lengths = VectorLengths::current(mode.vl_bytes);
+        let mut lengths = VectorLengths::current(env.vl_bytes);
         if let Some(limit) = self.limit {
             lengths.0 &= VectorLengths::above(limit - 1).0;
         }
         if lengths.0 == 0 {
             return None;
         }
-        let vl = self.limit.or(mode.vl_bytes);
+        let vl = self.limit.or(env.vl_bytes);
         let root = control.root()?;
         let mask = if control.class() == RegisterClass::PN {
             Predicate::counter(values, root, vl, true)
@@ -62,13 +62,13 @@ impl Lanes {
             return;
         }
         let (control, memory) = registers::lane_address(effects.instruction).unwrap();
-        let mode = effects.mode;
-        let Some((mut mask, lengths)) = self.mask(&effects.values, control, mode) else {
+        let env = effects.env;
+        let Some((mut mask, lengths)) = self.mask(&effects.values, control, env) else {
             return;
         };
         let bytes = (self.bits / 8) as u16;
         let store = matches!(self.usage, Use::Store);
-        let vl = self.limit.or(mode.vl_bytes);
+        let vl = self.limit.or(env.vl_bytes);
         // MemNF may suppress any access. Only the first active LDFF1 lane uses Mem.
         if let Predicate::Mask { set, clear } = &mut mask
             && matches!(self.usage, Use::FirstFault | Use::NonFault)
@@ -97,7 +97,7 @@ impl Lanes {
                 read: (!store).then_some(direction),
                 write: store.then_some(direction),
             };
-            if let Some(access) = access.at(mode) {
+            if let Some(access) = access.at(env) {
                 emit(access)
             }
         };
@@ -250,15 +250,15 @@ impl AddressUse {
         }
     }
 
-    fn lengths(&self, mode: Mode) -> VectorLengths {
-        let mut lengths = VectorLengths::current(mode.vl_bytes);
+    fn lengths(&self, env: Environment) -> VectorLengths {
+        let mut lengths = VectorLengths::current(env.vl_bytes);
         if let Some(bytes) = self.limit() {
             lengths.0 &= VectorLengths::above(bytes - 1).0;
         }
         lengths
     }
 
-    pub(super) fn memory(self, m: Memory, mode: Mode) -> Option<MemoryAccess> {
+    pub(super) fn memory(self, m: Memory, env: Environment) -> Option<MemoryAccess> {
         let (address, range, order) = match self {
             Self::Calculate => return None,
             Self::Vector(unit, _) => (
@@ -296,11 +296,11 @@ impl AddressUse {
             range,
             operation: MemoryOperation::Transfer,
             atomic_to_zero: false,
-            lengths: self.lengths(mode),
+            lengths: self.lengths(env),
             read: self.load().then_some(direction),
             write: (!self.load()).then_some(direction),
         }
-        .at(mode)
+        .at(env)
     }
 }
 
@@ -419,17 +419,17 @@ impl<V: RegisterValues> Effects<'_, V> {
     pub(super) fn address_use(&self) -> Option<impl Iterator<Item = RegisterAccess>> {
         let inst = self.instruction;
         let (usage, memory) = registers::address_use(inst)?;
-        let mode = self.mode;
+        let env = self.env;
         let access = if usage.load() {
             Access::Write
         } else {
             Access::Read
         };
-        let lengths = usage.lengths(mode);
+        let lengths = usage.lengths(env);
         if lengths.0 == 0 {
             return None;
         }
-        let base = memory.base.register.storage(mode)?;
+        let base = memory.base.register.storage(env)?;
         let read = |storage, bits| RegisterAccess {
             storage,
             bits,
@@ -447,7 +447,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 size,
                 stride,
             });
-            index = Some(read(r.register.storage(mode)?, bits));
+            index = Some(read(r.register.storage(env)?, bits));
         }
         let (storage, bits) = match inst.operand(0)? {
             Operand::Register(r) => {
@@ -462,11 +462,11 @@ impl<V: RegisterValues> Effects<'_, V> {
                             count: 1,
                         })
                     });
-                (r.register.storage(mode)?, bits)
+                (r.register.storage(env)?, bits)
             }
             Operand::ArraySlice(slice) => {
-                let svl = mode.svl_bytes;
-                let reg = slice.index.storage(mode)?;
+                let svl = env.svl_bytes;
+                let reg = slice.index.storage(env)?;
                 if reg != base {
                     let selector = Selection::SliceIndex {
                         element: Arrangement::B,
@@ -500,8 +500,8 @@ impl<V: RegisterValues> Effects<'_, V> {
         let inst = self.instruction;
         let rule = registers::lanes(inst)?;
         let (control, memory) = registers::lane_address(inst)?;
-        let (mask, lengths) = rule.mask(&self.values, control, self.mode)?;
-        let vl = rule.limit.or(self.mode.vl_bytes);
+        let (mask, lengths) = rule.mask(&self.values, control, self.env)?;
+        let vl = rule.limit.or(self.env.vl_bytes);
         let data = inst.operand(0)?;
         let fault = matches!(rule.usage, Use::FirstFault | Use::NonFault).then(|| {
             Fault::load(
@@ -570,7 +570,7 @@ impl Transfer {
             .groups(move |n| fixed.unwrap_or_else(|| self.mask.activity(n, count, self.rule.step)))
     }
 
-    fn scalar(&self, mode: Mode) -> impl Iterator<Item = RegisterAccess> {
+    fn scalar(&self, env: Environment) -> impl Iterator<Item = RegisterAccess> {
         let base = self.memory.base.register;
         let offset = match self.memory.offset {
             Offset::Register(r) => Some(r),
@@ -591,7 +591,7 @@ impl Transfer {
         });
         let selector = independent.and_then(|s| {
             Some(RegisterAccess {
-                storage: s.index.storage(mode)?,
+                storage: s.index.storage(env)?,
                 access: Access::Read,
                 lengths: VectorLengths::above(self.rule.step),
                 bits: Some(Selection::SliceIndex {
@@ -611,7 +611,7 @@ impl Transfer {
                         if r.class() != RegisterClass::X || sources[..i].contains(&Some(r)) {
                             return None;
                         }
-                        let storage = r.storage(mode)?;
+                        let storage = r.storage(env)?;
                         let mut width = if r == base { 64 } else { 0 };
                         if let Some(off) = offset.filter(|off| off.register == r) {
                             width =
@@ -861,14 +861,14 @@ impl Transfer {
         reads.chain(preserved).chain(writes)
     }
 
-    pub(super) fn registers(&self, mode: Mode) -> impl Iterator<Item = RegisterAccess> {
+    pub(super) fn registers(&self, env: Environment) -> impl Iterator<Item = RegisterAccess> {
         self.guard()
             .chain(
                 self.fault
                     .iter()
                     .flat_map(|f| f.accesses(self.rule.step, self.vl)),
             )
-            .chain(self.scalar(mode))
+            .chain(self.scalar(env))
             .chain(self.vectors())
             .chain(
                 match self.data {

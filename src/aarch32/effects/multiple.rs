@@ -1,4 +1,4 @@
-use super::super::{BankedRegister, Mode, Operand, Psr, Register, Storage};
+use super::super::{BankedReg, Mode, Operand, Psr, Register, Storage};
 use super::{Effects, RegisterAccess};
 
 pub(in crate::aarch32) enum Index {
@@ -121,7 +121,7 @@ impl<V, C> Effects<'_, V, C> {
         }
         if m == Some(Mode::Hyp) || m.is_none() && self.env.secure != Some(true) {
             emit(RegisterAccess::word(
-                Storage::Banked(BankedRegister::ELR_HYP),
+                Storage::Banked(BankedReg::ELR_HYP),
                 false,
                 conditional,
             ));

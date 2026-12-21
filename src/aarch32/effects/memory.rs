@@ -1,5 +1,5 @@
 use super::super::{
-    BankedRegister, Flag, Instruction, Memory, MemoryDirection, MemoryOrder, Mode, Offset, Operand,
+    BankedReg, Flag, Instruction, Memory, MemoryDirection, MemoryOrder, Mode, Offset, Operand,
     Register, Shift, ShiftKind, Storage, Writeback,
 };
 use super::{Data, Effects, RegisterInput, RegisterValues, Rule};
@@ -39,7 +39,7 @@ pub enum MemoryAddress {
     Literal(u32),
     Base(Memory),
     Banked {
-        base: BankedRegister,
+        base: BankedReg,
         offset: i32,
     },
     /// The architecture permits an arbitrary address even with a complete register snapshot.

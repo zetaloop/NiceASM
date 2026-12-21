@@ -174,7 +174,7 @@ impl<V: RegisterValues> Effects<'_, V> {
         const QUADS: [[Choices; 81]; 5] = Choices::table();
         let index = u32::from(control.index().unwrap());
         let k = control.register;
-        let lengths = VectorLengths::current(self.mode.vl_bytes);
+        let lengths = VectorLengths::current(self.env.vl_bytes);
         let read = |r| RegisterAccess {
             storage: Storage::Register(r),
             access: Access::Read,
@@ -197,7 +197,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 ..read(right)
             });
         }
-        let visible = self.mode.vl_bytes.unwrap_or(super::predicate::MIN_PL) * 8;
+        let visible = self.env.vl_bytes.unwrap_or(super::predicate::MIN_PL) * 8;
         let occupied = registers
             .iter()
             .position(|&r| r == right)
@@ -365,7 +365,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 s.count * s.groups,
                 Selection::ArraySlice {
                     slice: s,
-                    svl: self.mode.svl_bytes,
+                    svl: self.env.svl_bytes,
                 },
             ),
             Operand::TileSlice(s) => (
@@ -376,7 +376,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             ),
             _ => unreachable!(),
         };
-        let vl = self.mode.vl_bytes;
+        let vl = self.env.vl_bytes;
         let mut lengths = VectorLengths::current(vl);
         lengths.0 &= VectorLengths::above(u32::from(span) - 1).0;
         if lengths.0 == 0 {
@@ -507,7 +507,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             };
             if size != 0 {
                 emit(RegisterAccess {
-                    storage: index.storage(self.mode).unwrap(),
+                    storage: index.storage(self.env).unwrap(),
                     lengths: VectorLengths::current(Some(n)),
                     access: needed,
                     bits: Some(Selection::Fixed(Runs {
@@ -532,8 +532,8 @@ impl<V: RegisterValues> Effects<'_, V> {
     ) {
         use Access::{Read, Write};
         use Storage::{Za, Zt0 as Table};
-        let mode = self.mode;
-        let lengths = VectorLengths::current(mode.vl_bytes);
+        let env = self.env;
+        let lengths = VectorLengths::current(env.vl_bytes);
         let role = |storage, access, bits| RegisterAccess {
             storage,
             access,
@@ -563,7 +563,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 };
                 let (a, b, z) = (next(), next(), next());
                 let step = u32::from(tile.element().element_bytes());
-                let region = Some(Selection::tile(tile, mode.svl_bytes));
+                let region = Some(Selection::tile(tile, env.svl_bytes));
                 emit(role(Za, Read, region));
                 emit(role(Za, Write, region));
                 self.tile_add(if horizontal { [b, a] } else { [a, b] }, z, step, emit);
@@ -574,12 +574,12 @@ impl<V: RegisterValues> Effects<'_, V> {
         match (operands.next(), operands.next()) {
             (Some(Operand::TileMask(mask)), None) => {
                 for tile in mask.tiles() {
-                    emit(role(Za, Write, Some(Selection::tile(tile, mode.svl_bytes))));
+                    emit(role(Za, Write, Some(Selection::tile(tile, env.svl_bytes))));
                 }
             }
             (Some(Operand::Tile(tile)), Some(first)) => {
                 let kind = generated::registers::product(self.instruction.code());
-                let region = Some(Selection::tile(tile, mode.svl_bytes));
+                let region = Some(Selection::tile(tile, env.svl_bytes));
                 emit(role(Za, Read, region));
                 let second = operands.next().unwrap();
                 let third = operands.next();
@@ -643,7 +643,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                     if size != 0 {
                         emit(RegisterAccess {
                             lengths,
-                            ..role(slice.index.storage(mode).unwrap(), Read, fixed(first, size))
+                            ..role(slice.index.storage(env).unwrap(), Read, fixed(first, size))
                         });
                     }
                 }
@@ -652,19 +652,19 @@ impl<V: RegisterValues> Effects<'_, V> {
                     Write,
                     Some(Selection::ArraySlice {
                         slice,
-                        svl: mode.svl_bytes,
+                        svl: env.svl_bytes,
                     }),
                 ));
             }
             (Some(Operand::Zt0(Zt0::Whole)), None) => emit(role(Table, Write, None)),
             (Some(Operand::Register(r)), Some(Operand::Zt0(Zt0::ByteOffset(n)))) => {
                 emit(role(Table, Read, fixed(u32::from(n) * 8, 64)));
-                if let Some(storage) = r.register.storage(mode) {
+                if let Some(storage) = r.register.storage(env) {
                     emit(role(storage, Write, None));
                 }
             }
             (Some(Operand::Zt0(table)), Some(Operand::Register(r))) => {
-                let source = r.register.storage(mode);
+                let source = r.register.storage(env);
                 for (lengths, (first, size, preserve)) in lengths.groups(|vl| match table {
                     Zt0::ByteOffset(offset) => (u32::from(offset) * 8, 64, true),
                     Zt0::VectorLength(imm) => {

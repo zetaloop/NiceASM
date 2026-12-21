@@ -205,15 +205,15 @@ impl<V: RegisterValues> Effects<'_, V> {
         let Operand::Register(dest) = inst.operand(0)? else {
             unreachable!()
         };
-        let lengths = VectorLengths::current(self.mode.vl_bytes);
+        let lengths = VectorLengths::current(self.env.vl_bytes);
         let (first, width) = scalar_range(dest);
-        let destination = dest.register.storage(self.mode);
+        let destination = dest.register.storage(self.env);
         let retained = destination.filter(|_| dest.index().is_some());
         let source = match inst.operand(1)? {
             Operand::Register(r) => {
                 let (start, size) = scalar_range(r);
                 (
-                    r.register.storage(self.mode),
+                    r.register.storage(self.env),
                     Coverage::range(start, size.min(width)),
                 )
             }
@@ -231,8 +231,8 @@ impl<V: RegisterValues> Effects<'_, V> {
 
     fn fp_paths(&self) -> Option<FpPaths> {
         let paths = self.paths();
-        let vl = VectorLengths::current(self.mode.vl_bytes);
-        let streaming = vl.0 & VectorLengths::current(self.mode.svl_bytes).0;
+        let vl = VectorLengths::current(self.env.vl_bytes);
+        let streaming = vl.0 & VectorLengths::current(self.env.svl_bytes).0;
         let enabled = if paths.normal {
             vl.0
         } else if paths.full {
@@ -294,7 +294,7 @@ impl<V: RegisterValues> Effects<'_, V> {
         let Operand::Register(dest) = operands.next()? else {
             unreachable!()
         };
-        let destination = dest.register.storage(self.mode)?;
+        let destination = dest.register.storage(self.env)?;
         let source = Storage::Register(Register {
             class: RegisterClass::Z,
             number: (inst.fields >> rule.shift) as u8 & 31,
@@ -308,7 +308,7 @@ impl<V: RegisterValues> Effects<'_, V> {
         };
         for (term, operand) in terms.iter_mut().zip(operands) {
             if let Operand::Register(r) = operand
-                && let Some(storage) = r.register.storage(self.mode)
+                && let Some(storage) = r.register.storage(self.env)
             {
                 let (first, size) = scalar_range(r);
                 let bits = rule
@@ -754,7 +754,7 @@ impl Floating {
             Placement::Odd => Coverage::lanes(0, 8, 16, 128),
             _ => Coverage::default(),
         };
-        reads[0] = (dest.first.register.storage(effects.mode), old);
+        reads[0] = (dest.first.register.storage(effects.env), old);
         for (slot, r) in reads[1..]
             .iter_mut()
             .zip(ops.map(Operand::group).flat_map(RegList::registers))
@@ -766,7 +766,7 @@ impl Floating {
                 _ => Coverage::range(0, super::simd::shape(r).1),
             };
             *slot = (
-                r.register.storage(effects.mode),
+                r.register.storage(effects.env),
                 data.when(valid.then_some(true)),
             );
         }
@@ -815,7 +815,7 @@ impl Floating {
                 let total = if scalable { 128 } else { total };
                 let mut terms = [(None, Coverage::default()); 3];
                 terms[0] = (
-                    dest.first.register.storage(effects.mode),
+                    dest.first.register.storage(effects.env),
                     Coverage::range(0, total),
                 );
                 for ((slot, o), format) in terms[1..].iter_mut().zip(ops).zip(kind.formats()) {
@@ -839,8 +839,8 @@ impl Floating {
                             }
                         }
                     };
-                    let root = r.register.storage(effects.mode);
-                    let covered = root == dest.first.register.storage(effects.mode)
+                    let root = r.register.storage(effects.env);
+                    let covered = root == dest.first.register.storage(effects.env)
                         && bits.together(Coverage::range(0, total)) == Coverage::range(0, total);
                     if !covered {
                         *slot = (
@@ -861,7 +861,7 @@ impl Floating {
                 let mut reads = [(None, Coverage::default()); 3];
                 if matches!(self.inputs, Inputs::SimdAccumulate) {
                     reads[2] = (
-                        dest.first.register.storage(effects.mode),
+                        dest.first.register.storage(effects.env),
                         Coverage::range(0, super::simd::shape(dest.first).1),
                     );
                 }
@@ -1015,8 +1015,8 @@ impl Floating {
                 let old = Coverage::range(0, if narrow && upper { 64 } else { 0 });
                 fixed(
                     [
-                        (r.register.storage(effects.mode), data),
-                        (dest.first.register.storage(effects.mode), old),
+                        (r.register.storage(effects.env), data),
+                        (dest.first.register.storage(effects.env), old),
                     ],
                     false,
                     lengths,
@@ -1351,7 +1351,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 return None;
             }
         }
-        let vl = self.mode.vl_bytes;
+        let vl = self.env.vl_bytes;
         let lengths = paths.lengths;
         let mask = op.predicate.map(|number| {
             Predicate::mask(
@@ -1456,7 +1456,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             if !compare && let Some(Operand::Register(dest)) = operands.next() {
                 write = dest
                     .register
-                    .storage(self.mode)
+                    .storage(self.env)
                     .map(|storage| RegisterAccess {
                         storage,
                         access: Access::Write,
@@ -1467,7 +1467,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             for (slot, o) in inputs.iter_mut().zip(operands) {
                 if let Operand::Register(r) = o {
                     *slot = (
-                        r.register.storage(self.mode),
+                        r.register.storage(self.env),
                         Coverage::range(0, op.step * 8 - u32::from(kind == Rule::CompareMagnitude))
                             .when(taken),
                     );

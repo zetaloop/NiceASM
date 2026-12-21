@@ -263,7 +263,7 @@ impl Mops {
                 atomic_to_zero: false,
                 read: load.then_some(direction),
                 write: (!load).then_some(direction),
-                lengths: VectorLengths::current(e.mode.vl_bytes),
+                lengths: VectorLengths::current(e.env.vl_bytes),
             })
         };
         if matches!(self.kind, Kind::Cpy | Kind::Cpyf) {
@@ -328,7 +328,7 @@ impl Mops {
         emit: &mut dyn FnMut(RegisterAccess),
     ) {
         let word = e.instruction.fields;
-        let lengths = VectorLengths::current(e.mode.vl_bytes);
+        let lengths = VectorLengths::current(e.env.vl_bytes);
         let (flags, pointers) = self.controls(word, &e.values, true);
         let control = Control {
             flags,

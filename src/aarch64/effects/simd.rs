@@ -192,7 +192,7 @@ impl<V: RegisterValues> Effects<'_, V> {
     fn group(&self, op: Operation, mut emit: impl FnMut(RegisterAccess)) {
         let mut ops = self.instruction.operands();
         let dest = ops.next().unwrap().group();
-        let vl = self.mode.vl_bytes;
+        let vl = self.env.vl_bytes;
         let mut lengths = VectorLengths::current(vl);
         if matches!(op, Operation::Group { zip: true, .. }) {
             let min = shape(dest.first).0 / 8 * u32::from(dest.count);
@@ -317,7 +317,7 @@ impl<V: RegisterValues> Effects<'_, V> {
         else {
             unreachable!()
         };
-        let vl = self.mode.vl_bytes;
+        let vl = self.env.vl_bytes;
         let lengths = VectorLengths::current(vl);
         let mut ops = self.instruction.operands();
         let Some(Operand::Register(dst)) = ops.next() else {
@@ -469,7 +469,7 @@ impl<V: RegisterValues> Effects<'_, V> {
 
     fn segments(&self, op: Operation, mut emit: impl FnMut(RegisterAccess)) {
         let inst = self.instruction;
-        let vl = self.mode.vl_bytes;
+        let vl = self.env.vl_bytes;
         let lengths = VectorLengths::current(vl);
         let mut ops = inst.operands();
         let dest = ops.next().unwrap().group();
@@ -636,7 +636,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             return;
         }
         let i = self.instruction;
-        let lengths = VectorLengths::current(self.mode.vl_bytes);
+        let lengths = VectorLengths::current(self.env.vl_bytes);
         let Operand::Register(d) = i.operand(0).unwrap() else {
             unreachable!()
         };

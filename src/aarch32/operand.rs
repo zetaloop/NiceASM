@@ -233,16 +233,16 @@ impl From<Psr> for Operand {
 
 /// Banked MRS and MSR selector in R:M:M1 order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BankedRegister(pub(super) u8);
+pub struct BankedReg(pub(super) u8);
 
-impl BankedRegister {
+impl BankedReg {
     pub const fn bits(self) -> u8 {
         self.0
     }
 }
 
-impl From<BankedRegister> for Operand {
-    fn from(value: BankedRegister) -> Self {
+impl From<BankedReg> for Operand {
+    fn from(value: BankedReg) -> Self {
         Self::Banked(value)
     }
 }
@@ -330,7 +330,7 @@ pub enum Operand {
     Writeback(Register),
     Barrier(Barrier),
     Psr(Psr),
-    Banked(BankedRegister),
+    Banked(BankedReg),
     System(SysReg),
     ApsrNzcv,
     Coprocessor(u8),
@@ -364,7 +364,7 @@ impl Operand {
         if let Some(scope) = Barrier::from_name(name) {
             return Some(Self::Barrier(scope));
         }
-        if let Some(r) = BankedRegister::from_name(name) {
+        if let Some(r) = BankedReg::from_name(name) {
             return Some(Self::Banked(r));
         }
         if let Some(r) = SysReg::from_name(name) {
@@ -625,7 +625,7 @@ impl Slot {
                 mask: mask.map(|pos| (w >> pos & 15) as u8),
             }
             .into(),
-            Self::Banked(wire) => BankedRegister(read(wire, w) as u8).into(),
+            Self::Banked(wire) => BankedReg(read(wire, w) as u8).into(),
             Self::System(wire, tag) => {
                 SysReg::decode(read(wire, w) as u16, tag, w & (1 << 20) == 0).into()
             }

@@ -236,7 +236,7 @@ impl<V: RegisterValues> Effects<'_, V> {
         let arrangement = dest.first.arrangement().unwrap();
         let bytes = u32::from(arrangement.element_bytes());
         let fixed = dest.first.register.class() == RegisterClass::V;
-        let mut lengths = VectorLengths::current(self.mode.vl_bytes);
+        let mut lengths = VectorLengths::current(self.env.vl_bytes);
         match lookup {
             Lookup::Packed { bits, word_stride } => {
                 if let Some(g) = table {
@@ -267,7 +267,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                                     bit,
                                 })
                             };
-                            if self.mode.vl_bytes.is_some() || fixed {
+                            if self.env.vl_bytes.is_some() || fixed {
                                 return ask();
                             }
                             if bit >= 128 {
@@ -336,7 +336,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                                     bytes: bytes as u8,
                                 })
                             };
-                            let value = if fixed || self.mode.vl_bytes.is_some() {
+                            let value = if fixed || self.env.vl_bytes.is_some() {
                                 ask()
                             } else if j * bytes >= 16 {
                                 None

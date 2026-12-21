@@ -1,6 +1,6 @@
 use super::{
-    Effects, ExceptionLevel, Feature, Mode, RegisterAccess, RegisterInput, RegisterValues, Storage,
-    SysReg, VectorLengths, cpu, general::Field, ranges::Coverage,
+    Effects, Environment, ExceptionLevel, Feature, RegisterAccess, RegisterInput, RegisterValues,
+    Storage, SysReg, VectorLengths, cpu, general::Field, ranges::Coverage,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,18 +19,18 @@ pub(in crate::aarch64) struct Rcw {
 }
 
 impl Rcw {
-    pub(super) fn allowed(self, mode: Mode, available: impl Fn(Feature) -> bool) -> bool {
-        if mode.d128.is_some_and(|v| v != self.wide) {
+    pub(super) fn allowed(self, env: Environment, available: impl Fn(Feature) -> bool) -> bool {
+        if env.d128.is_some_and(|v| v != self.wide) {
             return false;
         }
         if !self.wide {
             return true;
         }
         // D128 implies SYSREG128 and excludes privileged big-endian execution.
-        mode.protection != Some(false)
-            && (mode.el != Some(ExceptionLevel::EL2) || mode.el2_host != Some(false))
-            && (mode.big_endian != Some(true)
-                || (mode.el.is_none_or(|el| el == ExceptionLevel::EL0)
+        env.protection != Some(false)
+            && (env.el != Some(ExceptionLevel::EL2) || env.el2_host != Some(false))
+            && (env.big_endian != Some(true)
+                || (env.el.is_none_or(|el| el == ExceptionLevel::EL0)
                     && available(Feature::BIGENDEL0)))
     }
 }
@@ -85,7 +85,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         let protection = if rcw.wide {
             Some(true)
         } else {
-            self.mode.protection
+            self.env.protection
         };
         if protection == Some(false) && !rcw.soft {
             return checks;
@@ -130,12 +130,12 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             let pair = |a, b| u128::from(a) | (u128::from(b) << 64);
             let changed = pair(first, second);
             let before = pair(old, prior);
-            if self.mode.big_endian != Some(true) {
+            if self.env.big_endian != Some(true) {
                 checks.include(rcw, protection, changed, before);
             }
-            let big = self.mode.big_endian.unwrap_or_else(|| {
+            let big = self.env.big_endian.unwrap_or_else(|| {
                 (first != second || old != prior)
-                    && self.mode.el.is_none_or(|el| el == ExceptionLevel::EL0)
+                    && self.env.el.is_none_or(|el| el == ExceptionLevel::EL0)
                     && self.feature(Feature::BIGENDEL0) != Some(false)
             });
             if big {
@@ -174,7 +174,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 .accesses(
                     Storage::System(register),
                     false,
-                    VectorLengths::current(self.mode.vl_bytes),
+                    VectorLengths::current(self.env.vl_bytes),
                 )
                 .map(Into::into)
                 .for_each(&mut *emit);

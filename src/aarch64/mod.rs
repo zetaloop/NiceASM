@@ -30,11 +30,11 @@ pub use block::{
 pub use cpu::Requirements;
 pub use effects::{
     Access, BarrierAccess, BarrierCondition, BarrierEffect, BarrierKind, BlockSize, Effects,
-    ExceptionLevel, FlagEffects, MaintenanceScope, MemoryAccess, MemoryAddress, MemoryDirection,
-    MemoryOperation, MemoryOrder, MemoryRange, Mode, MopsCursor, MopsProgress, MopsRegion,
-    MopsStage, RegisterAccess, RegisterInput, RegisterValues, Selection, Snapshot, StateAccess,
-    StateOperation, StateResource, Storage, TransitionEntry, TransitionTable, TransitionTarget,
-    VectorLengths, VectorUnit,
+    Environment, ExceptionLevel, FlagEffects, MaintenanceScope, MemoryAccess, MemoryAddress,
+    MemoryDirection, MemoryOperation, MemoryOrder, MemoryRange, MopsCursor, MopsProgress,
+    MopsRegion, MopsStage, RegisterAccess, RegisterInput, RegisterValues, Selection, Snapshot,
+    StateAccess, StateOperation, StateResource, Storage, TransitionEntry, TransitionTable,
+    TransitionTarget, VectorLengths, VectorUnit,
 };
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
 pub use generated::system::PstateField;
