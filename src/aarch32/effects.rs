@@ -446,7 +446,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             Rule::Branch { link, relative } => self.branch(link, relative, conditional, &mut emit),
             Rule::CompareBranch(nonzero) => self.compare_branch(nonzero, conditional, &mut emit),
             Rule::Banked => self.banked(conditional, &mut emit),
-            Rule::Coprocessor => self.coprocessor(conditional, &mut inputs, &mut emit),
+            Rule::Coprocessor => self.coprocessor(conditional, &inputs, &mut emit),
             Rule::Entry(entry) => self.exception(entry, conditional, &mut emit),
             Rule::Halt => self.halt(conditional, &mut emit),
             Rule::SynchronizeErrors => self.synchronize_errors(&mut emit),

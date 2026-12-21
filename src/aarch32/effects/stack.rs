@@ -164,7 +164,7 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
                 };
                 match rule {
                     Rule::Banked => self.banked(false, &mut check),
-                    Rule::Coprocessor => self.coprocessor(false, &mut inputs, &mut check),
+                    Rule::Coprocessor => self.coprocessor(false, &inputs, &mut check),
                     _ => self.fp_status(false, &mut check),
                 }
                 return (!changes).then_some(0);

@@ -222,9 +222,11 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             .into_iter()
             .filter(|&id| id != 0)
             .map(|id| {
-                let (certain, possible) = rules::trace_mask(id, |r| {
-                    self.cpu.and_then(|cpu| config.read(r, || cpu.register(r)))
-                });
+                let (certain, possible) = rules::trace_mask(
+                    id,
+                    |r| self.cpu.and_then(|cpu| config.read(r, || cpu.register(r))),
+                    || self.feature(Feature::RME),
+                );
                 Coverage::all(certain.into()).either(Coverage::all(possible.into()))
             })
             .reduce(Coverage::either)

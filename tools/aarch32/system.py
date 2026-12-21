@@ -57,7 +57,7 @@ def accesses(registers: list[dict]):
                 if "RW"[write] not in reg.access:
                     continue
                 bits = reg.mask(bool(write))
-                if high and bits in ("Context", "Vmid"):
+                if high and bits not in ("Address", "Data"):
                     # The access exists even when every bit is RES0.
                     bits = 0
                 if isinstance(bits, str):

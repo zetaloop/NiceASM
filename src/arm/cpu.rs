@@ -72,7 +72,6 @@ impl<const N: usize, K: Copy, V: Copy> Default for Inputs<N, K, V> {
 }
 
 impl<const N: usize, K: Copy + Eq, V: Copy> Inputs<N, K, V> {
-    #[cfg(feature = "aarch64")]
     pub fn get(&self, key: K) -> Option<Option<V>> {
         self.0
             .iter()

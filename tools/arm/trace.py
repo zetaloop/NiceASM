@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 from .requirements import RESOURCE, YES, Groups, both, either
 
+WIDTH_REGISTERS = ("TRCIDR2", "TRCIDR3", "TRCIDR4")
+
 
 class Register(NamedTuple):
     number: int
@@ -126,7 +128,13 @@ def registers() -> Iterator[Register]:
     for i in range(16):
         pair = test(f"TRCIDR4.NUMACPAIRS>{i // 2}")
         yield Register(256 + 2 * i, f"TRCACVR{i}", "Address", pair, ete=(1 << 64) - 1)
-        yield Register(288 + 2 * i, f"TRCACATR{i}", 0x3F7F7F, pair)
+        yield Register(
+            288 + 2 * i,
+            f"TRCACATR{i}",
+            f"Attributes({i})",
+            pair,
+            ete="EteAttributes(rme())",
+        )
     for i in range(8):
         compare = test(f"TRCIDR4.NUMDVC>{i}")
         yield Register(320 + 4 * i, f"TRCDVCVR{i}", "Data", compare)

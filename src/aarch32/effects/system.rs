@@ -46,7 +46,7 @@ impl<V: RegisterValues, C: crate::aarch32::cpu::Target> Effects<'_, V, C> {
     pub(super) fn coprocessor(
         &self,
         conditional: bool,
-        inputs: &mut super::cpu::Inputs,
+        inputs: &super::cpu::Inputs,
         emit: &mut impl FnMut(RegisterAccess),
     ) {
         let inst = self.instruction;
@@ -86,9 +86,11 @@ impl<V: RegisterValues, C: crate::aarch32::cpu::Target> Effects<'_, V, C> {
                         let root = Storage::System(SysReg(reg.0 - u16::from(high)));
                         let shift = if high { 32 } else { 0 };
                         let (certain, possible) =
-                            width.masks(SysReg::TRCIDR2, SysReg::TRCIDR4, |r| {
-                                self.cpu
-                                    .and_then(|cpu| inputs.registers.read(r, || cpu.register(r)))
+                            width.masks([SysReg::TRCIDR2, SysReg::TRCIDR3, SysReg::TRCIDR4], |r| {
+                                inputs
+                                    .registers
+                                    .get(r)
+                                    .unwrap_or_else(|| self.cpu.and_then(|cpu| cpu.register(r)))
                             });
                         let certain = if conditional || optional { 0 } else { certain };
                         for (mask, maybe) in [(certain, false), (possible & !certain, true)] {

@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 from ..arm.fields import Spans, constant, declarations, decode_values, word_slices
 from ..arm.requirements import extent
 from ..arm.system import field_mask, register_fields
+from ..arm.trace import WIDTH_REGISTERS
 from . import float as fp
 from .effects import branch_test
 from .memory import read_address
@@ -1361,12 +1362,13 @@ def trace_access(system: System) -> list[str]:
         "pub(in crate::aarch64) fn trace(reg:super::super::SysReg,write:bool)->Option<[u8;2]>{",
         f"static INDEX:[[[u8;2];2];{len(rows)}]={list(rows.values())};",
         f"Some(INDEX.get(usize::from(reg.0).checked_sub({start})?)?[usize::from(write)])}}",
-        "pub(in crate::aarch64) fn trace_mask(id:u8,read:impl FnMut(super::super::SysReg)->Option<u64>)->(u64,u64){",
+        "pub(in crate::aarch64) fn trace_mask(id:u8,read:impl FnMut(super::super::SysReg)->Option<u64>,rme:impl FnOnce()->Option<bool>)->(u64,u64){",
         "use crate::arm::trace::Width;use super::super::SysReg;match id{",
     ]
+    registers = ",".join(f"SysReg::{reg}" for reg in WIDTH_REGISTERS)
     for (bits, optional), i in masks.items():
         if isinstance(bits, str):
-            value = f"Width::{bits}.masks(SysReg::TRCIDR2,SysReg::TRCIDR4,read)"
+            value = f"Width::{bits}.masks([{registers}],read)"
             if optional:
                 value = f"(0,{value}.1)"
         else:

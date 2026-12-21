@@ -20,6 +20,7 @@ from ..arm.requirements import (
     either,
     extent,
 )
+from ..arm.trace import WIDTH_REGISTERS
 from .system import System, field_variant
 
 if TYPE_CHECKING:
@@ -217,7 +218,7 @@ def generate(forms: list[Form], system: System, source: Path, output: Path) -> N
     lines.append(f"pub(in crate::aarch64) const INPUTS:usize={size};")
     lines.append("pub(in crate::aarch64) static TESTS:&[Test]=&[")
     config = {}
-    registers = 0
+    registers = len(WIDTH_REGISTERS)
     for paths in rules:
         registers = max(
             registers, len({t.split(".")[0] for g in paths for t in g if "." in t})
