@@ -1354,12 +1354,14 @@ def trace_access(system: System) -> list[str]:
             mask &= 0xC0000000
         reg = system.etm.get(name)
         bits = reg.bits if reg and isinstance(reg.bits, str) else mask
+        if reg and reg.ete is not None:
+            bits = reg.ete
         rows[name][write][1] = index(bits, desc["name"] == "TRCIMSPEC<n>")
     lines = [
         "pub(in crate::aarch64) fn trace(reg:super::super::SysReg,write:bool)->Option<[u8;2]>{",
         f"static INDEX:[[[u8;2];2];{len(rows)}]={list(rows.values())};",
         f"Some(INDEX.get(usize::from(reg.0).checked_sub({start})?)?[usize::from(write)])}}",
-        "pub(in crate::aarch64) fn trace_mask(id:u8,read:impl FnOnce(super::super::SysReg)->Option<u64>)->(u64,u64){",
+        "pub(in crate::aarch64) fn trace_mask(id:u8,read:impl FnMut(super::super::SysReg)->Option<u64>)->(u64,u64){",
         "use crate::arm::trace::Width;use super::super::SysReg;match id{",
     ]
     for (bits, optional), i in masks.items():

@@ -12,6 +12,7 @@ class Register(NamedTuple):
     bits: int | str
     required: Groups = YES
     access: str = "RW"
+    ete: int | str | None = None
 
     @property
     def selector(self) -> int:
@@ -121,32 +122,42 @@ def registers() -> Iterator[Register]:
         )
     yield Register(192, "TRCOSLAR", 1, YES, "W")
     yield Register(193, "TRCOSLSR", 0xB, YES, "R")
+    # ETE fixes IASIZE at 8 and implemented identifiers at 4 bytes (TRCIDR2).
     for i in range(16):
         pair = test(f"TRCIDR4.NUMACPAIRS>{i // 2}")
-        yield Register(256 + 2 * i, f"TRCACVR{i}", "Address", pair)
+        yield Register(256 + 2 * i, f"TRCACVR{i}", "Address", pair, ete=(1 << 64) - 1)
         yield Register(288 + 2 * i, f"TRCACATR{i}", 0x3F7F7F, pair)
     for i in range(8):
         compare = test(f"TRCIDR4.NUMDVC>{i}")
         yield Register(320 + 4 * i, f"TRCDVCVR{i}", "Data", compare)
         yield Register(352 + 4 * i, f"TRCDVCMR{i}", "Data", compare)
         yield Register(
-            384 + 2 * i, f"TRCCIDCVR{i}", "Context", test(f"TRCIDR4.NUMCIDC>{i}")
+            384 + 2 * i,
+            f"TRCCIDCVR{i}",
+            "Context",
+            test(f"TRCIDR4.NUMCIDC>{i}"),
+            ete=0xFFFFFFFF,
         )
         yield Register(
-            400 + 2 * i, f"TRCVMIDCVR{i}", "Vmid", test(f"TRCIDR4.NUMVMIDC>{i}")
+            400 + 2 * i,
+            f"TRCVMIDCVR{i}",
+            "Vmid",
+            test(f"TRCIDR4.NUMVMIDC>{i}"),
+            ete=0xFFFFFFFF,
         )
     for i in range(2):
         yield Register(
             416 + i,
             f"TRCCIDCCTLR{i}",
-            0xFFFFFFFF,
+            f"ContextMask({4 * i})",
             test("TRCIDR2.CIDSIZE>0", f"TRCIDR4.NUMCIDC>{4 * i}"),
         )
         yield Register(
             418 + i,
             f"TRCVMIDCCTLR{i}",
-            0xFFFFFFFF,
+            f"VmidMask({4 * i})",
             test("TRCIDR2.VMIDSIZE>1", f"TRCIDR4.NUMVMIDC>{4 * i}"),
+            ete=f"VmidMask32({4 * i})",
         )
     yield Register(1000, "TRCCLAIMSET", 0xFF)
     yield Register(1001, "TRCCLAIMCLR", 0xFF)

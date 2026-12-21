@@ -12,6 +12,10 @@ pub(crate) enum Width {
     PeStartStop,
     SingleShot,
     PeInputs,
+    ContextMask(u8),
+    VmidMask(u8),
+    #[cfg(feature = "aarch64")]
+    VmidMask32(u8),
 }
 
 impl Width {
@@ -20,9 +24,16 @@ impl Width {
         self,
         sizes: R,
         counts: R,
-        read: impl FnOnce(R) -> Option<u64>,
+        mut read: impl FnMut(R) -> Option<u64>,
     ) -> (u64, u64) {
         let (register, min, max) = match self {
+            Self::ContextMask(first) => return identifiers(first, read(counts), 24, Some(4)),
+            Self::VmidMask(first) => {
+                let bytes = read(sizes).map(|id| (id >> 10 & 31).min(4));
+                return identifiers(first, read(counts), 28, bytes);
+            }
+            #[cfg(feature = "aarch64")]
+            Self::VmidMask32(first) => return identifiers(first, read(counts), 28, Some(4)),
             Self::Address | Self::Data => (sizes, 32, 64),
             Self::Context | Self::Vmid => (sizes, 0, 32),
             Self::QFilter | Self::SingleShot => (counts, 0, 8),
@@ -56,4 +67,17 @@ impl Width {
             _ => bits,
         }
     }
+}
+
+fn identifiers(first: u8, counts: Option<u64>, shift: u32, bytes: Option<u64>) -> (u64, u64) {
+    let count = counts.map(|id| ((id >> shift) & 15).saturating_sub(first.into()).min(4));
+    // Each COMP byte has one mask bit per implemented identifier byte.
+    let mask = |count: u64, bytes: u64| {
+        let field = (1 << bytes) - 1;
+        (0..count).fold(0, |mask, _| mask << 8 | field)
+    };
+    (
+        mask(count.unwrap_or(1), bytes.unwrap_or(2)),
+        mask(count.unwrap_or(4), bytes.unwrap_or(4)),
+    )
 }
