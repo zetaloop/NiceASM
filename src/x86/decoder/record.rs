@@ -55,7 +55,7 @@ impl core::error::Error for EditError {}
 
 /// An instruction together with its original encoding and decoding context.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Decoded {
+pub struct Record {
     instruction: Instruction,
     ip: u64,
     bitness: Bitness,
@@ -138,14 +138,14 @@ impl Head {
 }
 
 impl Decoder<'_> {
-    pub fn decode_record(&mut self) -> Result<Decoded, DecodeError> {
+    pub fn decode_record(&mut self) -> Result<Record, DecodeError> {
         let ip = self.ip();
         let mut instruction = self.start_instruction();
         self.read_instruction(&mut instruction)?;
         let raw = &self.window[..usize::from(self.length)];
         let mut bytes = [0; 15];
         bytes[..raw.len()].copy_from_slice(raw);
-        Ok(Decoded {
+        Ok(Record {
             instruction,
             ip,
             bitness: self.bitness,
@@ -309,7 +309,7 @@ pub(crate) fn requirements(
     result
 }
 
-impl Decoded {
+impl Record {
     pub const fn instruction(&self) -> &Instruction {
         &self.instruction
     }

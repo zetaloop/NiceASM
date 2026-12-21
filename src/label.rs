@@ -81,13 +81,13 @@ impl Sub<i64> for Label {
     }
 }
 
-/// Pre-allocated entry labels and original-address index for splicing or instrumenting a decoded sequence.
-pub struct DecodedMap<K = u64> {
+/// Pre-allocated entry labels and original-address index for splicing or instrumenting a sequence of instructions.
+pub struct EntryMap<K = u64> {
     labels: Vec<Label>,
     entries: Vec<(K, Target)>,
 }
 
-impl<K: Copy + Ord> DecodedMap<K> {
+impl<K: Copy + Ord> EntryMap<K> {
     pub(crate) fn with_capacity(n: usize) -> Self {
         Self {
             labels: Vec::with_capacity(n),

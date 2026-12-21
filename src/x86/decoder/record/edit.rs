@@ -1,4 +1,4 @@
-use super::{Decoded, Decoder, EditError, FieldKind};
+use super::{Decoder, EditError, FieldKind, Record};
 use crate::x86::{
     EncodeError, Encoding, Error, Instruction, Memory, Operand, Register,
     encoder::{Buffer, address_delta, branch_form, disp8, encode_into},
@@ -20,7 +20,7 @@ struct Prefixes {
     extension: Option<usize>,
 }
 
-impl Decoded {
+impl Record {
     /// Edits the instruction using the fields present in its original spelling.
     /// An error leaves both the bytes and the instruction unchanged.
     pub fn edit(

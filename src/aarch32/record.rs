@@ -53,14 +53,14 @@ fn encode_word(inst: &Instruction, ip: u32, mut fields: u32) -> Result<Encoded, 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Decoded {
+pub struct Record {
     inst: Instruction,
     ip: u32,
     state: ItState,
     raw: Encoded,
 }
 
-impl Decoded {
+impl Record {
     /// Includes constrained fields that differ from the canonical encoding.
     pub fn effects(&self) -> super::Effects<'_> {
         use super::effects::Original;
@@ -246,11 +246,11 @@ impl<'a> Decoder<'a> {
         self.read().map(|(i, _)| i)
     }
 
-    pub fn decode_record(&mut self) -> Result<Decoded, Error> {
+    pub fn decode_record(&mut self) -> Result<Record, Error> {
         let ip = self.ip();
         let state = self.state;
         let (inst, word) = self.read()?;
-        Ok(Decoded {
+        Ok(Record {
             inst,
             ip,
             state,

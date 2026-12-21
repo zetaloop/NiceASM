@@ -9,7 +9,7 @@ mod operands;
 mod record;
 
 pub(crate) use record::{AddressField, requirements};
-pub use record::{Decoded, EditError, EncodingField, FieldKind};
+pub use record::{EditError, EncodingField, FieldKind, Record};
 
 #[derive(Default)]
 pub(crate) struct State {

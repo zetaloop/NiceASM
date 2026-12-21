@@ -24,7 +24,7 @@ pub use crate::arm::{
 use alias::Binding;
 pub use alias::{Assembly, AssemblyTarget, Preferred, ThumbWidth, assemble};
 pub use block::{
-    Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, Label,
+    Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, EntryMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
 };
 use core::fmt;
@@ -41,7 +41,7 @@ pub use operand::{
     BankedRegister, Barrier, BitRange, Operand, Psr, RegList, Register, Shift, ShiftKind, VReg,
 };
 use operand::{Base, Slot, Structure};
-pub use record::{Decoded, Decoder, Encoded, encode};
+pub use record::{Decoder, Encoded, Record, encode};
 use relative::{OffsetKind, Relative};
 pub use system::SysReg;
 

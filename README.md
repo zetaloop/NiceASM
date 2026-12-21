@@ -13,7 +13,7 @@ NiceASM is a `no_std` Rust library for decoding, editing, assembling and relocat
 Features can be combined. For example, `cargo build --no-default-features --features aarch32` builds just the AArch32 backend.
 
 * `Decoder::decode()` produces an `Instruction`. Use `Instruction::new` for a specific `Code`, or `assemble` to select an encoding by mnemonic and operands. `requirements()` describes the hardware needed for an encoding. The assembler can also select for a target CPU.
-* `Decoder::decode_record()` preserves the original bytes in a `Decoded` record. Use `edit` for changes that fit the original layout. For example, a longer branch needs an `Instruction` and a new layout.
+* `Decoder::decode_record()` preserves the original bytes in a `Record`. Use `edit` for changes that fit the original layout. For example, a longer branch needs an `Instruction` and a new layout.
 * `effects()` describes register, flag, memory, stack and processor state changes. The Arm backends also expose `barriers()`. Supplying known execution state and register values can narrow conditional accesses.
 * `Block` combines instructions, original records, assembly text and labels. `encode_blocks` resolves references between blocks, and `relocate_blocks` moves decoded blocks together.
 

@@ -1,6 +1,6 @@
 //! Hardware requirements for A32 and T32 instructions.
 
-use super::{Code, Decoded, Feature, Instruction, Mnemonic, SysReg, generated, system::Selection};
+use super::{Code, Feature, Instruction, Mnemonic, Record, SysReg, generated, system::Selection};
 use crate::arm::barrier::{and, or};
 pub use crate::arm::cpu::{baseline, exact};
 
@@ -82,7 +82,7 @@ impl Instruction {
     }
 }
 
-impl Decoded {
+impl Record {
     pub fn requirements(&self) -> Requirements {
         self.instruction().requirements()
     }

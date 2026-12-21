@@ -26,13 +26,13 @@ pub use assembler::{AssembleError, Assembly, AssemblyTarget, assemble, assemble_
 #[doc(hidden)]
 pub use block::Binding;
 pub use block::{
-    Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, FarBranch,
+    Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, EntryMap, FarBranch,
     Label, Target, encode_blocks, relocate, relocate_blocks, relocate_into,
 };
 pub use cpu::Requirements;
 pub use decoder::{
-    ConstantOffsets, DecodeError, Decoded, Decoder, DecoderOptions, EditError, EncodingField,
-    FieldKind,
+    ConstantOffsets, DecodeError, Decoder, DecoderOptions, EditError, EncodingField, FieldKind,
+    Record,
 };
 pub use effects::{RegisterAccess, RegisterBits};
 pub use encoder::{EncodeError, encode};

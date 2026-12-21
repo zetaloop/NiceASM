@@ -1,7 +1,7 @@
 use alloc::{vec, vec::Vec};
 use core::{fmt, iter::StepBy, mem, ops::Range};
 
-pub use crate::label::{DecodedMap, Label, Target};
+pub use crate::label::{EntryMap, Label, Target};
 
 use super::assembler::{self, AssembleError, Assembly, AssemblyTarget};
 use super::cpu::Features;
@@ -13,7 +13,7 @@ use super::encoder::{
 use super::generated::legacy::{self, HeadMask};
 use super::instruction::MEMORY_SLOT;
 use super::{
-    Bitness, Code, Condition, Decoded, FlowControl, Instruction, Modifiers, Operand, Register,
+    Bitness, Code, Condition, FlowControl, Instruction, Modifiers, Operand, Record, Register,
 };
 
 #[doc(hidden)]
@@ -206,7 +206,7 @@ pub trait BlockInput {
     fn instruction(&self) -> &Instruction;
 
     /// The original encoding of that instruction when its physical layout is fixed.
-    fn record(&self) -> Option<&Decoded> {
+    fn record(&self) -> Option<&Record> {
         None
     }
 }
@@ -217,12 +217,12 @@ impl BlockInput for Instruction {
     }
 }
 
-impl BlockInput for Decoded {
+impl BlockInput for Record {
     fn instruction(&self) -> &Instruction {
         self.instruction()
     }
 
-    fn record(&self) -> Option<&Decoded> {
+    fn record(&self) -> Option<&Record> {
         Some(self)
     }
 }
@@ -232,7 +232,7 @@ impl<T: BlockInput + ?Sized> BlockInput for &T {
         (*self).instruction()
     }
 
-    fn record(&self) -> Option<&Decoded> {
+    fn record(&self) -> Option<&Record> {
         (*self).record()
     }
 }
@@ -251,7 +251,7 @@ impl BlockEntry for (u64, Instruction) {
     }
 }
 
-impl BlockEntry for Decoded {
+impl BlockEntry for Record {
     type Input = Self;
 
     fn entry(&self) -> (u64, &Self) {
@@ -790,11 +790,11 @@ impl Block {
     }
 
     /// Pre-allocates entry labels for editing or splicing, indexed by the supplied code-segment offsets.
-    pub fn map_decoded(&mut self, instructions: &[impl BlockEntry]) -> DecodedMap {
-        let mut map = DecodedMap::with_capacity(instructions.len());
-        self.labels.reserve(instructions.len());
+    pub fn map_entries(&mut self, entries: &[impl BlockEntry]) -> EntryMap {
+        let mut map = EntryMap::with_capacity(entries.len());
+        self.labels.reserve(entries.len());
         map.extend(
-            instructions.iter().map(|e| (e.entry().0, self.label())),
+            entries.iter().map(|e| (e.entry().0, self.label())),
             Target::from,
         );
         map.index();
@@ -802,7 +802,7 @@ impl Block {
     }
 
     /// Appends `instruction`, binding its direct branch target through `map` when it matches a mapped entry address.
-    pub fn push_mapped(&mut self, map: &DecodedMap, instruction: impl BlockInput) -> &mut Self {
+    pub fn push_mapped(&mut self, map: &EntryMap, instruction: impl BlockInput) -> &mut Self {
         if let Some(dest) = instruction.instruction().near_branch_target() {
             let mut targets = map.targets(dest);
             if let Some(target) = targets.next() {
@@ -822,29 +822,29 @@ impl Block {
         self.push(instruction)
     }
 
-    /// Builds a [`Block`] from `(ip, Instruction)` pairs or [`Decoded`] records, binding direct branches to unambiguous entry addresses.
+    /// Builds a [`Block`] from `(ip, Instruction)` pairs or [`Record`] values, binding direct branches to unambiguous entry addresses.
     ///
     /// Returns the constructed block and one entry [`Label`] per input instruction.
-    pub fn from_decoded<E: BlockEntry>(
+    pub fn from_entries<E: BlockEntry>(
         target: impl AssemblyTarget,
-        instructions: impl IntoIterator<Item = E>,
+        entries: impl IntoIterator<Item = E>,
     ) -> (Self, Vec<Label>) {
         let mut block = Self::new(target);
-        let labels = block.extend_decoded(instructions);
+        let labels = block.extend_entries(entries);
         (block, labels)
     }
 
-    /// Appends decoded entries, binding internal direct branches to their target instruction's [`Label`].
-    pub fn extend_decoded<E: BlockEntry>(
+    /// Appends entries, binding internal direct branches to their target instruction's [`Label`].
+    pub fn extend_entries<E: BlockEntry>(
         &mut self,
-        instructions: impl IntoIterator<Item = E>,
+        entries: impl IntoIterator<Item = E>,
     ) -> Vec<Label> {
-        let list: Vec<_> = instructions.into_iter().collect();
-        self.extend_decoded_slice(&list)
+        let list: Vec<_> = entries.into_iter().collect();
+        self.extend_from_slice(&list)
     }
 
-    /// Appends a slice of decoded entries, binding internal direct branches to their target instruction's [`Label`].
-    pub fn extend_decoded_slice(&mut self, list: &[impl BlockEntry]) -> Vec<Label> {
+    /// Appends a slice of entries, binding internal direct branches to their target instruction's [`Label`].
+    pub fn extend_from_slice(&mut self, list: &[impl BlockEntry]) -> Vec<Label> {
         if list.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
             let base_lbl = self.labels.len();
             self.labels.resize(base_lbl + list.len(), None);
@@ -865,7 +865,7 @@ impl Block {
             return labels;
         }
 
-        let map = self.map_decoded(list);
+        let map = self.map_entries(list);
         for (entry, &lbl) in list.iter().zip(map.labels()) {
             self.place(lbl);
             self.push_mapped(&map, entry.entry().1);
@@ -873,8 +873,8 @@ impl Block {
         map.into_labels()
     }
 
-    /// Appends decoded entries, allocating labels only for instructions targeted by internal branches.
-    pub fn push_decoded(&mut self, list: &[impl BlockEntry]) -> &mut Self {
+    /// Appends entries and binds internal branches without returning entry labels.
+    pub fn push_entries(&mut self, list: &[impl BlockEntry]) -> &mut Self {
         if list.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
             let mut slot_labels: Vec<Option<Label>> = Vec::new();
             for entry in list {
@@ -906,7 +906,7 @@ impl Block {
             return self;
         }
 
-        let _ = self.extend_decoded_slice(list);
+        let _ = self.extend_from_slice(list);
         self
     }
 
@@ -960,7 +960,7 @@ impl Block {
         self
     }
 
-    /// Appends an [`Instruction`] with branch relaxation, or a [`Decoded`] record in its original layout and code width.
+    /// Appends an [`Instruction`] with branch relaxation, or a [`Record`] in its original layout and code width.
     /// A record whose target does not fit its original field produces [`EncodeError::Displacement`] at emission.
     pub fn push(&mut self, instruction: impl BlockInput) -> &mut Self {
         self.add_input(instruction, None)
@@ -1169,7 +1169,7 @@ impl Block {
         }
     }
 
-    fn add_record(&mut self, record: &Decoded, target: Option<Target>) -> &mut Self {
+    fn add_record(&mut self, record: &Record, target: Option<Target>) -> &mut Self {
         let item = self.next_item();
         let field = record.address_field();
         let error = if record.bitness() != self.bitness {
@@ -2210,7 +2210,7 @@ pub fn relocate_blocks<E: BlockEntry>(
 ) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
     let bitness = target.bitness();
     let features = Features::capture(&mut target);
-    let mut map = DecodedMap::with_capacity(blocks.iter().map(|(list, _)| list.len()).sum());
+    let mut map = EntryMap::with_capacity(blocks.iter().map(|(list, _)| list.len()).sum());
     let mut built = Vec::with_capacity(blocks.len());
     for (i, &(list, _)) in blocks.iter().enumerate() {
         let mut block = Block::with_features(bitness, features);
@@ -2236,7 +2236,7 @@ pub fn relocate_blocks<E: BlockEntry>(
     encode_blocks(&placed)
 }
 
-/// Relocates decoded entries to `new_ip`. Original records retain their field positions and lengths.
+/// Relocates entries to `new_ip`. Original records retain their field positions and lengths.
 pub fn relocate(
     target: impl AssemblyTarget,
     instructions: &[impl BlockEntry],
@@ -2245,11 +2245,11 @@ pub fn relocate(
 ) -> Result<(Vec<u8>, BlockLayout), BlockError> {
     let mut block = Block::new(target);
     block.far_branch = far_branch;
-    block.push_decoded(instructions);
+    block.push_entries(instructions);
     block.encode(new_ip)
 }
 
-/// Relocates decoded entries to `new_ip`, appending into `output`.
+/// Relocates entries to `new_ip`, appending into `output`.
 pub fn relocate_into(
     target: impl AssemblyTarget,
     instructions: &[impl BlockEntry],
@@ -2259,6 +2259,6 @@ pub fn relocate_into(
 ) -> Result<BlockLayout, BlockError> {
     let mut block = Block::new(target);
     block.far_branch = far_branch;
-    block.push_decoded(instructions);
+    block.push_entries(instructions);
     block.encode_into(new_ip, output)
 }

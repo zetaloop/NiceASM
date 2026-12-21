@@ -2,21 +2,21 @@ use super::{Decoder, Error, Instruction, decode, encode, encode_word, generated}
 
 /// An instruction as it was encoded at its original address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Decoded {
+pub struct Record {
     instruction: Instruction,
     ip: u64,
     word: u32,
 }
 
-pub fn decode_record(word: u32, ip: u64) -> Result<Decoded, Error> {
-    Ok(Decoded {
+pub fn decode_record(word: u32, ip: u64) -> Result<Record, Error> {
+    Ok(Record {
         instruction: decode(word, ip)?,
         ip,
         word,
     })
 }
 
-impl Decoded {
+impl Record {
     pub const fn instruction(&self) -> &Instruction {
         &self.instruction
     }
@@ -60,7 +60,7 @@ impl Decoded {
 }
 
 impl Decoder<'_> {
-    pub fn decode_record(&mut self) -> Result<Decoded, Error> {
+    pub fn decode_record(&mut self) -> Result<Record, Error> {
         let ip = self.ip();
         decode_record(self.word()?, ip)
     }

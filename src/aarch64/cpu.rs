@@ -1,6 +1,6 @@
 //! Target feature sets for AArch64.
 
-use super::{Code, Decoded, Feature, Instruction, SysReg, generated::requirements};
+use super::{Code, Feature, Instruction, Record, SysReg, generated::requirements};
 
 pub use crate::arm::cpu::{baseline, exact};
 
@@ -91,7 +91,7 @@ impl Instruction {
     }
 }
 
-impl Decoded {
+impl Record {
     pub fn requirements(&self) -> Requirements {
         self.instruction().requirements()
     }

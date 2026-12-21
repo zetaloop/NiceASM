@@ -24,7 +24,7 @@ pub use crate::arm::{Condition, Feature, Flag, FloatImm, Imm};
 use alias::Spelling;
 pub use alias::{AssemblyTarget, Preferred, assemble};
 pub use block::{
-    Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, Label,
+    Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, EntryMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
 };
 pub use cpu::Requirements;
@@ -43,7 +43,7 @@ use memory::AddressForm;
 pub use memory::{Memory, Offset, Writeback};
 pub use operand::{ImmShift, Operand, ShiftedImm};
 use operand::{Slot, extract};
-pub use record::{Decoded, decode_record};
+pub use record::{Record, decode_record};
 use register::RegisterForm;
 pub use register::{
     Arrangement, Modifier, ModifierKind, PredicateSlice, Predication, RegOperand, Register,

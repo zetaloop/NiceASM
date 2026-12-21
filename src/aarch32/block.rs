@@ -2,18 +2,18 @@ use alloc::{vec, vec::Vec};
 use core::{fmt, ops::Range};
 
 use super::{
-    Assembly, AssemblyTarget, Code, Condition, Decoded, Encoded, Error, Instruction, Isa, ItSlot,
-    ItState, Mnemonic, Operand, alias, encode,
+    Assembly, AssemblyTarget, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, ItState,
+    Mnemonic, Operand, Record, alias, encode,
 };
 pub use crate::label::{Label, Target};
 
 /// The same source byte address can have both an Arm and a Thumb entry.
-pub type DecodedMap = crate::label::DecodedMap<(Isa, u32)>;
+pub type EntryMap = crate::label::EntryMap<(Isa, u32)>;
 
 /// An instruction, optionally with its original encoding and placement.
 pub trait BlockInput {
     fn instruction(&self) -> &Instruction;
-    fn record(&self) -> Option<&Decoded> {
+    fn record(&self) -> Option<&Record> {
         None
     }
 }
@@ -24,11 +24,11 @@ impl BlockInput for Instruction {
     }
 }
 
-impl BlockInput for Decoded {
+impl BlockInput for Record {
     fn instruction(&self) -> &Instruction {
         self.instruction()
     }
-    fn record(&self) -> Option<&Decoded> {
+    fn record(&self) -> Option<&Record> {
         Some(self)
     }
 }
@@ -37,7 +37,7 @@ impl<T: BlockInput + ?Sized> BlockInput for &T {
     fn instruction(&self) -> &Instruction {
         (*self).instruction()
     }
-    fn record(&self) -> Option<&Decoded> {
+    fn record(&self) -> Option<&Record> {
         (*self).record()
     }
 }
@@ -55,7 +55,7 @@ impl BlockEntry for (u32, Instruction) {
     }
 }
 
-impl BlockEntry for Decoded {
+impl BlockEntry for Record {
     type Input = Self;
     fn entry(&self) -> (u32, &Self) {
         (self.ip(), self)
@@ -151,8 +151,8 @@ impl BlockLayout {
 
 #[derive(Clone, Copy)]
 enum Input {
-    Original(Decoded),
-    Raw(Decoded),
+    Original(Record),
+    Raw(Record),
     Exact(Instruction),
     Flexible(Instruction, Option<super::ThumbWidth>),
     Offset(Instruction),
@@ -406,7 +406,7 @@ impl Block {
             input
                 .record()
                 .filter(|r| r.instruction().bx_pc())
-                .and_then(Decoded::branch_target)
+                .and_then(Record::branch_target)
                 .map(|ip| Target::Address(ip.into()))
         });
         self.append(item, target)
@@ -523,7 +523,7 @@ impl Block {
         })
     }
 
-    fn mapped(&mut self, map: &DecodedMap, ip: Option<u32>, input: impl BlockInput) -> &mut Self {
+    fn mapped(&mut self, map: &EntryMap, ip: Option<u32>, input: impl BlockInput) -> &mut Self {
         let inst = input.instruction();
         let dest = match ip {
             Some(ip) => inst.branch_at(ip),
@@ -548,13 +548,13 @@ impl Block {
         self.push(input)
     }
 
-    pub fn push_mapped(&mut self, map: &DecodedMap, input: impl BlockInput) -> &mut Self {
-        self.mapped(map, input.record().map(Decoded::ip), input)
+    pub fn push_mapped(&mut self, map: &EntryMap, input: impl BlockInput) -> &mut Self {
+        self.mapped(map, input.record().map(Record::ip), input)
     }
 
     fn index(
         &mut self,
-        map: &mut DecodedMap,
+        map: &mut EntryMap,
         entries: &[impl BlockEntry],
         target: impl Fn(Label) -> Target,
     ) {
@@ -569,31 +569,31 @@ impl Block {
     }
 
     /// Allocates labels for splicing code into an imported instruction stream.
-    pub fn map_decoded(&mut self, entries: &[impl BlockEntry]) -> DecodedMap {
-        let mut map = DecodedMap::with_capacity(entries.len());
+    pub fn map_entries(&mut self, entries: &[impl BlockEntry]) -> EntryMap {
+        let mut map = EntryMap::with_capacity(entries.len());
         self.index(&mut map, entries, Target::from);
         map.index();
         map
     }
 
-    fn import(&mut self, map: &DecodedMap, entries: &[impl BlockEntry], labels: &[Label]) {
+    fn import(&mut self, map: &EntryMap, entries: &[impl BlockEntry], labels: &[Label]) {
         for (e, &label) in entries.iter().zip(labels) {
             let (ip, input) = e.entry();
             self.place(label).mapped(map, Some(ip), input);
         }
     }
 
-    pub fn extend_decoded_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
-        let map = self.map_decoded(entries);
+    pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
+        let map = self.map_entries(entries);
         self.import(&map, entries, map.labels());
         map.into_labels()
     }
 
-    pub fn extend_decoded<E: BlockEntry>(
+    pub fn extend_entries<E: BlockEntry>(
         &mut self,
         entries: impl IntoIterator<Item = E>,
     ) -> Vec<Label> {
-        self.extend_decoded_slice(&entries.into_iter().collect::<Vec<_>>())
+        self.extend_from_slice(&entries.into_iter().collect::<Vec<_>>())
     }
 
     fn start(entries: &[impl BlockEntry]) -> Self {
@@ -622,10 +622,10 @@ impl Block {
 
     /// Infers the entry state from a record or from the remaining IT slots.
     /// For a semantic fragment ending before the last slot, use [`Self::thumb`]
-    /// and [`Self::extend_decoded_slice`] with the known entry state.
-    pub fn from_decoded(entries: &[impl BlockEntry]) -> (Self, Vec<Label>) {
+    /// and [`Self::extend_from_slice`] with the known entry state.
+    pub fn from_entries(entries: &[impl BlockEntry]) -> (Self, Vec<Label>) {
         let mut block = Self::start(entries);
-        let labels = block.extend_decoded_slice(entries);
+        let labels = block.extend_from_slice(entries);
         (block, labels)
     }
 
@@ -1022,7 +1022,7 @@ pub fn encode_blocks(blocks: &[(&Block, u32)]) -> Result<Vec<(Vec<u8>, BlockLayo
 pub fn relocate_blocks<E: BlockEntry>(
     blocks: &[(&[E], u32)],
 ) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
-    let mut map = DecodedMap::with_capacity(blocks.iter().map(|(entries, _)| entries.len()).sum());
+    let mut map = EntryMap::with_capacity(blocks.iter().map(|(entries, _)| entries.len()).sum());
     let mut built: Vec<_> = blocks
         .iter()
         .enumerate()
@@ -1051,7 +1051,7 @@ pub fn relocate(
     entries: &[impl BlockEntry],
     ip: u32,
 ) -> Result<(Vec<u8>, BlockLayout), BlockError> {
-    Block::from_decoded(entries).0.encode(ip)
+    Block::from_entries(entries).0.encode(ip)
 }
 
 pub fn relocate_into(
@@ -1059,5 +1059,5 @@ pub fn relocate_into(
     ip: u32,
     output: &mut Vec<u8>,
 ) -> Result<BlockLayout, BlockError> {
-    Block::from_decoded(entries).0.encode_into(ip, output)
+    Block::from_entries(entries).0.encode_into(ip, output)
 }
