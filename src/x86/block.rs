@@ -189,7 +189,7 @@ impl fmt::Display for BlockError {
             BlockErrorKind::UnboundLabel(lbl) => write!(f, "unbound label {}", lbl.0),
             BlockErrorKind::DuplicateLabel(lbl) => write!(f, "duplicate label {}", lbl.0),
             BlockErrorKind::AmbiguousTarget(addr) => {
-                write!(f, "ambiguous decoded branch target {addr:#x}")
+                write!(f, "ambiguous branch target {addr:#x}")
             }
             BlockErrorKind::InvalidAlignment(align) => {
                 write!(f, "alignment {align} is not a power of two")
@@ -801,13 +801,14 @@ impl Block {
         map
     }
 
-    /// Appends `instruction`, binding its direct branch target through `map` when it matches a mapped entry address.
-    pub fn push_mapped(&mut self, map: &EntryMap, instruction: impl BlockInput) -> &mut Self {
-        if let Some(dest) = instruction.instruction().near_branch_target() {
+    /// Appends `entry`, binding its direct branch target through `map` when it matches a mapped entry address.
+    pub fn push_mapped(&mut self, map: &EntryMap, entry: impl BlockEntry) -> &mut Self {
+        let (_, input) = entry.entry();
+        if let Some(dest) = input.instruction().near_branch_target() {
             let mut targets = map.targets(dest);
             if let Some(target) = targets.next() {
                 if targets.next().is_none() {
-                    return self.push_target(instruction, target);
+                    return self.push_target(input, target);
                 }
                 let item = self.next_item();
                 self.last_terminator_end = None;
@@ -819,7 +820,7 @@ impl Block {
                 return self;
             }
         }
-        self.push(instruction)
+        self.push(input)
     }
 
     /// Builds a [`Block`] from `(ip, Instruction)` pairs or [`Record`] values, binding direct branches to unambiguous entry addresses.
@@ -868,7 +869,7 @@ impl Block {
         let map = self.map_entries(list);
         for (entry, &lbl) in list.iter().zip(map.labels()) {
             self.place(lbl);
-            self.push_mapped(&map, entry.entry().1);
+            self.push_mapped(&map, entry);
         }
         map.into_labels()
     }
@@ -2225,7 +2226,7 @@ pub fn relocate_blocks<E: BlockEntry>(
     let mut labels = map.labels().iter();
     for (block, &(list, _)) in built.iter_mut().zip(blocks) {
         for (entry, &label) in list.iter().zip(&mut labels) {
-            block.place(label).push_mapped(&map, entry.entry().1);
+            block.place(label).push_mapped(&map, entry);
         }
     }
     let placed: Vec<_> = built

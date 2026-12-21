@@ -98,7 +98,7 @@ impl fmt::Display for BlockError {
             BlockErrorKind::UnboundLabel(l) => write!(f, "unbound label {}", l.0),
             BlockErrorKind::DuplicateLabel(l) => write!(f, "duplicate label {}", l.0),
             BlockErrorKind::AmbiguousTarget(ip) => {
-                write!(f, "ambiguous decoded branch target {ip:#x}")
+                write!(f, "ambiguous branch target {ip:#x}")
             }
         }
     }
@@ -319,7 +319,8 @@ impl Block {
     }
 
     /// Binds direct control transfers to unique source entries; data addresses stay fixed.
-    pub fn push_mapped(&mut self, map: &EntryMap, input: impl BlockInput) -> &mut Self {
+    pub fn push_mapped(&mut self, map: &EntryMap, entry: impl BlockEntry) -> &mut Self {
+        let (_, input) = entry.entry();
         if let Some(ip) = input.instruction().branch_target() {
             let mut targets = map.targets(ip);
             if let Some(target) = targets.next() {
@@ -355,7 +356,7 @@ impl Block {
         self.reserve_entries(entries.len());
         let map = self.map_entries(entries);
         for (entry, &label) in entries.iter().zip(map.labels()) {
-            self.place(label).push_mapped(&map, entry.entry().1);
+            self.place(label).push_mapped(&map, entry);
         }
         map.into_labels()
     }
@@ -794,7 +795,7 @@ pub fn relocate_blocks<E: BlockEntry>(
     let mut labels = map.labels().iter();
     for (b, (entries, _)) in built.iter_mut().zip(blocks) {
         for (entry, &label) in entries.iter().zip(&mut labels) {
-            b.place(label).push_mapped(&map, entry.entry().1);
+            b.place(label).push_mapped(&map, entry);
         }
     }
     let placed: Vec<_> = built

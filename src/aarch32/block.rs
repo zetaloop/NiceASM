@@ -523,13 +523,11 @@ impl Block {
         })
     }
 
-    fn mapped(&mut self, map: &EntryMap, ip: Option<u32>, input: impl BlockInput) -> &mut Self {
+    /// Binds direct transfers using the original address, including the PC read by `BX PC`.
+    pub fn push_mapped(&mut self, map: &EntryMap, entry: impl BlockEntry) -> &mut Self {
+        let (ip, input) = entry.entry();
         let inst = input.instruction();
-        let dest = match ip {
-            Some(ip) => inst.branch_at(ip),
-            None => inst.branch_target(),
-        };
-        if let Some(addr) = dest {
+        if let Some(addr) = inst.branch_at(ip) {
             let isa = inst.branch_isa().unwrap();
             let mut matches = map.targets((isa, addr));
             if let Some(target) = matches.next() {
@@ -546,10 +544,6 @@ impl Block {
             }
         }
         self.push(input)
-    }
-
-    pub fn push_mapped(&mut self, map: &EntryMap, input: impl BlockInput) -> &mut Self {
-        self.mapped(map, input.record().map(Record::ip), input)
     }
 
     fn index(
@@ -577,9 +571,8 @@ impl Block {
     }
 
     fn import(&mut self, map: &EntryMap, entries: &[impl BlockEntry], labels: &[Label]) {
-        for (e, &label) in entries.iter().zip(labels) {
-            let (ip, input) = e.entry();
-            self.place(label).mapped(map, Some(ip), input);
+        for (entry, &label) in entries.iter().zip(labels) {
+            self.place(label).push_mapped(map, entry);
         }
     }
 
