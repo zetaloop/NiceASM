@@ -1,5 +1,5 @@
 use super::{
-    Access, AddressInput, Cached, Effects, Extent, Register, RegisterAccess, RegisterBits,
+    Access, Cached, Effects, Extent, Register, RegisterAccess, RegisterBits, RegisterInput,
     Selection,
 };
 use crate::x86::generated;
@@ -83,7 +83,7 @@ impl Effects<'_> {
         to: u8,
         kind: Conversion,
         cache: &mut Cached,
-        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+        read: Option<&dyn Fn(RegisterInput) -> Option<u64>>,
     ) -> Option<RegisterAccess> {
         if let Cached::Convert(state) = cache {
             return state.next();
@@ -94,7 +94,7 @@ impl Effects<'_> {
             Cached::Selection(s) => *s,
             _ => Extent::Predicated(count).selection(i, self.status_register(), read),
         };
-        let mut roots = core::array::from_fn(|j| i.registers[j].enclosing(self.mode.code));
+        let mut roots = core::array::from_fn(|j| i.registers[j].enclosing(self.env.code));
         if i.modifiers().zeroing || selection.selected == u64::MAX >> (64 - count) {
             roots[0] = Register::INVALID;
         }
@@ -105,7 +105,7 @@ impl Effects<'_> {
             Conversion::Truncate => first.width = to,
             Conversion::Extract => {
                 let block = u16::from(to) * u16::from(count);
-                let width = i.registers[1].bit_size(self.mode.code)?;
+                let width = i.registers[1].bit_size(self.env.code)?;
                 first.first = (i.values[0] as u16).wrapping_mul(block) & (width - 1);
             }
             Conversion::Unpack => {

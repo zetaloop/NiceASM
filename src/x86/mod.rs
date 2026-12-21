@@ -21,7 +21,7 @@ pub mod text;
 mod vex;
 
 pub use crate::Runs;
-pub use address::{Address, AddressInput, ExecutionMode, Mode, ShadowStacks};
+pub use address::Address;
 pub use assembler::{AssembleError, Assembly, AssemblyTarget, assemble, assemble_with};
 #[doc(hidden)]
 pub use block::Binding;
@@ -36,13 +36,14 @@ pub use decoder::{
 };
 pub use effects::{RegisterAccess, RegisterBits};
 pub use encoder::{EncodeError, encode};
+pub use environment::{Environment, Mode, ShadowStacks};
 pub use far::{FarTarget, GateCode};
 pub use flags::FlagEffects;
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind, Syntax};
 pub use generated::cpu::Feature;
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};
 pub use instruction::{
-    AddressTerm, Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand,
+    AddressTerm, Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand, RegisterInput,
     RegisterValues, Repeat, Rounding, Snapshot,
 };
 pub use memory::{ControlValue, MaskLayout, MemoryAccess, MemoryAddress, MemoryRange, MemorySpace};

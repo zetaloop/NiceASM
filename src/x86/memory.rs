@@ -1,6 +1,6 @@
 use super::{
-    Access, Address, AddressInput, Bitness, ComponentMask, Condition, Effects, Instruction,
-    Register,
+    Access, Address, Bitness, ComponentMask, Condition, Effects, Instruction, Register,
+    RegisterInput,
     address::{Expression, register_size},
     generated,
 };
@@ -208,12 +208,12 @@ impl Extent {
         self,
         i: &Instruction,
         status: Register,
-        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+        read: Option<&dyn Fn(RegisterInput) -> Option<u64>>,
     ) -> Selection {
         let (source, bytes, lanes) = match self {
             Extent::Conditional => {
                 let taken = read.and_then(|read| {
-                    let flags = read(AddressInput::Register(status))?;
+                    let flags = read(RegisterInput::Register(status))?;
                     Some(i.condition()?.test(flags as u32))
                 });
                 return Selection {
@@ -239,7 +239,7 @@ impl Extent {
                 let mut selected = 0;
                 let mut unknown = 0;
                 for j in 0..lanes {
-                    match read(AddressInput::VectorElement {
+                    match read(RegisterInput::VectorElement {
                         register,
                         index: j.into(),
                         bytes,
@@ -251,7 +251,7 @@ impl Extent {
                 (selected, unknown)
             }
             (Some(register), Some(read)) => {
-                read(AddressInput::Register(register)).map_or((0, valid), |v| (v & valid, 0))
+                read(RegisterInput::Register(register)).map_or((0, valid), |v| (v & valid, 0))
             }
         };
         Selection {
@@ -364,7 +364,7 @@ impl Effects<'_> {
                 return None;
             }
             let ax = bank(Register::AX, self.address_size());
-            v.read(AddressInput::Register(ax))
+            v.read(RegisterInput::Register(ax))
                 .map(|word| ((word >> 6) & 63) as u8)
         });
         Cipher { active, control }
@@ -375,7 +375,7 @@ impl Effects<'_> {
         use super::Mnemonic;
         let size = self.address_size();
         let mask = u64::MAX >> (64 - size.bits());
-        let read = |r| values?.read(AddressInput::Register(r)).map(|v| v & mask);
+        let read = |r| values?.read(RegisterInput::Register(r)).map(|v| v & mask);
         let cx = bank(Register::CX, size);
         let count = read(cx);
         let op = self.instruction.code().mnemonic();
@@ -429,8 +429,8 @@ impl Effects<'_> {
         use MemoryRange::{Bytes, Dynamic, Within};
         use Register as R;
 
-        self.mode = self.far_mode();
-        let mode = self.mode;
+        self.env = self.far_env();
+        let env = self.env;
         let indirect = self.instruction.memory_operand(0);
         let descriptor = usize::from(indirect);
         let cursor = cursor.get_or_insert_with(|| {
@@ -444,8 +444,8 @@ impl Effects<'_> {
         });
         let far = &mut cursor.path;
         let n = usize::from(cursor.count);
-        let flat_size = mode.flat_size();
-        let flat = |base, offset| Address::implicit(mode, flat_size, base, R::INVALID, offset);
+        let flat_size = env.flat_size();
+        let flat = |base, offset| Address::implicit(env, flat_size, base, R::INVALID, offset);
         let task = |offset| Direct(flat(R::TR, offset).with_kind(Expression::Table));
         let (address, range, access) = loop {
             match cursor.step {
@@ -515,7 +515,7 @@ impl Effects<'_> {
                         i64::from(start)
                     };
                     let address =
-                        Address::implicit(mode, mode.stack, bank(R::SP, mode.stack), R::SS, offset);
+                        Address::implicit(env, env.stack, bank(R::SP, env.stack), R::SS, offset);
                     break (Direct(address), Bytes((end - start).into()), action);
                 }
                 S::Tss => {
@@ -628,10 +628,10 @@ impl Effects<'_> {
     fn derived_address(&self, origin: Location, uses: &[Use]) -> Option<MemoryAddress> {
         use Register as R;
         let i = self.instruction;
-        let mode = self.mode;
+        let env = self.env;
         let size = self.address_size();
-        let implicit = |base, seg, disp, b| Address::implicit(mode, b, base, seg, disp);
-        let flat_size = mode.flat_size();
+        let implicit = |base, seg, disp, b| Address::implicit(env, b, base, seg, disp);
+        let flat_size = env.flat_size();
         let flat = |base, off| implicit(base, R::INVALID, off, flat_size);
         Some(match origin {
             Location::Enclave => MemoryAddress::FromState(super::StateResource::Enclave),
@@ -654,17 +654,17 @@ impl Effects<'_> {
             origin => MemoryAddress::Direct(match origin {
                 Location::Pointer(r, s) => implicit(r, s, 0, register_size(r)?),
                 Location::Bounds(n) => i
-                    .address(n.into(), mode)?
+                    .address(n.into(), env)?
                     .with_kind(Expression::BoundsDirectory),
                 Location::BitString(n, r, b) => i
-                    .address(n.into(), mode)?
+                    .address(n.into(), env)?
                     .with_kind(Expression::BitString(i.registers[usize::from(r)], b)),
                 Location::AlignedStack(align, off) => {
                     implicit(R::RSP, R::INVALID, off.into(), Bitness::Bits64)
                         .with_kind(Expression::Aligned(align.into()))
                 }
                 Location::Frame(off) => {
-                    implicit(bank(R::BP, mode.stack), R::SS, off.into(), mode.stack)
+                    implicit(bank(R::BP, env.stack), R::SS, off.into(), env.stack)
                 }
                 Location::String(r, seg) => implicit(
                     bank(r, size),
@@ -753,7 +753,7 @@ impl Effects<'_> {
     ) -> Option<MemoryAccess> {
         use Register as R;
         let i = self.instruction;
-        let mode = self.mode;
+        let env = self.env;
         let size = self.address_size();
         let nesting = || (i.values[1] & 31) as u16;
         let (origin, mut access) = if let Location::When(key) = u.0 {
@@ -763,11 +763,11 @@ impl Effects<'_> {
             (u.0, u.1)
         };
         let mut address = match origin {
-            Location::Operand(n) => MemoryAddress::Direct(i.address(n.into(), mode)?),
+            Location::Operand(n) => MemoryAddress::Direct(i.address(n.into(), env)?),
             Location::Stack(off) => MemoryAddress::Direct(Address::implicit(
-                mode,
-                mode.stack,
-                bank(R::SP, mode.stack),
+                env,
+                env.stack,
+                bank(R::SP, env.stack),
                 R::SS,
                 off.into(),
             )),
@@ -785,7 +785,7 @@ impl Effects<'_> {
         };
         let control = |r| {
             values
-                .read(AddressInput::Register(r))
+                .read(RegisterInput::Register(r))
                 .map_or(ControlValue::Register(r), ControlValue::Constant)
         };
         let mask = match u.2 {
@@ -828,7 +828,7 @@ impl Effects<'_> {
                 if count == Some(0) {
                     return None;
                 }
-                let quality = values.read(AddressInput::Register(bank(R::DX, size)));
+                let quality = values.read(RegisterInput::Register(bank(R::DX, size)));
                 let extra = |q: u64| {
                     let step = 8 >> q;
                     step.max(4) - 1 - count.map_or(0, |n| (n - 1) % step)
@@ -841,7 +841,7 @@ impl Effects<'_> {
                     return None;
                 }
                 let start = Address::implicit(
-                    mode,
+                    env,
                     size,
                     bank(R::DI, size),
                     R::ES,

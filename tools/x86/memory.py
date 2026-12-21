@@ -535,7 +535,7 @@ def generate(
     def axes(name: str):
         slot = next((n for n, op in enumerate(codes[name].operands) if op.memory), 0)
         return (
-            "e.mode.code as u8",
+            "e.env.code as u8",
             f"u8::from(e.instruction.memory_operand({slot}))",
             "e.instruction.repeat_prefix()",
             "e.address_size() as u8 + 1",
@@ -574,6 +574,6 @@ def generate(
         f"static RULES:[u{8 if max(ids) < 256 else 16};{len(ids)}]={ids};\n"
         + leaves.emit(lookups)
         + f"fn plan(e:Effects<'_>)->usize{{match RULES[e.instruction.code().0 as usize]{{{arms}v=>usize::from(v)}}}}\n"
-        f"pub(crate) fn uses(e:Effects<'_>,input:Option<u64>)->&'static [Use]{{let id=plan(e);let id=if id<{len(plans)}{{id}}else{{selected(id,input,e.mode)}};let (s,n)=SPANS[id];&USES[usize::from(s)..usize::from(s)+usize::from(n)]}}"
+        f"pub(crate) fn uses(e:Effects<'_>,input:Option<u64>)->&'static [Use]{{let id=plan(e);let id=if id<{len(plans)}{{id}}else{{selected(id,input,e.env)}};let (s,n)=SPANS[id];&USES[usize::from(s)..usize::from(s)+usize::from(n)]}}"
     )
     return predicates

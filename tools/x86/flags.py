@@ -176,7 +176,7 @@ def flag_rules(
             )
         elif any(rule != common for rule in modes.values()):
             assert all(rule[0] == "Plain" for rule in modes.values())
-            common = ("Mode", str([modes.get(i, common)[1] for i in range(3)]))
+            common = ("Bitness", str([modes.get(i, common)[1] for i in range(3)]))
         index = rules.setdefault(common, len(rules))
         if index and name in checks:
             index = rules.setdefault(
@@ -191,7 +191,7 @@ def flag_rules(
     plans = [f"{kind}({','.join(map(str, args))})" for kind, *args in rules]
     output.write_text(
         "use crate::x86::{environment::When as W,flags::{FlagEffects as F,Count,EntryKind,FlagRule::{self,*}}};\n"
-        "pub(crate) fn leaf(row:u8,input:Option<u64>,mode:crate::x86::Mode)->u8{match row{"
+        "pub(crate) fn leaf(row:u8,input:Option<u64>,env:crate::x86::Environment)->u8{match row{"
         + "".join(f"{n}=>{expr}," for expr, n in leaf_ids.items())
         + "_=>unreachable!()}}\n"
         f"pub(crate) static CHECKS:[&[W];{len(guards)}]=[{','.join(guards)}];\n"

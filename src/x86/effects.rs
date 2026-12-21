@@ -5,13 +5,13 @@ pub(crate) mod permute;
 pub(crate) mod shift;
 
 use super::{
-    Access, AddressInput, Bitness, Effects, FlagEffects, Register, RegisterClass, Runs, Snapshot,
+    Access, Bitness, Effects, FlagEffects, Register, RegisterClass, RegisterInput, Runs, Snapshot,
     address::Kind,
     generated,
     memory::{Extent, Predicate, Selection},
 };
 
-pub(crate) type Inputs<'a> = Snapshot<&'a dyn Fn(AddressInput) -> Option<u64>>;
+pub(crate) type Inputs<'a> = Snapshot<&'a dyn Fn(RegisterInput) -> Option<u64>>;
 
 /// Selected bit ranges of a named register, from least to most significant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,9 +83,9 @@ impl RegisterAccess {
     }
 
     #[inline]
-    fn enclosing(mut self, mode: Bitness) -> Self {
+    fn enclosing(mut self, bitness: Bitness) -> Self {
         let register = self.register;
-        self.register = register.enclosing(mode);
+        self.register = register.enclosing(bitness);
         if self.register != register {
             let first = if register.class() == RegisterClass::GPR8H {
                 8
@@ -96,7 +96,7 @@ impl RegisterAccess {
                 bits.first += first;
             } else {
                 self.bits = register
-                    .bit_size(mode)
+                    .bit_size(bitness)
                     .map(|width| RegisterBits::range(first..first + width));
             }
         }
@@ -350,7 +350,7 @@ pub(crate) enum Source {
 
 impl Effects<'_> {
     pub(crate) fn address_size(self) -> Bitness {
-        self.instruction.address_size().unwrap_or(self.mode.code)
+        self.instruction.address_size().unwrap_or(self.env.code)
     }
 
     fn data(
@@ -360,16 +360,16 @@ impl Effects<'_> {
         resolved: &mut Resolved,
     ) -> Option<RegisterAccess> {
         let i = self.instruction;
-        let root = data.enclosing(self.mode.code);
-        let (reg, read) = if i.base.enclosing(self.mode.code) == root {
+        let root = data.enclosing(self.env.code);
+        let (reg, read) = if i.base.enclosing(self.env.code) == root {
             (i.base, &mut resolved.base_read)
-        } else if i.index.enclosing(self.mode.code) == root {
+        } else if i.index.enclosing(self.env.code) == root {
             (i.index, &mut resolved.index_read)
         } else {
             return Some(RegisterAccess::whole(data, access));
         };
         // A scaled index loses at most three bits, so a narrower GPR still fits.
-        let access = if reg.bit_size(self.mode.code) > data.bit_size(self.mode.code) {
+        let access = if reg.bit_size(self.env.code) > data.bit_size(self.env.code) {
             match access {
                 Access::Read => return None,
                 Access::ReadWrite => Access::Write,
@@ -385,7 +385,7 @@ impl Effects<'_> {
 
     fn index_width(&self, limit: u8) -> (Kind, u16) {
         let i = self.instruction;
-        let (kind, size) = i.address_form(self.mode.code);
+        let (kind, size) = i.address_form(self.env.code);
         let width = u16::from(size.bits().min(limit)) - i.memory_fields().scale.ilog2() as u16;
         (kind, width)
     }
@@ -410,7 +410,7 @@ impl Effects<'_> {
                 bits: Some(bits),
             });
         }
-        Part::Bits(0, width).access(register, register.bit_size(self.mode.code)?, access)
+        Part::Bits(0, width).access(register, register.bit_size(self.env.code)?, access)
     }
 
     fn field(self, index: u16, piece: Piece, base: Access) -> Option<RegisterAccess> {
@@ -421,9 +421,9 @@ impl Effects<'_> {
         let dest = if f.extension == Extension::None {
             register
         } else {
-            register.enclosing(self.mode.code)
+            register.enclosing(self.env.code)
         };
-        let width = register.bit_size(self.mode.code).unwrap_or(0);
+        let width = register.bit_size(self.env.code).unwrap_or(0);
         let rpart = f.read.at(width, i.values[0]);
         let wpart = f.write.at(width, i.values[0]);
         let merge = access == Access::ReadConditionalWrite && !base.may_read();
@@ -452,7 +452,7 @@ impl Effects<'_> {
                 }
             }
             Piece::Upper if upper => {
-                let end = dest.bit_size(self.mode.code)?;
+                let end = dest.bit_size(self.env.code)?;
                 Part::Bits(width, end).access(dest, end, Access::Write)
             }
             _ => None,
@@ -460,7 +460,7 @@ impl Effects<'_> {
     }
 
     pub(super) fn status_register(self) -> Register {
-        if self.mode.code == Bitness::Bits64 {
+        if self.env.code == Bitness::Bits64 {
             Register::RFLAGS
         } else {
             Register::EFLAGS
@@ -475,13 +475,13 @@ impl Effects<'_> {
         let start = usize::from(start);
         let count = usize::from(count);
         let end = start + count;
-        if !bounds || self.mode.mpx == Some(false) || self.instruction.repeat_prefix() == 2 {
+        if !bounds || self.env.mpx == Some(false) || self.instruction.repeat_prefix() == 2 {
             return start..end;
         }
         // SDM vol. 1, table E-4: bit 1 of the active BNDCFGx preserves all four registers.
-        match input.and_then(|v| (v.read)(AddressInput::BoundsConfig)) {
+        match input.and_then(|v| (v.read)(RegisterInput::BoundsConfig)) {
             Some(v) if v & 2 != 0 => start..end,
-            Some(_) if self.mode.mpx == Some(true) => {
+            Some(_) if self.env.mpx == Some(true) => {
                 let start = end + 4;
                 start..start + count + 4
             }
@@ -496,7 +496,7 @@ impl Effects<'_> {
         part: MaskedPart,
         access: Access,
         resolved: &mut Resolved,
-        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+        read: Option<&dyn Fn(RegisterInput) -> Option<u64>>,
     ) -> Option<RegisterAccess> {
         let i = self.instruction;
         let extent = generated::effects::EXTENTS[usize::from(test)];
@@ -538,7 +538,7 @@ impl Effects<'_> {
                     (false, true) => all & !selection.selected,
                     (false, false) => return None,
                 };
-                let stride = reg.bit_size(self.mode.code)? / u16::from(count);
+                let stride = reg.bit_size(self.env.code)? / u16::from(count);
                 let range = span.clone().unwrap_or(0..stride);
                 let mut bits = RegisterBits::masked(range.end - range.start, mask)?;
                 bits.first = range.start;
@@ -572,15 +572,15 @@ impl Effects<'_> {
                         .then_some(RegisterAccess::whole(r, access));
                 }
                 // The false input can also supply all or part of the true input's address.
-                let mode = self.mode.code;
-                let root = r.enclosing(mode);
-                let width = r.bit_size(mode)?;
+                let bitness = self.env.code;
+                let root = r.enclosing(bitness);
+                let width = r.bit_size(bitness)?;
                 let other = if i.registers[2] == r {
                     width
-                } else if i.base.enclosing(mode) == root {
+                } else if i.base.enclosing(bitness) == root {
                     resolved.base_read = true;
-                    i.base.bit_size(mode)?
-                } else if i.index.enclosing(mode) == root {
+                    i.base.bit_size(bitness)?
+                } else if i.index.enclosing(bitness) == root {
                     resolved.index_read = true;
                     self.index_width(64).1
                 } else {
@@ -595,7 +595,7 @@ impl Effects<'_> {
                 if lo == hi {
                     return None;
                 }
-                return Part::Bits(lo, hi).access(root, root.bit_size(mode)?, access);
+                return Part::Bits(lo, hi).access(root, root.bit_size(bitness)?, access);
             }
             MaskedPart::Sign => {
                 let Extent::Elements(Predicate::Operand(n), bytes, count, _) = extent else {
@@ -624,7 +624,7 @@ impl Effects<'_> {
                 let unit = u16::from(bytes) * 8;
                 let bits = RegisterBits::masked(unit, mask)?;
                 let whole = mask.trailing_ones() * u32::from(unit)
-                    == u32::from(register.bit_size(self.mode.code)?);
+                    == u32::from(register.bit_size(self.env.code)?);
                 return Some(RegisterAccess {
                     register,
                     access,
@@ -635,13 +635,13 @@ impl Effects<'_> {
             MaskedPart::Index if resolved.index_read => return None,
             MaskedPart::Base => i.base,
             MaskedPart::Index => i.index,
-            MaskedPart::Segment(n) => i.address(n.into(), self.mode)?.segment(),
+            MaskedPart::Segment(n) => i.address(n.into(), self.env)?.segment(),
             MaskedPart::Destination => {
                 [Register::DI, Register::EDI, Register::RDI][self.address_size() as usize]
             }
             MaskedPart::DataSegment => match i.segment() {
                 r @ (Register::FS | Register::GS) => r,
-                _ if self.mode.code == Bitness::Bits64 => return None,
+                _ if self.env.code == Bitness::Bits64 => return None,
                 Register::INVALID => Register::DS,
                 r => r,
             },
@@ -650,7 +650,7 @@ impl Effects<'_> {
                 let mut index = self.index(access, 64, lanes)?;
                 let high = matches!(part, MaskedPart::ScatterHigh(_));
                 let data = i.registers[usize::from(slot)];
-                if data.enclosing(self.mode.code) != i.index.enclosing(self.mode.code) {
+                if data.enclosing(self.env.code) != i.index.enclosing(self.env.code) {
                     return (!high).then_some(index);
                 }
                 let Extent::Elements(_, bytes, _, _) = extent else {
@@ -770,7 +770,7 @@ impl Effects<'_> {
                 {
                     bits.unit -= 1;
                 }
-                let width = register.bit_size(self.mode.code)?;
+                let width = register.bit_size(self.env.code)?;
                 bits.first = (i.values[0] as u16).wrapping_mul(block) & (width - 1);
                 let whole = bits.stride == bits.unit
                     && lanes.trailing_ones() * u32::from(bits.unit) == u32::from(width);
@@ -820,7 +820,7 @@ impl Effects<'_> {
                 } else {
                     0
                 };
-                let part = match values.and_then(|v| v.read(AddressInput::Register(index))) {
+                let part = match values.and_then(|v| v.read(RegisterInput::Register(index))) {
                     Some(value) => {
                         let bit = value as u16 & (width - 1);
                         if bit < first {
@@ -837,12 +837,12 @@ impl Effects<'_> {
             }
             Source::BytePair(n) => {
                 return Some(RegisterAccess {
-                    register: i.registers[usize::from(n)].enclosing(self.mode.code),
+                    register: i.registers[usize::from(n)].enclosing(self.env.code),
                     access: a,
                     bits: Some(RegisterBits::range(0..16)),
                 });
             }
-            Source::Enclosing(n) => i.registers[usize::from(n)].enclosing(self.mode.code),
+            Source::Enclosing(n) => i.registers[usize::from(n)].enclosing(self.env.code),
             Source::Reg(r) => r,
             Source::Stack => self.stack_register(),
             Source::StackBase
@@ -856,17 +856,17 @@ impl Effects<'_> {
             Source::Index(_) if resolved.index_read => return None,
             Source::Base => i.base,
             Source::LeaBase(limit) => {
-                let width = i.base.bit_size(self.mode.code)?;
+                let width = i.base.bit_size(self.env.code)?;
                 return Part::Bits(0, width.min(limit.into())).access(i.base, width, a);
             }
             Source::Index(limit) => return self.index(a, limit, 1),
-            Source::Segment(_) | Source::DataSegment if self.mode.code == Bitness::Bits64 => {
+            Source::Segment(_) | Source::DataSegment if self.env.code == Bitness::Bits64 => {
                 match i.segment() {
                     r @ (Register::FS | Register::GS) => r,
                     _ => return None,
                 }
             }
-            Source::Segment(n) => i.address(usize::from(n), self.mode)?.segment(),
+            Source::Segment(n) => i.address(usize::from(n), self.env)?.segment(),
             Source::Masked(test, part) => {
                 let read = |q| values.and_then(|v| v.read(q));
                 return self.masked(test, part, a, resolved, V::PROVIDED.then_some(&read));
@@ -972,7 +972,7 @@ impl Effects<'_> {
             }
             Source::TlbSync => {
                 // AMD APM Vol. 2 §3.1.7: EFER.EnhancedTlbi enables the IOMMU operand.
-                match values.and_then(|v| v.read(AddressInput::Msr(0xc000_0080))) {
+                match values.and_then(|v| v.read(RegisterInput::Msr(0xc000_0080))) {
                     Some(efer) if efer & (1 << 24) == 0 => return None,
                     None => a = Access::ConditionalRead,
                     _ => {}
@@ -998,17 +998,17 @@ impl Effects<'_> {
                 });
             }
             Source::Upper(r) => {
-                let register = r.enclosing(self.mode.code);
+                let register = r.enclosing(self.env.code);
                 return Some(RegisterAccess {
                     register,
                     access: a,
                     bits: Some(RegisterBits::range(
-                        r.bit_size(self.mode.code).unwrap()
-                            ..register.bit_size(self.mode.code).unwrap(),
+                        r.bit_size(self.env.code).unwrap()
+                            ..register.bit_size(self.env.code).unwrap(),
                     )),
                 });
             }
-            Source::Frame => [Register::BP, Register::EBP, Register::RBP][self.mode.stack as usize],
+            Source::Frame => [Register::BP, Register::EBP, Register::RBP][self.env.stack as usize],
             Source::Mask => {
                 let register = i.modifiers().mask?;
                 if a == Access::Read {
@@ -1075,7 +1075,7 @@ impl Effects<'_> {
         let Cached::Far(far, next) = cache else {
             unreachable!()
         };
-        let long = self.mode.code == Bitness::Bits64;
+        let long = self.env.code == Bitness::Bits64;
         let ip = if long { R::RIP } else { R::EIP };
         // The address of an indirect operand can already consume part of the return IP.
         let base = match self.instruction.base {
@@ -1147,7 +1147,7 @@ impl Effects<'_> {
         let r = match source {
             Source::Operand(n) => self.instruction.registers[usize::from(n)],
             Source::Enclosing(n) => {
-                self.instruction.registers[usize::from(n)].enclosing(self.mode.code)
+                self.instruction.registers[usize::from(n)].enclosing(self.env.code)
             }
             Source::Reg(r) => r,
             Source::Stack => self.stack_register(),
@@ -1164,14 +1164,14 @@ impl Effects<'_> {
     }
 
     fn stack_register(self) -> Register {
-        [Register::SP, Register::ESP, Register::RSP][self.mode.stack as usize]
+        [Register::SP, Register::ESP, Register::RSP][self.env.stack as usize]
     }
 
     fn stack_input(self, source: Source, access: Access) -> Option<RegisterAccess> {
         let i = self.instruction;
         let r = match source {
             Source::StackSegment(n) => {
-                let seg = i.address(n.into(), self.mode)?.segment();
+                let seg = i.address(n.into(), self.env)?.segment();
                 if seg == Register::SS {
                     return None;
                 }
@@ -1184,8 +1184,8 @@ impl Effects<'_> {
             _ => unreachable!(),
         };
         if r.enclosing(Bitness::Bits64) == Register::RSP {
-            let start = self.mode.stack.bits().into();
-            let end = r.bit_size(self.mode.code)?;
+            let start = self.env.stack.bits().into();
+            let end = r.bit_size(self.env.code)?;
             return (start < end).then(|| RegisterAccess {
                 register: r,
                 access,
@@ -1228,7 +1228,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         core::iter::from_fn(move || {
             while entries.len() != 0 {
                 if let Some(r) = e.resolve(&mut entries, &mut resolved, values) {
-                    return Some(r.enclosing(e.mode.code));
+                    return Some(r.enclosing(e.env.code));
                 }
             }
             None
@@ -1249,6 +1249,6 @@ impl<V: super::RegisterValues> Effects<'_, V> {
                 Source::Saved(n) => Effects::component(n, a, components),
                 _ => None,
             })
-            .map(move |a| a.enclosing(e.mode.code))
+            .map(move |a| a.enclosing(e.env.code))
     }
 }

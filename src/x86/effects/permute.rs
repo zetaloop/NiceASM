@@ -1,6 +1,6 @@
 use super::{
-    Access, AddressInput, Cached, Effects, Extent, Permutation, Register, RegisterAccess,
-    RegisterBits,
+    Access, Cached, Effects, Extent, Permutation, Register, RegisterAccess, RegisterBits,
+    RegisterInput,
 };
 use crate::x86::generated;
 
@@ -197,18 +197,17 @@ impl Effects<'_> {
         &self,
         width: u8,
         cache: &mut Cached,
-        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+        read: Option<&dyn Fn(RegisterInput) -> Option<u64>>,
     ) -> Option<RegisterAccess> {
         let i = self.instruction;
         let [control, data] = if width == 1 { [2, 1] } else { [1, 2] };
-        let count = i.registers[1].bit_size(self.mode.code)? / 8;
+        let count = i.registers[1].bit_size(self.env.code)? / 8;
         if !matches!(cache, Cached::Bits(_)) {
             let selection = match cache {
                 Cached::Selection(s) => *s,
                 _ => Extent::Predicated(count as u8).selection(i, self.status_register(), read),
             };
-            let mut registers =
-                [0, control, data].map(|j| i.registers[j].enclosing(self.mode.code));
+            let mut registers = [0, control, data].map(|j| i.registers[j].enclosing(self.env.code));
             if width == 1 || i.modifiers().zeroing {
                 registers[0] = Register::INVALID;
             }
@@ -250,7 +249,7 @@ impl Effects<'_> {
                     if registers[1] == Register::INVALID || registers[2] == Register::INVALID {
                         return None;
                     }
-                    f(AddressInput::VectorElement {
+                    f(RegisterInput::VectorElement {
                         register: i.registers[control],
                         index: usize::from(state.offset / 8) + j,
                         bytes: 1,
@@ -283,19 +282,19 @@ impl Effects<'_> {
         first: u8,
         kind: Shuffle,
         cache: &mut Cached,
-        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+        read: Option<&dyn Fn(RegisterInput) -> Option<u64>>,
     ) -> Option<RegisterAccess> {
         if let Cached::Shuffle(state) = cache {
             return state.next();
         }
         let i = self.instruction;
-        let count = (i.registers[0].bit_size(self.mode.code)? / u16::from(unit)) as u8;
+        let count = (i.registers[0].bit_size(self.env.code)? / u16::from(unit)) as u8;
         let selection = match cache {
             Cached::Selection(s) => *s,
             _ => Extent::Predicated(count).selection(i, self.status_register(), read),
         };
         let first = usize::from(first);
-        let registers = [0, first, first + 1].map(|j| i.registers[j].enclosing(self.mode.code));
+        let registers = [0, first, first + 1].map(|j| i.registers[j].enclosing(self.env.code));
         let mut elements = [Lanes::default(); 3];
         let merge = !i.modifiers().zeroing;
         let step = if matches!(kind, Shuffle::Sad | Shuffle::DoubleSad) {
@@ -343,7 +342,7 @@ impl Effects<'_> {
         part: Permutation,
         access: Access,
         cache: &mut Cached,
-        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+        read: Option<&dyn Fn(RegisterInput) -> Option<u64>>,
     ) -> Option<RegisterAccess> {
         if let Cached::Tables(tables) = cache {
             return tables.access(part, access);
@@ -386,7 +385,7 @@ impl Effects<'_> {
             let output = 1 << j;
             pending &= pending - 1;
             let value = read.and_then(|f| {
-                f(AddressInput::VectorElement {
+                f(RegisterInput::VectorElement {
                     register: registers[0],
                     index: j as usize,
                     bytes: unit / 8,

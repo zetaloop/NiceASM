@@ -1,5 +1,5 @@
 use super::{
-    Access, AddressInput, Cached, Effects, Extent, Register, RegisterAccess, RegisterBits,
+    Access, Cached, Effects, Extent, Register, RegisterAccess, RegisterBits, RegisterInput,
 };
 use crate::x86::generated;
 
@@ -47,7 +47,7 @@ impl Effects<'_> {
     pub(super) fn shift(
         &self,
         cache: &mut Cached,
-        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+        read: Option<&dyn Fn(RegisterInput) -> Option<u64>>,
     ) -> Option<RegisterAccess> {
         if let Cached::Shift(state) = cache {
             return state.next(read);
@@ -87,13 +87,13 @@ impl Effects<'_> {
         if form.count == Count::Shared && counter != Register::INVALID && possible != 0 {
             // Every nonempty mask uses the same 64 bits. An empty mask can still
             // read those bits through the merging destination.
-            let root = counter.enclosing(self.mode.code);
-            let tied = root == merge.enclosing(self.mode.code);
+            let root = counter.enclosing(self.env.code);
+            let tied = root == merge.enclosing(self.env.code);
             let mask = (1 << (64 / unit)) - 1;
             if tied {
                 old &= !mask;
             }
-            if root == data.enclosing(self.mode.code) {
+            if root == data.enclosing(self.env.code) {
                 pending &= !mask;
             }
             shared = Some(RegisterAccess {
@@ -159,12 +159,12 @@ impl Form {
 
     fn distance(
         &self,
-        read: &dyn Fn(AddressInput) -> Option<u64>,
+        read: &dyn Fn(RegisterInput) -> Option<u64>,
         register: Register,
         index: u32,
         bytes: u8,
     ) -> Option<u8> {
-        let value = read(AddressInput::VectorElement {
+        let value = read(RegisterInput::VectorElement {
             register,
             index: index as usize,
             bytes,
@@ -200,7 +200,7 @@ impl Reads {
 
     fn next(
         &mut self,
-        read: Option<&dyn Fn(AddressInput) -> Option<u64>>,
+        read: Option<&dyn Fn(RegisterInput) -> Option<u64>>,
     ) -> Option<RegisterAccess> {
         let unit = u16::from(self.form.unit);
         if self.old != 0 {

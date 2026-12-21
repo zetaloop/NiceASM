@@ -453,7 +453,7 @@ def dispatch(name: str, m: int, encode: Callable[[list[Leaf], bool], int]) -> st
     if any(f.kernel for f in available):
         user = cases([f for f in available if not f.kernel])
         if user != normal:
-            return f"if mode.kernel()==Some(false){{{user}}}else{{{normal}}}"
+            return f"if env.kernel()==Some(false){{{user}}}else{{{normal}}}"
     return normal
 
 
@@ -468,7 +468,7 @@ def lookups(tables: Iterable[dict], start: int) -> dict[str, int]:
 
 def emit(choices: dict[str, int]) -> str:
     return (
-        "fn selected(id:usize,input:Option<u64>,mode:crate::x86::Mode)->usize{match id{"
+        "fn selected(id:usize,input:Option<u64>,env:crate::x86::Environment)->usize{match id{"
         + "".join(f"{n}=>{expr}," for expr, n in choices.items())
         + "_=>unreachable!()}}\n"
     )
@@ -596,7 +596,7 @@ def table_rules(codes: dict, checks: dict, access: dict) -> str:
                 first
                 if len(expressions) == 1
                 else (
-                    "match e.mode.code as u8{"
+                    "match e.env.code as u8{"
                     + "".join(
                         f"{alternatives(ms)}=>{e},"
                         for e, ms in expressions.items()
@@ -645,7 +645,7 @@ def table_rules(codes: dict, checks: dict, access: dict) -> str:
         f"static ROWS:[&[U];{len(plans)}]=[{data}];let row=match e.instruction.code(){{"
         + "".join(f"{'|'.join(ns)}=>{expr}," for expr, ns in cases.items())
         + "_=>0};ROWS[row]}\n"
-        "pub(crate) fn leaf_transfers(c:Code,input:Option<u64>,mode:super::Mode)->&'static [(super::ContextSwitch,super::Access)]{"
+        "pub(crate) fn leaf_transfers(c:Code,input:Option<u64>,env:super::Environment)->&'static [(super::ContextSwitch,super::Access)]{"
         "use super::{ContextSwitch as T,Access as A};"
         + f"static ROWS:[&[(T,A)];{len(contexts)}]=["
         + ",".join(

@@ -63,7 +63,7 @@ pub(crate) enum Count {
 #[derive(Clone, Copy)]
 pub(crate) enum FlagRule {
     Plain(u8),
-    Mode([u8; 3]),
+    Bitness([u8; 3]),
     Suppress(u8, u8),
     Repeat(u8, u8),
     Shift(Count, u8, Option<u8>),
@@ -92,8 +92,8 @@ impl<V: super::RegisterValues> Effects<'_, V> {
 impl Effects<'_> {
     fn flag_rule(self) -> FlagRule {
         use generated::flags::{IDS, RULES};
-        let i = self.instruction;
-        let rule = RULES[usize::from(IDS[i.code().0 as usize])];
+        let inst = self.instruction;
+        let rule = RULES[usize::from(IDS[inst.code().0 as usize])];
         if let FlagRule::Checked(id, guard) = rule {
             if self.permitted(generated::flags::CHECKS[usize::from(guard)]) == Some(false) {
                 return FlagRule::Plain(0);
@@ -105,14 +105,14 @@ impl Effects<'_> {
     }
 
     pub(super) fn flag_effects(self, values: Option<&impl super::RegisterValues>) -> FlagEffects {
-        use super::AddressInput::Register;
+        use super::RegisterInput::Register;
         let rule = self.flag_rule();
-        let i = self.instruction;
+        let inst = self.instruction;
         let input = match rule {
-            FlagRule::Shift(..) if i.modifiers().no_flags => return FlagEffects::default(),
-            FlagRule::Shift(_, _, None) => Some(i.values[0]),
+            FlagRule::Shift(..) if inst.modifiers().no_flags => return FlagEffects::default(),
+            FlagRule::Shift(_, _, None) => Some(inst.values[0]),
             FlagRule::Shift(_, _, Some(n)) => {
-                values.and_then(|v| v.read(Register(i.registers[usize::from(n)])))
+                values.and_then(|v| v.read(Register(inst.registers[usize::from(n)])))
             }
             FlagRule::Leaves(_) => values.and_then(|v| v.selector()),
             FlagRule::Compare(_, scc) if !matches!(scc, 10 | 11) => {
@@ -126,24 +126,24 @@ impl Effects<'_> {
     fn flag_result(self, rule: FlagRule, input: Option<u64>) -> FlagEffects {
         use FlagEffects as F;
         let action = |id: u8| generated::flags::ACTIONS[usize::from(id)];
-        let i = self.instruction;
+        let inst = self.instruction;
         match rule {
             FlagRule::Checked(..) => unreachable!(),
             FlagRule::Leaves(rows) => action(generated::flags::leaf(
-                rows[self.mode.code as usize],
+                rows[self.env.code as usize],
                 input,
-                self.mode,
+                self.env,
             )),
             FlagRule::Plain(id) => action(id),
-            FlagRule::Mode(ids) => action(ids[self.mode.code as usize]),
-            FlagRule::Suppress(a, b) => action(if i.modifiers().no_flags { b } else { a }),
-            FlagRule::Repeat(a, b) => action(if i.repeat_prefix() == 0 { a } else { b }),
+            FlagRule::Bitness(ids) => action(ids[self.env.code as usize]),
+            FlagRule::Suppress(a, b) => action(if inst.modifiers().no_flags { b } else { a }),
+            FlagRule::Repeat(a, b) => action(if inst.repeat_prefix() == 0 { a } else { b }),
             FlagRule::AmdCall(id) => {
                 let legacy = F {
                     cleared: F::IF | F::VM | F::RF,
                     ..F::default()
                 };
-                match self.mode.ia32e() {
+                match self.env.ia32e() {
                     Some(false) => legacy,
                     Some(true) => action(id),
                     None => legacy.either(action(id)),
@@ -152,7 +152,7 @@ impl Effects<'_> {
             FlagRule::Entry(ids, fred, kind) => {
                 let fred = action(fred);
                 let classic = if !matches!(kind, EntryKind::System)
-                    && self.mode.execution == Some(super::ExecutionMode::Real)
+                    && self.env.mode == Some(super::Mode::Real)
                 {
                     F {
                         read: fred.read & 0xffff,
@@ -160,9 +160,9 @@ impl Effects<'_> {
                         ..F::default()
                     }
                 } else {
-                    action(ids[self.mode.code as usize])
+                    action(ids[self.env.code as usize])
                 };
-                let entry = match self.mode.fred_enabled() {
+                let entry = match self.env.fred_enabled() {
                     Some(false) => classic,
                     Some(true) => fred,
                     None => classic.either(fred),
@@ -182,7 +182,7 @@ impl Effects<'_> {
                     return normal;
                 }
                 let mut set = 0;
-                let dfv = i.modifiers().default_flags;
+                let dfv = inst.modifiers().default_flags;
                 for (byte, flags) in [(8, F::OF), (4, F::SF), (2, F::ZF), (1, F::CF | F::PF)] {
                     if dfv & byte != 0 {
                         set |= flags

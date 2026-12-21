@@ -1,4 +1,4 @@
-use super::{Access, Bitness, Effects, ExecutionMode, Mnemonic, Mode};
+use super::{Access, Bitness, Effects, Environment, Mnemonic, Mode};
 
 /// The code segment selected by a call gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -133,9 +133,9 @@ impl Shadow {
     }
 
     // Intel SDM, CALL: only a supervisor caller pushes a frame on the new shadow stack.
-    fn call(mode: Mode, dpl: Option<u8>, switch: Option<u8>) -> Self {
-        let stacks = mode.shadow_stacks;
-        let user = mode.cpl.map(|c| c == 3).or_else(|| match switch {
+    fn call(env: Environment, dpl: Option<u8>, switch: Option<u8>) -> Self {
+        let stacks = env.shadow_stacks;
+        let user = env.cpl.map(|c| c == 3).or_else(|| match switch {
             None => dpl.map(|c| c == 3),
             Some(2) => Some(true),
             _ => None,
@@ -207,11 +207,11 @@ impl Stack {
 }
 
 impl Effects<'_> {
-    pub(super) fn far_mode(self) -> Mode {
-        let mut mode = self.mode;
-        if mode.execution.is_none()
-            && mode.code != Bitness::Bits64
-            && (mode.tss == Some(Bitness::Bits64)
+    pub(super) fn far_env(self) -> Environment {
+        let mut env = self.env;
+        if env.mode.is_none()
+            && env.code != Bitness::Bits64
+            && (env.tss == Some(Bitness::Bits64)
                 || matches!(
                     self.transfer,
                     Transfer::Far(FarTarget::CallGate {
@@ -220,16 +220,16 @@ impl Effects<'_> {
                     })
                 ))
         {
-            mode.execution = Some(ExecutionMode::Compatibility);
+            env.mode = Some(Mode::Compatibility);
         }
-        mode
+        env
     }
 
     // A zero return word denotes a jump. All byte ranges describe normal completion.
     pub(super) fn far(self) -> Far {
         use Bitness::*;
         use FarTarget::*;
-        let mode = self.far_mode();
+        let env = self.far_env();
         let word = match super::generated::stack_rule(self) {
             super::stack::StackRule::Far(bytes) => bytes.unsigned_abs() / 2,
             _ => 0,
@@ -252,51 +252,48 @@ impl Effects<'_> {
         };
         let mut result = Far::default();
         let mut first = true;
-        let mut path = |descriptor: u8,
-                        indirect: bool,
-                        task: bool,
-                        size: u8,
-                        stack: Option<Stack>| {
-            let frame = if task || stack.is_some() { 0 } else { 2 * size };
-            let switched = if stack.is_some() { 4 * size } else { 0 };
-            let shadow =
-                if descriptor != 0 && !task && word != 0 && mode.shadow_stacks != false.into() {
-                    Shadow::call(mode, dpl, stack.map(|s| s.level))
+        let mut path =
+            |descriptor: u8, indirect: bool, task: bool, size: u8, stack: Option<Stack>| {
+                let frame = if task || stack.is_some() { 0 } else { 2 * size };
+                let switched = if stack.is_some() { 4 * size } else { 0 };
+                let shadow =
+                    if descriptor != 0 && !task && word != 0 && env.shadow_stacks != false.into() {
+                        Shadow::call(env, dpl, stack.map(|s| s.level))
+                    } else {
+                        Shadow::default()
+                    };
+                result.shadow.include(first, shadow);
+                // A shadow frame saves the linear return address even for a 16-bit call.
+                let full = shadow.effect(Shadow::RETURN);
+                let ip = if env.code == Bits64 { 8 } else { 4 };
+                result
+                    .ip
+                    .include(first, size.max(full.min * ip), size.max(full.max * ip));
+                let stack = stack.unwrap_or_default();
+                let copied = stack.copied;
+                result.parameters.include(first, copied.min, copied.max);
+                result
+                    .switched
+                    .include(first, switched + copied.min, switched + copied.max);
+                for (range, value) in [
+                    (&mut result.descriptor, descriptor),
+                    (&mut result.indirect, u8::from(indirect)),
+                    (&mut result.task, u8::from(task)),
+                    (&mut result.frame, frame),
+                    (&mut result.stack_descriptor, u8::from(stack.selector != 0)),
+                ] {
+                    range.include(first, value, value);
+                }
+                result.tss = if first {
+                    stack.bytes
                 } else {
-                    Shadow::default()
+                    result.tss & stack.bytes
                 };
-            result.shadow.include(first, shadow);
-            // A shadow frame saves the linear return address even for a 16-bit call.
-            let full = shadow.effect(Shadow::RETURN);
-            let ip = if mode.code == Bits64 { 8 } else { 4 };
-            result
-                .ip
-                .include(first, size.max(full.min * ip), size.max(full.max * ip));
-            let stack = stack.unwrap_or_default();
-            let copied = stack.copied;
-            result.parameters.include(first, copied.min, copied.max);
-            result
-                .switched
-                .include(first, switched + copied.min, switched + copied.max);
-            for (range, value) in [
-                (&mut result.descriptor, descriptor),
-                (&mut result.indirect, u8::from(indirect)),
-                (&mut result.task, u8::from(task)),
-                (&mut result.frame, frame),
-                (&mut result.stack_descriptor, u8::from(stack.selector != 0)),
-            ] {
-                range.include(first, value, value);
-            }
-            result.tss = if first {
-                stack.bytes
-            } else {
-                result.tss & stack.bytes
+                result.possible_tss |= stack.bytes;
+                result.selectors |= stack.selector;
+                first = false;
             };
-            result.possible_tss |= stack.bytes;
-            result.selectors |= stack.selector;
-            first = false;
-        };
-        let real = mode.real_segments();
+        let real = env.real_segments();
         if real == Some(true) || (real.is_none() && target.is_none()) {
             path(0, false, false, word, None);
         }
@@ -309,11 +306,10 @@ impl Effects<'_> {
                 return result;
             }
         }
-        let ia32e =
-            mode.execution_is(|m| matches!(m, ExecutionMode::Compatibility | ExecutionMode::Long));
+        let ia32e = env.mode_is(|m| matches!(m, Mode::Compatibility | Mode::Long));
         for format in [Bits16, Bits32, Bits64] {
             let long = format == Bits64;
-            if mode.tss.is_some_and(|t| t != format) || ia32e == Some(!long) {
+            if env.tss.is_some_and(|t| t != format) || ia32e == Some(!long) {
                 continue;
             }
             if !long {
@@ -323,8 +319,7 @@ impl Effects<'_> {
                     }
                 }
             }
-            if !matches!(target, None | Some(CallGate { .. })) || mode.fred_enabled() == Some(true)
-            {
+            if !matches!(target, None | Some(CallGate { .. })) || env.fred_enabled() == Some(true) {
                 continue;
             }
             let descriptor = if long { 16 } else { 8 };
@@ -333,14 +328,14 @@ impl Effects<'_> {
                     continue;
                 }
                 let size = if word == 0 { 0 } else { gate.bits() / 8 };
-                if dpl.zip(mode.cpl).is_none_or(|(d, c)| d == c) {
+                if dpl.zip(env.cpl).is_none_or(|(d, c)| d == c) {
                     path(descriptor, true, false, size, None);
                 }
                 if word == 0 || code == Some(GateCode::Conforming) {
                     continue;
                 }
                 for level in 0..3 {
-                    if mode.cpl.is_some_and(|cpl| level >= cpl) || dpl.is_some_and(|d| d != level) {
+                    if env.cpl.is_some_and(|cpl| level >= cpl) || dpl.is_some_and(|d| d != level) {
                         continue;
                     }
                     let stack = Stack::new(format, level, size, parameters);

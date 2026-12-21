@@ -4,7 +4,7 @@ use super::assembler::{self, AssembleError, Assembly, AssemblyTarget};
 use super::far::Transfer;
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
-use super::{Access, Bitness, Code, Condition, Mode, OperandKind, Register};
+use super::{Access, Bitness, Code, Condition, Environment, OperandKind, Register};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Repeat {
@@ -430,14 +430,33 @@ pub struct Instruction {
     pub(super) header: Header,
 }
 
-/// Architectural effects in the supplied execution mode.
+/// Architectural effects in the supplied execution environment.
 /// Unknown or unlisted operation selectors summarize the alternatives described by the instruction tables.
 #[derive(Debug, Clone, Copy)]
 pub struct Effects<'a, V = ()> {
     pub(crate) instruction: &'a Instruction,
-    pub(crate) mode: Mode,
+    pub(crate) env: Environment,
     pub(super) transfer: Transfer,
     pub(crate) values: V,
+}
+
+/// A value from the state before the instruction, requested by an effects or address query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegisterInput {
+    Register(Register),
+    SegmentBase(Register),
+    /// Linear base of a descriptor table, or cached base of the task register.
+    TableBase(Register),
+    Msr(u32),
+    /// Active BNDCFGU or IA32_BNDCFGS, selected by the current privilege level.
+    BoundsConfig,
+    /// Active MPX address-width adjustment (MAWAU in user mode, zero in supervisor mode).
+    BoundsWidthAdjust,
+    VectorElement {
+        register: Register,
+        index: usize,
+        bytes: u8,
+    },
 }
 
 pub trait Source {
@@ -448,7 +467,7 @@ pub trait Source {
 }
 
 pub trait RegisterValues: Source {
-    fn read(&self, input: super::AddressInput) -> Option<u64>;
+    fn read(&self, input: RegisterInput) -> Option<u64>;
 }
 
 impl Source for () {
@@ -457,7 +476,7 @@ impl Source for () {
 
 impl RegisterValues for () {
     #[inline]
-    fn read(&self, _: super::AddressInput) -> Option<u64> {
+    fn read(&self, _: RegisterInput) -> Option<u64> {
         None
     }
 }
@@ -476,9 +495,9 @@ impl<F> Source for Snapshot<F> {
     }
 }
 
-impl<F: Fn(super::AddressInput) -> Option<u64>> RegisterValues for Snapshot<F> {
+impl<F: Fn(RegisterInput) -> Option<u64>> RegisterValues for Snapshot<F> {
     #[inline]
-    fn read(&self, input: super::AddressInput) -> Option<u64> {
+    fn read(&self, input: RegisterInput) -> Option<u64> {
         (self.read)(input)
     }
 }
@@ -488,7 +507,7 @@ impl<'a, V> Effects<'a, V> {
     pub(crate) fn context(&self) -> Effects<'a> {
         Effects {
             instruction: self.instruction,
-            mode: self.mode,
+            env: self.env,
             transfer: self.transfer,
             values: (),
         }
@@ -496,12 +515,12 @@ impl<'a, V> Effects<'a, V> {
 
     /// Supplies known pre-instruction values. Unknown inputs retain their possible effects.
     #[inline]
-    pub fn with_registers<F: Fn(super::AddressInput) -> Option<u64>>(
+    pub fn with_registers<F: Fn(RegisterInput) -> Option<u64>>(
         self,
         read: F,
     ) -> Effects<'a, Snapshot<F>> {
         let selector = super::generated::effects::selector(self.context()).and_then(|r| {
-            let v = read(super::AddressInput::Register(r))?;
+            let v = read(RegisterInput::Register(r))?;
             Some(match r {
                 Register::DX | Register::EDX | Register::RDX => v & 63,
                 Register::EAX | Register::ECX => u64::from(v as u32),
@@ -511,7 +530,7 @@ impl<'a, V> Effects<'a, V> {
         });
         Effects {
             instruction: self.instruction,
-            mode: self.mode,
+            env: self.env,
             transfer: self.transfer,
             values: Snapshot { read, selector },
         }
@@ -615,10 +634,10 @@ impl Instruction {
     }
 
     #[inline]
-    pub fn effects(&self, mode: impl Into<Mode>) -> Effects<'_> {
+    pub fn effects(&self, env: impl Into<Environment>) -> Effects<'_> {
         Effects {
             instruction: self,
-            mode: mode.into(),
+            env: env.into(),
             transfer: Transfer::Unknown,
             values: (),
         }

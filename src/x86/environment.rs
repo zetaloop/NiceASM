@@ -1,4 +1,65 @@
-use super::{Access, Bitness, Effects, ExecutionMode, Mode};
+use super::{Access, Bitness, Effects};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mode {
+    Real,
+    Virtual8086,
+    Protected,
+    /// 16- or 32-bit code with IA-32e active.
+    Compatibility,
+    /// 64-bit code with IA-32e active.
+    Long,
+}
+
+/// Effective shadow-stack enables at CPL 3 and CPL 0–2, respectively.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ShadowStacks {
+    pub user: Option<bool>,
+    pub supervisor: Option<bool>,
+}
+
+impl From<bool> for ShadowStacks {
+    fn from(enabled: bool) -> Self {
+        Self {
+            user: Some(enabled),
+            supervisor: Some(enabled),
+        }
+    }
+}
+
+/// Code-segment and stack-address widths, plus any known execution conditions.
+/// In legacy modes the stack width comes from SS.B.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Environment {
+    pub code: Bitness,
+    pub stack: Bitness,
+    /// Format of the current task state segment, independent of the stack and call gate widths.
+    pub tss: Option<Bitness>,
+    pub mode: Option<Mode>,
+    pub cpl: Option<u8>,
+    pub fred: Option<bool>,
+    /// Effective MPX enable at the current privilege level.
+    pub mpx: Option<bool>,
+    /// Effective VMGEXIT parameter delivery in the current guest.
+    pub vmgexit_parameter: Option<bool>,
+    pub shadow_stacks: ShadowStacks,
+}
+
+impl From<Bitness> for Environment {
+    fn from(code: Bitness) -> Self {
+        Self {
+            code,
+            stack: code,
+            tss: None,
+            mode: None,
+            cpl: None,
+            fred: None,
+            mpx: None,
+            vmgexit_parameter: None,
+            shadow_stacks: ShadowStacks::default(),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum When {
@@ -31,33 +92,33 @@ pub(super) fn and(a: Option<bool>, b: Option<bool>) -> Option<bool> {
     }
 }
 
-impl Mode {
+impl Environment {
     pub(crate) fn kernel(self) -> Option<bool> {
-        match self.execution {
-            Some(ExecutionMode::Real) => Some(true),
-            Some(ExecutionMode::Virtual8086) => Some(false),
+        match self.mode {
+            Some(Mode::Real) => Some(true),
+            Some(Mode::Virtual8086) => Some(false),
             _ => self.cpl.map(|v| v == 0),
         }
     }
-    pub(super) fn execution_is(self, test: impl Fn(ExecutionMode) -> bool) -> Option<bool> {
-        if let Some(v) = self.execution {
+    pub(super) fn mode_is(self, test: impl Fn(Mode) -> bool) -> Option<bool> {
+        if let Some(v) = self.mode {
             return Some(test(v));
         }
         if self.code == Bitness::Bits64 {
-            return Some(test(ExecutionMode::Long));
+            return Some(test(Mode::Long));
         }
         if self.fred == Some(true) {
-            return Some(test(ExecutionMode::Compatibility));
+            return Some(test(Mode::Compatibility));
         }
-        let first = test(ExecutionMode::Protected);
-        (test(ExecutionMode::Compatibility) == first
-            && (self.cpl.is_some_and(|c| c != 0) || test(ExecutionMode::Real) == first)
-            && (self.cpl.is_some_and(|c| c != 3) || test(ExecutionMode::Virtual8086) == first))
+        let first = test(Mode::Protected);
+        (test(Mode::Compatibility) == first
+            && (self.cpl.is_some_and(|c| c != 0) || test(Mode::Real) == first)
+            && (self.cpl.is_some_and(|c| c != 3) || test(Mode::Virtual8086) == first))
             .then_some(first)
     }
 
     pub(super) fn ia32e(self) -> Option<bool> {
-        self.execution_is(|v| matches!(v, ExecutionMode::Long | ExecutionMode::Compatibility))
+        self.mode_is(|v| matches!(v, Mode::Long | Mode::Compatibility))
     }
 
     pub(crate) fn fred_enabled(self) -> Option<bool> {
@@ -65,12 +126,12 @@ impl Mode {
     }
 
     pub(crate) fn real_segments(self) -> Option<bool> {
-        self.execution_is(|v| matches!(v, ExecutionMode::Real | ExecutionMode::Virtual8086))
+        self.mode_is(|v| matches!(v, Mode::Real | Mode::Virtual8086))
     }
 
     pub(super) fn flat_size(self) -> Bitness {
         if self.code == Bitness::Bits64
-            || self.execution == Some(ExecutionMode::Compatibility)
+            || self.mode == Some(Mode::Compatibility)
             || self.tss == Some(Bitness::Bits64)
             || self.fred_enabled() == Some(true)
         {
@@ -81,9 +142,9 @@ impl Mode {
     }
 
     fn user(self) -> Option<bool> {
-        match self.execution {
-            Some(ExecutionMode::Real) => Some(false),
-            Some(ExecutionMode::Virtual8086) => Some(true),
+        match self.mode {
+            Some(Mode::Real) => Some(false),
+            Some(Mode::Virtual8086) => Some(true),
             _ => self.cpl.map(|v| v == 3),
         }
     }
@@ -98,7 +159,7 @@ impl Mode {
         };
         and(
             enabled,
-            self.execution_is(|v| !matches!(v, ExecutionMode::Real | ExecutionMode::Virtual8086)),
+            self.mode_is(|v| !matches!(v, Mode::Real | Mode::Virtual8086)),
         )
     }
 }
@@ -112,39 +173,35 @@ impl Effects<'_> {
     ) -> Option<u64> {
         match operand {
             super::Operand::Immediate(n) => Some(n),
-            super::Operand::Register(r) => v.read(super::AddressInput::Register(r)),
+            super::Operand::Register(r) => v.read(super::RegisterInput::Register(r)),
             _ => None,
         }
     }
     fn matches(self, when: When) -> Option<bool> {
-        let m = self.mode;
+        let m = self.env;
         match when {
             When::Fred(want) => m.fred_enabled().map(|v| v == want),
             When::Mpx => m.mpx,
             When::VmgexitParameter => m.vmgexit_parameter,
             When::User(want) => m.user().map(|v| v == want),
             When::Kernel => m.kernel(),
-            When::Real => m.execution_is(|v| v == ExecutionMode::Real),
+            When::Real => m.mode_is(|v| v == Mode::Real),
             When::RealSegments(want) => m.real_segments().map(|v| v == want),
-            When::Virtual8086 => m.execution_is(|v| v == ExecutionMode::Virtual8086),
+            When::Virtual8086 => m.mode_is(|v| v == Mode::Virtual8086),
             When::ProtectedIdt(redirectable) => {
-                if redirectable && m.execution == Some(ExecutionMode::Virtual8086) {
+                if redirectable && m.mode == Some(Mode::Virtual8086) {
                     None
                 } else {
-                    m.execution_is(|v| {
-                        matches!(v, ExecutionMode::Protected | ExecutionMode::Virtual8086)
-                    })
+                    m.mode_is(|v| matches!(v, Mode::Protected | Mode::Virtual8086))
                 }
             }
-            When::Legacy => m.execution_is(|v| {
-                matches!(v, ExecutionMode::Protected | ExecutionMode::Virtual8086)
-            }),
+            When::Legacy => m.mode_is(|v| matches!(v, Mode::Protected | Mode::Virtual8086)),
             When::Ia32e(want) => m.ia32e().map(|v| v == want),
             When::LongIdt => and(m.fred_enabled().map(|v| !v), m.ia32e()),
-            When::Descriptors => m.execution_is(|v| v != ExecutionMode::Real),
+            When::Descriptors => m.mode_is(|v| v != Mode::Real),
             When::Shadow => m.shadow(),
             When::TransferShadow => and(
-                m.execution_is(|v| v != ExecutionMode::Real),
+                m.mode_is(|v| v != Mode::Real),
                 match m.user() {
                     Some(false) => m.shadow_stacks.supervisor,
                     _ if m.shadow_stacks.user == m.shadow_stacks.supervisor => m.shadow_stacks.user,

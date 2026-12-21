@@ -1705,7 +1705,7 @@ def registers(
         f"static SPANS:[(u16,u8,bool);{len(plans)}]=[{','.join(spans)}];\n"
         f"pub(crate) fn mask_width(code:Code)->u16{{static WIDTHS:[u8;{len(mask_widths)}]={mask_widths};WIDTHS[code.0 as usize - {first_mask}].into()}}\n"
         f"static RULES:[u16;{len(ids)}]={ids};\n"
-        "fn system(e:Effects<'_>,id:u16)->usize{let i=e.instruction;let bits=e.mode.code;match id{"
+        "fn system(e:Effects<'_>,id:u16)->usize{let i=e.instruction;let bits=e.env.code;match id{"
         + "".join(f"{order[n]}=>{expr}," for expr, n in system)
         + "_=>unreachable!()}}\n"
         + leaves.emit(lookups)
@@ -1744,10 +1744,10 @@ def registers(
         )
         + "];\n"
         "pub(crate) fn registers(e:Effects<'_>,input:Option<&Inputs<'_>>)-> &'static [(Source,A)] {"
-        "let i=e.instruction;let bits=e.mode.code;let id=RULES[i.code().0 as usize];"
+        "let i=e.instruction;let bits=e.env.code;let id=RULES[i.code().0 as usize];"
         f"let id=match id{{..{count}=>usize::from(id),"
         + "".join(f"{order[n]}=>{expr}," for expr, n in ordinary)
         + "_=>system(e,id)};"
-        f"let id=if id<{len(plans)}{{id}}else{{selected(id,input.and_then(|v|v.selector),e.mode)}};"
+        f"let id=if id<{len(plans)}{{id}}else{{selected(id,input.and_then(|v|v.selector),e.env)}};"
         "&USES[e.register_span(SPANS[id],input)]}"
     )

@@ -1093,7 +1093,7 @@ def stack_rules(
             groups[rule].append("Code::" + code)
     return (
         "pub(crate) fn stack_rule(e:super::Effects<'_>)->super::stack::StackRule {"
-        "use super::{environment::When as W,stack::StackRule::*};let mode=e.mode.code;match e.instruction.code() {"
+        "use super::{environment::When as W,stack::StackRule::*};let mode=e.env.code;match e.instruction.code() {"
         + "".join(f"{'|'.join(group)}=>{rule}," for rule, group in groups.items())
         + "_=>Other}}"
     )

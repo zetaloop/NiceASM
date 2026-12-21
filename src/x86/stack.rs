@@ -43,10 +43,8 @@ impl Effects<'_> {
                 Some(i64::from(size) + i64::from(imm(0).unwrap_or(0) as u16))
             }
             StackRule::Replace => None,
-            StackRule::SystemCall => (self.mode.fred_enabled() == Some(false)).then_some(0),
-            StackRule::Interrupt => {
-                (self.mode.execution == Some(super::ExecutionMode::Real)).then_some(-6)
-            }
+            StackRule::SystemCall => (self.env.fred_enabled() == Some(false)).then_some(0),
+            StackRule::Interrupt => (self.env.mode == Some(super::Mode::Real)).then_some(-6),
             StackRule::Far(bytes) => {
                 if bytes < 0 {
                     let frame = self.far().frame;
@@ -54,8 +52,8 @@ impl Effects<'_> {
                         .then_some(-i64::from(frame.min));
                 }
                 let real = match i.code().mnemonic() {
-                    Mnemonic::RETF => self.mode.real_segments() == Some(true),
-                    _ => self.mode.execution == Some(super::ExecutionMode::Real),
+                    Mnemonic::RETF => self.env.real_segments() == Some(true),
+                    _ => self.env.mode == Some(super::Mode::Real),
                 };
                 real.then(|| i64::from(bytes) + i64::from(imm(0).unwrap_or(0) as u16))
             }
@@ -68,8 +66,8 @@ impl Effects<'_> {
                     return None;
                 };
                 let same = |n| i.operand(n) == Some(Operand::Register(dest));
-                let width = dest.bit_size(self.mode.code)?;
-                let stack_width = u16::from(self.mode.stack.bits());
+                let width = dest.bit_size(self.env.code)?;
+                let stack_width = u16::from(self.env.stack.bits());
                 if i.code().mnemonic() == Mnemonic::MOV && same(1) {
                     return (!(width == 32 && stack_width == 64)).then_some(0);
                 }
@@ -96,7 +94,7 @@ impl Effects<'_> {
                         Operand::Memory(m)
                             if m.index == Register::INVALID
                                 && m.base.enclosing(Bitness::Bits64) == Register::RSP
-                                && m.base.bit_size(self.mode.code)? >= stack_width =>
+                                && m.base.bit_size(self.env.code)? >= stack_width =>
                         {
                             Some(m.displacement)
                         }

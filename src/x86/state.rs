@@ -68,7 +68,7 @@ impl ComponentMask {
         if let Self::Fixed(m) = self {
             return (m, m);
         }
-        use super::AddressInput::{Msr, Register as Reg};
+        use super::RegisterInput::{Msr, Register as Reg};
         let lo = values.read(Reg(Register::EAX)).map(|v| v as u32);
         let hi = values.read(Reg(Register::EDX)).map(|v| v as u32);
         let low_mask = u64::from(lo.unwrap_or(0)) | (u64::from(hi.unwrap_or(0)) << 32);
@@ -178,7 +178,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         let i = self.instruction;
         let register = |r| {
             self.values
-                .read(super::AddressInput::Register(r))
+                .read(super::RegisterInput::Register(r))
                 .map_or(StateIndex::Register(r), |v| {
                     StateIndex::Immediate(u64::from(v as u32))
                 })
@@ -241,13 +241,13 @@ impl<V: super::RegisterValues> Effects<'_, V> {
 
     fn table_entry(&self, u: &TableUse) -> Option<StateAccess> {
         use super::{
-            Address, AddressInput::Register as Reg, Bitness, MemorySpace, Register as R,
+            Address, Bitness, MemorySpace, Register as R, RegisterInput::Register as Reg,
             address::Expression,
         };
-        let mode = self.mode;
+        let env = self.env;
         let page = |size, alignment, offset| {
             let base = [R::AX, R::EAX, R::RAX][size as usize];
-            Address::implicit(mode, size, base, R::INVALID, offset)
+            Address::implicit(env, size, base, R::INVALID, offset)
                 .with_kind(Expression::Aligned(alignment))
         };
         let index = match u.1 {
@@ -258,7 +258,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
                     R::DS
                 };
                 let address =
-                    Address::implicit(mode, super::address::register_size(r).unwrap(), r, seg, 0);
+                    Address::implicit(env, super::address::register_size(r).unwrap(), r, seg, 0);
                 if matches!(u.1, TableKey::Page(_)) {
                     StateIndex::Page {
                         address,
@@ -320,7 +320,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
                 .values
                 .read(Reg(r))
                 .map_or(StateIndex::Register(r), |v| {
-                    StateIndex::Immediate(v & (u64::MAX >> (64 - r.bit_size(mode.code).unwrap())))
+                    StateIndex::Immediate(v & (u64::MAX >> (64 - r.bit_size(env.code).unwrap())))
                 }),
             TableKey::Table => StateIndex::Table,
         };
@@ -364,7 +364,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
             _ => super::generated::leaf_transfers(
                 self.instruction.code(),
                 self.values.selector(),
-                self.mode,
+                self.env,
             ),
         };
         targets

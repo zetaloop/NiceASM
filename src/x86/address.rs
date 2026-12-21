@@ -1,84 +1,4 @@
-use super::{Bitness, Instruction, Memory, Register, generated};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ExecutionMode {
-    Real,
-    Virtual8086,
-    Protected,
-    /// 16- or 32-bit code with IA-32e active.
-    Compatibility,
-    /// 64-bit code with IA-32e active.
-    Long,
-}
-
-/// Effective shadow-stack enables at CPL 3 and CPL 0–2, respectively.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ShadowStacks {
-    pub user: Option<bool>,
-    pub supervisor: Option<bool>,
-}
-
-impl From<bool> for ShadowStacks {
-    fn from(enabled: bool) -> Self {
-        Self {
-            user: Some(enabled),
-            supervisor: Some(enabled),
-        }
-    }
-}
-
-/// Code-segment and stack-address widths, plus any known execution conditions.
-/// In legacy modes the stack width comes from SS.B.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Mode {
-    pub code: Bitness,
-    pub stack: Bitness,
-    /// Format of the current task state segment, independent of the stack and call gate widths.
-    pub tss: Option<Bitness>,
-    pub execution: Option<ExecutionMode>,
-    pub cpl: Option<u8>,
-    pub fred: Option<bool>,
-    /// Effective MPX enable at the current privilege level.
-    pub mpx: Option<bool>,
-    /// Effective VMGEXIT parameter delivery in the current guest.
-    pub vmgexit_parameter: Option<bool>,
-    pub shadow_stacks: ShadowStacks,
-}
-
-impl From<Bitness> for Mode {
-    fn from(code: Bitness) -> Self {
-        Self {
-            code,
-            stack: code,
-            tss: None,
-            execution: None,
-            cpl: None,
-            fred: None,
-            mpx: None,
-            vmgexit_parameter: None,
-            shadow_stacks: ShadowStacks::default(),
-        }
-    }
-}
-
-/// A runtime value used to evaluate an address, taken from the state before the instruction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AddressInput {
-    Register(Register),
-    SegmentBase(Register),
-    /// Linear base of a descriptor table, or cached base of the task register.
-    TableBase(Register),
-    Msr(u32),
-    /// Active BNDCFGU or IA32_BNDCFGS, selected by the current privilege level.
-    BoundsConfig,
-    /// Active MPX address-width adjustment (MAWAU in user mode, zero in supervisor mode).
-    BoundsWidthAdjust,
-    VectorElement {
-        register: Register,
-        index: usize,
-        bytes: u8,
-    },
-}
+use super::{Bitness, Environment, Instruction, Memory, Register, RegisterInput, generated};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
@@ -170,17 +90,17 @@ impl Instruction {
     }
 
     /// Returns the address of an explicit memory or address-generation operand.
-    pub fn address(&self, operand: usize, mode: impl Into<Mode>) -> Option<Address> {
+    pub fn address(&self, operand: usize, env: impl Into<Environment>) -> Option<Address> {
         if operand >= self.header.layout.count.into() || !self.memory_operand(operand) {
             return None;
         }
-        let mode = mode.into();
+        let env = env.into();
         let m = self.memory_fields();
-        let (kind, size) = self.address_form(mode.code);
+        let (kind, size) = self.address_form(env.code);
         let segment = match m.segment {
             _ if kind == Kind::Unsegmented => Register::INVALID,
             r @ (Register::FS | Register::GS) => r,
-            _ if mode.code == Bitness::Bits64 => Register::INVALID,
+            _ if env.code == Bitness::Bits64 => Register::INVALID,
             Register::INVALID => m.default_segment(),
             r => r,
         };
@@ -191,8 +111,8 @@ impl Instruction {
             scale: m.scale,
             displacement: m.displacement,
             size,
-            code: mode.code,
-            stack: mode.stack,
+            code: env.code,
+            stack: env.stack,
             kind,
             expression: Expression::Direct,
             element: 0,
@@ -202,7 +122,7 @@ impl Instruction {
 
 impl Address {
     pub(super) fn implicit(
-        mode: Mode,
+        env: Environment,
         size: Bitness,
         base: Register,
         segment: Register,
@@ -211,7 +131,7 @@ impl Address {
         Self {
             base,
             index: Register::INVALID,
-            segment: if mode.code == Bitness::Bits64
+            segment: if env.code == Bitness::Bits64
                 && !matches!(segment, Register::FS | Register::GS)
             {
                 Register::INVALID
@@ -221,8 +141,8 @@ impl Address {
             scale: 1,
             displacement,
             size,
-            code: mode.code,
-            stack: mode.stack,
+            code: env.code,
+            stack: env.stack,
             kind: Kind::Scalar,
             expression: Expression::Direct,
             element: 0,
@@ -251,19 +171,19 @@ impl Address {
     }
 
     /// Computes the effective offset at the operand's address width.
-    pub fn offset(&self, mut read: impl FnMut(AddressInput) -> Option<u64>) -> Option<u64> {
+    pub fn offset(&self, mut read: impl FnMut(RegisterInput) -> Option<u64>) -> Option<u64> {
         self.evaluate(false, &mut read)
     }
 
     /// Adds the effective segment base to the offset, before paging.
-    pub fn linear(&self, mut read: impl FnMut(AddressInput) -> Option<u64>) -> Option<u64> {
+    pub fn linear(&self, mut read: impl FnMut(RegisterInput) -> Option<u64>) -> Option<u64> {
         self.evaluate(true, &mut read)
     }
 
     fn evaluate(
         &self,
         linear: bool,
-        read: &mut impl FnMut(AddressInput) -> Option<u64>,
+        read: &mut impl FnMut(RegisterInput) -> Option<u64>,
     ) -> Option<u64> {
         if self.expression == Expression::Direct {
             return self.finish(self.operand(self.kind, read)?, linear, read);
@@ -274,11 +194,11 @@ impl Address {
     fn operand(
         &self,
         kind: Kind,
-        read: &mut impl FnMut(AddressInput) -> Option<u64>,
+        read: &mut impl FnMut(RegisterInput) -> Option<u64>,
     ) -> Option<u64> {
         let mut value = self.displacement as u64;
         if !matches!(self.base, Register::INVALID | Register::RIP | Register::EIP) {
-            let mut base = read(AddressInput::Register(self.base))?;
+            let mut base = read(RegisterInput::Register(self.base))?;
             if let Kind::Pop(bytes) = kind
                 && matches!(self.base, Register::ESP | Register::RSP)
             {
@@ -292,10 +212,10 @@ impl Address {
                 Kind::Base => 0,
                 Kind::Stride if self.element == 0 => 0,
                 Kind::Stride => {
-                    read(AddressInput::Register(self.index))?.wrapping_mul(self.element as u64)
+                    read(RegisterInput::Register(self.index))?.wrapping_mul(self.element as u64)
                 }
                 Kind::Vector(bytes) => {
-                    let v = read(AddressInput::VectorElement {
+                    let v = read(RegisterInput::VectorElement {
                         register: self.index,
                         index: self.element,
                         bytes,
@@ -306,7 +226,7 @@ impl Address {
                         v
                     }
                 }
-                _ => read(AddressInput::Register(self.index))?,
+                _ => read(RegisterInput::Register(self.index))?,
             };
             value = value.wrapping_add(index.wrapping_mul(self.scale.into()));
         }
@@ -317,13 +237,13 @@ impl Address {
         &self,
         value: u64,
         linear: bool,
-        read: &mut impl FnMut(AddressInput) -> Option<u64>,
+        read: &mut impl FnMut(RegisterInput) -> Option<u64>,
     ) -> Option<u64> {
         let offset = value & (u64::MAX >> (64 - self.size.bits()));
         if !linear || self.segment == Register::INVALID {
             return Some(offset);
         }
-        let address = offset.wrapping_add(read(AddressInput::SegmentBase(self.segment))?);
+        let address = offset.wrapping_add(read(RegisterInput::SegmentBase(self.segment))?);
         Some(if self.code == Bitness::Bits64 {
             address
         } else {
@@ -334,7 +254,7 @@ impl Address {
     fn derived(
         &self,
         linear: bool,
-        read: &mut impl FnMut(AddressInput) -> Option<u64>,
+        read: &mut impl FnMut(RegisterInput) -> Option<u64>,
     ) -> Option<u64> {
         use Expression as E;
         let value = self.displacement as u64;
@@ -344,10 +264,10 @@ impl Address {
                 let selector = if self.base == Register::INVALID {
                     value
                 } else {
-                    read(AddressInput::Register(self.base))?
+                    read(RegisterInput::Register(self.base))?
                 } as u16;
                 return Some(
-                    read(AddressInput::TableBase(if selector & 4 == 0 {
+                    read(RegisterInput::TableBase(if selector & 4 == 0 {
                         Register::GDTR
                     } else {
                         Register::LDTR
@@ -358,23 +278,23 @@ impl Address {
             }
             E::FredStack(vector, shadow) => {
                 // Intel SDM vol. 3A, FRED event delivery: the old CSL and optional vector select the stack.
-                let config = read(AddressInput::Msr(0x1d4))?;
+                let config = read(RegisterInput::Msr(0x1d4))?;
                 let old_level = config & 3;
                 let level = if let Some(v) = vector {
-                    (read(AddressInput::Msr(0x1d0))? >> (2 * v)) & 3
+                    (read(RegisterInput::Msr(0x1d0))? >> (2 * v)) & 3
                 } else {
                     0
                 };
                 let top = if level > old_level {
-                    read(AddressInput::Msr(if shadow {
+                    read(RegisterInput::Msr(if shadow {
                         0x1d0 + level as u32
                     } else {
                         0x1cc + level as u32
                     }))?
                 } else if shadow {
-                    read(AddressInput::Register(Register::SSP))?.wrapping_sub(config & 8)
+                    read(RegisterInput::Register(Register::SSP))?.wrapping_sub(config & 8)
                 } else {
-                    read(AddressInput::Register(Register::RSP))?.wrapping_sub(config & 0x1c0) & !63
+                    read(RegisterInput::Register(Register::RSP))?.wrapping_sub(config & 0x1c0) & !63
                 };
                 let top = if shadow && self.displacement == -24 {
                     top & !7
@@ -383,20 +303,20 @@ impl Address {
                 };
                 return Some(top.wrapping_add(value));
             }
-            E::Table => value.wrapping_add(read(AddressInput::TableBase(self.base))?),
+            E::Table => value.wrapping_add(read(RegisterInput::TableBase(self.base))?),
             E::Msr(n, align) => self
                 .operand(Kind::Scalar, read)?
-                .wrapping_add(read(AddressInput::Msr(n))? & !(u64::from(align) - 1)),
+                .wrapping_add(read(RegisterInput::Msr(n))? & !(u64::from(align) - 1)),
             E::Aligned(bytes) => value
-                .wrapping_add(read(AddressInput::Register(self.base))? & !(u64::from(bytes) - 1)),
+                .wrapping_add(read(RegisterInput::Register(self.base))? & !(u64::from(bytes) - 1)),
             E::BitString(reg, bytes) => {
                 let shift = 64 - bytes * 8;
-                let bit = ((read(AddressInput::Register(reg))? << shift) as i64) >> shift;
+                let bit = ((read(RegisterInput::Register(reg))? << shift) as i64) >> shift;
                 self.operand(Kind::Scalar, read)?
                     .wrapping_add_signed((bit >> (bytes * 8).ilog2()) * i64::from(bytes))
             }
             E::LastShadow(reg, bytes) => {
-                let last = (read(AddressInput::Register(reg))? as u8).checked_sub(1)?;
+                let last = (read(RegisterInput::Register(reg))? as u8).checked_sub(1)?;
                 self.operand(Kind::Scalar, read)?
                     .wrapping_add(u64::from(last) * u64::from(bytes))
             }
@@ -411,7 +331,7 @@ impl Address {
                             } else {
                                 Register::EFLAGS
                             };
-                            if read(AddressInput::Register(flags))?
+                            if read(RegisterInput::Register(flags))?
                                 & u64::from(super::FlagEffects::DF)
                                 == 0
                             {
@@ -428,9 +348,9 @@ impl Address {
             }
             E::BoundsDirectory => {
                 let pointer = self.finish(self.operand(Kind::Base, read)?, true, read)?;
-                let base = read(AddressInput::BoundsConfig)? & !0xfff;
+                let base = read(RegisterInput::BoundsConfig)? & !0xfff;
                 return Some(if self.code == Bitness::Bits64 {
-                    let adjust = read(AddressInput::BoundsWidthAdjust)?;
+                    let adjust = read(RegisterInput::BoundsWidthAdjust)?;
                     let pointer = pointer & (u64::MAX >> 16u64.saturating_sub(adjust));
                     base.wrapping_add((pointer >> 20) << 3)
                 } else {
