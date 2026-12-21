@@ -3,25 +3,45 @@ use super::{
     Operand, Register, Shift, ShiftKind, Slot, cpu, encode,
 };
 
-/// A mnemonic with an optional execution condition. An unqualified mnemonic
+/// Requested encoding width. An explicit width also applies after block layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ThumbWidth {
+    Narrow = 2,
+    Wide = 4,
+}
+
+/// A mnemonic with an optional execution condition and width. An unqualified mnemonic
 /// uses the condition of its logical IT slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Assembly {
     pub mnemonic: Mnemonic,
     pub condition: Option<Condition>,
+    pub width: Option<ThumbWidth>,
 }
 
 impl Assembly {
     /// Resolves a mnemonic and its execution condition, before any type suffix.
     pub const fn from_name(name: &str) -> Option<Self> {
+        if !name.is_ascii() {
+            return None;
+        }
+        let (name, width) = match name.as_bytes() {
+            [stem @ .., b'.', b'w' | b'W'] => (name.split_at(stem.len()).0, Some(ThumbWidth::Wide)),
+            [stem @ .., b'.', b'n' | b'N'] => {
+                (name.split_at(stem.len()).0, Some(ThumbWidth::Narrow))
+            }
+            _ => (name, None),
+        };
         if let Some(mnemonic) = Mnemonic::from_name(name) {
             return Some(Self {
                 mnemonic,
                 condition: None,
+                width,
             });
         }
         let bytes = name.as_bytes();
-        if !name.is_ascii() || bytes.len() > Mnemonic::MAX_NAME + 2 {
+        if bytes.len() > Mnemonic::MAX_NAME + 2 {
             return None;
         }
         let mut end = 0;
@@ -46,7 +66,11 @@ impl Assembly {
             return None;
         };
         match Mnemonic::from_name(op) {
-            Some(m) => Some(m.with_condition(condition)),
+            Some(mnemonic) => Some(Self {
+                mnemonic,
+                condition: Some(condition),
+                width,
+            }),
             None => None,
         }
     }
@@ -57,6 +81,7 @@ impl From<Mnemonic> for Assembly {
         Self {
             mnemonic,
             condition: None,
+            width: None,
         }
     }
 }
@@ -64,12 +89,12 @@ impl From<Mnemonic> for Assembly {
 pub(super) type Filter<'a> = dyn FnMut(&Instruction) -> bool + 'a;
 
 /// An assembly request, optionally paired with a borrowed CPU target.
-pub trait AssemblyTarget<T = Assembly> {
-    fn select<R>(self, select: impl FnOnce(T, Option<&mut Filter<'_>>) -> R) -> R;
+pub trait AssemblyTarget {
+    fn select<R>(self, select: impl FnOnce(Assembly, Option<&mut Filter<'_>>) -> R) -> R;
 }
 
-impl<T: From<Mnemonic>> AssemblyTarget<T> for Mnemonic {
-    fn select<R>(self, select: impl FnOnce(T, Option<&mut Filter<'_>>) -> R) -> R {
+impl AssemblyTarget for Mnemonic {
+    fn select<R>(self, select: impl FnOnce(Assembly, Option<&mut Filter<'_>>) -> R) -> R {
         select(self.into(), None)
     }
 }
@@ -80,8 +105,8 @@ impl AssemblyTarget for Assembly {
     }
 }
 
-impl<T, M: Into<T>, C: cpu::Target> AssemblyTarget<T> for (M, &C) {
-    fn select<R>(self, select: impl FnOnce(T, Option<&mut Filter<'_>>) -> R) -> R {
+impl<M: Into<Assembly>, C: cpu::Target> AssemblyTarget for (M, &C) {
+    fn select<R>(self, select: impl FnOnce(Assembly, Option<&mut Filter<'_>>) -> R) -> R {
         let mut inputs = cpu::Inputs::default();
         let target: &dyn cpu::Target = self.1;
         select(
@@ -96,6 +121,7 @@ impl Mnemonic {
         Assembly {
             mnemonic: self,
             condition: Some(condition),
+            width: None,
         }
     }
 }
@@ -480,28 +506,23 @@ pub fn assemble(
     isa: Isa,
     slot: ItSlot,
     condition: Option<Condition>,
-    mnemonic: impl AssemblyTarget<Mnemonic>,
+    mnemonic: impl AssemblyTarget,
     operands: &[Operand],
     ip: u32,
 ) -> Result<Encoded, Error> {
-    mnemonic.select(|mnemonic, filter| {
-        select(
-            isa,
-            slot,
-            Assembly {
-                mnemonic,
-                condition,
-            },
-            operands,
-            isa.pc(ip),
-            filter,
-            |inst| {
-                if inst.bx_pc() && inst.branch_at(ip).is_none() {
-                    return Err(Error::Condition);
-                }
-                encode(&inst, ip)
-            },
-        )
+    mnemonic.select(|mut request, filter| {
+        if let Some(c) = condition {
+            if request.condition.is_some_and(|v| v != c) {
+                return Err(Error::Condition);
+            }
+            request.condition = Some(c);
+        }
+        select(isa, slot, request, operands, isa.pc(ip), filter, |inst| {
+            if inst.bx_pc() && inst.branch_at(ip).is_none() {
+                return Err(Error::Condition);
+            }
+            encode(&inst, ip)
+        })
     })
 }
 
@@ -517,11 +538,18 @@ pub(super) fn select<T>(
     let Assembly {
         condition,
         mnemonic,
+        width,
     } = request;
     let mut select = |base: Mnemonic, ops: &[Operand]| {
         let mut error = Error::OperandCount;
         for &code in base.candidates() {
             if code.isa() != isa {
+                continue;
+            }
+            if width.is_some_and(|w| w as usize != code.byte_len()) {
+                if error == Error::OperandCount {
+                    error = Error::Operand;
+                }
                 continue;
             }
             if base == Mnemonic::ADR

@@ -126,6 +126,7 @@ impl Assembly {
                 Self {
                     mnemonic: Mnemonic::IT,
                     condition: None,
+                    width: None,
                 },
                 Operand::It(state),
             ));

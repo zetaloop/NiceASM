@@ -20,7 +20,7 @@ pub use crate::arm::features::Feature;
 pub use crate::arm::state::{StateAccess, StateOperation, StateResource};
 pub use crate::arm::{Access, Condition, Flag, FloatImm, MemoryDirection, MemoryOrder};
 use alias::Binding;
-pub use alias::{Assembly, AssemblyTarget, Preferred, assemble};
+pub use alias::{Assembly, AssemblyTarget, Preferred, ThumbWidth, assemble};
 pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, DecodedMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,

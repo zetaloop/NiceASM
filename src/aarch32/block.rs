@@ -149,7 +149,7 @@ impl BlockLayout {
 enum Input {
     Original(Decoded),
     Exact(Instruction),
-    Flexible(Instruction),
+    Flexible(Instruction, Option<super::ThumbWidth>),
     Offset(Instruction),
 }
 
@@ -157,7 +157,7 @@ impl Input {
     fn inst(&self) -> &Instruction {
         match self {
             Self::Original(r) => r.instruction(),
-            Self::Exact(i) | Self::Flexible(i) | Self::Offset(i) => i,
+            Self::Exact(i) | Self::Flexible(i, _) | Self::Offset(i) => i,
         }
     }
 
@@ -177,7 +177,7 @@ impl Input {
                 rule.encode(0, inst.target)?;
                 return Ok(Self::Offset(inst));
             }
-            Ok(Self::Flexible(inst))
+            Ok(Self::Flexible(inst, request.width))
         })
     }
 
@@ -201,7 +201,7 @@ impl Input {
                 if inst.adr_pc() {
                     inst.target |= u32::from(isa == Isa::T32);
                 } else if isa != expected {
-                    if !matches!(self, Self::Flexible(_)) || inst.mnemonic() != Mnemonic::BL {
+                    if !matches!(self, Self::Flexible(..)) || inst.mnemonic() != Mnemonic::BL {
                         return Err(InstructionSet);
                     }
                     return inst.exchange(ip, out).map_err(Encode);
@@ -217,7 +217,7 @@ impl Input {
         let bytes = match self {
             Self::Original(r) => r.rebuild(&inst, ip),
             Self::Exact(_) => encode(&inst, ip),
-            Self::Flexible(_) => inst.relaxed(ip, size, out),
+            Self::Flexible(..) => inst.relaxed(ip, size, out),
             Self::Offset(_) => {
                 let pc = inst.code.relative().unwrap().base(inst.code.isa().pc(ip));
                 inst.target = pc.wrapping_add(inst.target);
@@ -349,7 +349,7 @@ impl Block {
     fn add(&mut self, input: impl BlockInput, target: Option<Target>) -> &mut Self {
         let item = match input.record() {
             Some(r) => Input::Original(*r),
-            None => Input::Flexible(*input.instruction()),
+            None => Input::Flexible(*input.instruction(), None),
         };
         let target = target.or_else(|| {
             input
@@ -880,7 +880,7 @@ impl Instruction {
 fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
     for i in 0..plans.len() {
         for (j, node) in plans[i].block.nodes.iter().enumerate() {
-            if let Node::Instruction(Input::Flexible(inst), Some(Target::Block(b, ..))) = node
+            if let Node::Instruction(Input::Flexible(inst, _), Some(Target::Block(b, ..))) = node
                 && inst.code == Code::BL_I_A1
                 && inst.condition() != Some(Condition::Al)
                 && plans.get(*b).is_some_and(|plan| plan.block.isa == Isa::T32)
@@ -898,7 +898,7 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
             let mut ip = plans[i].layout.ip;
             for j in 0..plans[i].steps.len() {
                 let (node, len) = plans[i].steps[j];
-                if let Node::Instruction(Input::Flexible(inst), target) = *node
+                if let Node::Instruction(Input::Flexible(inst, None), target) = *node
                     && let Some((code, next)) = (match (inst.code, len) {
                         (Code::B_T1 | Code::B_T2 | Code::ADR_T1 | Code::LDR_L_T1, 2) => {
                             Some((inst.code, 4))
