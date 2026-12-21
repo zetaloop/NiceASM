@@ -17,6 +17,7 @@ mod memory;
 mod metadata;
 mod stack;
 mod state;
+pub mod text;
 mod vex;
 
 pub use crate::Runs;

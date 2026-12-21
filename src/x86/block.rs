@@ -23,6 +23,17 @@ pub enum Binding {
     Displacement(i64),
 }
 
+impl Binding {
+    /// A numeric RIP/EIP expression in assembly denotes a displacement, not a target.
+    pub fn memory(&mut self, mut memory: super::Memory) -> Operand {
+        if matches!(memory.base, Register::RIP | Register::EIP) && matches!(self, Self::Operand) {
+            *self = Self::Displacement(memory.displacement);
+            memory.displacement = 0;
+        }
+        Operand::Memory(memory)
+    }
+}
+
 const NOPS_16: [&[u8]; 6] = [
     &[0x90],
     &[0x66, 0x90],
@@ -747,6 +758,28 @@ impl Block {
         self.last_terminator_end = None;
     }
 
+    /// Appends Intel assembly with local labels. A parse error leaves the block unchanged.
+    pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
+        let (nodes, bytes, labels) = (self.nodes.len(), self.bytes.len(), self.labels.len());
+        let (items, end) = (self.items, self.last_terminator_end);
+        let tail = self.nodes.last().and_then(|node| match node {
+            Node::Fixed { len, .. } => Some(*len),
+            _ => None,
+        });
+        if let Err(error) = super::text::append(self, source) {
+            self.nodes.truncate(nodes);
+            self.bytes.truncate(bytes);
+            self.labels.truncate(labels);
+            self.items = items;
+            self.last_terminator_end = end;
+            if let (Some(old), Some(Node::Fixed { len, .. })) = (tail, self.nodes.last_mut()) {
+                *len = old;
+            }
+            return Err(error);
+        }
+        Ok(self)
+    }
+
     /// Pre-allocates entry labels for editing or splicing, indexed by the supplied code-segment offsets.
     pub fn map_decoded(&mut self, instructions: &[impl BlockEntry]) -> DecodedMap {
         let mut map = DecodedMap::with_capacity(instructions.len());
@@ -1177,6 +1210,17 @@ impl Block {
         modifiers: Modifiers,
         binding: Binding,
     ) -> &mut Self {
+        self.add_filtered(mnemonic, operands, modifiers, binding, None)
+    }
+
+    pub(super) fn add_filtered(
+        &mut self,
+        mnemonic: Assembly,
+        operands: &[Operand],
+        modifiers: Modifiers,
+        binding: Binding,
+        filter: Option<fn(Code, Bitness) -> bool>,
+    ) -> &mut Self {
         let explicit_target = match binding {
             Binding::Target(t) => Some(t),
             _ => None,
@@ -1184,7 +1228,11 @@ impl Block {
         let item = self.next_item();
         let mut buf = [0u8; 15];
         let deferred = matches!(operands, [Operand::Branch(_)]);
-        let mut accept = |code, raw: &[u8]| self.supports(code, raw);
+        let check = self.features.active() && !deferred;
+        let mut accept = |code, raw: &[u8]| {
+            filter.is_none_or(|matches| matches(code, self.bitness))
+                && (!check || self.supports(code, raw))
+        };
         let (instruction, len) = match assembler::select(
             self.bitness,
             mnemonic,
@@ -1192,7 +1240,7 @@ impl Block {
             modifiers,
             None,
             &mut buf,
-            (self.features.active() && !deferred).then_some(&mut accept),
+            (check || filter.is_some()).then_some(&mut accept),
         ) {
             Ok(res) => res,
             Err(err) => {

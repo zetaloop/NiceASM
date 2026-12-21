@@ -14,7 +14,7 @@ use super::{
 const FMT_IMM_SIGNED: u8 = 1 << 0;
 const FMT_EVAPX_SCC: u8 = 1 << 1;
 const FMT_NO_PTR: u8 = 1 << 2;
-const FMT_MOFFS: u8 = 1 << 3;
+pub(super) const FMT_MOFFS: u8 = 1 << 3;
 const FMT_ATT_KEEP_ORDER: u8 = 1 << 4;
 const FMT_X87_INT: u8 = 1 << 5;
 const FMT_X87_FP: u8 = 1 << 6;

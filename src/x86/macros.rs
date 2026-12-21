@@ -33,11 +33,7 @@ macro_rules! x86 {
             Some(op) => op,
             None => break 'instruction $b.displacement_error(),
         }),*];
-        if op.mnemonic.takes_target() && let [arg] = &mut operands[..]
-            && let $crate::x86::Operand::Immediate(address) = *arg
-        {
-            *arg = $crate::x86::Operand::Branch(address);
-        }
+        op.resolve_address(&mut operands);
         break 'instruction $b.add_assembled(op, &operands, $crate::x86!(@mods $($mods)?), target)
     }};
     (@mods) => { $crate::x86::Modifiers::default() };
@@ -47,14 +43,8 @@ macro_rules! x86 {
         Some($crate::x86::Operand::Branch(0))
     }};
     (@operand $dst:ident $labels:tt $($size:ident)? [$($addr:tt)+]) => {{
-        $crate::x86!(@memory $dst $labels $($addr)+).map(|mut memory| {
-            if matches!(memory.base, $crate::x86::Register::RIP | $crate::x86::Register::EIP)
-                && matches!($dst, $crate::x86::Binding::Operand)
-            {
-                $dst = $crate::x86::Binding::Displacement(memory.displacement);
-                memory.displacement = 0;
-            }
-            $crate::x86::Operand::Memory(memory $(.with_size($crate::x86!(@bytes $size)))?)
+        $crate::x86!(@memory $dst $labels $($addr)+).map(|memory| {
+            $dst.memory(memory $(.with_size($crate::x86!(@bytes $size)))?)
         })
     }};
     (@operand $dst:ident $labels:tt $reg:ident) => {

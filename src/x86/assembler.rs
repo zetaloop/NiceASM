@@ -22,6 +22,15 @@ pub struct Assembly {
 }
 
 impl Assembly {
+    #[doc(hidden)]
+    pub fn resolve_address(self, operands: &mut [Operand]) {
+        if self.mnemonic.takes_target()
+            && let [Operand::Immediate(address)] = operands
+        {
+            operands[0] = Operand::Branch(*address);
+        }
+    }
+
     /// Looks up a mnemonic or a width-qualified spelling such as `pushw` or `retfq`.
     pub const fn from_name(name: &str) -> Option<Self> {
         if let Some(mnemonic) = Mnemonic::from_name(name) {
