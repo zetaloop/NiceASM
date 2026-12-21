@@ -164,7 +164,7 @@ pub(super) fn encode(
     {
         return Err(EncodeError::Modifiers);
     }
-    let memory = f.memory.then(|| inst.memory_fields());
+    let memory = f.memory.then_some(inst);
     let allowed = match (form.extra >> 3) & 7 {
         1 => 0b110,
         2 if f.memory => 0b110,
@@ -174,7 +174,9 @@ pub(super) fn encode(
     };
     let requested = match (inst.address_size(), f.addr_size) {
         (Some(a), Some(b)) if a != b => return Err(EncodeError::Address),
-        (a, b) => a.or(b).or_else(|| memory.and_then(|m| m.register_size())),
+        (a, b) => a
+            .or(b)
+            .or_else(|| memory.and_then(Instruction::register_size)),
     };
     let size = match requested {
         Some(s) => s,
@@ -196,8 +198,7 @@ pub(super) fn encode(
         let indirect = form.flags & Encoding::NOTRACK != 0;
         if notrack || (indirect && segment == Register::DS) {
             // Outside 64-bit mode, 3E also overrides an implicit SS.
-            let ss = bits != Bitness::Bits64
-                && memory.is_some_and(|m| m.default_segment() == Register::SS);
+            let ss = bits != Bitness::Bits64 && f.memory && inst.default_segment() == Register::SS;
             match (segment, notrack) {
                 (Register::DS, false) if !ss => None,
                 (Register::DS, true) if indirect => Some(0x3e),
@@ -220,20 +221,17 @@ pub(super) fn encode(
     if let Some(m) = memory {
         if form.flags & Encoding::MOFFS != 0 {
             width = size.bits() / 8;
-            if m.base != Register::INVALID || m.index != Register::INVALID || m.scale != 1 {
+            if m.base != Register::INVALID || m.index != Register::INVALID || m.scale_bits() != 0 {
                 return Err(EncodeError::Address);
             }
-            if (m.displacement_size != 0 && m.displacement_size != width)
-                || (width == 2
-                    && i16::try_from(m.displacement).is_err()
-                    && u16::try_from(m.displacement).is_err())
-                || (width == 4
-                    && i32::try_from(m.displacement).is_err()
-                    && u32::try_from(m.displacement).is_err())
+            let offset = m.displacement();
+            if (m.displacement_size() != 0 && m.displacement_size() != width)
+                || (width == 2 && i16::try_from(offset).is_err() && u16::try_from(offset).is_err())
+                || (width == 4 && i32::try_from(offset).is_err() && u32::try_from(offset).is_err())
             {
                 return Err(EncodeError::Displacement);
             }
-            displacement = m.displacement as u64;
+            displacement = offset as u64;
         } else {
             if form.flags & Encoding::NO_RIP != 0
                 && bits == Bitness::Bits64

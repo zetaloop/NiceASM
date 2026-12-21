@@ -6,7 +6,7 @@ pub(crate) mod legacy;
 pub(crate) mod relative;
 
 use super::{
-    Bitness, Code, Encoding, Instruction, Memory, Register,
+    Bitness, Code, Encoding, Instruction, Register,
     address::register_size,
     generated::{ENCODER_BITS, ENCODERS, LITERALS, evex as evex_forms, legacy as forms, vex},
     vex::{Field, Form},
@@ -160,7 +160,7 @@ impl Address {
     fn new(
         bits: Bitness,
         size: Bitness,
-        m: Memory,
+        m: &Instruction,
         vsib: Register,
         force_sib: bool,
         gprs: u8,
@@ -168,7 +168,7 @@ impl Address {
     ) -> Result<Self, EncodeError> {
         let none = Register::INVALID;
         let long = bits == Bitness::Bits64;
-        let scale = m.scale.ilog2() as u8;
+        let scale = m.scale_bits();
         if m.index == none && (scale != 0 || vsib != none) {
             return Err(EncodeError::Address);
         }
@@ -238,12 +238,12 @@ impl Address {
         };
         let full = if size == Bitness::Bits16 { 2 } else { 4 };
         let d = if relative == none {
-            address_delta(m.displacement, size)
+            address_delta(m.displacement(), size)
         } else {
-            m.displacement
+            m.displacement()
         };
         let scaled = disp8(d, disp_scale);
-        let width = match m.displacement_size {
+        let width = match m.displacement_size() {
             0 if absolute => full,
             0 if d == 0 && !need_disp => 0,
             0 if scaled.is_some() => 1,
@@ -390,11 +390,11 @@ pub(crate) fn encode_into(
     let mut n = 0;
     let mut b = form.group & 7;
     let mut suffix = 0;
-    let mut mem = None;
+    let memory = instruction.has_memory();
     for (i, &(field, small, large)) in bindings.iter().enumerate() {
         match field {
-            Field::Memory => mem = Some(instruction.memory_fields()),
-            Field::Rm if instruction.memory_operand(i) => mem = Some(instruction.memory_fields()),
+            Field::Memory => {}
+            Field::Rm if memory => {}
             Field::Imm => {
                 suffix |= instruction.encoded_literal(bits, 0)? as u32;
             }
@@ -425,7 +425,13 @@ pub(crate) fn encode_into(
     }
     let size = instruction
         .address_size()
-        .or_else(|| mem.and_then(Memory::register_size))
+        .or_else(|| {
+            if memory {
+                instruction.register_size()
+            } else {
+                None
+            }
+        })
         .unwrap_or(bits);
     if matches!(
         (bits, size),
@@ -433,19 +439,19 @@ pub(crate) fn encode_into(
     ) {
         return Err(EncodeError::Address);
     }
-    let address = mem
-        .map(|m| {
-            Address::new(
-                bits,
-                size,
-                m,
-                form.index_bank(),
-                form.flags & Form::SIB != 0,
-                16,
-                1,
-            )
-        })
-        .transpose()?;
+    let address = if memory {
+        Some(Address::new(
+            bits,
+            size,
+            instruction,
+            form.index_bank(),
+            form.flags & Form::SIB != 0,
+            16,
+            1,
+        )?)
+    } else {
+        None
+    };
     let (mr, x) = if let Some(a) = &address {
         b = a.b << 3;
         (a.mr, a.x)

@@ -922,7 +922,7 @@ impl Instruction {
 
     pub(super) fn set_notrack(&mut self) {
         self.flags |= NOTRACK;
-        if self.memory_fields().default_segment() == Register::DS {
+        if self.default_segment() == Register::DS {
             self.set_segment_index(0);
         }
     }
@@ -952,16 +952,28 @@ impl Instruction {
         Ok(())
     }
 
+    pub(super) const fn scale_bits(&self) -> u8 {
+        ((self.flags >> SCALE) & 3) as u8
+    }
+
+    pub(super) const fn displacement_size(&self) -> u8 {
+        ((self.flags >> DISPLACEMENT_SIZE) & 15) as u8
+    }
+
+    pub(super) const fn displacement(&self) -> i64 {
+        self.values[MEMORY_SLOT] as i64
+    }
+
     #[inline]
     pub(super) fn memory_fields(&self) -> Memory {
         Memory {
             base: self.base,
             index: self.index,
-            scale: 1 << ((self.flags >> SCALE) & 3),
-            displacement: self.values[MEMORY_SLOT] as i64,
+            scale: 1 << self.scale_bits(),
+            displacement: self.displacement(),
             segment: self.segment(),
             address_size: self.address_size(),
-            displacement_size: ((self.flags >> DISPLACEMENT_SIZE) & 15) as u8,
+            displacement_size: self.displacement_size(),
             size: 0,
             broadcast: None,
         }

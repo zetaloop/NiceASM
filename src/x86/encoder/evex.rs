@@ -30,7 +30,7 @@ pub(super) fn encode(
     let mut n = 0u8;
     let mut b = 0u8;
     let mut x = 0u8;
-    let mut mem = None;
+    let memory = inst.has_memory();
     let mut addr_size = None;
     let mut imm = 0u64;
     let mut tail = 0u8;
@@ -39,10 +39,8 @@ pub(super) fn encode(
     for (i, &field) in bindings.iter().enumerate() {
         let slot_bank = form.bank(i);
         match field {
-            Field::Memory => mem = Some(inst.memory_fields()),
-            Field::VecRm | Field::GprRm | Field::MaskRm if inst.memory_operand(i) => {
-                mem = Some(inst.memory_fields());
-            }
+            Field::Memory => {}
+            Field::VecRm | Field::GprRm | Field::MaskRm if memory => {}
             Field::Fixed => {
                 if inst.registers[i] != slot_bank {
                     return Err(EncodeError::Operands);
@@ -122,7 +120,6 @@ pub(super) fn encode(
     let b1 = (ctrl >> 4) & 3;
     let reg_ok = (ctrl >> 6) & 1 != 0;
     let nd = ctrl >> 7;
-    let memory = mem.is_some();
 
     let raw = inst.raw_flags();
     let aaa = ((raw >> MASK) & 7) as u8;
@@ -230,7 +227,9 @@ pub(super) fn encode(
 
     let requested = match (inst.address_size(), addr_size) {
         (Some(a), Some(b)) if a != b => return Err(EncodeError::Address),
-        (a, b) => a.or(b).or_else(|| mem.and_then(|m| m.register_size())),
+        (a, b) => a
+            .or(b)
+            .or_else(|| if memory { inst.register_size() } else { None }),
     };
     let size = match requested {
         Some(s) => s,
@@ -247,19 +246,19 @@ pub(super) fn encode(
         return Err(EncodeError::Address);
     }
 
-    let address = mem
-        .map(|m| {
-            Address::new(
-                bits,
-                size,
-                m,
-                form.index_bank(),
-                form.flags & Form::SIB != 0,
-                32,
-                disp_scale,
-            )
-        })
-        .transpose()?;
+    let address = if memory {
+        Some(Address::new(
+            bits,
+            size,
+            inst,
+            form.index_bank(),
+            form.flags & Form::SIB != 0,
+            32,
+            disp_scale,
+        )?)
+    } else {
+        None
+    };
 
     let (mr, ubit, v4) = if let Some(a) = &address {
         b = a.b << 3;

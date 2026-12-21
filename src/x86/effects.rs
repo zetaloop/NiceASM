@@ -386,7 +386,7 @@ impl Effects<'_> {
     fn index_width(&self, limit: u8) -> (Kind, u16) {
         let i = self.instruction;
         let (kind, size) = i.address_form(self.env.code);
-        let width = u16::from(size.bits().min(limit)) - i.memory_fields().scale.ilog2() as u16;
+        let width = u16::from(size.bits().min(limit) - i.scale_bits());
         (kind, width)
     }
 

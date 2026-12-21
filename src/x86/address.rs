@@ -1,4 +1,4 @@
-use super::{Bitness, Environment, Instruction, Memory, Register, RegisterInput, generated};
+use super::{Bitness, Environment, Instruction, Register, RegisterInput, generated};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
@@ -57,7 +57,7 @@ pub(super) fn register_size(reg: Register) -> Option<Bitness> {
     })
 }
 
-impl Memory {
+impl Instruction {
     pub(super) fn default_segment(&self) -> Register {
         if matches!(self.base, Register::BP | Register::EBP | Register::ESP)
             || self.index == Register::BP
@@ -68,19 +68,16 @@ impl Memory {
         }
     }
 
-    pub(super) fn register_size(self) -> Option<Bitness> {
+    pub(super) fn register_size(&self) -> Option<Bitness> {
         register_size(self.base).or_else(|| register_size(self.index))
     }
-}
 
-impl Instruction {
     pub(super) fn address_form(&self, code: Bitness) -> (Kind, Bitness) {
-        let m = self.memory_fields();
         let (kind, size_operand, requires_addr32) = generated::address_rule(self.code());
-        let size = m
-            .address_size
+        let size = self
+            .address_size()
             .or_else(|| size_operand.and_then(|i| register_size(self.registers[i])))
-            .or_else(|| m.register_size())
+            .or_else(|| self.register_size())
             .unwrap_or(if requires_addr32 && code == Bitness::Bits16 {
                 Bitness::Bits32
             } else {
@@ -95,21 +92,20 @@ impl Instruction {
             return None;
         }
         let env = env.into();
-        let m = self.memory_fields();
         let (kind, size) = self.address_form(env.code);
-        let segment = match m.segment {
+        let segment = match self.segment() {
             _ if kind == Kind::Unsegmented => Register::INVALID,
             r @ (Register::FS | Register::GS) => r,
             _ if env.code == Bitness::Bits64 => Register::INVALID,
-            Register::INVALID => m.default_segment(),
+            Register::INVALID => self.default_segment(),
             r => r,
         };
         Some(Address {
-            base: m.base,
-            index: m.index,
+            base: self.base,
+            index: self.index,
             segment,
-            scale: m.scale,
-            displacement: m.displacement,
+            scale: 1 << self.scale_bits(),
+            displacement: self.displacement(),
             size,
             code: env.code,
             stack: env.stack,
