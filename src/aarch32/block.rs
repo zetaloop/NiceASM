@@ -86,10 +86,14 @@ pub struct BlockError {
     pub ip: u32,
     pub target: Option<Target>,
     pub kind: BlockErrorKind,
+    pub source: Option<crate::SourceSpan>,
 }
 
 impl fmt::Display for BlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(source) = self.source {
+            write!(f, "{source}: ")?;
+        }
         write!(f, "block {} at {:#x}: ", self.block, self.ip)?;
         match self.kind {
             BlockErrorKind::Encode(e) => fmt::Display::fmt(&e, f),
@@ -255,6 +259,7 @@ pub struct Block {
     nodes: Vec<Node>,
     labels: u32,
     data: Vec<u8>,
+    sources: crate::text::SourceMap,
 }
 
 impl Block {
@@ -268,7 +273,12 @@ impl Block {
             nodes: Vec::new(),
             labels: 0,
             data: Vec::new(),
+            sources: Default::default(),
         }
+    }
+
+    pub(crate) fn text_locations(&mut self) -> (usize, &mut crate::text::SourceMap) {
+        (self.nodes.len(), &mut self.sources)
     }
 
     /// Starts a Thumb fragment with the supplied entry ITSTATE.
@@ -286,6 +296,7 @@ impl Block {
         self.alternatives.clear();
         self.nodes.clear();
         self.data.clear();
+        self.sources.clear();
         self.labels = 0;
     }
 
@@ -697,6 +708,7 @@ impl<'a> Plan<'a> {
                 ip,
                 target,
                 kind,
+                source: self.block.sources.get(i),
             };
             match **node {
                 Node::Error(kind, target) => return Err(err(kind, target)),
@@ -775,13 +787,14 @@ impl<'a> Plan<'a> {
         let start = out.len();
         let mut state = self.layout.entry;
         out.reserve(self.layout.len);
-        for &(node, size) in &self.steps {
+        for (i, &(node, size)) in self.steps.iter().enumerate() {
             let ip = self.layout.ip.wrapping_add((out.len() - start) as u32);
             let err = |kind, target| BlockError {
                 block: index,
                 ip,
                 target,
                 kind,
+                source: self.block.sources.get(i),
             };
             match *node {
                 Node::Error(..) => unreachable!(),
@@ -960,6 +973,7 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
                                 ip,
                                 target,
                                 kind,
+                                source: plans[i].block.sources.get(j),
                             })?
                             .0
                     } else {

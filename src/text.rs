@@ -10,6 +10,44 @@ pub struct ParseError {
     pub message: &'static str,
 }
 
+/// One-based location of an assembly statement supplied to a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SourceSpan {
+    /// Ordinal of the `append_text` call since creation or `clear`, including failed attempts.
+    pub source: u32,
+    pub line: u32,
+    /// Byte column of the statement following any labels.
+    pub column: u32,
+}
+
+impl fmt::Display for SourceSpan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "source {}, line {}:{}",
+            self.source, self.line, self.column
+        )
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SourceMap {
+    source: u32,
+    entries: Vec<(usize, SourceSpan)>,
+}
+
+impl SourceMap {
+    pub(crate) fn get(&self, index: usize) -> Option<SourceSpan> {
+        let i = self.entries.binary_search_by_key(&index, |e| e.0).ok()?;
+        Some(self.entries[i].1)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.source = 0;
+        self.entries.clear();
+    }
+}
+
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "line {}:{}: {}", self.line, self.column, self.message)
@@ -139,6 +177,7 @@ pub(crate) trait Output {
     }
     fn bytes(&mut self, bytes: &[u8]);
     fn align(&mut self, bytes: u32);
+    fn locations(&mut self) -> (usize, &mut SourceMap);
 }
 
 macro_rules! output {
@@ -158,6 +197,9 @@ macro_rules! output {
             fn align(&mut self, bytes: u32) {
                 self.align(bytes);
             }
+            fn locations(&mut self) -> (usize, &mut SourceMap) {
+                self.text_locations()
+            }
         }
     };
 }
@@ -171,11 +213,30 @@ output!(aarch32, "@", true);
 
 pub(crate) fn append<B: Output>(
     block: &mut B,
-    source: &str,
+    source_text: &str,
     mut instruction: impl FnMut(&mut B, &Symbols, &str, &[&str]) -> Result<()>,
 ) -> core::result::Result<(), ParseError> {
+    let (_, locations) = block.locations();
+    locations.source = locations.source.checked_add(1).ok_or(ParseError {
+        line: 1,
+        column: 1,
+        message: "too many sources",
+    })?;
+    let checkpoint = locations.entries.len();
+    let result = parse(block, source_text, &mut instruction);
+    if result.is_err() {
+        block.locations().1.entries.truncate(checkpoint);
+    }
+    result
+}
+
+fn parse<B: Output>(
+    block: &mut B,
+    source_text: &str,
+    instruction: &mut impl FnMut(&mut B, &Symbols, &str, &[&str]) -> Result<()>,
+) -> core::result::Result<(), ParseError> {
     let mut symbols = Symbols::default();
-    let lines = source.lines().enumerate().map(|(i, raw)| {
+    let lines = source_text.lines().enumerate().map(|(i, raw)| {
         let line = raw.split_once(B::COMMENT).map_or(raw, |(before, _)| before);
         (i + 1, line.trim_end())
     });
@@ -203,6 +264,7 @@ pub(crate) fn append<B: Output>(
             if scan || text.is_empty() {
                 continue;
             }
+            let (start, _) = block.locations();
             let (name, tail) = word(text);
             let fail = |msg| error(text, msg);
             arguments(tail, &mut args, &mut stack).map_err(fail)?;
@@ -234,6 +296,15 @@ pub(crate) fn append<B: Output>(
             } else {
                 instruction(block, &symbols, name, &args).map_err(fail)?;
             }
+            let (end, locations) = block.locations();
+            let span = SourceSpan {
+                source: locations.source,
+                line: line.try_into().map_err(|_| fail("line number overflow"))?,
+                column: (raw.len() - text.len() + 1)
+                    .try_into()
+                    .map_err(|_| fail("column overflow"))?,
+            };
+            locations.entries.extend((start..end).map(|i| (i, span)));
         }
     }
     Ok(())

@@ -83,10 +83,14 @@ pub struct BlockError {
     pub ip: u64,
     pub target: Option<Target>,
     pub kind: BlockErrorKind,
+    pub source: Option<crate::SourceSpan>,
 }
 
 impl fmt::Display for BlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(source) = self.source {
+            write!(f, "{source}: ")?;
+        }
         write!(f, "block {} at {:#x}: ", self.block, self.ip)?;
         match self.kind {
             BlockErrorKind::Encode(e) => fmt::Display::fmt(&e, f),
@@ -243,11 +247,16 @@ pub struct Block {
     nodes: Vec<Node>,
     labels: u32,
     relaxable: bool,
+    sources: crate::text::SourceMap,
 }
 
 impl Block {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn text_locations(&mut self) -> (usize, &mut crate::text::SourceMap) {
+        (self.nodes.len(), &mut self.sources)
     }
 
     fn reserve_entries(&mut self, n: usize) {
@@ -265,9 +274,10 @@ impl Block {
         self.nodes.clear();
         self.labels = 0;
         self.relaxable = false;
+        self.sources.clear();
     }
 
-    /// Appends assembly with local labels. A parse error leaves the block unchanged.
+    /// Appends assembly with local labels. A parse error discards the appended statements.
     pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
         let (nodes, data, labels, relaxable) = (
             self.nodes.len(),
@@ -550,6 +560,7 @@ impl Block {
                 ip: at,
                 target,
                 kind,
+                source: self.sources.get(i),
             };
             if at & 3 != 0 && matches!(node, Node::Fixed { code: true, .. } | Node::Word { .. }) {
                 return Err(error(BlockErrorKind::Encode(Error::Alignment), None));
@@ -620,6 +631,7 @@ impl Block {
                             ip,
                             target: Some(*target),
                             kind,
+                            source: self.sources.get(i),
                         });
                     }
                 }

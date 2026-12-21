@@ -157,6 +157,7 @@ pub struct BlockError {
     pub index: usize,
     pub target: Option<Target>,
     pub kind: BlockErrorKind,
+    pub source: Option<crate::SourceSpan>,
 }
 
 impl BlockError {
@@ -166,6 +167,7 @@ impl BlockError {
             index: item as usize,
             target,
             kind,
+            source: None,
         }
     }
 
@@ -176,6 +178,9 @@ impl BlockError {
 
 impl fmt::Display for BlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(source) = self.source {
+            write!(f, "{source}: ")?;
+        }
         write!(f, "block {} item {}: ", self.block, self.index)?;
         match self.kind {
             BlockErrorKind::Encode(err) => fmt::Display::fmt(&err, f),
@@ -687,6 +692,7 @@ pub struct Block {
     fixups: Vec<Fixup>,
     pub(crate) items: u32,
     last_terminator_end: Option<(u32, u32)>,
+    sources: crate::text::SourceMap,
 }
 
 impl Block {
@@ -707,6 +713,7 @@ impl Block {
             fixups: Vec::new(),
             items: 0,
             last_terminator_end: None,
+            sources: Default::default(),
         }
     }
 
@@ -756,9 +763,10 @@ impl Block {
         self.fixups.clear();
         self.items = 0;
         self.last_terminator_end = None;
+        self.sources.clear();
     }
 
-    /// Appends Intel assembly with local labels. A parse error leaves the block unchanged.
+    /// Appends Intel assembly with local labels. A parse error discards the appended statements.
     pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
         let (nodes, bytes, labels) = (self.nodes.len(), self.bytes.len(), self.labels.len());
         let (items, end) = (self.items, self.last_terminator_end);
@@ -930,16 +938,18 @@ impl Block {
     pub fn place(&mut self, label: Label) -> &mut Self {
         let idx = label.0 as usize;
         if idx >= self.labels.len() {
+            let item = self.next_item();
             self.nodes.push(Node::Error {
-                item: self.items,
+                item,
                 target: Some(label.into()),
                 kind: BlockErrorKind::UnboundLabel(label),
             });
             return self;
         }
         if self.labels[idx].is_some() {
+            let item = self.next_item();
             self.nodes.push(Node::Error {
-                item: self.items,
+                item,
                 target: Some(label.into()),
                 kind: BlockErrorKind::DuplicateLabel(label),
             });
@@ -1131,6 +1141,10 @@ impl Block {
         let id = self.items;
         self.items += 1;
         id
+    }
+
+    pub(crate) fn text_locations(&mut self) -> (usize, &mut crate::text::SourceMap) {
+        (self.items as usize, &mut self.sources)
     }
 
     fn append_fixed(&mut self, start: u32, len: u32) {
@@ -2091,6 +2105,10 @@ fn with_spellings<T>(
             }
             used += 1;
             path[used - 1].1
+        })
+        .map_err(|mut error| {
+            error.source = blocks[error.block].0.sources.get(error.index);
+            error
         });
         let Err(e) = &result else { return result };
         if used == 0
