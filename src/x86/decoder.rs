@@ -13,7 +13,7 @@ pub use record::{EditError, EncodingField, FieldKind, Record};
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub mode: u8,
+    pub bitness: u8,
     pub easz: u8,
     pub osz: u8,
     pub rex: u8,
@@ -21,7 +21,7 @@ pub(crate) struct State {
     pub hint: u8,
     pub vl: u8,
     pub vvvv: u8,
-    pub r#mod: u8,
+    pub mod_bits: u8,
     pub reg: u8,
     pub rm: u8,
     pub sib: u8,
@@ -187,7 +187,7 @@ impl<'a> Decoder<'a> {
         self.length = 0;
         self.offsets = ConstantOffsets::default();
         self.state = State {
-            mode: self.bitness as u8,
+            bitness: self.bitness as u8,
             easz: self.bitness as u8 + 1,
             ..State::default()
         };
@@ -304,7 +304,7 @@ impl<'a> Decoder<'a> {
         self.state.vl = (p2 >> 5) & 3;
         self.state.p2 = p2;
         self.modrm(modrm, true)?;
-        let memory = self.state.r#mod != 3;
+        let memory = self.state.mod_bits != 3;
         if self.state.vl == 3 && (memory || p2 & 0x10 == 0) {
             return Err(DecodeError::InvalidInstruction);
         }
@@ -327,7 +327,7 @@ impl<'a> Decoder<'a> {
 
     #[inline(always)]
     fn modrm(&mut self, byte: u8, addressing: bool) -> Result<(), DecodeError> {
-        self.state.r#mod = byte >> 6;
+        self.state.mod_bits = byte >> 6;
         self.state.reg = (byte >> 3) & 7;
         self.state.rm = byte & 7;
         if addressing && byte < 0xc0 && byte & 7 == 4 && self.state.easz != 1 {

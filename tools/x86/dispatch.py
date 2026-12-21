@@ -353,15 +353,15 @@ def emit(
     )
     text.append(f"static EXT_MAPS:[[&[{ty};256];{len(kinds) - 2}];3]=[{rows}];")
     text.append(
-        "#[inline(always)]pub(crate)fn extended(mode:usize,map:usize,op:u8)->Entry{"
-        "EXTENDED[usize::from(EXT_MAPS[mode][map-2][usize::from(op)])]}"
+        "#[inline(always)]pub(crate)fn extended(bitness:usize,map:usize,op:u8)->Entry{"
+        "EXTENDED[usize::from(EXT_MAPS[bitness][map-2][usize::from(op)])]}"
     )
     groups: dict[tuple[int, ...], list[int]] = {}
     for op, variants in zip(
         sorted(PREFIXES), zip(*alternate, strict=True), strict=True
     ):
         groups.setdefault(variants, []).append(op)
-    text.append("pub(crate) fn raw(mode:usize,op:u8)->Entry{")
+    text.append("pub(crate) fn raw(bitness:usize,op:u8)->Entry{")
     rows = ",".join(
         "[" + ",".join(f"Entry({v})" for v in row) + "]"
         for row in zip(*groups, strict=True)
@@ -369,7 +369,7 @@ def emit(
     text.append(f"static ALT:[[Entry;{len(groups)}];3]=[{rows}];")
     text.append("let ix=match op{")
     text.extend(f"{alternatives(ops)}=>{i}," for i, ops in enumerate(groups.values()))
-    text.append("_=>return PRIMARY[mode][usize::from(op)]};ALT[mode][ix]}")
+    text.append("_=>return PRIMARY[bitness][usize::from(op)]};ALT[bitness][ix]}")
     single = alternatives(
         op for op, (kind, _) in PREFIXES.items() if kind in {"prefix", "lock"}
     )

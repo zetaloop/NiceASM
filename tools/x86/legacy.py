@@ -402,7 +402,7 @@ def generate(
         )
     expr = {
         "Context": "(input>>8)as u8",
-        "Mod": "d.state.r#mod",
+        "Mod": "d.state.mod_bits",
         "Reg": "d.state.reg",
         "Rm": "d.state.rm",
         "Repeat": "d.state.rep",
@@ -529,13 +529,13 @@ def emit_readers(
                         reg = f"Register({reg}.0+u16::from({n}))"
                 stmt = f"instruction.registers[{i}]={reg};"
                 if tab:
-                    test = "decoder.state.r#mod==3 && " if role == "Rm" else ""
+                    test = "decoder.state.mod_bits==3 && " if role == "Rm" else ""
                     checks.append(
                         f"if {test}instruction.registers[{i}]==Register::INVALID {{return Err(DecodeError::InvalidInstruction);}}"
                     )
                 reg_slot += 1
                 if role == "Rm":
-                    body.append("let memory=decoder.state.r#mod!=3;")
+                    body.append("let memory=decoder.state.mod_bits!=3;")
                     if last_address:
                         body.append(f"if !memory {{{stmt}}}")
                     else:
@@ -586,7 +586,7 @@ def emit_readers(
         text.extend(checks)
         if prefix.no_rip:
             text.append(
-                "if decoder.state.mode==2 && decoder.state.r#mod==0 && decoder.state.rm==5 {return Err(DecodeError::InvalidInstruction);}"
+                "if decoder.state.bitness==2 && decoder.state.mod_bits==0 && decoder.state.rm==5 {return Err(DecodeError::InvalidInstruction);}"
             )
         if prefix.hints:
             text.append(

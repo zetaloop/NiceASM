@@ -23,8 +23,8 @@ impl Branch {
     }
 
     pub(crate) fn target_widths(&self, bits: Bitness) -> [u8; 2] {
-        let mode = 0x3f << (bits as u32 * 6);
-        let mut heads = self.heads().iter().filter(|h| h.contexts & mode != 0);
+        let mask = 0x3f << (bits as u32 * 6);
+        let mut heads = self.heads().iter().filter(|h| h.contexts & mask != 0);
         let first = heads.next().expect("recorded branch mode");
         // Canonical heads omit an inert 66; then both spellings wrap at the same width.
         let mut widths = [first.reach.ip_bits(); 2];

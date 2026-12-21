@@ -12,7 +12,7 @@ impl Decoder<'_> {
     ) -> Result<(), DecodeError> {
         let state = &self.state;
         let sib = state.sib;
-        let mode = state.r#mod;
+        let mod_bits = state.mod_bits;
         let rm = state.rm;
         let mut scale = 0;
         let (base, index, disp_only) = if state.easz == 1 {
@@ -36,7 +36,7 @@ impl Decoder<'_> {
                 Register::INVALID,
                 Register::INVALID,
             ];
-            let disp_only = mode == 0 && rm == 6;
+            let disp_only = mod_bits == 0 && rm == 6;
             let base = if disp_only {
                 Register::INVALID
             } else {
@@ -52,7 +52,7 @@ impl Decoder<'_> {
             if rm == 4 {
                 let b = sib & 7;
                 let x = ((sib >> 3) & 7) | state.index_ext;
-                let disp_only = mode == 0 && b == 5;
+                let disp_only = mod_bits == 0 && b == 5;
                 let base = if disp_only {
                     Register::INVALID
                 } else {
@@ -68,8 +68,8 @@ impl Decoder<'_> {
                     Register(bank.0 + u16::from(x))
                 };
                 (base, index, disp_only)
-            } else if mode == 0 && rm == 5 {
-                let base = match (state.mode, state.easz) {
+            } else if mod_bits == 0 && rm == 5 {
+                let base = match (state.bitness, state.easz) {
                     (2, 2) => Register::EIP,
                     (2, _) => Register::RIP,
                     _ => Register::INVALID,
@@ -83,9 +83,9 @@ impl Decoder<'_> {
                 )
             }
         };
-        let bytes = if mode == 1 {
+        let bytes = if mod_bits == 1 {
             1
-        } else if mode == 2 || disp_only {
+        } else if mod_bits == 2 || disp_only {
             if state.easz == 1 { 2 } else { 4 }
         } else {
             0

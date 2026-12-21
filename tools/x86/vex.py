@@ -212,7 +212,7 @@ def generate(
             for code, modes in by_code.items():
                 tests = dict(rest)
                 if len(modes) != 3:
-                    tests["Mode"] = tuple(sorted(modes))
+                    tests["Bitness"] = tuple(sorted(modes))
                 pages[key][(PREFIX[pp] << 2) | (vl << 1) | w].add(
                     (code, tuple(sorted(tests.items())))
                 )
@@ -299,7 +299,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             address = f"d.read_address(instruction,1,Register::{index},{tail})?;"
             if "Rm" in roles:
                 body.extend(
-                    ["let memory=d.state.r#mod!=3;", f"if memory {{{address}}}"]
+                    ["let memory=d.state.mod_bits!=3;", f"if memory {{{address}}}"]
                 )
             else:
                 body.append(address)
@@ -338,7 +338,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             val = (
                 policies[high]
                 if high == low
-                else f"if d.state.mode==2 {{ {policies[high]} }} else {{ {policies[low]} }}"
+                else f"if d.state.bitness==2 {{ {policies[high]} }} else {{ {policies[low]} }}"
             )
             line = f"instruction.registers[{i}] = Register(form.bank({i}).0 + u16::from({val}));"
             body.append(f"if !memory {{ {line} }}" if role == "Rm" else line)

@@ -374,7 +374,7 @@ def generate(
             for code, modes in by_code.items():
                 tests = dict(rest)
                 if len(modes) != 3:
-                    tests["Mode"] = tuple(sorted(modes))
+                    tests["Bitness"] = tuple(sorted(modes))
                 pages[p.vv, p.map_info.map_id, int(p.opcode, 0)][(pp << 1) | w].add(
                     (code, tuple(sorted(tests.items())))
                 )
@@ -530,7 +530,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         tail = sum(IMM_TAILS.get(role, 0) for role in slots)
         has_rm = any(role.endswith("Rm") for role in slots)
         has_mem = "Memory" in slots
-        body = ["let memory = d.state.r#mod != 3;"]
+        body = ["let memory = d.state.mod_bits != 3;"]
         if has_mem or has_rm:
             addr = f"d.read_address(instruction, i64::from(form.scale((d.state.p2 >> 4) & 1)), form.index_bank(), {tail})?;"
             body.append(f"if memory {{ {addr} }}" if has_rm else addr)
@@ -562,7 +562,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             val = {
                 "R": "d.state.reg | d.state.reg_ext",
                 "RCheck": "low(d.state.reg | d.state.reg_ext)?",
-                "N": "if d.state.mode == 2 { d.state.vvvv } else { d.state.vvvv & 7 }",
+                "N": "if d.state.bitness == 2 { d.state.vvvv } else { d.state.vvvv & 7 }",
                 "NNoRsp": "no_rsp(d.state.vvvv)?",
                 "VecB": "d.state.rm | d.state.vector_rm_ext",
                 "VecRm": "d.state.rm | d.state.vector_rm_ext",

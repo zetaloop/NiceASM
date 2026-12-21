@@ -266,7 +266,7 @@ impl Address {
         } else {
             d as u64
         };
-        let mode = if absolute || width == 0 {
+        let mod_bits = if absolute || width == 0 {
             0
         } else if width == 1 {
             1
@@ -274,7 +274,7 @@ impl Address {
             2
         };
         Ok(Self {
-            mr: mode << 6 | rm,
+            mr: mod_bits << 6 | rm,
             sib,
             b,
             x,

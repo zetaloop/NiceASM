@@ -178,43 +178,45 @@ impl Effects<'_> {
         }
     }
     fn matches(self, when: When) -> Option<bool> {
-        let m = self.env;
+        let env = self.env;
         match when {
-            When::Fred(want) => m.fred_enabled().map(|v| v == want),
-            When::Mpx => m.mpx,
-            When::VmgexitParameter => m.vmgexit_parameter,
-            When::User(want) => m.user().map(|v| v == want),
-            When::Kernel => m.kernel(),
-            When::Real => m.mode_is(|v| v == Mode::Real),
-            When::RealSegments(want) => m.real_segments().map(|v| v == want),
-            When::Virtual8086 => m.mode_is(|v| v == Mode::Virtual8086),
+            When::Fred(want) => env.fred_enabled().map(|v| v == want),
+            When::Mpx => env.mpx,
+            When::VmgexitParameter => env.vmgexit_parameter,
+            When::User(want) => env.user().map(|v| v == want),
+            When::Kernel => env.kernel(),
+            When::Real => env.mode_is(|v| v == Mode::Real),
+            When::RealSegments(want) => env.real_segments().map(|v| v == want),
+            When::Virtual8086 => env.mode_is(|v| v == Mode::Virtual8086),
             When::ProtectedIdt(redirectable) => {
-                if redirectable && m.mode == Some(Mode::Virtual8086) {
+                if redirectable && env.mode == Some(Mode::Virtual8086) {
                     None
                 } else {
-                    m.mode_is(|v| matches!(v, Mode::Protected | Mode::Virtual8086))
+                    env.mode_is(|v| matches!(v, Mode::Protected | Mode::Virtual8086))
                 }
             }
-            When::Legacy => m.mode_is(|v| matches!(v, Mode::Protected | Mode::Virtual8086)),
-            When::Ia32e(want) => m.ia32e().map(|v| v == want),
-            When::LongIdt => and(m.fred_enabled().map(|v| !v), m.ia32e()),
-            When::Descriptors => m.mode_is(|v| v != Mode::Real),
-            When::Shadow => m.shadow(),
+            When::Legacy => env.mode_is(|v| matches!(v, Mode::Protected | Mode::Virtual8086)),
+            When::Ia32e(want) => env.ia32e().map(|v| v == want),
+            When::LongIdt => and(env.fred_enabled().map(|v| !v), env.ia32e()),
+            When::Descriptors => env.mode_is(|v| v != Mode::Real),
+            When::Shadow => env.shadow(),
             When::TransferShadow => and(
-                m.mode_is(|v| v != Mode::Real),
-                match m.user() {
-                    Some(false) => m.shadow_stacks.supervisor,
-                    _ if m.shadow_stacks.user == m.shadow_stacks.supervisor => m.shadow_stacks.user,
+                env.mode_is(|v| v != Mode::Real),
+                match env.user() {
+                    Some(false) => env.shadow_stacks.supervisor,
+                    _ if env.shadow_stacks.user == env.shadow_stacks.supervisor => {
+                        env.shadow_stacks.user
+                    }
                     _ => None,
                 },
             ),
-            When::SupervisorShadow => m.shadow_stacks.supervisor,
-            When::UserShadow => m.shadow_stacks.user,
+            When::SupervisorShadow => env.shadow_stacks.supervisor,
+            When::UserShadow => env.shadow_stacks.user,
             When::NonzeroRelative(bits) => match self.transfer {
                 super::far::Transfer::Near(same) => Some(same < bits),
                 _ => None,
             },
-            When::LoadSegments => and(m.fred_enabled(), m.user().map(|v| !v)).map(|v| !v),
+            When::LoadSegments => and(env.fred_enabled(), env.user().map(|v| !v)).map(|v| !v),
         }
     }
 

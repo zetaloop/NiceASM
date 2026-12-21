@@ -1086,14 +1086,14 @@ def stack_rules(
             cases = "".join(
                 f"Bitness::Bits{16 << m}=>{v}," for m, v in modes.items() if v != rule
             )
-            rule = f"match mode {{{cases}_=>{rule}}}"
+            rule = f"match bitness {{{cases}_=>{rule}}}"
         if code in checks:
             rule = f"if e.permitted({checks[code]})==Some(false){{Unchanged}}else{{{rule}}}"
         if rule != "Other":
             groups[rule].append("Code::" + code)
     return (
         "pub(crate) fn stack_rule(e:super::Effects<'_>)->super::stack::StackRule {"
-        "use super::{environment::When as W,stack::StackRule::*};let mode=e.env.code;match e.instruction.code() {"
+        "use super::{environment::When as W,stack::StackRule::*};let bitness=e.env.code;match e.instruction.code() {"
         + "".join(f"{'|'.join(group)}=>{rule}," for rule, group in groups.items())
         + "_=>Other}}"
     )

@@ -120,7 +120,7 @@ def spelling_rules(cases: dict[str, Rule]) -> tuple[str, dict[str, int]]:
 def ignored_bits(
     text: list[str], rows: dict[str, dict[tuple, tuple[int, int]]]
 ) -> dict[str, int]:
-    axes = ("mode", "memory")
+    axes = ("bitness", "memory")
     used: set[str] = set()
     cases = {code: select(values, axes, used) for code, values in rows.items()}
     body, ids = spelling_rules(cases)
@@ -197,9 +197,9 @@ def vector_pages(
     evex: bool,
 ) -> None:
     fields = {
-        "Mode": (3, "state.mode"),
+        "Bitness": (3, "state.bitness"),
         "Reg": (8, "state.reg"),
-        "Memory": (2, "u8::from(state.r#mod != 3)"),
+        "Memory": (2, "u8::from(state.mod_bits != 3)"),
         "Vl": (4, "state.vl"),
         "B": (2, "(state.p2 >> 4) & 1"),
         "Nf": (2, "(state.p2 >> 2) & 1"),
@@ -210,9 +210,9 @@ def vector_pages(
         "Addr16": (2, "u8::from(state.easz == 1)"),
     }
     axes = (
-        ("Mode", "Reg", "Memory", "Vl", "B", "Nf", "Scc")
+        ("Bitness", "Reg", "Memory", "Vl", "B", "Nf", "Scc")
         if evex
-        else ("Mode", "Memory", "Reg", "Rm", "Reserved", "R", "Addr16")
+        else ("Bitness", "Memory", "Reg", "Rm", "Reserved", "R", "Addr16")
     )
     # Field tags occupy the space above Code IDs. VEX reserves bit 15 for ModRM.
     bits = 16 if evex else 15
@@ -231,7 +231,7 @@ def vector_pages(
         keys = {k for _, ts in rules for k, _ in ts}
         distinct = {code for code, _ in rules}
         if evex and len(distinct) == 1:
-            keys &= {"Mode", "Reg"}
+            keys &= {"Bitness", "Reg"}
         if not keys:
             (code,) = distinct
             return code_ids[code]

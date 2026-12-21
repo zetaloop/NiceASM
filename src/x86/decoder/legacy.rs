@@ -85,7 +85,7 @@ pub(crate) fn prefix(
                     prefix_flags(inst.code()) & 7,
                     rep,
                     inst.has_lock(),
-                    d.state.r#mod != 3,
+                    d.state.mod_bits != 3,
                 ) {
                     inst.set_repeat_prefix(rep);
                 }
@@ -115,7 +115,7 @@ pub(crate) fn prefix(
 pub(crate) fn lock(d: &mut Decoder<'_>, _: u32, inst: &mut Instruction) -> Result<(), DecodeError> {
     inst.set_lock();
     after_prefix(d, inst)?;
-    if d.state.r#mod == 3 || prefix_flags(inst.code()) & 8 == 0 {
+    if d.state.mod_bits == 3 || prefix_flags(inst.code()) & 8 == 0 {
         return Err(DecodeError::InvalidInstruction);
     }
     Ok(())
@@ -144,7 +144,7 @@ pub(crate) fn escape(
         }
         4 => {
             d.read_modrm(1)?;
-            if d.state.r#mod != 3 {
+            if d.state.mod_bits != 3 {
                 d.read_address(inst, 1, Register::INVALID, 1)?;
             }
             let op = d.byte()?;
