@@ -826,12 +826,12 @@ impl Block {
     /// Builds a [`Block`] from `(ip, Instruction)` pairs or [`Record`] values, binding direct branches to unambiguous entry addresses.
     ///
     /// Returns the constructed block and one entry [`Label`] per input instruction.
-    pub fn from_entries<E: BlockEntry>(
+    pub fn from_entries(
         target: impl AssemblyTarget,
-        entries: impl IntoIterator<Item = E>,
+        entries: &[impl BlockEntry],
     ) -> (Self, Vec<Label>) {
         let mut block = Self::new(target);
-        let labels = block.extend_entries(entries);
+        let labels = block.extend_from_slice(entries);
         (block, labels)
     }
 
