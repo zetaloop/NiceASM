@@ -1251,6 +1251,49 @@ def list_syntax(rows: list[Form]) -> list[str]:
     return lines
 
 
+def identify(rows: list[Form], held: int = 0) -> list[str]:
+    # Dispatch on shared opcode bits before testing exclusions local to a form.
+    common = 0xFFFF_FFFF
+    for f in rows:
+        common &= f.mask
+    field = common & ~held
+    groups = defaultdict(list)
+    for f in rows:
+        groups[f.value & field].append(f)
+    if 1 < len(groups) < len(rows):
+        lines = [f"match word & {field:#x} {{"]
+        for bits, group in groups.items():
+            lines.append(f"{bits:#x} => {{")
+            lines.extend(identify(group, common))
+            lines.append("}")
+        return [*lines, "_ => None }"]
+
+    lines = []
+    guards = defaultdict(list)
+    for f in rows:
+        guards[tuple(f.excluded)].append(f)
+    for excluded, group in guards.items():
+        test = [f"word & {mask:#x} != {value:#x}" for mask, value in excluded]
+        if len(group) == 1:
+            f = group[0]
+            if mask := f.mask & ~held:
+                test.insert(0, f"word & {mask:#x} == {f.value & mask:#x}")
+            target = f"Some(Code::{f.name})"
+            if not test:
+                return [*lines, target]
+            lines.append(f"if {' && '.join(test)} {{return {target};}}")
+            continue
+        if test:
+            lines.append(f"if {' && '.join(test)} {{")
+        matches = defaultdict(list)
+        for f in group:
+            matches[f.mask & ~held].append((f.value & ~held, f"Some(Code::{f.name})"))
+        lines.extend(node_dispatch(matches, []))
+        if test:
+            lines.append("}")
+    return [*lines, "None"]
+
+
 def generate(source: Path, registers: Path, output: Path) -> None:
     rows = list(forms(source))
     lines = ["use super::*;"]
@@ -1441,30 +1484,9 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         "pub(super) fn identify(encoding:Encoding,word:u32)->Option<Code>{match encoding{"
     )
     for kind in ("Arm", "Narrow", "Wide"):
-        by_guard = defaultdict(list)
-        for f in rows:
-            if f.encoding == kind:
-                by_guard[tuple(f.excluded)].append(f)
         lines.append(f"Encoding::{kind}=>{{")
-        for excluded, forms_with_guard in by_guard.items():
-            if excluded:
-                test = " && ".join(
-                    f"word & {mask:#x} != {value:#x}" for mask, value in excluded
-                )
-                if len(forms_with_guard) == 1:
-                    f = forms_with_guard[0]
-                    lines.append(
-                        f"if word & {f.mask:#x} == {f.value:#x} && {test} {{return Some(Code::{f.name});}}"
-                    )
-                    continue
-                lines.append(f"if {test}{{")
-            matches = defaultdict(list)
-            for f in forms_with_guard:
-                matches[f.mask].append((f.value, f"Some(Code::{f.name})"))
-            lines.extend(node_dispatch(matches, []))
-            if excluded:
-                lines.append("}")
-        lines.append("None}")
+        lines.extend(identify([f for f in rows if f.encoding == kind]))
+        lines.append("}")
     lines.append("}}")
     output.mkdir(parents=True, exist_ok=True)
     (output / "mod.rs").write_text("\n".join(lines) + "\n")
