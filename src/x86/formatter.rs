@@ -76,7 +76,14 @@ impl fmt::Display for Formatted<'_> {
 pub struct Formatter {
     bitness: Bitness,
     syntax: Syntax,
-    next_ip: Option<u64>,
+    position: Position,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Position {
+    Absolute,
+    Start(u64),
+    End(u64),
 }
 
 #[inline]
@@ -139,7 +146,7 @@ impl Formatter {
         Self {
             bitness,
             syntax,
-            next_ip: None,
+            position: Position::Absolute,
         }
     }
 
@@ -157,7 +164,16 @@ impl Formatter {
     /// Without a position or a symbol, the formatter displays their resolved address.
     #[inline]
     pub const fn with_next_ip(mut self, next_ip: u64) -> Self {
-        self.next_ip = Some(next_ip);
+        self.position = Position::End(next_ip);
+        self
+    }
+
+    /// Formats numeric IP-relative memory operands from the instruction start.
+    ///
+    /// Reassembling `[rip + . + 0x17]` at the same address preserves the target even if the instruction length changes. Moving the text moves `.` with it.
+    #[inline]
+    pub const fn with_ip(mut self, ip: u64) -> Self {
+        self.position = Position::Start(ip);
         self
     }
 
@@ -851,10 +867,20 @@ impl Formatter {
         } else {
             mem.displacement as u64
         };
-        let symbol = symbols(target, SymbolKind::Memory);
-        if symbol.is_none() && self.next_ip.is_none() {
-            return write_hex(out, target);
-        }
+        let delta = |ip| {
+            let offset = target.wrapping_sub(ip);
+            if eip {
+                i64::from(offset as i32)
+            } else {
+                offset as i64
+            }
+        };
+        let symbol = match (symbols(target, SymbolKind::Memory), self.position) {
+            (Some(sym), _) => Some(sym),
+            (None, Position::Absolute) => return write_hex(out, target),
+            (None, Position::Start(ip)) => Some(Symbol::with_offset(".", delta(ip))),
+            (None, Position::End(_)) => None,
+        };
         let intel = self.syntax == Syntax::Intel;
         if intel {
             write_name::<SHORT>(out, mem.base.name())?;
@@ -864,13 +890,8 @@ impl Formatter {
                 out.write_str(" + ")?;
             }
             write_sym(out, sym, intel)?;
-        } else if let Some(next) = self.next_ip {
-            let delta = target.wrapping_sub(next);
-            let disp = if eip {
-                i64::from(delta as i32)
-            } else {
-                delta as i64
-            };
+        } else if let Position::End(next) = self.position {
+            let disp = delta(next);
             if disp != 0 {
                 if disp < 0 {
                     out.write_str(if intel { " - " } else { "-" })?;

@@ -102,6 +102,10 @@ fn definition(s: &str) -> Option<(&str, &str)> {
 pub(crate) struct Symbols<'a>(BTreeMap<&'a str, Label>);
 
 impl Symbols<'_> {
+    pub(crate) fn named(&self, name: &str) -> Result<Label> {
+        self.0.get(name).copied().ok_or("unknown label")
+    }
+
     pub(crate) fn target(&self, expr: &str, here: impl FnOnce() -> Label) -> Result<Target> {
         let expr = expr.strip_prefix('@').unwrap_or(expr);
         let (name, offset) = expr.split_at(expr.find(['+', '-']).unwrap_or(expr.len()));
@@ -109,7 +113,7 @@ impl Symbols<'_> {
         let label = if name == "." {
             here()
         } else {
-            *self.0.get(name).ok_or("unknown label")?
+            self.named(name)?
         };
         let mut delta = 0i128;
         for (negative, term) in terms(offset) {

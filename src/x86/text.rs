@@ -129,7 +129,7 @@ fn instruction<'a>(
         let plain = plain.trim_end();
         if !plain.is_empty() {
             let operand = if plain.contains('[') {
-                let mut mem = memory(plain, b, labels, &mut binding)?;
+                let mut mem = memory(plain, labels, &mut binding)?;
                 mem.address_size = mods.address_size.take();
                 if mods.segment != Register::INVALID {
                     if mem.segment != Register::INVALID {
@@ -269,7 +269,7 @@ fn segment(name: &str) -> Option<Register> {
     Register::from_name(name).filter(|r| r.class() == RegisterClass::SR)
 }
 
-fn memory(s: &str, b: &mut Block, labels: &Symbols, binding: &mut Binding) -> text::Result<Memory> {
+fn memory(s: &str, labels: &Symbols, binding: &mut Binding) -> text::Result<Memory> {
     let (pre, addr) = s
         .strip_suffix(']')
         .and_then(|s| s.split_once('['))
@@ -345,7 +345,7 @@ fn memory(s: &str, b: &mut Block, labels: &Symbols, binding: &mut Binding) -> te
                 return Err("too many address registers");
             }
         } else if symbol.is_none() {
-            symbol = Some(labels.target(part, || b.here())?);
+            symbol = Some(part.strip_prefix('@').unwrap_or(part));
         } else {
             return Err("multiple address labels");
         }
@@ -353,14 +353,18 @@ fn memory(s: &str, b: &mut Block, labels: &Symbols, binding: &mut Binding) -> te
     if matches!(mem.base, Register::RIP | Register::EIP) && mem.index != Register::INVALID {
         return Err("unexpected index in IP-relative address");
     }
-    if let Some(target) = symbol {
+    if let Some(name) = symbol {
         if !matches!(mem.base, Register::RIP | Register::EIP)
             || !matches!(binding, Binding::Operand)
         {
             return Err("expected an IP-relative address");
         }
-        *binding =
-            Binding::Target(target + i64::try_from(delta).map_err(|_| "label offset overflow")?);
+        let offset = i64::try_from(delta).map_err(|_| "label offset overflow")?;
+        *binding = if name == "." {
+            Binding::FromStart(offset)
+        } else {
+            Binding::Target(labels.named(name)? + offset)
+        };
     } else if mem.base == Register::INVALID && mem.index == Register::INVALID && delta >= 0 {
         mem.displacement = u64::try_from(delta).map_err(|_| "address overflow")? as i64;
     } else {

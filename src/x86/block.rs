@@ -21,6 +21,7 @@ pub enum Binding {
     Operand,
     Target(Target),
     Displacement(i64),
+    FromStart(i64),
 }
 
 impl Binding {
@@ -1290,17 +1291,22 @@ impl Block {
         }
 
         if let Some(dest) = instruction.ip_relative_memory_address() {
-            if let Binding::Displacement(disp) = binding {
-                // Resolve a position-independent displacement at IP zero after selecting the length.
+            if let Binding::Displacement(disp) | Binding::FromStart(disp) = binding {
+                // At IP zero the end is known once the encoding has been selected.
+                let origin = if matches!(binding, Binding::FromStart(_)) {
+                    0
+                } else {
+                    len
+                };
                 let mut fixed = instruction;
                 fixed.values[MEMORY_SLOT] = if fixed.base == Register::EIP {
                     let Ok(delta) = i32::try_from(encoder::address_delta(disp, Bitness::Bits32))
                     else {
                         return self.displacement_error_at(item);
                     };
-                    u64::from((len as u32).wrapping_add_signed(delta))
+                    u64::from((origin as u32).wrapping_add_signed(delta))
                 } else {
-                    (len as u64).wrapping_add_signed(disp)
+                    (origin as u64).wrapping_add_signed(disp)
                 };
                 return self.encode_fixed(item, fixed);
             }
