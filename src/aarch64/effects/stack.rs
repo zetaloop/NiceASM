@@ -28,6 +28,9 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 }
             }
             Code::MSR_SR_SYSTEMMOVE | Code::MRS_RS_SYSTEMMOVE => {
+                if i.trace_transfer() && env.el == Some(ExceptionLevel::EL0) {
+                    return None;
+                }
                 // SP_EL0 is accessible by name only when it is not the current stack.
                 let write = i.code() == Code::MSR_SR_SYSTEMMOVE;
                 let reg = SysReg::decode((i.fields >> 5) as u16 | 0x8000, write);

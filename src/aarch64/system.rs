@@ -5,6 +5,11 @@ use super::{Code, Error, Mnemonic, Operand, generated::system};
 pub struct SysReg(pub(super) u16);
 
 impl SysReg {
+    // Both trace architectures use S2_1_C0..7_Cm_op2.
+    pub(super) const fn trace_selector(raw: u16) -> bool {
+        raw & 0xfc00 == 0x8800
+    }
+
     pub const fn new(op0: u8, op1: u8, crn: u8, crm: u8, op2: u8) -> Option<Self> {
         if op0 < 2 || op0 > 3 || op1 > 7 || crn > 15 || crm > 15 || op2 > 7 {
             return None;

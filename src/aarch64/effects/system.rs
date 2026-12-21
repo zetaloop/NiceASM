@@ -3,7 +3,9 @@ use super::ranges::{Access, Coverage, RegisterAccess, Selection, VectorLengths};
 use super::{
     Binding, Effects, ExceptionLevel, Register, RegisterInput, RegisterValues, Storage, SysReg,
 };
-use crate::aarch64::{Code, Feature, Operand, PstateField, RegisterClass, Runs, SysOp, cpu};
+use crate::aarch64::{
+    Code, Feature, Instruction, Operand, PstateField, RegisterClass, Runs, SysOp, cpu,
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::aarch64) enum Argument {
@@ -28,6 +30,13 @@ fn interval((first, size): (u32, u32)) -> Runs {
         size,
         stride: 0,
         count: 1,
+    }
+}
+
+impl Instruction {
+    pub(super) fn trace_transfer(&self) -> bool {
+        matches!(self.code, Code::MRS_RS_SYSTEMMOVE | Code::MSR_SR_SYSTEMMOVE)
+            && SysReg::trace_selector((self.fields >> 5) as u16 | 0x8000)
     }
 }
 
@@ -180,6 +189,62 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 record(current, if te { w } else { ConditionalWrite }, None);
             }
         }
+    }
+
+    pub(super) fn trace(&self, emit: &mut dyn FnMut(RegisterAccess)) {
+        if self.env.el == Some(ExceptionLevel::EL0) {
+            return;
+        }
+        let inst = self.instruction;
+        let write = inst.code == Code::MSR_SR_SYSTEMMOVE;
+        let reg = SysReg::decode((inst.fields >> 5) as u16 | 0x8000, write);
+        let Some(mut masks) = rules::trace(reg, write) else {
+            return;
+        };
+        if let Some(cpu) = self.cpu {
+            let mut inputs = cpu::Inputs::default();
+            let mut selected = [0; 2];
+            for (terms, _) in inst.requirements().alternatives(cpu, &mut inputs) {
+                let profile = usize::from(
+                    terms
+                        .iter()
+                        .any(|t| matches!(t, cpu::Test::Feature(Feature::ETE, true))),
+                );
+                selected[profile] = masks[profile];
+            }
+            masks = selected;
+        }
+        let mut width = None;
+        let Some(data) = masks
+            .into_iter()
+            .filter(|&id| id != 0)
+            .map(|id| {
+                let (certain, possible) = rules::trace_mask(id, || {
+                    *width.get_or_insert_with(|| {
+                        self.cpu.and_then(|cpu| cpu.register(SysReg::TRCIDR2))
+                    })
+                });
+                Coverage::all(certain.into()).either(Coverage::all(possible.into()))
+            })
+            .reduce(Coverage::either)
+        else {
+            return;
+        };
+        let lengths = VectorLengths::current(self.env.vl_bytes);
+        let rt = Register {
+            class: RegisterClass::X,
+            number: inst.fields as u8 & 31,
+        };
+        if let Some(storage) = rt.storage(self.env) {
+            let value = if write { data } else { Coverage::range(0, 64) };
+            value
+                .accesses(storage, !write, lengths)
+                .map(Into::into)
+                .for_each(&mut *emit);
+        }
+        data.accesses(Storage::System(reg), write, lengths)
+            .map(Into::into)
+            .for_each(emit);
     }
 
     pub(super) fn system_effects(&self, levels: u8, emit: &mut dyn FnMut(RegisterAccess)) -> bool {

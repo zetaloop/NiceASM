@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 
 from ..arm.fields import Spans, constant, declarations, decode_values, word_slices
 from ..arm.requirements import extent
-from ..arm.system import register_fields
+from ..arm.system import field_mask, register_fields
 from . import float as fp
 from .effects import branch_test
 from .memory import read_address
@@ -1255,7 +1255,7 @@ def system_access(system: System, helpers: dict[str, str]) -> list[str]:
     register_plans = {}
     slices = {}
     for name, a, index in system.accessors:
-        if not extent(a, index):
+        if name in system.ete or not extent(a, index):
             continue
         family = a["name"].removeprefix("A64.")
         role = plan(a["access"], "Required")
@@ -1306,6 +1306,7 @@ def system_access(system: System, helpers: dict[str, str]) -> list[str]:
             "_=>None,}}",
         ]
     )
+    lines.extend(trace_access(system))
     for group, fs in [
         ("REGISTER", ["MRS", "MSRregister", "MRRS", "MSRRregister"]),
         ("OPERATION", ["SYS", "SYSL", "SYSP"]),
@@ -1313,6 +1314,63 @@ def system_access(system: System, helpers: dict[str, str]) -> list[str]:
         (space,) = {private[k] for k in fs}
         lines.append(f"pub(in crate::aarch64) const PRIVATE_{group}:(u16,u16)={space};")
     return lines
+
+
+def trace_access(system: System) -> list[str]:
+    # Rows follow the selector order. Each direction has an ETMv4 and an ETE view.
+    indices = [
+        i for i, n in enumerate(system.names) if n in system.etm or n in system.ete
+    ]
+    start = indices[0]
+    assert indices == list(range(start, start + len(indices)))
+    rows = {system.names[i]: [[0, 0], [0, 0]] for i in indices}
+    masks: dict[tuple[int | str, bool], int] = {}
+
+    def index(bits: int | str, optional: bool) -> int:
+        return masks.setdefault((bits, optional), len(masks) + 1)
+
+    for name, reg in system.etm.items():
+        if not reg.required:
+            continue
+        for write, direction in enumerate("RW"):
+            if direction in reg.access:
+                rows[name][write][0] = index(
+                    reg.mask(bool(write)), reg.optional(bool(write))
+                )
+    parents = {id(a): d for d in system.descriptions for a in d.get("accessors", ())}
+    for name, a, _ in system.accessors:
+        if name not in system.ete:
+            continue
+        desc = parents[id(a)]
+        write = a["name"] == "A64.MSRregister"
+        mask = 0
+        for layout in desc["fieldsets"]:
+            for field in layout["values"]:
+                if field["_type"] != "Fields.Reserved":
+                    mask |= field_mask(field)
+        if write and desc["name"] == "TRCIMSPEC0":
+            mask &= 0xF0
+        if write and desc["name"] == "TRCSSCSR<n>":
+            mask &= 0xC0000000
+        reg = system.etm.get(name)
+        bits = reg.bits if reg and isinstance(reg.bits, str) else mask
+        rows[name][write][1] = index(bits, desc["name"] == "TRCIMSPEC<n>")
+    lines = [
+        "pub(in crate::aarch64) fn trace(reg:super::super::SysReg,write:bool)->Option<[u8;2]>{",
+        f"static INDEX:[[[u8;2];2];{len(rows)}]={list(rows.values())};",
+        f"Some(INDEX.get(usize::from(reg.0).checked_sub({start})?)?[usize::from(write)])}}",
+        "pub(in crate::aarch64) fn trace_mask(id:u8,read:impl FnOnce()->Option<u64>)->(u64,u64){",
+        "use crate::arm::trace::Width;match id{",
+    ]
+    for (bits, optional), i in masks.items():
+        if isinstance(bits, str):
+            value = f"Width::{bits}.masks(read())"
+            if optional:
+                value = f"(0,{value}.1)"
+        else:
+            value = f"({0 if optional else bits:#x},{bits:#x})"
+        lines.append(f"{i}=>{value},")
+    return [*lines, "_=>unreachable!(),}}"]
 
 
 @dataclass(frozen=True)

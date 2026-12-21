@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ..arm import trace
 from ..arm.decode import pattern
 from ..arm.fields import Spans, span
 from ..arm.system import value
@@ -202,6 +203,8 @@ class System:
     accessors: list[tuple[str, dict, int]]
     ops: list[tuple[int, str, str, str]]
     operations: dict[int, dict]
+    etm: dict[str, trace.Register]
+    ete: set[str]
 
 
 def generate(source: Path, isa: Path, output: Path) -> System:
@@ -209,6 +212,19 @@ def generate(source: Path, isa: Path, output: Path) -> System:
         descriptions = json.load(f)
     accessors: list[tuple[str, dict, int]] = []
     rows = registers(descriptions, accessors)
+    assigned = {raw: (name, access) for raw, name, access in rows}
+    ete = {name for raw, name, _ in rows if raw & 0xFC00 == 0x8800}
+    etm = {}
+    for reg in trace.registers():
+        access = int("R" in reg.access) | (int("W" in reg.access) << 1)
+        if reg.selector in assigned:
+            name, perm = assigned[reg.selector]
+            assert perm == access and name in (reg.name, reg.name + "0")
+        else:
+            name = reg.name
+            rows.append((reg.selector, name, access))
+        etm[name] = reg
+    rows.sort(key=lambda row: row[0])
     primary = []
     aliases = []
     for row in rows:
@@ -280,4 +296,4 @@ def generate(source: Path, isa: Path, output: Path) -> System:
         ]
     )
     output.write_text("\n".join(out), encoding="utf-8")
-    return System(descriptions, symbols, accessors, ops, op_accessors)
+    return System(descriptions, symbols, accessors, ops, op_accessors, etm, ete)

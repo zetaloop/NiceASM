@@ -16,6 +16,7 @@ from ..arm.requirements import (
     assuming,
     both,
     condition,
+    configuration,
     either,
     extent,
 )
@@ -93,8 +94,7 @@ def encoding(
 
 # ETE constraints in the Arm TRCIDR field descriptions, absent from the JSON value sets.
 # A positive NUMVMIDC already implies a nonzero VMIDSIZE.
-KNOWN = {
-    "AA64",
+ETE = {
     "TRCIDR0.TRCBB==1",
     "TRCIDR0.TRCCCI==1",
     "TRCIDR0.TSSIZE!=0",
@@ -107,7 +107,7 @@ def generate(forms: list[Form], system: System, source: Path, output: Path) -> N
     rules: dict[Groups, int] = {YES: 0, (): 1, RESOURCE: 2}
 
     def rule(paths: Groups) -> int:
-        return rules.setdefault(assuming(paths, KNOWN), len(rules))
+        return rules.setdefault(assuming(paths, {"AA64"}), len(rules))
 
     lines = [
         "use super::super::{Code,Feature,Instruction,SysReg,SysOp,PstateField,cpu::{Test,Requirements}};",
@@ -121,7 +121,13 @@ def generate(forms: list[Form], system: System, source: Path, output: Path) -> N
 
     accesses: defaultdict[tuple[str, str], list[Groups]] = defaultdict(list)
     for name, a, index in system.accessors:
-        accesses[a["name"], name].append(both(path(a), extent(a, index)))
+        groups = both(path(a), extent(a, index))
+        if all("ETE" in group for group in groups):
+            groups = assuming(groups, ETE)
+        accesses[a["name"], name].append(groups)
+    for name, reg in system.etm.items():
+        for write, op in enumerate(("A64.MRS", "A64.MSRregister")):
+            accesses[op, name].append(reg.requirements(write))
     arrays = []
     for family, code in [
         ("MRS", "MRS_RS_SYSTEMMOVE"),
@@ -137,6 +143,7 @@ def generate(forms: list[Form], system: System, source: Path, output: Path) -> N
         ]
         lines.append(
             f"Code::{code}=>{{let r=SysReg::decode((word>>5)as u16|0x8000,{str(write).lower()});reg=Some(r);"
+            "if SysReg::trace_selector(r.0) {1} else {"
         )
         if "RR" in family:
             lines.append("match r{")
@@ -151,7 +158,7 @@ def generate(forms: list[Form], system: System, source: Path, output: Path) -> N
             lines.append(
                 f"{family.upper()}.get(r.0 as usize).copied().unwrap_or({rule(RESOURCE)})"
             )
-        lines.append("},")
+        lines.append("}},")
     lines.append("Code::MSR_SI_PSTATE=>match PstateField::read(word).unwrap(){")
     for row in ET.parse(source / "msr_imm.xml").findall(".//tbody/row"):
         v = row.find(".//arch_variant")
@@ -210,23 +217,17 @@ def generate(forms: list[Form], system: System, source: Path, output: Path) -> N
     lines.append(f"pub(in crate::aarch64) const INPUTS:usize={size};")
     lines.append("pub(in crate::aarch64) static TESTS:&[Test]=&[")
     config = {}
+    registers = 0
     for paths in rules:
-        assert (
-            len(
-                {
-                    tuple(t for t in g if "." in t)
-                    for g in paths
-                    if any("." in t for t in g)
-                }
-            )
-            <= 1
+        registers = max(
+            registers, len({t.split(".")[0] for g in paths for t in g if "." in t})
         )
         for group in paths:
             terms = []
-            raw = []
+            raw: dict[str, list[str]] = {}
             for atom in group:
                 if "." in atom:
-                    raw.append(atom)
+                    raw.setdefault(atom.partition(".")[0], []).append(atom)
                 elif atom == "?":
                     continue
                 else:
@@ -235,9 +236,10 @@ def generate(forms: list[Form], system: System, source: Path, output: Path) -> N
                     )
             if "?" in group:
                 terms.append("Test::Resource")
-            elif raw:
-                terms.append(
-                    f"Test::Config({config.setdefault(tuple(raw), len(config))})"
+            else:
+                terms.extend(
+                    f"Test::Config({config.setdefault(tuple(tests), len(config))})"
+                    for tests in raw.values()
                 )
             lines.extend(term + "," for term in terms)
             offsets.append(offsets[-1] + len(terms))
@@ -245,36 +247,6 @@ def generate(forms: list[Form], system: System, source: Path, output: Path) -> N
     lines.append("];")
     lines.append(f"pub(in crate::aarch64) static GROUPS:&[u16]=&{groups};")
     lines.append(f"pub(in crate::aarch64) static OFFSETS:&[u16]=&{offsets};")
-    lines.append(
-        "pub(in crate::aarch64) fn config(id:u8,read:impl FnOnce(SysReg)->Option<u64>)->Option<bool>{match id{"
-    )
-    for group, i in config.items():
-        tests = []
-        regs = set()
-        for atom in group:
-            m = re.fullmatch(r"(\w+)\.(\w+)(==|!=|>)(\d+)", atom)
-            assert m
-            reg, field, op, value = m.groups()
-            regs.add(reg)
-            (desc,) = (
-                s
-                for s in system.descriptions
-                if s.get("state") == "AArch64" and s["name"] == reg
-            )
-            offsets = {
-                (v["rangeset"][0]["start"], v["rangeset"][0]["width"])
-                for layout in desc["fieldsets"]
-                for v in layout["values"]
-                if v.get("name") == field
-                or any(
-                    part["field"].get("name") == field for part in v.get("fields", ())
-                )
-            }
-            (span,) = offsets
-            start, width = span
-            shift = f"v>>{start}" if start else "v"
-            tests.append(f"(({shift})&{(1 << width) - 1}){op}{value}")
-        (reg,) = regs
-        lines.append(f"{i}=>read(SysReg::{reg}).map(|v|" + "&&".join(tests) + "),")
-    lines.append("_=>unreachable!(),}}")
+    lines.append(f"pub(in crate::aarch64) const REGISTERS:usize={registers};")
+    lines.extend(configuration(config, system.descriptions, "pub(in crate::aarch64)"))
     output.write_text("\n".join(lines) + "\n")

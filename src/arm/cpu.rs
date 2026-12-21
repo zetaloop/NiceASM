@@ -62,35 +62,31 @@ pub fn exact(features: &[Feature]) -> impl Fn(Feature) -> Option<bool> + Copy + 
     declared(features, Some(false))
 }
 
-/// Feature operands shared between alternative encodings and execution checks.
-pub(crate) struct Inputs<const N: usize>([Option<(Feature, Option<bool>)>; N]);
+/// Target facts shared between alternative encodings and execution checks.
+pub(crate) struct Inputs<const N: usize, K = Feature, V = bool>([Option<(K, Option<V>)>; N]);
 
-impl<const N: usize> Default for Inputs<N> {
+impl<const N: usize, K: Copy, V: Copy> Default for Inputs<N, K, V> {
     fn default() -> Self {
         Self([None; N])
     }
 }
 
-impl<const N: usize> Inputs<N> {
+impl<const N: usize, K: Copy + Eq, V: Copy> Inputs<N, K, V> {
     #[cfg(feature = "aarch64")]
-    pub fn get(&self, feature: Feature) -> Option<Option<bool>> {
+    pub fn get(&self, key: K) -> Option<Option<V>> {
         self.0
             .iter()
             .flatten()
-            .find(|(f, _)| *f == feature)
+            .find(|(k, _)| *k == key)
             .map(|(_, v)| *v)
     }
 
-    pub(crate) fn read(
-        &mut self,
-        feature: Feature,
-        read: impl FnOnce() -> Option<bool>,
-    ) -> Option<bool> {
+    pub(crate) fn read(&mut self, key: K, read: impl FnOnce() -> Option<V>) -> Option<V> {
         for slot in &mut self.0 {
             match *slot {
-                Some((f, v)) if f == feature => return v,
+                Some((k, v)) if k == key => return v,
                 Some(_) => continue,
-                None => return slot.insert((feature, read())).1,
+                None => return slot.insert((key, read())).1,
             }
         }
         unreachable!()

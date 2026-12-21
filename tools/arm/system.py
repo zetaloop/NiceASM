@@ -23,6 +23,13 @@ def value(node: dict, variable: str, index: int) -> int:
     return result
 
 
+def field_mask(entry: dict) -> int:
+    mask = 0
+    for part in entry["rangeset"]:
+        mask |= ((1 << part["width"]) - 1) << part["start"]
+    return mask
+
+
 def register_fields(
     rows: list[dict],
     register: str,
@@ -34,9 +41,7 @@ def register_fields(
     result = {}
     for layout in reg["fieldsets"]:
         for entry in layout["values"]:
-            mask = 0
-            for part in entry["rangeset"]:
-                mask |= ((1 << part["width"]) - 1) << part["start"]
+            mask = field_mask(entry)
             for f in [entry, *(a["field"] for a in entry.get("fields", ()))]:
                 if f.get("name"):
                     result[f["name"]] = mask

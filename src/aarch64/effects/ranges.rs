@@ -348,8 +348,12 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     /// Visits register accesses on normal completion, including implicit operands.
     /// A storage location can have several disjoint ranges in the same direction.
     pub fn registers(&self, mut emit: impl FnMut(RegisterAccess)) {
-        let mut inputs = cpu::Inputs::default();
         let inst = self.instruction;
+        if inst.trace_transfer() {
+            self.trace(&mut emit);
+            return;
+        }
+        let mut inputs = cpu::Inputs::default();
         let execution = generated::execution(inst);
         let Some((effects, tables)) = self.executing(&execution, &mut inputs) else {
             return;

@@ -107,19 +107,36 @@ impl Requirements {
         target: &(impl Target + ?Sized),
         inputs: &mut Inputs,
     ) -> Option<bool> {
+        let mut result = Some(false);
+        for (_, known) in self.alternatives(target, inputs) {
+            if known {
+                return Some(true);
+            }
+            result = None;
+        }
+        result
+    }
+
+    /// A possible encoding can have different effects on different hardware.
+    pub(super) fn alternatives<'a>(
+        self,
+        target: &'a (impl Target + ?Sized),
+        inputs: &'a mut Inputs,
+    ) -> impl Iterator<Item = (&'static [Test], bool)> + 'a {
         use requirements::{GROUPS, OFFSETS, TESTS};
         let state = inputs.read(Feature::AA64, || target.feature(Feature::AA64));
-        if state == Some(false) {
-            return state;
-        }
         let i = usize::from(self.id);
-        let mut result = Some(false);
         let mut resource = None;
-        let mut config = None;
-        for j in GROUPS[i]..GROUPS[i + 1] {
+        let mut config =
+            crate::arm::cpu::Inputs::<{ requirements::REGISTERS }, SysReg, u64>::default();
+        (GROUPS[i]..GROUPS[i + 1]).filter_map(move |j| {
+            if state == Some(false) {
+                return None;
+            }
             let j = usize::from(j);
-            let mut group = Some(true);
-            for term in &TESTS[usize::from(OFFSETS[j])..usize::from(OFFSETS[j + 1])] {
+            let terms = &TESTS[usize::from(OFFSETS[j])..usize::from(OFFSETS[j + 1])];
+            let mut known = state.is_some();
+            for term in terms {
                 let answer = match *term {
                     Test::Feature(f, wanted) => {
                         inputs.read(f, || target.feature(f)).map(|v| v == wanted)
@@ -129,29 +146,20 @@ impl Requirements {
                             self.register.and_then(|r| target.resource(self.code, r))
                         });
                         known.or_else(|| match *term {
-                            Test::Config(id) => *config.get_or_insert_with(|| {
-                                requirements::config(id, |r| target.register(r))
-                            }),
+                            Test::Config(id) => {
+                                requirements::config(id, |r| config.read(r, || target.register(r)))
+                            }
                             _ => None,
                         })
                     }
                 };
                 if answer == Some(false) {
-                    group = Some(false);
-                    break;
+                    return None;
                 }
-                if answer.is_none() {
-                    group = None;
-                }
+                known &= answer.is_some();
             }
-            if group == Some(true) {
-                return state;
-            }
-            if group.is_none() {
-                result = None;
-            }
-        }
-        result
+            Some((terms, known))
+        })
     }
 }
 

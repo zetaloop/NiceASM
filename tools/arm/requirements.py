@@ -144,7 +144,7 @@ def configuration(
 ) -> list[str]:
     masks = {}
     lines = [
-        f"{visibility} fn config(id:u8,read:impl Fn(SysReg)->Option<u64>)->Option<bool>{{match id{{"
+        f"{visibility} fn config(id:u8,mut read:impl FnMut(SysReg)->Option<u64>)->Option<bool>{{match id{{"
     ]
     for group, i in tests.items():
         by_register: dict[str, list[str]] = {}
