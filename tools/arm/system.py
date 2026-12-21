@@ -34,10 +34,12 @@ def register_fields(
     result = {}
     for layout in reg["fieldsets"]:
         for entry in layout["values"]:
-            (part,) = entry["rangeset"]
+            mask = 0
+            for part in entry["rangeset"]:
+                mask |= ((1 << part["width"]) - 1) << part["start"]
             for f in [entry, *(a["field"] for a in entry.get("fields", ()))]:
                 if f.get("name"):
-                    result[f["name"]] = ((1 << part["width"]) - 1) << part["start"]
+                    result[f["name"]] = mask
             if features is not None:
                 for alt in entry.get("fields", ()):
                     if name := alt["field"].get("name"):
