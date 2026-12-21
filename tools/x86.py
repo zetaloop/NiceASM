@@ -1203,6 +1203,7 @@ def emit(
     def table_for(name: str):
         return dec_dyn._gen_cdict(agi, name, encodings.state_space)
 
+    code_ids = {name: index for index, name in enumerate(names)}
     vex, vex_spelling = x86_vex.generate(
         encodings,
         variants,
@@ -1211,6 +1212,7 @@ def emit(
         register_ids,
         table_for,
         signatures,
+        code_ids,
         output / "vex.rs",
     )
     legacy, legacy_spelling = x86_legacy.generate(
@@ -1234,6 +1236,7 @@ def emit(
         register_ids,
         table_for,
         signatures,
+        code_ids,
         output / "evex.rs",
     )
     spellings = legacy_spelling | vex_spelling | evex_spelling

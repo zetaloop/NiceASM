@@ -189,7 +189,12 @@ def opcode_pages(
 
 
 def vector_pages(
-    text: list[str], enc: Encodings, pages: VectorPages, codes: list[str], *, evex: bool
+    text: list[str],
+    enc: Encodings,
+    pages: VectorPages,
+    code_ids: dict[str, int],
+    *,
+    evex: bool,
 ) -> None:
     fields = {
         "Mode": (3, "state.mode"),
@@ -209,10 +214,13 @@ def vector_pages(
         if evex
         else ("Mode", "Memory", "Reg", "Rm", "Reserved", "R", "Addr16")
     )
-    # Tag zero selects a leaf. VEX uses the top bit to request ModRM before dispatch.
+    # Field tags occupy the space above Code IDs. VEX reserves bit 15 for ModRM.
     bits = 16 if evex else 15
-    shift = bits - len(axes).bit_length()
-    leaves = {code: i for i, code in enumerate(codes, 1)}
+    capacity = ((1 << bits) - len(code_ids)) // len(axes)
+    if capacity < 1:
+        raise ValueError("Vector dispatch index overflow")
+    shift = capacity.bit_length() - 1
+    tag_base = (1 << (bits - shift)) - len(axes)
     nodes: dict[tuple[str, tuple[int, ...]], int] = {}
     edges: list[int] = []
 
@@ -226,7 +234,7 @@ def vector_pages(
             keys &= {"Mode", "Reg"}
         if not keys:
             (code,) = distinct
-            return leaves[code]
+            return code_ids[code]
         axis = next(k for k in axes if k in keys)
         domain = range(fields[axis][0])
         branches = tuple(
@@ -244,7 +252,7 @@ def vector_pages(
         if (axis, branches) not in nodes:
             if len(edges) % 2:
                 edges.append(0)
-            nodes[axis, branches] = ((axes.index(axis) + 1) << shift) | (
+            nodes[axis, branches] = ((axes.index(axis) + tag_base) << shift) | (
                 len(edges) // 2
             )
             edges.extend(branches)
@@ -267,17 +275,17 @@ def vector_pages(
                 target = choose(frozenset(entries.get(key, ())))
                 row.append(f"Head({(int(kind == 1) << 15) | target})")
         maps[space, mp] = rows
-    if len(leaves) >= 1 << shift or len(edges) > 2 << shift:
+    if len(edges) > 2 << shift:
         raise ValueError("Vector dispatch index overflow")
     opcode_pages(text, "Head", maps)
     text.append(f"static EDGES: [u16;{len(edges)}] = {edges};")
-    arms = [f"{tag} => {fields[axis][1]}," for tag, axis in enumerate(axes, 1)]
+    arms = [f"{tag} => {fields[axis][1]}," for tag, axis in enumerate(axes, tag_base)]
     text.append(f"""
         impl Head {{
             #[inline]
             pub(crate) fn identify(self, state: &crate::x86::decoder::State) -> Result<(Code, &'static Form), DecodeError> {{
                 let mut id = {"self.0" if evex else "self.0 & 0x7fff"};
-                while id >= {1 << shift} {{
+                while id >= {len(code_ids)} {{
                     let row = usize::from(id & {(1 << shift) - 1});
                     let value = match id >> {shift} {{
                         {"".join(arms)}
@@ -285,8 +293,9 @@ def vector_pages(
                     }};
                     id = EDGES[row * 2 + usize::from(value)];
                 }}
-                let leaf = usize::from(id.checked_sub(1).ok_or(DecodeError::InvalidInstruction)?);
-                Ok((LEAF_CODES[leaf], &FORMS[usize::from(LEAF_FORMS[leaf])]))
+                let code = Code(id);
+                let index = code.encoding_index().ok_or(DecodeError::InvalidInstruction)?;
+                Ok((code, &FORMS[index - Code::{"EVEX" if evex else "VEX"}_START]))
             }}
         }}
     """)

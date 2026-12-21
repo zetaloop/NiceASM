@@ -64,8 +64,11 @@ impl Literal {
 }
 
 impl Code {
+    pub(super) const VEX_START: usize = forms::ENCODINGS.len() + forms::BRANCHES.len();
+    pub(super) const EVEX_START: usize = Self::VEX_START + vex::FORMS.len();
+
     #[inline]
-    fn encoder_index(self) -> Option<usize> {
+    pub(super) fn encoding_index(self) -> Option<usize> {
         ((ENCODERS[self.0 as usize] as usize) & ((1 << ENCODER_BITS) - 1)).checked_sub(1)
     }
 
@@ -75,8 +78,7 @@ impl Code {
     }
 
     pub(super) fn evex_form(self) -> Option<&'static super::evex::Form> {
-        let first = forms::ENCODINGS.len() + forms::BRANCHES.len() + vex::FORMS.len();
-        evex_forms::FORMS.get(self.encoder_index()?.checked_sub(first)?)
+        evex_forms::FORMS.get(self.encoding_index()?.checked_sub(Self::EVEX_START)?)
     }
 }
 
@@ -315,7 +317,7 @@ fn displacement(base: Register, target: u64, next_ip: u64) -> Result<u64, Encode
 
 #[inline]
 pub(super) fn branch_form(code: Code) -> Option<&'static relative::Branch> {
-    let id = code.encoder_index()?;
+    let id = code.encoding_index()?;
     forms::BRANCHES.get(id.checked_sub(forms::ENCODINGS.len())?)
 }
 
@@ -358,7 +360,7 @@ pub(crate) fn encode_into(
     output: &mut Buffer,
 ) -> Result<usize, EncodeError> {
     let code = instruction.code();
-    let id = code.encoder_index().ok_or(EncodeError::InvalidCode)?;
+    let id = code.encoding_index().ok_or(EncodeError::InvalidCode)?;
     if !code.supports_bitness(bits) {
         return Err(EncodeError::Bitness);
     }

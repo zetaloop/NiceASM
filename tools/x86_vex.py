@@ -42,6 +42,7 @@ def generate(
     ids: dict[str, int],
     table: Callable[[str], Any],
     signatures: dict[str, x86_layout.Shape],
+    code_ids: dict[str, int],
     output: Path,
 ) -> tuple[dict[str, int], dict[str, int]]:
     @cache
@@ -226,11 +227,8 @@ def generate(
     shapes: dict[Reader, int] = {}
     bank_pool: dict[str, int] = {"INVALID": 0}
     form_pool: dict[str, int] = {}
-    leaf_codes: list[str] = []
-    leaf_forms: list[int] = []
     encoder_forms: dict[str, int] = {}
-    codes = sorted(views)
-    for code in codes:
+    for code in sorted(views):
         v = views[code]
         props = []
         banks = ["INVALID"] * 4
@@ -264,12 +262,10 @@ def generate(
             f"tail: {v.tail}, prefix: {min(prefixes)}, group: {v.group}, flags: {v.flags} }}"
         )
         form_id = form_pool.setdefault(form_str, len(form_pool))
-        leaf_codes.append(f"Code::{code}")
-        leaf_forms.append(form_id)
         encoder_forms[code] = form_id + 1
-    if len(bank_pool) > 8 or len(form_pool) > 256:
+    if len(bank_pool) > 8 or len(shapes) > 256:
         raise ValueError(
-            f"VEX pool overflow: banks={len(bank_pool)} forms={len(form_pool)}"
+            f"VEX pool overflow: banks={len(bank_pool)} shapes={len(shapes)}"
         )
     padded_banks = list(bank_pool) + ["INVALID"] * (8 - len(bank_pool))
     banks_rs = ",".join(f"Register::{b}" for b in padded_banks)
@@ -277,12 +273,10 @@ def generate(
         [
             f"pub(crate) static BANKS: [Register; 8]=[{banks_rs}];",
             f"pub(crate) static FORMS: [Form;{len(form_pool)}]=[{','.join(form_pool)}];",
-            f"pub(crate) static LEAF_CODES: [Code;{len(leaf_codes)}]=[{','.join(leaf_codes)}];",
-            f"pub(crate) static LEAF_FORMS: [u8;{len(leaf_forms)}]={leaf_forms};",
         ]
     )
     emit_shapes(text, shapes)
-    vector_pages(text, enc, pages, codes, evex=False)
+    vector_pages(text, enc, pages, code_ids, evex=False)
     spellings = ignored_bits(
         text,
         {

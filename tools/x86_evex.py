@@ -67,6 +67,7 @@ def generate(
     ids: dict[str, int],
     table: Callable[[str], Any],
     signatures: dict[str, x86_layout.Shape],
+    code_ids: dict[str, int],
     output: Path,
 ) -> tuple[dict[str, int], dict[str, tuple[int, int]], dict[str, int]]:
     def apply(name: str, state: dict[str, int]) -> bool:
@@ -389,8 +390,6 @@ def generate(
     shapes: dict[Reader, int] = {}
     bank_pool: dict[str, int] = {"INVALID": 0}
     form_pool: dict[str, int] = {}
-    leaf_codes: list[str] = []
-    leaf_forms: list[int] = []
     encoder_forms: dict[str, int] = {}
     tuple_sizes: dict[str, tuple[int, int]] = {}
 
@@ -402,8 +401,7 @@ def generate(
         return scale.bit_length()
 
     gprs = {r.name for r in agi.regs_info if r.rtype.startswith("GPR")}
-    codes = sorted(views)
-    for code in codes:
+    for code in sorted(views):
         v = views[code]
         props = []
         banks = ["INVALID"] * 4
@@ -488,15 +486,13 @@ def generate(
             f"prefix: {prefix}, group: {group}, ctrl: {ctrl} }}"
         )
         form_id = form_pool.setdefault(form_str, len(form_pool))
-        leaf_codes.append(f"Code::{code}")
-        leaf_forms.append(form_id)
         encoder_forms[code] = form_id + 1
         if v.space == 0:
             tuple_sizes[code] = (v.sizes[0] or 0, v.sizes[1] or 0)
 
-    if len(bank_pool) > 16 or len(shapes) > 256 or len(form_pool) > 65535:
+    if len(bank_pool) > 16 or len(shapes) > 256:
         raise ValueError(
-            f"EVEX pool overflow: banks={len(bank_pool)} shapes={len(shapes)} forms={len(form_pool)}"
+            f"EVEX pool overflow: banks={len(bank_pool)} shapes={len(shapes)}"
         )
     padded_banks = list(bank_pool) + ["INVALID"] * (16 - len(bank_pool))
     banks_rs = ",".join(f"Register::{b}" for b in padded_banks)
@@ -504,12 +500,10 @@ def generate(
         [
             f"pub(crate) static BANKS: [Register; 16] = [{banks_rs}];",
             f"pub(crate) static FORMS: [Form; {len(form_pool)}] = [{','.join(form_pool)}];",
-            f"pub(crate) static LEAF_CODES: [Code; {len(leaf_codes)}] = [{','.join(leaf_codes)}];",
-            f"pub(crate) static LEAF_FORMS: [u16; {len(leaf_forms)}] = {leaf_forms};",
         ]
     )
     emit_shapes(text, shapes)
-    vector_pages(text, enc, pages, codes, evex=True)
+    vector_pages(text, enc, pages, code_ids, evex=True)
     spellings = ignored_bits(
         text,
         {
