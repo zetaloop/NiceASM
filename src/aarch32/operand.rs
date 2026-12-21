@@ -567,9 +567,9 @@ pub(super) enum Slot {
 }
 
 impl Slot {
-    pub(super) fn read(self, inst: &Instruction) -> Operand {
+    pub(super) fn read(&self, inst: &Instruction) -> Operand {
         let w = inst.fields;
-        match self {
+        match *self {
             Self::Structure(kind, count, extra) => kind.read(w, count, extra),
             Self::Base(base) => base.read(w),
             Self::Registers(mask) => Operand::List(w as u16 & mask),

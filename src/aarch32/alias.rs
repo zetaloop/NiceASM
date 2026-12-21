@@ -1,6 +1,6 @@
 use super::{
     Barrier, BitRange, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, Memory, Mnemonic,
-    Operand, Register, Shift, ShiftKind, Slot, cpu, encode,
+    Operand, Register, Shift, ShiftKind, Slot, Writeback, cpu, encode,
 };
 
 /// Requested encoding width. An explicit width also applies after block layout.
@@ -209,7 +209,8 @@ impl Instruction {
                 }
             }
             M::LDR | M::STR => {
-                if let Operand::Memory(mem) = slots[1].read(self)
+                if matches!(slots[1], Slot::Memory(_, Writeback::Pre | Writeback::Post))
+                    && let Operand::Memory(mem) = slots[1].read(self)
                     && ((name == M::LDR && mem == Memory::post(Register::SP, 4))
                         || (name == M::STR && mem == Memory::pre(Register::SP, -4)))
                     && let Operand::Register(rt) = slots[0].read(self)
@@ -314,6 +315,7 @@ impl Preferred<'_> {
         matches!(self.args, Arguments::Bits(bits) if !bits.valid())
     }
 
+    #[inline]
     pub fn operand(&self, i: usize) -> Option<Operand> {
         let count = usize::from(self.count);
         if i >= count {
