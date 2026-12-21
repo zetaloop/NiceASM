@@ -11,6 +11,7 @@ pub(in crate::aarch32) enum SystemRole {
     Register,
     Operation,
     Translate,
+    Trace(crate::arm::trace::Width, bool),
 }
 
 pub(in crate::aarch32) struct SystemAccess {
@@ -22,7 +23,7 @@ pub(in crate::aarch32) struct SystemAccess {
     pub el3: El3Access,
 }
 
-impl<V: RegisterValues, C> Effects<'_, V, C> {
+impl<V: RegisterValues, C: crate::aarch32::cpu::Target> Effects<'_, V, C> {
     fn system_levels(&self, rule: &SystemAccess) -> u8 {
         let levels = self.env.levels() & rule.levels;
         if levels & 8 == 0 || matches!(rule.el3, El3Access::Always) {
@@ -58,11 +59,6 @@ impl<V: RegisterValues, C> Effects<'_, V, C> {
             Selection::Unallocated => return,
             Selection::Identification if self.env.mode == Some(Mode::User) => return,
             Selection::Identification => return self.core(0, true, conditional, u32::MAX, emit),
-            Selection::Implementation
-                if self.env.mode == Some(Mode::User) && matches!(reg.fields(), Some((14, ..))) =>
-            {
-                return;
-            }
             Selection::Implementation => {
                 // An implementation may supply a constant or ignore the write.
                 optional = true;
@@ -81,6 +77,32 @@ impl<V: RegisterValues, C> Effects<'_, V, C> {
                     bits &= u64::from(FlagEffects::NZCV);
                 }
                 match rule.role {
+                    SystemRole::Trace(width, high) => {
+                        let root = Storage::System(SysReg(reg.0 - u16::from(high)));
+                        let shift = if high { 32 } else { 0 };
+                        let id = self.cpu.and_then(|c| c.register(SysReg::TRCIDR2));
+                        let (certain, possible) = width.masks(id);
+                        for (mask, maybe) in [(certain, false), (possible & !certain, true)] {
+                            let mask = mask & rule.mask;
+                            if mask == 0 {
+                                continue;
+                            }
+                            let partial = conditional || optional || maybe;
+                            RegisterAccess::mask(
+                                root,
+                                RegisterAccess::direction(write, partial),
+                                mask,
+                                emit,
+                            );
+                            if write {
+                                self.core(1, false, partial, (mask >> shift) as u32, emit);
+                            }
+                        }
+                        if !write {
+                            self.core(0, true, conditional, u32::MAX, emit);
+                        }
+                        return;
+                    }
                     SystemRole::Operation => {
                         return self.core(1, false, conditional || optional, bits as u32, emit);
                     }

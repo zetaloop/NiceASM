@@ -25,8 +25,7 @@ impl SysReg {
                 (15, _, 9, 0..=2 | 5..=8 | 15, _)
                 | (15, _, 10, 0 | 1 | 4 | 8, _)
                 | (15, _, 11, 0..=8 | 15, _)
-                | (15, _, 15, _, _)
-                | (14, 1, 0..=7, _, _),
+                | (15, _, 15, _, _),
             ) => Implementation,
             None if matches!(self.pair_fields(), Some((15, _, 15))) => Implementation,
             _ => Unallocated,

@@ -1,3 +1,7 @@
+import re
+
+from .system import register_fields
+
 type Groups = tuple[tuple[str, ...], ...]
 YES: Groups = ((),)
 RESOURCE: Groups = (("?",),)
@@ -133,3 +137,36 @@ def extent(accessor: dict, index: int) -> Groups:
             index -= 1
         return ((f"{field}>{index}",),)
     return YES
+
+
+def configuration(
+    tests: dict[tuple[str, ...], int], descriptions: list[dict], visibility: str
+) -> list[str]:
+    masks = {}
+    lines = [
+        f"{visibility} fn config(id:u8,read:impl Fn(SysReg)->Option<u64>)->Option<bool>{{match id{{"
+    ]
+    for group, i in tests.items():
+        by_register: dict[str, list[str]] = {}
+        for atom in group:
+            m = re.fullmatch(r"(\w+)\.(\w+)(==|!=|>|<)(\d+)", atom)
+            assert m
+            reg, field, op, value = m.groups()
+            name = re.sub(r"^TRCSSCSR\d+$", "TRCSSCSR<n>", reg)
+            if name not in masks:
+                masks[name] = register_fields(descriptions, name)
+            # IHI 0064H.b §7.3.37 assigns bit 31 to REDFUNCNTR, not ETE's OE.
+            mask = 1 << 31 if field == "REDFUNCNTR" else masks[name][field]
+            shift = (mask & -mask).bit_length() - 1
+            assert value == "0" or (mask >> shift) + 1 == 1 << mask.bit_count()
+            by_register.setdefault(reg, []).append(
+                f"(v&{mask:#x}){op}{int(value) << shift}"
+            )
+        expr = "None"
+        for reg, terms in by_register.items():
+            test = f"read(SysReg::{reg}).map(|v|" + "&&".join(terms) + ")"
+            expr = (
+                test if expr == "None" else f"crate::arm::barrier::and({expr},||{test})"
+            )
+        lines.append(f"{i}=>{expr},")
+    return [*lines, "_=>unreachable!(),}}"]

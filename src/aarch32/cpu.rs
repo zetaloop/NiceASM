@@ -14,6 +14,11 @@ pub trait Target {
     fn resource(&self, _code: Code, _register: SysReg) -> Option<bool> {
         None
     }
+
+    /// A hardware configuration register, as returned by the target.
+    fn register(&self, _register: SysReg) -> Option<u64> {
+        None
+    }
 }
 
 impl<F: Fn(Feature) -> Option<bool>> Target for F {
@@ -35,13 +40,36 @@ pub fn with_resources<T: Target, F: Fn(Code, SysReg) -> Option<bool>>(
         fn resource(&self, code: Code, register: SysReg) -> Option<bool> {
             (self.1)(code, register)
         }
+        fn register(&self, register: SysReg) -> Option<u64> {
+            self.0.register(register)
+        }
     }
     Resources(target, read)
 }
 
+/// Resolve resource counts and capabilities from hardware identification registers.
+pub fn with_registers<T: Target, F: Fn(SysReg) -> Option<u64>>(
+    target: T,
+    read: F,
+) -> impl Target + use<T, F> {
+    struct Registers<T, F>(T, F);
+    impl<T: Target, F: Fn(SysReg) -> Option<u64>> Target for Registers<T, F> {
+        fn feature(&self, feature: Feature) -> Option<bool> {
+            self.0.feature(feature)
+        }
+        fn resource(&self, code: Code, register: SysReg) -> Option<bool> {
+            self.0.resource(code, register)
+        }
+        fn register(&self, register: SysReg) -> Option<u64> {
+            (self.1)(register)
+        }
+    }
+    Registers(target, read)
+}
+
 pub(super) struct Group {
     pub features: &'static [Feature],
-    pub resource: bool,
+    pub config: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -107,11 +135,13 @@ impl Requirements {
                 for &f in group.features {
                     satisfied = and(satisfied, || feature(f));
                 }
-                if group.resource {
+                if let Some(id) = group.config {
                     satisfied = and(satisfied, || {
-                        *resource.get_or_insert_with(|| {
-                            target.resource(self.code, self.register.unwrap())
-                        })
+                        resource
+                            .get_or_insert_with(|| {
+                                target.resource(self.code, self.register.unwrap())
+                            })
+                            .or_else(|| generated::config(id, |r| target.register(r)))
                     });
                 }
                 supported = or(supported, || satisfied);

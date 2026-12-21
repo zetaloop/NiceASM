@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from xml.etree import ElementTree as ET
 
 from .. import names
+from ..arm import trace
 from ..arm.requirements import Groups, both, condition, either, extent
 from ..arm.system import register_fields, sync_fields, value
 from . import requirements
@@ -46,6 +47,29 @@ def accesses(registers: list[dict]):
                             usage,
                             both(required, extent(access, i)),
                         )
+
+    # Consecutive identities let both halves report bits in the low selector's storage.
+    for reg in trace.registers():
+        for high in range(1 + reg.doubleword):
+            name = reg.name + ("_HI" if high else "")
+            raw = reg.selector + (high << 3)
+            for write in range(2):
+                if "RW"[write] not in reg.access:
+                    continue
+                bits = reg.mask(bool(write))
+                if high and bits in ("Context", "Vmid"):
+                    # The access exists even when every bit is RES0.
+                    bits = 0
+                if isinstance(bits, str):
+                    role = f"Trace(crate::arm::trace::Width::{bits},{str(bool(high)).lower()})"
+                    mask = 0xFFFFFFFF << (high * 32)
+                else:
+                    role = "Register"
+                    mask = 0 if high else bits
+                levels = 0b1110 if reg.required else 0
+                optional = levels if reg.optional(bool(write)) else 0
+                usage = Usage(mask, levels, 0, optional, role, "Always")
+                yield name, False, write, raw, usage, reg.requirements(write)
 
 
 def selector(encoding: dict, var: str, index: int, pair: bool) -> int:
@@ -238,7 +262,7 @@ def generate(source: Path, registers: Path, forms: list[Form]) -> list[str]:
     )
     lines.append(f"pub(super) const FP_ACCESS:[u16;2]={valid};")
     lines.extend(sync_fields(descriptions, aarch32=True))
-    lines.extend(requirements.generate(forms, list(hardware.values())))
+    lines.extend(requirements.generate(forms, list(hardware.values()), descriptions))
     fpscr = register_fields(descriptions, "FPSCR", state="AArch32")
     lines.append(
         f"pub(super) const FP_VECTOR_MODE:u32={fpscr['Len'] | fpscr['Stride']:#x};"

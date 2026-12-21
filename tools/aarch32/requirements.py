@@ -1,7 +1,7 @@
 import re
 from typing import TYPE_CHECKING
 
-from ..arm.requirements import RESOURCE, YES, Groups, assuming
+from ..arm.requirements import RESOURCE, YES, Groups, assuming, configuration
 from .vector import enabled
 
 if TYPE_CHECKING:
@@ -60,7 +60,9 @@ def encoding(f: Form) -> Groups:
     return (tuple(sorted(k.upper() for k in required)),)
 
 
-def generate(rows: list[Form], systems: list[list[Groups]]) -> list[str]:
+def generate(
+    rows: list[Form], systems: list[list[Groups]], descriptions: list[dict]
+) -> list[str]:
     rules = {YES: 0, (): 1, RESOURCE: 2}
 
     def rule(groups: Groups) -> int:
@@ -71,7 +73,10 @@ def generate(rows: list[Form], systems: list[list[Groups]]) -> list[str]:
 
     codes = [rule(encoding(f)) for f in rows]
     selectors = [[rule(g) for g in r] for r in systems]
-    count = max(len({f for path in group for f in path if f != "?"}) for group in rules)
+    count = max(
+        len({f for path in group for f in path if f.isidentifier()}) for group in rules
+    )
+    tests = {}
     lines = [
         f"pub(super) const UNALLOCATED:u8={rules[()]};",
         f"pub(super) const IMPLEMENTATION:u8={rules[RESOURCE]};",
@@ -83,10 +88,14 @@ def generate(rows: list[Form], systems: list[list[Groups]]) -> list[str]:
     for groups in rules:
         paths = []
         for group in groups:
-            assert all(k == "?" or k.isidentifier() for k in group)
-            fs = ",".join("Feature::" + k for k in group if k != "?")
-            paths.append(
-                f"cpu::Group{{features:&[{fs}],resource:{str('?' in group).lower()}}}"
+            fs = ",".join("Feature::" + k for k in group if k.isidentifier())
+            raw = tuple(k for k in group if "." in k)
+            assert all(k == "?" or k.isidentifier() or k in raw for k in group)
+            config = (
+                f"Some({tests.setdefault(raw, len(tests))})"
+                if raw or "?" in group
+                else "None"
             )
+            paths.append(f"cpu::Group{{features:&[{fs}],config:{config}}}")
         lines.append("&[" + ",".join(paths) + "],")
-    return [*lines, "];"]
+    return [*lines, "];", *configuration(tests, descriptions, "pub(super)")]

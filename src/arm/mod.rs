@@ -4,6 +4,8 @@ pub mod cpu;
 mod generated;
 pub use generated::Feature;
 pub(crate) mod state;
+#[cfg(feature = "aarch32")]
+pub(crate) mod trace;
 
 pub(crate) fn shifted_bits(
     width: u32,
