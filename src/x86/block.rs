@@ -155,20 +155,20 @@ impl BlockErrorKind {
 pub struct BlockError {
     /// Index of the source block, or zero for a single block.
     pub block: usize,
-    pub index: usize,
+    pub item: usize,
     pub target: Option<Target>,
     pub kind: BlockErrorKind,
-    pub source: Option<crate::SourceSpan>,
+    pub location: Option<crate::SourceLocation>,
 }
 
 impl BlockError {
     fn new(item: u32, target: Option<Target>, kind: BlockErrorKind) -> Self {
         Self {
             block: 0,
-            index: item as usize,
+            item: item as usize,
             target,
             kind,
-            source: None,
+            location: None,
         }
     }
 
@@ -179,10 +179,10 @@ impl BlockError {
 
 impl fmt::Display for BlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(source) = self.source {
-            write!(f, "{source}: ")?;
+        if let Some(location) = self.location {
+            write!(f, "{location}: ")?;
         }
-        write!(f, "block {} item {}: ", self.block, self.index)?;
+        write!(f, "block {} item {}: ", self.block, self.item)?;
         match self.kind {
             BlockErrorKind::Encode(err) => fmt::Display::fmt(&err, f),
             BlockErrorKind::Assemble(err) => fmt::Display::fmt(&err, f),
@@ -2113,7 +2113,7 @@ fn with_spellings<T>(
             path[used - 1].1
         })
         .map_err(|mut error| {
-            error.source = blocks[error.block].0.sources.get(error.index);
+            error.location = blocks[error.block].0.sources.get(error.item);
             error
         });
         let Err(e) = &result else { return result };

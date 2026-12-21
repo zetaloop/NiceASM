@@ -17,7 +17,7 @@ mod runs;
 mod text;
 pub use runs::Runs;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
-pub use text::SourceSpan;
+pub use text::SourceLocation;
 
 #[cfg(feature = "aarch32")]
 pub mod aarch32;

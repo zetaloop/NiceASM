@@ -95,7 +95,7 @@ let (bytes, _) = block.encode(0x1000).unwrap();
 assert_eq!(bytes, [0x0c, 0xbf, 0x01, 0x20, 0x00, 0x20, 0x70, 0x47]);
 ```
 
-`ParseError` identifies the line and byte column. When placement fails later, `BlockError::source` carries a `SourceSpan` with the fragment number, line and column.
+`ParseError` identifies the line and byte column. When placement fails later, `BlockError::location` carries a `SourceLocation` with the fragment number, line and column.
 
 ### Move a branch and its target
 

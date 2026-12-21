@@ -86,13 +86,13 @@ pub struct BlockError {
     pub ip: u32,
     pub target: Option<Target>,
     pub kind: BlockErrorKind,
-    pub source: Option<crate::SourceSpan>,
+    pub location: Option<crate::SourceLocation>,
 }
 
 impl fmt::Display for BlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(source) = self.source {
-            write!(f, "{source}: ")?;
+        if let Some(location) = self.location {
+            write!(f, "{location}: ")?;
         }
         write!(f, "block {} at {:#x}: ", self.block, self.ip)?;
         match self.kind {
@@ -130,11 +130,11 @@ impl BlockLayout {
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
-    pub const fn entry_state(&self) -> ItState {
+    pub const fn entry_it_state(&self) -> ItState {
         self.entry
     }
     /// ITSTATE for the next sequential instruction after the block.
-    pub const fn it_state(&self) -> ItState {
+    pub const fn exit_it_state(&self) -> ItState {
         self.exit
     }
     pub fn label_offsets(&self) -> &[Option<usize>] {
@@ -708,7 +708,7 @@ impl<'a> Plan<'a> {
                 ip,
                 target,
                 kind,
-                source: self.block.sources.get(i),
+                location: self.block.sources.get(i),
             };
             match **node {
                 Node::Error(kind, target) => return Err(err(kind, target)),
@@ -794,7 +794,7 @@ impl<'a> Plan<'a> {
                 ip,
                 target,
                 kind,
-                source: self.block.sources.get(i),
+                location: self.block.sources.get(i),
             };
             match *node {
                 Node::Error(..) => unreachable!(),
@@ -973,7 +973,7 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
                                 ip,
                                 target,
                                 kind,
-                                source: plans[i].block.sources.get(j),
+                                location: plans[i].block.sources.get(j),
                             })?
                             .0
                     } else {

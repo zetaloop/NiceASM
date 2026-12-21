@@ -83,13 +83,13 @@ pub struct BlockError {
     pub ip: u64,
     pub target: Option<Target>,
     pub kind: BlockErrorKind,
-    pub source: Option<crate::SourceSpan>,
+    pub location: Option<crate::SourceLocation>,
 }
 
 impl fmt::Display for BlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(source) = self.source {
-            write!(f, "{source}: ")?;
+        if let Some(location) = self.location {
+            write!(f, "{location}: ")?;
         }
         write!(f, "block {} at {:#x}: ", self.block, self.ip)?;
         match self.kind {
@@ -560,7 +560,7 @@ impl Block {
                 ip: at,
                 target,
                 kind,
-                source: self.sources.get(i),
+                location: self.sources.get(i),
             };
             if at & 3 != 0 && matches!(node, Node::Fixed { code: true, .. } | Node::Word { .. }) {
                 return Err(error(BlockErrorKind::Encode(Error::Alignment), None));
@@ -631,7 +631,7 @@ impl Block {
                             ip,
                             target: Some(*target),
                             kind,
-                            source: self.sources.get(i),
+                            location: self.sources.get(i),
                         });
                     }
                 }

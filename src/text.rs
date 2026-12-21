@@ -12,38 +12,38 @@ pub struct ParseError {
 
 /// One-based location of an assembly statement supplied to a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SourceSpan {
+pub struct SourceLocation {
     /// Ordinal of the `append_text` call since creation or `clear`, including failed attempts.
-    pub source: u32,
+    pub fragment: u32,
     pub line: u32,
     /// Byte column of the statement following any labels.
     pub column: u32,
 }
 
-impl fmt::Display for SourceSpan {
+impl fmt::Display for SourceLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "source {}, line {}:{}",
-            self.source, self.line, self.column
+            self.fragment, self.line, self.column
         )
     }
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct SourceMap {
-    source: u32,
-    entries: Vec<(usize, SourceSpan)>,
+    fragment: u32,
+    entries: Vec<(usize, SourceLocation)>,
 }
 
 impl SourceMap {
-    pub(crate) fn get(&self, index: usize) -> Option<SourceSpan> {
+    pub(crate) fn get(&self, index: usize) -> Option<SourceLocation> {
         let i = self.entries.binary_search_by_key(&index, |e| e.0).ok()?;
         Some(self.entries[i].1)
     }
 
     pub(crate) fn clear(&mut self) {
-        self.source = 0;
+        self.fragment = 0;
         self.entries.clear();
     }
 }
@@ -221,7 +221,7 @@ pub(crate) fn append<B: Output>(
     mut instruction: impl FnMut(&mut B, &Symbols, &str, &[&str]) -> Result<()>,
 ) -> core::result::Result<(), ParseError> {
     let (_, locations) = block.locations();
-    locations.source = locations.source.checked_add(1).ok_or(ParseError {
+    locations.fragment = locations.fragment.checked_add(1).ok_or(ParseError {
         line: 1,
         column: 1,
         message: "too many sources",
@@ -301,14 +301,16 @@ fn parse<B: Output>(
                 instruction(block, &symbols, name, &args).map_err(fail)?;
             }
             let (end, locations) = block.locations();
-            let span = SourceSpan {
-                source: locations.source,
+            let location = SourceLocation {
+                fragment: locations.fragment,
                 line: line.try_into().map_err(|_| fail("line number overflow"))?,
                 column: (raw.len() - text.len() + 1)
                     .try_into()
                     .map_err(|_| fail("column overflow"))?,
             };
-            locations.entries.extend((start..end).map(|i| (i, span)));
+            locations
+                .entries
+                .extend((start..end).map(|i| (i, location)));
         }
     }
     Ok(())
