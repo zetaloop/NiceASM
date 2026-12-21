@@ -109,6 +109,7 @@ enum Predicate {
 }
 struct Form {
     encoding: Encoding,
+    transform: u8,
     value: u32,
     mnemonic: Mnemonic,
     predicate: Predicate,

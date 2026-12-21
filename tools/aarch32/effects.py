@@ -643,7 +643,7 @@ def flags(f: Form) -> str:
         written = "FlagEffects::NZ"
         if "PSTATE.C = carry" in op:
             if "Slot::Modified" in slots:
-                assert f.expansion() != "None"
+                assert f.expansion()
                 written = "if self.expansion().unwrap().rotates(inst.fields) {FlagEffects::NZC}else{FlagEffects::NZ}"
             elif shift_count(f) != "None" or slots[-1].startswith("Slot::Shift("):
                 written = "FlagEffects::NZC"

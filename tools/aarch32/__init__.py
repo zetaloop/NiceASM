@@ -191,7 +191,7 @@ class Form:
     def wire(self, *keys: str) -> str:
         return "&" + str([self.fields[key] for key in keys])
 
-    def expansion(self) -> str:
+    def expansion(self) -> str | None:
         if "cmode" in self.fields and "AdvSIMDExpandImm" in self.decode:
             assert (
                 self.fields["cmode"] == (8, 4)
@@ -201,14 +201,14 @@ class Form:
             cmode = self.value >> 8 & 14
             if cmode < 14:
                 assert cmode in (0, 8, 12)
-                return f"Some(Expansion::Vector{{high:{self.fields['i'][0]},cmode:{cmode}}})"
+                return f"Expansion::Vector{{high:{self.fields['i'][0]},cmode:{cmode}}}"
         if "A32ExpandImm(imm12)" in self.decode and "<spec_reg>" in self.template:
-            return "Some(Expansion::Arm)"
+            return "Expansion::Arm"
         if self.group not in MODIFIED or self.mnemonic == "ADR":
-            return "None"
+            return None
         if self.encoding == "Wide":
-            return "Some(Expansion::Thumb)"
-        return "Some(Expansion::Arm)"
+            return "Expansion::Thumb"
+        return "Expansion::Arm"
 
     def uses_carry(self) -> str:
         if self.group not in IMMEDIATES or "PSTATE.C = carry" not in self.operation:
@@ -481,7 +481,7 @@ class Form:
             elif "imm4H" in self.fields:
                 slots.append(f"Slot::Float({self.wire('imm4H', 'imm4L')})")
             elif "cmode" in self.fields:
-                if self.expansion() != "None":
+                if self.expansion():
                     slots.append("Slot::Modified")
                 else:
                     kind = {"I64": "ByteMask", "I8": "Byte", "F32": "Float"}[
@@ -676,11 +676,11 @@ class Form:
             align = "AlignDownSize(PC32(),4)" in self.operation
             assert align or self.encoding == "Arm"
             if self.address_form == "unindexed" or "reglist>" in self.template:
-                return f"Some(Relative{{wire:&[],shift:0,kind:OffsetKind::Add,invert:0,align:{str(align).lower()}}})"
+                return f"Relative{{wire:&[],shift:0,kind:OffsetKind::Add,invert:0,align:{str(align).lower()}}}"
             assert "add : boolean = (U == '1')" in self.decode
             keys = [k for k in self.fields if k.startswith("imm")]
             shift = self.offset_shift()
-            return f"Some(Relative{{wire:{self.wire(*keys)},shift:{shift},kind:OffsetKind::Literal({self.fields['U'][0]}),invert:0,align:{str(align).lower()}}})"
+            return f"Relative{{wire:{self.wire(*keys)},shift:{shift},kind:OffsetKind::Literal({self.fields['U'][0]}),invert:0,align:{str(align).lower()}}}"
         if self.group in IMMEDIATES:
             direction = "Sub" if "add : boolean = FALSE" in self.decode else "Add"
             if self.encoding == "Arm":
@@ -690,7 +690,7 @@ class Form:
                 keys = ["imm8"]
             else:
                 keys = ["i", "imm3", "imm8"]
-            return f"Some(Relative{{wire:{self.wire(*keys)},shift:{2 if self.encoding == 'Narrow' else 0},kind:OffsetKind::{direction},invert:0,align:true}})"
+            return f"Relative{{wire:{self.wire(*keys)},shift:{2 if self.encoding == 'Narrow' else 0},kind:OffsetKind::{direction},invert:0,align:true}}"
         match = re.search(r"(Sign|Zero)Extend\{\}\(([\w:]+)::'(0+)'\)", self.decode)
         assert match, self.name
         signed, bits, zeros = match.groups()
@@ -702,7 +702,26 @@ class Form:
                 invert |= 1 << self.fields[eq[1]][0]
         align = "targetInstrSet : InstrSet = InstrSet_A32" in self.decode
         kind = "Signed" if signed == "Sign" else "Unsigned"
-        return f"Some(Relative{{wire:{self.wire(*keys)},shift:{len(zeros)},kind:OffsetKind::{kind},invert:{invert},align:{str(align).lower()}}})"
+        return f"Relative{{wire:{self.wire(*keys)},shift:{len(zeros)},kind:OffsetKind::{kind},invert:{invert},align:{str(align).lower()}}}"
+
+    def transform(self) -> str:
+        # Identification already matched every fixed bit. Only the variable fields need work.
+        steps = []
+        if self.should:
+            assert not self.default & ~self.should
+            default = f" | {self.default:#x}" if self.default else ""
+            steps.append(f"inst.fields=word & !{self.should:#x}{default};")
+        if self.copied():
+            steps.append("inst.fields=inst.code.canonical(word);")
+        if (sign := self.zero_sign()) != "0":
+            steps.append(f"inst.fields |= {sign};")
+        if "Slot::Address" in self.slots():
+            steps.append(
+                f"(inst.fields,inst.target)={self.relative()}.extract(inst.fields,pc);"
+            )
+        if expansion := self.expansion():
+            steps.append(f"{expansion}.normalize(inst);")
+        return "".join(steps)
 
     def predicate(self) -> str:
         if "ConditionPassed()" not in self.operation:
@@ -1352,13 +1371,20 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         )
     flags = [effects.flags(f) for f in rows]
     constraints = [f.execution_constraint() or "false" for f in rows]
+    transforms = {"": 0}
     lines.append(f"pub(super) static FORMS: [Form;{len(rows)}] = [")
     for f, rule, constraint in zip(rows, flags, constraints, strict=True):
+        transform = transforms.setdefault(f.transform(), len(transforms))
         lines.append(
-            f"Form{{encoding:Encoding::{f.encoding},value:{f.value | f.default:#x},mnemonic:Mnemonic::{f.mnemonic},predicate:Predicate::{f.predicate()},"
+            f"Form{{encoding:Encoding::{f.encoding},transform:{transform},value:{f.value | f.default:#x},mnemonic:Mnemonic::{f.mnemonic},predicate:Predicate::{f.predicate()},"
             f"has_flags:{str(rule != 'FlagEffects::default()').lower()},constrained_condition:{str(constraint != 'false').lower()}}},"
         )
     lines.append("];")
+    lines.append(
+        "pub(super) fn transform(inst:&mut Instruction,pc:u32,id:u8){let word=inst.fields;match id{"
+    )
+    lines.extend(f"{i}=>{{{body}}}," for body, i in transforms.items() if body)
+    lines.append("_=>unreachable!(),}}")
     lines.append("impl Code {")
     for method, selected in (
         ("copied_source", (f for f in rows if f.copied())),
@@ -1375,7 +1401,10 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         ),
         (
             "relative(self)->Option<Relative>",
-            [f.relative() if "Slot::Address" in f.slots() else "None" for f in rows],
+            [
+                f"Some({f.relative()})" if "Slot::Address" in f.slots() else "None"
+                for f in rows
+            ],
             "None",
         ),
         ("reserved(self)->u32", [str(f.should) for f in rows], "0"),
@@ -1385,7 +1414,11 @@ def generate(source: Path, registers: Path, output: Path) -> None:
             ["Binding::" + f.binding() for f in rows],
             "Binding::Direct",
         ),
-        ("expansion(self)->Option<Expansion>", [f.expansion() for f in rows], "None"),
+        (
+            "expansion(self)->Option<Expansion>",
+            [f"Some({e})" if (e := f.expansion()) else "None" for f in rows],
+            "None",
+        ),
         (
             "cumulative_saturation(self,inst:&Instruction)->bool",
             [effects.saturation(f) for f in rows],

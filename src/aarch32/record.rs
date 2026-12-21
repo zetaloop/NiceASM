@@ -204,6 +204,7 @@ impl<'a> Decoder<'a> {
         self.state
     }
 
+    #[inline]
     fn half(&mut self) -> Result<u32, Error> {
         let Some(b) = self.data[self.position..].first_chunk() else {
             self.position = self.data.len();
@@ -213,6 +214,7 @@ impl<'a> Decoder<'a> {
         Ok(u16::from_le_bytes(*b) as u32)
     }
 
+    #[inline(always)]
     fn read(&mut self) -> Result<(Instruction, u32), Error> {
         let pc = self.isa.pc(self.ip());
         let first = self.half()?;
@@ -225,23 +227,20 @@ impl<'a> Decoder<'a> {
         let code = generated::identify(encoding, word);
         self.state = self.state.after(code, word);
         let code = code.ok_or(Error::UnknownInstruction)?;
-        let canonical = code.canonical(word) | code.zero_sign(word);
-        let (fields, target) = match code.relative() {
-            None => (canonical, 0),
-            Some(rule) => rule.extract(canonical, pc),
-        };
         let mut inst = Instruction {
             code,
-            fields,
-            target,
+            fields: word,
+            target: 0,
             slot,
         };
-        if let Some(expansion) = code.expansion() {
-            expansion.normalize(&mut inst)
+        let transform = code.form().transform;
+        if transform != 0 {
+            generated::transform(&mut inst, pc, transform);
         }
         Ok((inst, word))
     }
 
+    #[inline]
     pub fn decode(&mut self) -> Result<Instruction, Error> {
         self.read().map(|(i, _)| i)
     }
