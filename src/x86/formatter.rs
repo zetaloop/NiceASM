@@ -786,6 +786,7 @@ impl Formatter {
                         }
                         write_name::<SHORT>(out, mem.index.name())?;
                         match mem.scale {
+                            1 if !started => out.write_str("*1")?,
                             2 => out.write_str("*2")?,
                             4 => out.write_str("*4")?,
                             8 => out.write_str("*8")?,
