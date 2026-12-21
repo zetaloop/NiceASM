@@ -108,7 +108,7 @@ impl Requirements {
         inputs: &mut Inputs,
     ) -> Option<bool> {
         let mut result = Some(false);
-        for (_, known) in self.alternatives(target, inputs) {
+        for (_, known) in self.alternatives(target, inputs, &mut Config::default()) {
             if known {
                 return Some(true);
             }
@@ -122,13 +122,12 @@ impl Requirements {
         self,
         target: &'a (impl Target + ?Sized),
         inputs: &'a mut Inputs,
+        config: &'a mut Config,
     ) -> impl Iterator<Item = (&'static [Test], bool)> + 'a {
         use requirements::{GROUPS, OFFSETS, TESTS};
         let state = inputs.read(Feature::AA64, || target.feature(Feature::AA64));
         let i = usize::from(self.id);
         let mut resource = None;
-        let mut config =
-            crate::arm::cpu::Inputs::<{ requirements::REGISTERS }, SysReg, u64>::default();
         (GROUPS[i]..GROUPS[i + 1]).filter_map(move |j| {
             if state == Some(false) {
                 return None;
@@ -164,3 +163,4 @@ impl Requirements {
 }
 
 pub(super) type Inputs = crate::arm::cpu::Inputs<{ requirements::INPUTS + 1 }>;
+pub(super) type Config = crate::arm::cpu::Inputs<{ requirements::REGISTERS }, SysReg, u64>;

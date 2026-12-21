@@ -69,13 +69,13 @@ def registers() -> Iterator[Register]:
     yield Register(13, "TRCSYNCPR", 0x1F)
     yield Register(14, "TRCCCCTLR", 0xFFF, test("TRCIDR0.TRCCCI==1"))
     pairs = "TRCIDR4.NUMACPAIRS>0"
-    yield Register(15, "TRCBBCTLR", 0x1FF, test("TRCIDR0.TRCBB==1", pairs))
+    yield Register(15, "TRCBBCTLR", "Broadcast", test("TRCIDR0.TRCBB==1", pairs))
     yield Register(16, "TRCTRACEIDR", 0x7F)
-    yield Register(17, "TRCQCTLR", 0x1FF, test("TRCIDR0.QFILT==1"))
+    yield Register(17, "TRCQCTLR", "QFilter", test("TRCIDR0.QFILT==1"))
     yield Register(32, "TRCVICTLR", 0x7F0E9F)
-    yield Register(33, "TRCVIIECTLR", 0xFF00FF, test(pairs))
-    yield Register(34, "TRCVISSCTLR", 0xFFFFFFFF, test(pairs))
-    yield Register(35, "TRCVIPCSSCTLR", 0xFF00FF, test("TRCIDR4.NUMPC>0"))
+    yield Register(33, "TRCVIIECTLR", "IncludeExclude", test(pairs))
+    yield Register(34, "TRCVISSCTLR", "StartStop", test(pairs))
+    yield Register(35, "TRCVIPCSSCTLR", "PeStartStop", test("TRCIDR4.NUMPC>0"))
     # Table 1-2: A-profile has no data trace stream.
     for i, name in enumerate(("TRCVDCTLR", "TRCVDSACCTLR", "TRCVDARCCTLR")):
         yield Register(40 + i, name, 0, ())
@@ -111,12 +111,12 @@ def registers() -> Iterator[Register]:
         )
     for i in range(8):
         control = test(f"TRCIDR4.NUMSSCC>{i}")
-        yield Register(160 + i, f"TRCSSCCR{i}", 0x1FFFFFF, control)
+        yield Register(160 + i, f"TRCSSCCR{i}", "SingleShot", control)
         yield Register(168 + i, f"TRCSSCSR{i}", 0x8000000F, control)
         yield Register(
             176 + i,
             f"TRCSSPCICR{i}",
-            0xFF,
+            "PeInputs",
             both(control, test("TRCIDR4.NUMPC>0", f"TRCSSCSR{i}.PC==1")),
         )
     yield Register(192, "TRCOSLAR", 1, YES, "W")

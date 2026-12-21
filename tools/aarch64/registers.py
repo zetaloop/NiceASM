@@ -1359,12 +1359,12 @@ def trace_access(system: System) -> list[str]:
         "pub(in crate::aarch64) fn trace(reg:super::super::SysReg,write:bool)->Option<[u8;2]>{",
         f"static INDEX:[[[u8;2];2];{len(rows)}]={list(rows.values())};",
         f"Some(INDEX.get(usize::from(reg.0).checked_sub({start})?)?[usize::from(write)])}}",
-        "pub(in crate::aarch64) fn trace_mask(id:u8,read:impl FnOnce()->Option<u64>)->(u64,u64){",
-        "use crate::arm::trace::Width;match id{",
+        "pub(in crate::aarch64) fn trace_mask(id:u8,read:impl FnOnce(super::super::SysReg)->Option<u64>)->(u64,u64){",
+        "use crate::arm::trace::Width;use super::super::SysReg;match id{",
     ]
     for (bits, optional), i in masks.items():
         if isinstance(bits, str):
-            value = f"Width::{bits}.masks(read())"
+            value = f"Width::{bits}.masks(SysReg::TRCIDR2,SysReg::TRCIDR4,read)"
             if optional:
                 value = f"(0,{value}.1)"
         else:

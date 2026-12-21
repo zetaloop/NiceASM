@@ -43,7 +43,12 @@ impl<V: RegisterValues, C: crate::aarch32::cpu::Target> Effects<'_, V, C> {
         levels
     }
 
-    pub(super) fn coprocessor(&self, conditional: bool, emit: &mut impl FnMut(RegisterAccess)) {
+    pub(super) fn coprocessor(
+        &self,
+        conditional: bool,
+        inputs: &mut super::cpu::Inputs,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
         let inst = self.instruction;
         let write = inst.fields & (1 << 20) == 0;
         let pair = matches!(inst.code.mnemonic(), Mnemonic::MCRR | Mnemonic::MRRC);
@@ -80,22 +85,25 @@ impl<V: RegisterValues, C: crate::aarch32::cpu::Target> Effects<'_, V, C> {
                     SystemRole::Trace(width, high) => {
                         let root = Storage::System(SysReg(reg.0 - u16::from(high)));
                         let shift = if high { 32 } else { 0 };
-                        let id = self.cpu.and_then(|c| c.register(SysReg::TRCIDR2));
-                        let (certain, possible) = width.masks(id);
+                        let (certain, possible) =
+                            width.masks(SysReg::TRCIDR2, SysReg::TRCIDR4, |r| {
+                                self.cpu
+                                    .and_then(|cpu| inputs.registers.read(r, || cpu.register(r)))
+                            });
+                        let certain = if conditional || optional { 0 } else { certain };
                         for (mask, maybe) in [(certain, false), (possible & !certain, true)] {
                             let mask = mask & rule.mask;
                             if mask == 0 {
                                 continue;
                             }
-                            let partial = conditional || optional || maybe;
                             RegisterAccess::mask(
                                 root,
-                                RegisterAccess::direction(write, partial),
+                                RegisterAccess::direction(write, maybe),
                                 mask,
                                 emit,
                             );
                             if write {
-                                self.core(1, false, partial, (mask >> shift) as u32, emit);
+                                self.core(1, false, maybe, (mask >> shift) as u32, emit);
                             }
                         }
                         if !write {

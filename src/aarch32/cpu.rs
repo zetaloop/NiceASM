@@ -4,7 +4,11 @@ use super::{Code, Feature, Instruction, Mnemonic, Record, SysReg, generated, sys
 use crate::arm::barrier::{and, or};
 pub use crate::arm::cpu::{baseline, exact};
 
-pub(super) type Inputs = crate::arm::cpu::Inputs<{ generated::INPUTS }>;
+#[derive(Default)]
+pub(super) struct Inputs {
+    features: crate::arm::cpu::Inputs<{ generated::INPUTS }>,
+    pub registers: crate::arm::cpu::Inputs<{ generated::REGISTERS }, SysReg, u64>,
+}
 
 /// Capabilities of a target, independent of the current execution context.
 pub trait Target {
@@ -126,7 +130,7 @@ impl Requirements {
         target: &(impl Target + ?Sized),
         inputs: &mut Inputs,
     ) -> Option<bool> {
-        let mut feature = |f| inputs.read(f, || target.feature(f));
+        let mut feature = |f| inputs.features.read(f, || target.feature(f));
         and(feature(Feature::AA32), || {
             let mut resource = None;
             let mut supported = Some(false);
@@ -141,7 +145,11 @@ impl Requirements {
                             .get_or_insert_with(|| {
                                 target.resource(self.code, self.register.unwrap())
                             })
-                            .or_else(|| generated::config(id, |r| target.register(r)))
+                            .or_else(|| {
+                                generated::config(id, |r| {
+                                    inputs.registers.read(r, || target.register(r))
+                                })
+                            })
                     });
                 }
                 supported = or(supported, || satisfied);

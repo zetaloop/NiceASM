@@ -7,6 +7,10 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
     /// Signed byte adjustment modulo 2^32 on normal completion. A possible
     /// change of active stack bank or a variable adjustment yields `None`.
     pub fn stack_delta(&self) -> Option<i64> {
+        let mut inputs = super::cpu::Inputs::default();
+        if self.unsupported(&mut inputs) {
+            return Some(0);
+        }
         let inst = self.instruction;
         let rule = inst.code.register_rule();
         let transfer = inst.code.transfer(inst);
@@ -20,9 +24,7 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
             }
         };
         let execute = if transfer.is_some() {
-            self.flag_access(true).1
-        } else if self.unsupported() {
-            return Some(0);
+            self.evaluate(true).1
         } else if let Some(condition) = inst.condition() {
             condition.evaluate(|f| read(RegisterInput::Flag(f)).map(|n| n & 1 != 0))
         } else {
@@ -162,7 +164,7 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
                 };
                 match rule {
                     Rule::Banked => self.banked(false, &mut check),
-                    Rule::Coprocessor => self.coprocessor(false, &mut check),
+                    Rule::Coprocessor => self.coprocessor(false, &mut inputs, &mut check),
                     _ => self.fp_status(false, &mut check),
                 }
                 return (!changes).then_some(0);

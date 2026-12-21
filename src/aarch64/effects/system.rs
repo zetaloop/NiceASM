@@ -201,10 +201,14 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         let Some(mut masks) = rules::trace(reg, write) else {
             return;
         };
+        let mut config = cpu::Config::default();
         if let Some(cpu) = self.cpu {
             let mut inputs = cpu::Inputs::default();
             let mut selected = [0; 2];
-            for (terms, _) in inst.requirements().alternatives(cpu, &mut inputs) {
+            for (terms, _) in inst
+                .requirements()
+                .alternatives(cpu, &mut inputs, &mut config)
+            {
                 let profile = usize::from(
                     terms
                         .iter()
@@ -214,15 +218,12 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             }
             masks = selected;
         }
-        let mut width = None;
         let Some(data) = masks
             .into_iter()
             .filter(|&id| id != 0)
             .map(|id| {
-                let (certain, possible) = rules::trace_mask(id, || {
-                    *width.get_or_insert_with(|| {
-                        self.cpu.and_then(|cpu| cpu.register(SysReg::TRCIDR2))
-                    })
+                let (certain, possible) = rules::trace_mask(id, |r| {
+                    self.cpu.and_then(|cpu| config.read(r, || cpu.register(r)))
                 });
                 Coverage::all(certain.into()).either(Coverage::all(possible.into()))
             })

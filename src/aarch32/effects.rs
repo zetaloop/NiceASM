@@ -24,7 +24,9 @@ pub(super) use float::{Control, Float};
 pub(super) use storage::Transfer;
 pub use storage::{Environment, Mode, Storage};
 
-use super::{Access, Condition, Flag, Instruction, Operand, Psr, Register, Runs, Shift, ShiftKind};
+use super::{
+    Access, Condition, Flag, Instruction, Operand, Psr, Register, Runs, Shift, ShiftKind, cpu,
+};
 
 pub(super) enum Rule {
     None,
@@ -291,25 +293,29 @@ impl<'a, V: RegisterValues, C> Effects<'a, V, C> {
     }
 }
 
-impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
     fn feature(&self, f: super::Feature) -> Option<bool> {
         self.cpu.and_then(|target| target.feature(f))
     }
 
-    fn unsupported(&self) -> bool {
+    fn unsupported(&self, inputs: &mut cpu::Inputs) -> bool {
         self.cpu
-            .is_some_and(|cpu| self.instruction.requirements().supported_by(cpu) == Some(false))
+            .is_some_and(|cpu| self.instruction.requirements().evaluate(cpu, inputs) == Some(false))
     }
 
     pub fn flags(&self) -> FlagEffects {
         self.flag_access(false).0
     }
 
-    fn flag_access(&self, evaluate: bool) -> (FlagEffects, Option<bool>, Option<u8>) {
-        let inst = self.instruction;
-        if self.unsupported() {
+    fn flag_access(&self, test_condition: bool) -> (FlagEffects, Option<bool>, Option<u8>) {
+        if self.unsupported(&mut cpu::Inputs::default()) {
             return (FlagEffects::default(), Some(false), None);
         }
+        self.evaluate(test_condition)
+    }
+
+    fn evaluate(&self, test_condition: bool) -> (FlagEffects, Option<bool>, Option<u8>) {
+        let inst = self.instruction;
         let mut flags = inst.code.flag_effects(inst);
         let mut execute = Some(true);
         if (flags.written == FlagEffects::APSR || flags.read == FlagEffects::APSR)
@@ -336,7 +342,7 @@ impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
         } else if let Some(c) = inst.condition() {
             let required = c.flags_read();
             if execute != Some(false)
-                && (evaluate || flags.written != 0 || flags.read & !required != 0)
+                && (test_condition || flags.written != 0 || flags.read & !required != 0)
             {
                 let taken = self.test(c);
                 flags.guard(taken);
@@ -368,8 +374,12 @@ impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
     }
 
     pub fn registers(&self, mut emit: impl FnMut(RegisterAccess)) {
+        let mut inputs = cpu::Inputs::default();
+        if self.unsupported(&mut inputs) {
+            return;
+        }
         let rule = self.instruction.code.register_rule();
-        let (flags, execute, count) = self.flag_access(!matches!(rule, Rule::None));
+        let (flags, execute, count) = self.evaluate(!matches!(rule, Rule::None));
         for (mask, access) in [
             (flags.read & !flags.conditional_read, Access::Read),
             (flags.conditional_read, Access::ConditionalRead),
@@ -411,7 +421,7 @@ impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
             Rule::Branch { link, relative } => self.branch(link, relative, conditional, &mut emit),
             Rule::CompareBranch(nonzero) => self.compare_branch(nonzero, conditional, &mut emit),
             Rule::Banked => self.banked(conditional, &mut emit),
-            Rule::Coprocessor => self.coprocessor(conditional, &mut emit),
+            Rule::Coprocessor => self.coprocessor(conditional, &mut inputs, &mut emit),
             Rule::Entry(entry) => self.exception(entry, conditional, &mut emit),
             Rule::Halt => self.halt(conditional, &mut emit),
             Rule::SynchronizeErrors => self.synchronize_errors(&mut emit),

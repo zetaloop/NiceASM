@@ -76,11 +76,16 @@ def generate(
     count = max(
         len({f for path in group for f in path if f.isidentifier()}) for group in rules
     )
+    registers = max(
+        len({t.partition(".")[0] for g in paths for t in g if "." in t})
+        for paths in rules
+    )
     tests = {}
     lines = [
         f"pub(super) const UNALLOCATED:u8={rules[()]};",
         f"pub(super) const IMPLEMENTATION:u8={rules[RESOURCE]};",
         f"pub(super) const INPUTS:usize={count + 1};",
+        f"pub(super) const REGISTERS:usize={registers};",
         f"pub(super) static REQUIREMENTS:[u8;{len(rows)}]={codes};",
         f"pub(super) static RESOURCES:[[u8;4];{len(selectors)}]={selectors};",
         f"pub(super) static CONDITIONS:[&[cpu::Group];{len(rules)}]=[",
