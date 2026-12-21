@@ -267,6 +267,31 @@ impl Block {
         self.relaxable = false;
     }
 
+    /// Appends assembly with local labels. A parse error leaves the block unchanged.
+    pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
+        let (nodes, data, labels, relaxable) = (
+            self.nodes.len(),
+            self.data.len(),
+            self.labels,
+            self.relaxable,
+        );
+        if let Err(error) = super::text::append(self, source) {
+            self.nodes.truncate(nodes);
+            self.data.truncate(data);
+            self.labels = labels;
+            self.relaxable = relaxable;
+            if let Some(Node::Fixed { data: range, .. }) = self.nodes.last_mut() {
+                range.end = data;
+            }
+            return Err(error);
+        }
+        Ok(self)
+    }
+
+    pub(super) fn assembly_error(&self) -> bool {
+        matches!(self.nodes.last(), Some(Node::Error(..)))
+    }
+
     pub fn label(&mut self) -> Label {
         let label = Label(self.labels);
         self.labels += 1;

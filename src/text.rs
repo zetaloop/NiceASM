@@ -164,6 +164,8 @@ macro_rules! output {
 
 #[cfg(feature = "x86")]
 output!(x86, ";", false);
+#[cfg(feature = "aarch64")]
+output!(aarch64, "//", true);
 
 pub(crate) fn append<B: Output>(
     block: &mut B,

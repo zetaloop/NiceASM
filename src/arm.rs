@@ -99,6 +99,12 @@ impl Condition {
     ];
 
     pub const fn from_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("hs") {
+            return Some(Self::Cs);
+        }
+        if name.eq_ignore_ascii_case("lo") {
+            return Some(Self::Cc);
+        }
         let mut i = 0;
         while i < Self::NAMES.len() {
             if Self::NAMES[i].eq_ignore_ascii_case(name) {

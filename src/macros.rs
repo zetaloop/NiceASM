@@ -77,8 +77,17 @@ macro_rules! __niceasm {
     (@target $arch:ident $labels:tt $name:tt $($offset:tt)*) => {
         $crate::$arch::Target::from($crate::__niceasm!(@get $labels $name)) $($offset)*
     };
-    (@row $arch:ident $emit:ident $b:ident $labels:tt align ($n:tt)) => {
+    (@row x86 $emit:ident $b:ident $labels:tt align ($n:tt)) => {
         $b.align($n)
+    };
+    (@row $arch:ident $emit:ident $b:ident $labels:tt balign ($n:tt)) => {
+        $b.align($n)
+    };
+    (@row $arch:ident $emit:ident $b:ident $labels:tt align ($n:tt)) => {
+        $crate::__niceasm!(@row $arch $emit $b $labels p2align ($n))
+    };
+    (@row $arch:ident $emit:ident $b:ident $labels:tt p2align ($n:tt)) => {
+        $b.align(1u32.checked_shl($n).unwrap_or(0))
     };
     (@row $arch:ident $emit:ident $b:ident $labels:tt byte $(($v:tt))+) => {
         $b.bytes(&[$($v),+])

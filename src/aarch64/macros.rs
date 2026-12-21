@@ -9,7 +9,7 @@
 ///     adrp x0, @{message};
 ///     add x0, x0, :lo12:@{message};
 ///     ret;
-///     .align 16;
+///     .balign 16;
 ///     @{message}: .byte 72, 105, 0;
 /// );
 /// let (bytes, layout) = b.encode(0x1ff8).unwrap();
@@ -48,11 +48,7 @@ macro_rules! a64 {
                 Some(op) => op,
                 None => break 'instruction $b.operand_error(),
             }),*];
-        if op.takes_target() && let Some(last) = operands.last_mut()
-            && let $crate::aarch64::Operand::Immediate(address) = *last
-        {
-            *last = $crate::aarch64::Operand::Address(address);
-        }
+        op.resolve_address(&mut operands);
         let mnemonic = (op $(,$cpu)?);
         break 'instruction match target {
             Some((dest, true)) => $b.emit_lo12(mnemonic, &operands, dest),

@@ -14,6 +14,7 @@ mod register;
 mod relative;
 mod selector;
 mod system;
+pub mod text;
 mod vector;
 
 use core::fmt;
@@ -60,6 +61,18 @@ pub struct Code(u16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Mnemonic(u16);
+
+impl Mnemonic {
+    #[doc(hidden)]
+    pub fn resolve_address(self, operands: &mut [Operand]) {
+        if self.takes_target()
+            && let Some(last) = operands.last_mut()
+            && let Operand::Immediate(address) = *last
+        {
+            *last = Operand::Address(address);
+        }
+    }
+}
 
 struct Form {
     value: u32,
