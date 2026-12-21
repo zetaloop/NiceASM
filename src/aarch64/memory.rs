@@ -1,5 +1,5 @@
 use super::{
-    Error, Modifier, ModifierKind, RegOperand, Register, RegisterClass, vector::VectorForm,
+    Error, Imm, Modifier, ModifierKind, RegOperand, Register, RegisterClass, vector::VectorForm,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -11,16 +11,16 @@ pub enum Writeback {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Offset {
-    Immediate(i64),
+    Immediate(Imm),
     /// The signed coefficient written before `MUL VL`.
-    VectorLength(i64),
+    VectorLength(Imm),
     Register(RegOperand),
 }
 
 macro_rules! offsets {
     ($($kind:ty),*) => {
         $(impl From<$kind> for Offset {
-            fn from(value: $kind) -> Self { Self::Immediate(value as i64) }
+            fn from(value: $kind) -> Self { Self::Immediate(Imm::new(value as u64)) }
         })*
     };
 }
@@ -31,7 +31,7 @@ impl TryFrom<u64> for Offset {
     type Error = core::num::TryFromIntError;
 
     fn try_from(value: u64) -> Result<Self, Self::Error> {
-        i64::try_from(value).map(Self::Immediate)
+        i64::try_from(value).map(Self::from)
     }
 }
 
@@ -39,7 +39,7 @@ impl TryFrom<usize> for Offset {
     type Error = core::num::TryFromIntError;
 
     fn try_from(value: usize) -> Result<Self, Self::Error> {
-        i64::try_from(value).map(Self::Immediate)
+        i64::try_from(value).map(Self::from)
     }
 }
 
@@ -211,7 +211,7 @@ impl AddressForm {
         let mut memory = self.read(bits);
         if matches!(self.offset,OffsetForm::Register{field,optional:true,..} if bits>>field &31==31)
         {
-            memory.offset = Offset::Immediate(0);
+            memory.offset = Offset::Immediate(Imm::ZERO);
         }
         memory
     }
@@ -235,7 +235,7 @@ impl AddressForm {
         };
         let offset = match self.offset {
             OffsetForm::Unsigned { wire, shift } => {
-                Offset::Immediate(i64::from(super::operand::extract(wire, bits).0) << shift)
+                Offset::from(i64::from(super::operand::extract(wire, bits).0) << shift)
             }
             OffsetForm::Vector(index) => Offset::Register(index.read(bits)),
             OffsetForm::VectorLength {
@@ -250,7 +250,7 @@ impl AddressForm {
                 } else {
                     raw as i32
                 };
-                Offset::VectorLength(i64::from(value) * i64::from(scale))
+                Offset::VectorLength((i64::from(value) * i64::from(scale)).into())
             }
             OffsetForm::Register { field, shift, .. } => Offset::Register(RegOperand::modified(
                 Register {
@@ -261,9 +261,9 @@ impl AddressForm {
                 shift,
             )),
             OffsetForm::Multiple { start, mask, unit } => {
-                Offset::Immediate(i64::from(unit) << ((bits >> start) as u8 & mask))
+                Offset::from(i64::from(unit) << ((bits >> start) as u8 & mask))
             }
-            OffsetForm::Fixed(offset) => Offset::Immediate(i64::from(offset)),
+            OffsetForm::Fixed(offset) => Offset::from(offset),
             OffsetForm::Immediate {
                 start,
                 width,
@@ -273,7 +273,7 @@ impl AddressForm {
                 let raw = (bits >> start) & ((1 << width) - 1);
                 let negative = sign.map_or(0, |s| i64::from((bits >> s) & 1) << width);
                 let value = i64::from(raw) - negative;
-                Offset::Immediate(value << shift)
+                Offset::from(value << shift)
             }
             OffsetForm::Indexed {
                 index,
@@ -317,9 +317,9 @@ impl AddressForm {
         };
         let (bits, mask) = match (self.offset, mem.offset) {
             (OffsetForm::Unsigned { wire, shift }, Offset::Immediate(bytes))
-                if bytes >= 0 && bytes & ((1 << shift) - 1) == 0 =>
+                if bytes.signed() >= 0 && bytes.value() & ((1 << shift) - 1) == 0 =>
             {
-                super::operand::deposit(wire, (bytes >> shift) as u64).ok_or(Error::Operand)?
+                super::operand::deposit(wire, bytes.value() >> shift).ok_or(Error::Operand)?
             }
             (OffsetForm::Vector(index), Offset::Register(r)) => index.encode(r)?,
             (
@@ -329,8 +329,9 @@ impl AddressForm {
                     scale,
                     signed,
                 },
-                Offset::VectorLength(v) | Offset::Immediate(v @ 0),
+                Offset::VectorLength(v) | Offset::Immediate(v @ Imm::ZERO),
             ) => {
+                let v = v.signed();
                 let scale = i64::from(scale);
                 let raw = v / scale;
                 let limit = 1i64 << (width - u8::from(signed));
@@ -354,15 +355,19 @@ impl AddressForm {
                     optional: true,
                     ..
                 },
-                Offset::Immediate(0),
+                Offset::Immediate(Imm::ZERO),
             ) => (31 << field, 31 << field),
             (OffsetForm::Multiple { start, mask, unit }, Offset::Immediate(n)) => {
                 let field = (0..=mask)
-                    .find(|s| i64::from(unit) << s == n)
+                    .find(|s| i64::from(unit) << s == n.signed())
                     .ok_or(Error::Operand)?;
                 (u32::from(field) << start, u32::from(mask) << start)
             }
-            (OffsetForm::Fixed(offset), Offset::Immediate(n)) if n == i64::from(offset) => (0, 0),
+            (OffsetForm::Fixed(offset), Offset::Immediate(n))
+                if n.signed() == i64::from(offset) =>
+            {
+                (0, 0)
+            }
             (
                 OffsetForm::Immediate {
                     start,
@@ -372,6 +377,7 @@ impl AddressForm {
                 },
                 Offset::Immediate(bytes),
             ) => {
+                let bytes = bytes.signed();
                 let value = bytes >> shift;
                 let limit = 1i64 << width;
                 if value << shift != bytes

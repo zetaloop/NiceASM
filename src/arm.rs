@@ -197,6 +197,38 @@ impl fmt::Display for Condition {
     }
 }
 
+/// An integer operand before the encoding selects its element width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Imm([u8; 8]);
+
+impl Imm {
+    pub const ZERO: Self = Self::new(0);
+
+    pub const fn new(value: u64) -> Self {
+        Self(value.to_le_bytes())
+    }
+
+    pub const fn value(self) -> u64 {
+        u64::from_le_bytes(self.0)
+    }
+
+    pub const fn signed(self) -> i64 {
+        i64::from_le_bytes(self.0)
+    }
+}
+
+impl From<u64> for Imm {
+    fn from(value: u64) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<i64> for Imm {
+    fn from(value: i64) -> Self {
+        Self(value.to_le_bytes())
+    }
+}
+
 /// An exact floating-point operand value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FloatImm([u8; 8]);

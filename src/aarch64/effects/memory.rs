@@ -242,14 +242,16 @@ impl MemoryAddress {
 
     pub(super) fn vector(m: Memory, unit: VectorUnit, bytes: u32) -> Self {
         match m.offset {
-            Offset::VectorLength(0) => Self::Base(Memory::new(m.base, i64::from(bytes))),
+            Offset::VectorLength(crate::arm::Imm::ZERO) => {
+                Self::Base(Memory::new(m.base, i64::from(bytes)))
+            }
             Offset::VectorLength(n) => Self::Scalable {
                 base: m.base.register,
                 unit,
-                coefficient: n as i16,
+                coefficient: n.signed() as i16,
                 bytes: bytes as i32,
             },
-            Offset::Immediate(n) => Self::Base(Memory::new(m.base, n + i64::from(bytes))),
+            Offset::Immediate(n) => Self::Base(Memory::new(m.base, n.signed() + i64::from(bytes))),
             Offset::Register(index) if bytes != 0 => Self::Displaced {
                 base: m.base.register,
                 index,
@@ -320,7 +322,7 @@ impl MemoryAddress {
             return Some(value);
         }
         let delta = match m.offset {
-            Offset::Immediate(n) => n as u64,
+            Offset::Immediate(n) => n.value(),
             Offset::Register(index) => {
                 let raw = if index.register.root() == Some(m.base.register) {
                     value

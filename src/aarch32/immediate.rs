@@ -1,26 +1,8 @@
-use super::{Error, FloatImm, Instruction, Operand};
-
-/// An integer operand before the encoding selects its element width.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Imm([u8; 8]);
+use super::{Error, FloatImm, Imm, Instruction, Operand};
 
 impl Imm {
-    pub const fn new(value: u64) -> Self {
-        Self(value.to_le_bytes())
-    }
-
-    pub const fn value(self) -> u64 {
-        u64::from_le_bytes(self.0)
-    }
-
     pub(super) fn sized(self, bits: u32) -> Result<u64, Error> {
         crate::arm::sized(self.value(), bits).ok_or(Error::Operand)
-    }
-}
-
-impl From<u64> for Imm {
-    fn from(value: u64) -> Self {
-        Self::new(value)
     }
 }
 

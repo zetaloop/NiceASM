@@ -3,7 +3,7 @@ use core::num::NonZeroU8;
 use super::register::RegisterView;
 use super::vector::VectorForm;
 use super::{
-    AddressForm, Barrier, Condition, Error, FloatImm, Hint, Instruction, Memory, Prefetch,
+    AddressForm, Barrier, Condition, Error, FloatImm, Hint, Imm, Instruction, Memory, Prefetch,
     RegOperand, Register, RegisterClass, RegisterForm, Selector, SysReg,
 };
 
@@ -17,7 +17,7 @@ impl ImmShift {
     pub const fn operand(self, value: u64, amount: u8) -> Operand {
         match NonZeroU8::new(amount) {
             Some(shift) => Operand::ShiftedImmediate(ShiftedImm {
-                value,
+                value: Imm::new(value),
                 shift,
                 kind: self,
             }),
@@ -28,9 +28,16 @@ impl ImmShift {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ShiftedImm {
-    pub value: u64,
+    value: Imm,
     pub shift: NonZeroU8,
     pub kind: ImmShift,
+}
+
+impl ShiftedImm {
+    /// The immediate before the shift is applied.
+    pub const fn value(self) -> u64 {
+        self.value.value()
+    }
 }
 
 impl From<ShiftedImm> for Operand {
@@ -618,7 +625,7 @@ impl Slot {
                     ),
                     Operand::Immediate(v) if kind == ImmShift::Lsl => (v, 0),
                     Operand::ShiftedImmediate(imm) if imm.kind == kind => {
-                        (imm.value, imm.shift.get())
+                        (imm.value(), imm.shift.get())
                     }
                     _ => return Err(Error::Operand),
                 };

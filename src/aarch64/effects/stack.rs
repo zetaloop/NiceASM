@@ -90,7 +90,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             None => Some(0),
             Some(Stack::Writeback(Operand::Memory(m))) => {
                 let delta = match m.offset {
-                    Offset::Immediate(n) => n,
+                    Offset::Immediate(n) => n.signed(),
                     Offset::Register(r) => input::scalar(e.values, r.into())? as i64,
                     Offset::VectorLength(_) => unreachable!(),
                 };
@@ -138,7 +138,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 n.wrapping_mul(length.into())
             }
             (_, Operand::Immediate(n)) => n,
-            (_, Operand::ShiftedImmediate(n)) => n.value << n.shift.get(),
+            (_, Operand::ShiftedImmediate(n)) => n.value() << n.shift.get(),
             (_, Operand::Register(r)) => {
                 let value = if r.register.root() == base.root() {
                     left

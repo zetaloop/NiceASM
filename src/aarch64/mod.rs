@@ -21,7 +21,7 @@ use core::fmt;
 
 pub use crate::Runs;
 pub use crate::arm::features::Feature;
-pub use crate::arm::{Condition, Flag, FloatImm};
+pub use crate::arm::{Condition, Flag, FloatImm, Imm};
 use alias::Spelling;
 pub use alias::{AssemblyTarget, Preferred, assemble};
 pub use block::{

@@ -255,9 +255,9 @@ fn array(out: &mut impl fmt::Write, slice: ArraySlice) -> fmt::Result {
 
 fn offset(out: &mut impl fmt::Write, offset: super::Offset) -> fmt::Result {
     match offset {
-        super::Offset::Immediate(value) => immediate(out, value as u64),
+        super::Offset::Immediate(value) => immediate(out, value.value()),
         super::Offset::VectorLength(value) => {
-            immediate(out, value as u64)?;
+            immediate(out, value.value())?;
             out.write_str(", mul vl")
         }
         super::Offset::Register(r) => r.write(out),
@@ -272,7 +272,8 @@ impl Memory {
             && (self.writeback == Writeback::Pre
                 || !matches!(
                     self.offset,
-                    super::Offset::Immediate(0) | super::Offset::VectorLength(0)
+                    super::Offset::Immediate(super::Imm::ZERO)
+                        | super::Offset::VectorLength(super::Imm::ZERO)
                 ))
         {
             out.write_str(", ")?;
@@ -388,7 +389,7 @@ impl Operand {
                 }
             }
             Self::ShiftedImmediate(imm) => {
-                immediate(out, imm.value)?;
+                immediate(out, imm.value())?;
                 out.write_str(match imm.kind {
                     ImmShift::Lsl => ", lsl #",
                     ImmShift::Msl => ", msl #",

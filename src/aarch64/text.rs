@@ -101,7 +101,7 @@ fn instruction(
                         return Err("invalid page offset");
                     }
                     low = Some(label);
-                    Offset::Immediate(0)
+                    Offset::from(0)
                 } else {
                     address_offset(s, modifier)?
                 };
@@ -341,8 +341,8 @@ fn address_offset(s: &str, modifier: Option<&str>) -> text::Result<Offset> {
     if let Some(value) = integer(unhash(s)) {
         let n = i64::try_from(value).map_err(|_| "offset out of range")?;
         return match modifier {
-            None => Ok(Offset::Immediate(n)),
-            Some(m) if m.eq_ignore_ascii_case("mul vl") => Ok(Offset::VectorLength(n)),
+            None => Ok(Offset::from(n)),
+            Some(m) if m.eq_ignore_ascii_case("mul vl") => Ok(Offset::VectorLength(n.into())),
             _ => Err("invalid address modifier"),
         };
     }

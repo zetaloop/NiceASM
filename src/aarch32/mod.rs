@@ -19,7 +19,7 @@ pub use crate::arm::barrier::{
 };
 pub use crate::arm::features::Feature;
 pub use crate::arm::state::{StateAccess, StateOperation, StateResource};
-pub use crate::arm::{Access, Condition, Flag, FloatImm, MemoryDirection, MemoryOrder};
+pub use crate::arm::{Access, Condition, Flag, FloatImm, Imm, MemoryDirection, MemoryOrder};
 use alias::Binding;
 pub use alias::{Assembly, AssemblyTarget, Preferred, ThumbWidth, assemble};
 pub use block::{
@@ -33,7 +33,6 @@ pub use effects::{
     MemoryRange, Mode, RegisterAccess, RegisterInput, RegisterValues, Snapshot, Storage,
 };
 use immediate::Expansion;
-pub use immediate::Imm;
 pub use it::{ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};
 pub use memory::{Memory, Offset, Writeback};

@@ -65,7 +65,7 @@ pub(super) fn encode_mask(value: u64, width: u32) -> Option<u32> {
 pub(super) fn wide_value(op: Operand, width: u32, invert: bool) -> u64 {
     let value = match op {
         Operand::Immediate(v) => v,
-        Operand::ShiftedImmediate(imm) => imm.value << imm.shift.get(),
+        Operand::ShiftedImmediate(imm) => imm.value() << imm.shift.get(),
         _ => unreachable!(),
     };
     (if invert { !value } else { value }) & low(width)
