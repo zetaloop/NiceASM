@@ -305,5 +305,5 @@ macro_rules! aarch32 {
     (@operand $n:ident) => {Some(const {$crate::aarch32::Operand::from_name(stringify!($n)).expect(concat!("unknown operand ",stringify!($n)))})};
     (@operand # $v:block) => {i128::try_from($v).ok().filter(|n| (i64::MIN as i128..=u64::MAX as i128).contains(n)).map(|n| $crate::aarch32::Operand::from(n as u64))};
     (@operand $(#)? $n:literal) => { Some($crate::aarch32::Operand::from($n)) };
-    ($block:expr; $($source:tt)*) => { $crate::__niceasm!(aarch32 aarch32 $block; $($source)* ;) };
+    ($block:expr; $($source:tt)*) => { $crate::__niceasm!(aarch32 $block; $($source)* ;) };
 }

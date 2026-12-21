@@ -7,7 +7,7 @@ NiceASM is a `no_std` Rust library for decoding, editing, assembling and relocat
 | Cargo feature | Instruction sets | Rust module | Assembly macro |
 | --- | --- | --- | --- |
 | `x86` (default) | 16-, 32- and 64-bit x86 | `niceasm::x86` | `x86!` |
-| `aarch64` | A64 | `niceasm::aarch64` | `a64!` |
+| `aarch64` | A64 | `niceasm::aarch64` | `aarch64!` |
 | `aarch32` | A32 and Thumb (T32) | `niceasm::aarch32` | `aarch32!` |
 
 Features can be combined. For example, `cargo build --no-default-features --features aarch32` builds just the AArch32 backend.
@@ -45,16 +45,16 @@ record.edit(|inst| inst.set_operand(0, Register::RDX.into())).unwrap();
 assert_eq!(record.bytes(), &[0x48, 0x8b, 0x51, 0x08]);
 ```
 
-### Assemble an A64 block
+### Assemble an AArch64 block
 
-Enable the `aarch64` feature to use `a64!`. The block resolves `done` to the address of `ret` during layout.
+Enable the `aarch64` feature to use `aarch64!`. The block resolves `done` to the address of `ret` during layout.
 
 ```rust
-use niceasm::aarch64::Block;
+use niceasm::aarch64;
 
-let mut block = Block::new();
+let mut block = aarch64::Block::new();
 let done = block.label();
-niceasm::a64!(block;
+aarch64!(block;
     cmp w0, w1;
     b.eq @{done};
     mov w0, #0;
@@ -65,7 +65,7 @@ assert_eq!(layout.label_ip(done), Some(0x100c));
 assert_eq!(&bytes[4..8], &0x54000040u32.to_le_bytes()); // b.eq +8
 ```
 
-### Decode and inspect an A32 instruction
+### Decode and inspect an AArch32 instruction
 
 With `aarch32` enabled, inspect the operands of `add r0, r1, r2` and the corresponding register accesses.
 

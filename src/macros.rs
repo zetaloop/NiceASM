@@ -14,7 +14,7 @@ pub(crate) use immediates;
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __niceasm {
-    ($arch:ident $emit:ident $block:expr; $(
+    ($arch:ident $block:expr; $(
         $(@ $($local:ident)? $({$external:expr})? :)*
         $(
             $(.)? $op:ident $(.$suffix:tt)*
@@ -28,7 +28,7 @@ macro_rules! __niceasm {
             $(=> $config:expr)?
         )? ;
     )*) => {
-        $crate::__niceasm!(@lines $arch $emit $block; [$($($(stringify!($local),)?)*)*]
+        $crate::__niceasm!(@lines $arch $block; [$($($(stringify!($local),)?)*)*]
         $(
             $(@($($local)? $({$external})?))*
             $([$op $(.$suffix)*
@@ -40,7 +40,7 @@ macro_rules! __niceasm {
             ])?;
         )*)
     };
-    (@lines $arch:ident $emit:ident $block:expr; $names:tt $(
+    (@lines $arch:ident $block:expr; $names:tt $(
         $(@($label:tt))* $([$($row:tt)+])?;
     )*) => {{
         let block: &mut $crate::$arch::Block = {
@@ -51,7 +51,7 @@ macro_rules! __niceasm {
         let _ = &labels;
         $(
             $(block.place($crate::__niceasm!(@get ($names labels) $label));)*
-            $($crate::__niceasm!(@row $arch $emit block ($names labels) $($row)+);)?
+            $($crate::__niceasm!(@row $arch block ($names labels) $($row)+);)?
         )*
     }};
     (@get $labels:tt {$value:expr}) => { $value };
@@ -77,23 +77,23 @@ macro_rules! __niceasm {
     (@target $arch:ident $labels:tt $name:tt $($offset:tt)*) => {
         $crate::$arch::Target::from($crate::__niceasm!(@get $labels $name)) $($offset)*
     };
-    (@row x86 $emit:ident $b:ident $labels:tt align ($n:tt)) => {
+    (@row x86 $b:ident $labels:tt align ($n:tt)) => {
         $b.align($n)
     };
-    (@row $arch:ident $emit:ident $b:ident $labels:tt balign ($n:tt)) => {
+    (@row $arch:ident $b:ident $labels:tt balign ($n:tt)) => {
         $b.align($n)
     };
-    (@row $arch:ident $emit:ident $b:ident $labels:tt align ($n:tt)) => {
-        $crate::__niceasm!(@row $arch $emit $b $labels p2align ($n))
+    (@row $arch:ident $b:ident $labels:tt align ($n:tt)) => {
+        $crate::__niceasm!(@row $arch $b $labels p2align ($n))
     };
-    (@row $arch:ident $emit:ident $b:ident $labels:tt p2align ($n:tt)) => {
+    (@row $arch:ident $b:ident $labels:tt p2align ($n:tt)) => {
         $b.align(1u32.checked_shl($n).unwrap_or(0))
     };
-    (@row $arch:ident $emit:ident $b:ident $labels:tt byte $(($v:tt))+) => {
+    (@row $arch:ident $b:ident $labels:tt byte $(($v:tt))+) => {
         $b.bytes(&[$($v),+])
     };
-    (@row $arch:ident $emit:ident $b:ident $labels:tt $($row:tt)*) => {
-        $crate::$emit!(@row $b $labels $($row)*)
+    (@row $arch:ident $b:ident $labels:tt $($row:tt)*) => {
+        $crate::$arch!(@row $b $labels $($row)*)
     };
     (@reg $arch:ident {$reg:expr}) => { $reg };
     (@reg $arch:ident $reg:ident) => {

@@ -107,5 +107,5 @@ macro_rules! x86 {
     (@disp - $v:literal) => { i64::try_from({ let n: i128 = $v; -n }).ok() };
     (@disp + {$v:expr}) => { i64::try_from($v).ok() };
     (@disp - {$v:expr}) => { i128::try_from($v).ok().and_then(i128::checked_neg).and_then(|n| i64::try_from(n).ok()) };
-    ($block:expr; $($source:tt)*) => { $crate::__niceasm!(x86 x86 $block; $($source)* ;) };
+    ($block:expr; $($source:tt)*) => { $crate::__niceasm!(x86 $block; $($source)* ;) };
 }

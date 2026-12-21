@@ -5,7 +5,7 @@
 /// use niceasm::aarch64::Block;
 /// let mut b = Block::new();
 /// let message = b.label();
-/// niceasm::a64!(b;
+/// niceasm::aarch64!(b;
 ///     adrp x0, @{message};
 ///     add x0, x0, :lo12:@{message};
 ///     ret;
@@ -16,35 +16,35 @@
 /// assert_eq!(&bytes[layout.label_offset(message).unwrap()..], b"Hi\0");
 /// ```
 #[macro_export]
-macro_rules! a64 {
+macro_rules! aarch64 {
     (@row $b:ident $labels:tt $op:ident () $(=> $cpu:expr)?) => {
-        $crate::a64!(@emit $b $labels $op [] $(=> $cpu)?)
+        $crate::aarch64!(@emit $b $labels $op [] $(=> $cpu)?)
     };
     (@row $b:ident $labels:tt $op:ident $(.$cond:ident)? $(($($arg:tt)+))+ $(=> $cpu:expr)?) => {
-        $crate::a64!(@args $b $labels $op [$((.$cond))?] $(($($arg)+))+ $(=> $cpu)?)
+        $crate::aarch64!(@args $b $labels $op [$((.$cond))?] $(($($arg)+))+ $(=> $cpu)?)
     };
     // A post-index or a shift follows its operand after a comma.
     (@args $b:ident $labels:tt $op:ident [$($done:tt)*] ([$base:tt]) ($($offset:tt)+) $(=> $cpu:expr)?) => {
-        $crate::a64!(@emit $b $labels $op [$($done)* ([$base] , $($offset)+)] $(=> $cpu)?)
+        $crate::aarch64!(@emit $b $labels $op [$($done)* ([$base] , $($offset)+)] $(=> $cpu)?)
     };
     (@args $b:ident $labels:tt $op:ident [$($done:tt)*] ($($source:tt)+) ($kind:ident $(#)? $amount:literal) $(=> $cpu:expr)?) => {
-        $crate::a64!(@emit $b $labels $op [$($done)* (shift ($($source)+) $kind $amount)] $(=> $cpu)?)
+        $crate::aarch64!(@emit $b $labels $op [$($done)* (shift ($($source)+) $kind $amount)] $(=> $cpu)?)
     };
     (@args $b:ident $labels:tt $op:ident [$($done:tt)*] ($($source:tt)+) ($kind:ident $(#)? {$amount:expr}) $(=> $cpu:expr)?) => {
-        $crate::a64!(@emit $b $labels $op [$($done)* (shift ($($source)+) $kind {$amount})] $(=> $cpu)?)
+        $crate::aarch64!(@emit $b $labels $op [$($done)* (shift ($($source)+) $kind {$amount})] $(=> $cpu)?)
     };
     (@args $b:ident $labels:tt $op:ident [$($done:tt)*] ($($arg:tt)+) $($rest:tt)*) => {
-        $crate::a64!(@args $b $labels $op [$($done)* ($($arg)+)] $($rest)*)
+        $crate::aarch64!(@args $b $labels $op [$($done)* ($($arg)+)] $($rest)*)
     };
     (@args $b:ident $labels:tt $op:ident $args:tt $(=> $cpu:expr)?) => {
-        $crate::a64!(@emit $b $labels $op $args $(=> $cpu)?)
+        $crate::aarch64!(@emit $b $labels $op $args $(=> $cpu)?)
     };
     (@emit $b:ident $labels:tt $op:ident [$(($($arg:tt)+))*] $(=> $cpu:expr)?) => {'instruction: {
         let op = const { $crate::aarch64::Mnemonic::from_name(stringify!($op))
             .expect(concat!("unknown A64 mnemonic ", stringify!($op))) };
         let mut target: Option<($crate::aarch64::Target, bool)> = None;
         let mut operands: [$crate::aarch64::Operand; _] =
-            [$(match $crate::a64!(@input target $labels $($arg)+) {
+            [$(match $crate::aarch64!(@input target $labels $($arg)+) {
                 Some(op) => op,
                 None => break 'instruction $b.operand_error(),
             }),*];
@@ -76,34 +76,34 @@ macro_rules! a64 {
         Some($crate::aarch64::Operand::Memory($crate::aarch64::Memory::new(base, 0)))
     }};
     (@input $dst:ident $labels:tt [$base:tt, $($offset:tt)+] !) => {
-        $crate::a64!(@memory pre $base $($offset)+)
+        $crate::aarch64!(@memory pre $base $($offset)+)
     };
     (@input $dst:ident $labels:tt [$base:tt] , $($offset:tt)+) => {
-        $crate::a64!(@memory post $base $($offset)+)
+        $crate::aarch64!(@memory post $base $($offset)+)
     };
     (@input $dst:ident $labels:tt [$base:tt $(, $($offset:tt)+)?]) => {
-        $crate::a64!(@memory new $base $($($offset)+)?)
+        $crate::aarch64!(@memory new $base $($($offset)+)?)
     };
     (@memory $method:ident $base:tt $($offset:tt)*) => {{
         let base = $crate::__niceasm!(@reg aarch64 $base);
-        $crate::a64!(@offset $($offset)*).map(|offset|
+        $crate::aarch64!(@offset $($offset)*).map(|offset|
             $crate::aarch64::Operand::Memory($crate::aarch64::Memory::$method(base, offset)))
     }};
     (@offset) => { Some(0i64) };
     (@offset # {$v:expr}) => { i64::try_from($v).ok() };
     (@offset $(#)? $v:literal) => { Some({let n: i64 = $v; n}) };
     (@offset $reg:tt, $kind:ident # $n:tt) => {
-        Some($crate::a64!(@modified $reg $kind $n))
+        Some($crate::aarch64!(@modified $reg $kind $n))
     };
     (@offset $reg:tt, $kind:ident $($n:tt)?) => {
-        Some($crate::a64!(@modified $reg $kind $($n)?))
+        Some($crate::aarch64!(@modified $reg $kind $($n)?))
     };
     (@offset $reg:ident) => { Some($crate::__niceasm!(@reg aarch64 $reg)) };
     (@offset {$v:expr}) => { $crate::aarch64::Offset::try_from($v).ok() };
     (@modified $reg:tt $kind:ident $($n:tt)?) => {
         $crate::aarch64::RegOperand::modified($crate::__niceasm!(@reg aarch64 $reg),
             const { $crate::aarch64::ModifierKind::from_name(stringify!($kind)).expect("unknown register modifier") },
-            $crate::a64!(@amount $($n)?))
+            $crate::aarch64!(@amount $($n)?))
     };
     (@amount) => { 0 };
     (@amount {$v:expr}) => { $v };
@@ -117,8 +117,8 @@ macro_rules! a64 {
         Some($crate::aarch64::Operand::Immediate($crate::__niceasm!(@integer $v)))
     };
     (@input $dst:ident $labels:tt shift ($($source:tt)+) $kind:ident $amount:tt) => {{
-        let source = $crate::a64!(@input $dst $labels $($source)+);
-        let amount = $crate::a64!(@amount $amount);
+        let source = $crate::aarch64!(@input $dst $labels $($source)+);
+        let amount = $crate::aarch64!(@amount $amount);
         let name = const {
             let name = stringify!($kind);
             assert!($crate::aarch64::ModifierKind::from_name(name).is_some()
@@ -128,13 +128,13 @@ macro_rules! a64 {
         source.and_then(|op| op.modified(name, amount))
     }};
     (@input $dst:ident $labels:tt $($value:tt)+) => {
-        Some($crate::a64!(@operand $dst $labels $($value)+))
+        Some($crate::aarch64!(@operand $dst $labels $($value)+))
     };
     (@operand $dst:ident $labels:tt $reg:ident . $arr:tt $([$lane:expr])?) => {
         $crate::aarch64::Operand::Register($crate::aarch64::RegOperand::vector(
             $crate::__niceasm!(@reg aarch64 $reg),
             Some(const { $crate::aarch64::Arrangement::from_name(stringify!($arr)).expect("unknown vector arrangement") }),
-            $crate::a64!(@index $($lane)?)))
+            $crate::aarch64!(@index $($lane)?)))
     };
     (@index) => { None };
     (@index $lane:expr) => { Some($lane) };
@@ -163,5 +163,5 @@ macro_rules! a64 {
     (@operand $dst:ident $labels:tt $value:literal) => {
         $crate::aarch64::Operand::Immediate($crate::__niceasm!(@integer $value))
     };
-    ($block:expr; $($source:tt)*) => { $crate::__niceasm!(aarch64 a64 $block; $($source)* ;) };
+    ($block:expr; $($source:tt)*) => { $crate::__niceasm!(aarch64 $block; $($source)* ;) };
 }
