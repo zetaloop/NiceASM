@@ -54,11 +54,13 @@ impl RegisterBits {
             }
             let start = mask.trailing_zeros();
             let len = if self.stride == self.unit {
-                (mask >> start).trailing_ones()
+                let end = (mask | (mask - 1)).wrapping_add(1);
+                mask &= end;
+                end.trailing_zeros() - start
             } else {
+                mask &= mask - 1;
                 1
             };
-            mask &= !(u64::MAX >> (64 - len) << start);
             let first = u32::from(self.first) + start * u32::from(self.stride);
             Some(first..first + len * u32::from(self.unit))
         })
@@ -1228,11 +1230,12 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         core::iter::from_fn(move || {
             while entries.len() != 0 {
                 if let Some(r) = e.resolve(&mut entries, &mut resolved, values) {
-                    return Some(r.enclosing(e.env.code));
+                    return Some(r);
                 }
             }
             None
         })
+        .map(move |r| r.enclosing(e.env.code))
     }
 
     /// Named registers in selected save/restore components. Component numbers follow CPUID leaf 0DH.
