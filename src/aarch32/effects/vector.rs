@@ -1,5 +1,6 @@
 use super::super::{
-    Access, Offset, Operand, RegList, Register, Storage, SysReg, VReg, Writeback, generated,
+    Access, Instruction, Offset, Operand, RegList, Register, Storage, SysReg, VReg, Writeback,
+    generated,
 };
 use super::{
     Condition, Effects, Inputs, Part, RegisterAccess, RegisterInput, RegisterValues, Runs,
@@ -204,52 +205,40 @@ impl<V, C> Effects<'_, V, C> {
             }
         }
     }
+}
 
-    pub(super) fn packed(
-        &self,
-        inputs: Inputs,
-        width: u8,
-        conditional: bool,
-        emit: &mut impl FnMut(RegisterAccess),
-    ) {
-        let i = self.instruction;
+impl Inputs {
+    fn reads(self, i: &Instruction, width: u8) -> [(Storage, u128); 3] {
+        let first = match self {
+            Self::Accumulate | Self::Interleaved(_) | Self::Complex(_) | Self::Words(_) => 0,
+            _ => 1,
+        };
         let mut reads = [(Storage::Vector(VReg::Q0), 0u128); 3];
-        for (index, op) in i.operands().take(3).enumerate() {
-            if index == 0
-                && !matches!(
-                    inputs,
-                    Inputs::Accumulate
-                        | Inputs::Interleaved(_)
-                        | Inputs::Complex(_)
-                        | Inputs::Words(_)
-                )
-            {
-                continue;
-            }
-            let (r, mask) = match op {
-                Operand::Vector(r) => {
+        for index in first..3 {
+            let (r, mask) = match i.operand(index) {
+                Some(Operand::Vector(r)) => {
                     let all = u128::MAX >> (128 - r.bits());
-                    let odd = match inputs {
-                        Inputs::Complex(pos) if index == 1 => Some(i.fields & (1 << pos) != 0),
-                        Inputs::Interleaved(high) if index != 0 => Some(high),
+                    let odd = match self {
+                        Self::Complex(pos) if index == 1 => Some(i.fields & (1 << pos) != 0),
+                        Self::Interleaved(high) if index != 0 => Some(high),
                         _ => None,
                     };
                     let mask = if let Some(high) = odd {
                         all & (repeated((1u128 << width) - 1, 2 * width)
                             << (u8::from(high) * width))
                     } else {
-                        match inputs {
-                            Inputs::Words(words) => (0..4).fold(0, |mask, word| {
+                        match self {
+                            Self::Words(words) => (0..4).fold(0, |mask, word| {
                                 if words[index] & (1 << word) != 0 {
                                     mask | (u128::from(u32::MAX) << (word * 32))
                                 } else {
                                     mask
                                 }
                             }),
-                            Inputs::Magnitude => all & !(repeated(1, width) << (width - 1)),
-                            Inputs::Narrow => all & repeated((1u128 << width) - 1, 2 * width),
-                            Inputs::Estimate => all & repeated(0x1ff << 23, 32),
-                            Inputs::Extract => {
+                            Self::Magnitude => all & !(repeated(1, width) << (width - 1)),
+                            Self::Narrow => all & repeated((1u128 << width) - 1, 2 * width),
+                            Self::Estimate => all & repeated(0x1ff << 23, 32),
+                            Self::Extract => {
                                 let Some(Operand::Immediate(n)) = i.operand(3) else {
                                     unreachable!()
                                 };
@@ -261,8 +250,8 @@ impl<V, C> Effects<'_, V, C> {
                     };
                     (r, mask)
                 }
-                Operand::Lane(r, lane) => {
-                    let size = if matches!(inputs, Inputs::Complex(_)) {
+                Some(Operand::Lane(r, lane)) => {
+                    let size = if matches!(self, Self::Complex(_)) {
                         2 * width
                     } else {
                         width
@@ -279,15 +268,22 @@ impl<V, C> Effects<'_, V, C> {
             slot.0 = storage;
             slot.1 |= mask << r.bit_offset();
         }
+        reads
+    }
+}
+
+impl<V, C> Effects<'_, V, C> {
+    pub(super) fn packed(
+        &self,
+        inputs: Inputs,
+        width: u8,
+        conditional: bool,
+        emit: &mut impl FnMut(RegisterAccess),
+    ) {
+        let i = self.instruction;
         let access = RegisterAccess::direction(false, conditional);
-        for (storage, mask) in reads {
-            for bits in Runs::from_mask(mask) {
-                emit(RegisterAccess {
-                    storage,
-                    access,
-                    bits,
-                });
-            }
+        for (storage, mask) in inputs.reads(i, width) {
+            RegisterAccess::mask(storage, access, mask, emit);
         }
         emit(self.part(0, Part::Full, RegisterAccess::direction(true, conditional)));
         if i.code.cumulative_saturation(i) {

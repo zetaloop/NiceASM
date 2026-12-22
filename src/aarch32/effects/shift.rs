@@ -153,12 +153,12 @@ impl<V: RegisterValues, C> Effects<'_, V, C> {
             (possible & !source) << src.bit_offset(),
             emit,
         );
-        RegisterAccess::mask(
+        emit(RegisterAccess::new(
             d.storage(),
             RegisterAccess::direction(true, conditional),
-            view(d) << d.bit_offset(),
-            emit,
-        );
+            d.bit_offset(),
+            u32::from(d.bits()),
+        ));
         if qc {
             RegisterAccess::mask(
                 Storage::System(SysReg::FPSCR),

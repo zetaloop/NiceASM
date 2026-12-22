@@ -51,7 +51,7 @@ impl Bank {
 }
 
 impl<V, C> Effects<'_, V, C> {
-    pub(super) fn banked(&self, conditional: bool, emit: &mut impl FnMut(RegisterAccess)) {
+    pub(super) fn banked(&self, conditional: bool) -> impl Iterator<Item = RegisterAccess> {
         let (reg, bank, load) = match (self.instruction.operand(0), self.instruction.operand(1)) {
             (Some(Operand::Register(r)), Some(Operand::Banked(b))) => (r, b, true),
             (Some(Operand::Banked(b)), Some(Operand::Register(r))) => (r, b, false),
@@ -86,11 +86,12 @@ impl<V, C> Effects<'_, V, C> {
                 });
             }
         }
-        if let Some(storage) = active {
-            emit(RegisterAccess::word(storage, load, maybe));
-        }
-        for target in Bank::members(targets) {
-            emit(RegisterAccess::word(Storage::Banked(target), !load, maybe));
-        }
+        active
+            .into_iter()
+            .map(move |s| RegisterAccess::word(s, load, maybe))
+            .chain(
+                Bank::members(targets)
+                    .map(move |r| RegisterAccess::word(Storage::Banked(r), !load, maybe)),
+            )
     }
 }

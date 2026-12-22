@@ -414,13 +414,11 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         }
         let plan = self.instruction.code.register_plan();
         let (flags, execute, count) = self.evaluate(!matches!(plan.rule, Rule::None));
-        for (mask, access) in [
-            (flags.read & !flags.conditional_read, Access::Read),
-            (flags.conditional_read, Access::ConditionalRead),
-            (flags.written & !flags.conditional_write, Access::Write),
-            (flags.conditional_write, Access::ConditionalWrite),
-        ] {
-            RegisterAccess::mask(Storage::Cpsr, access, mask, &mut emit);
+        if flags.read != 0 {
+            flags.cpsr(false, &mut emit);
+        }
+        if flags.written != 0 {
+            flags.cpsr(true, &mut emit);
         }
         if execute == Some(false) || plan.scalar && !self.scalar_enabled() {
             return;
@@ -459,7 +457,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             }
             Rule::Branch { link, relative } => self.branch(link, relative, conditional, &mut emit),
             Rule::CompareBranch(nonzero) => self.compare_branch(nonzero, conditional, &mut emit),
-            Rule::Banked => self.banked(conditional, &mut emit),
+            Rule::Banked => self.banked(conditional).for_each(emit),
             Rule::Coprocessor => self.coprocessor(conditional, &inputs, &mut emit),
             Rule::Entry(entry) => self.exception(entry, conditional, &mut emit),
             Rule::Halt => self.halt(conditional, &mut emit),
@@ -495,6 +493,21 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
 }
 
 impl FlagEffects {
+    fn cpsr(self, write: bool, emit: &mut impl FnMut(RegisterAccess)) {
+        let (all, maybe) = if write {
+            (self.written, self.conditional_write)
+        } else {
+            (self.read, self.conditional_read)
+        };
+        for (bits, conditional) in [(all & !maybe, false), (maybe, true)] {
+            RegisterAccess::mask(
+                Storage::Cpsr,
+                RegisterAccess::direction(write, conditional),
+                bits,
+                emit,
+            );
+        }
+    }
     fn guard(&mut self, taken: Option<bool>) {
         match taken {
             Some(true) => {}
