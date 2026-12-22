@@ -41,19 +41,24 @@ macro_rules! __niceasm {
         )*)
     };
     (@lines $arch:ident $block:expr; $names:tt $(
-        $(@($label:tt))* $([$($row:tt)+])?;
+        $(@($label:tt))* $([$op:ident $($args:tt)*])?;
     )*) => {{
         let block: &mut $crate::$arch::Block = {
             use ::core::borrow::BorrowMut as _;
             ($block).borrow_mut()
         };
+        $crate::__niceasm!(@reserve $arch block; $($(@ $label)* $($op)?;)*);
         let labels = $names.map(|_: &str| block.label());
         let _ = &labels;
         $(
             $(block.place($crate::__niceasm!(@get ($names labels) $label));)*
-            $($crate::__niceasm!(@row $arch block ($names labels) $($row)+);)?
+            $($crate::__niceasm!(@row $arch block ($names labels) $op $($args)*);)?
         )*
     }};
+    (@reserve aarch64 $b:ident; $($rows:tt)*) => {
+        $crate::aarch64!(@reserve $b; $($rows)*)
+    };
+    (@reserve $arch:ident $b:ident; $($rows:tt)*) => {};
     (@get $labels:tt {$value:expr}) => { $value };
     (@get ($names:tt $labels:ident) $name:ident) => {
         $labels[const {

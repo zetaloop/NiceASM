@@ -259,9 +259,11 @@ impl Block {
         (self.nodes.len(), &mut self.sources)
     }
 
-    fn reserve_entries(&mut self, n: usize) {
-        self.data.reserve(4 * n);
-        self.nodes.reserve(2 * n);
+    #[doc(hidden)]
+    #[inline]
+    pub fn reserve_assembly(&mut self, nodes: usize, words: usize) {
+        self.nodes.reserve(nodes);
+        self.data.reserve(4 * words);
     }
 
     /// Whether no code, data, or pending emission has been appended.
@@ -353,7 +355,7 @@ impl Block {
 
     /// Imports a sequence and binds direct transfers between its entries.
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
-        self.reserve_entries(entries.len());
+        self.reserve_assembly(2 * entries.len(), entries.len());
         let map = self.map_entries(entries);
         for (entry, &label) in entries.iter().zip(map.labels()) {
             self.place(label).push_mapped(&map, entry);
@@ -784,7 +786,7 @@ pub fn relocate_blocks<E: BlockEntry>(
         .enumerate()
         .map(|(i, (list, _))| {
             let mut block = Block::new();
-            block.reserve_entries(list.len());
+            block.reserve_assembly(2 * list.len(), list.len());
             map.extend(list.iter().map(|e| (e.entry().0, block.label())), |l| {
                 (i, l).into()
             });
