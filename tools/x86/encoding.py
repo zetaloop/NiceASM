@@ -214,9 +214,11 @@ def vector_pages(
         if evex
         else ("Bitness", "Memory", "Reg", "Rm", "Reserved", "R", "Addr16")
     )
-    # Field tags occupy the space above Code IDs. VEX reserves bit 15 for ModRM.
+    # EVEX terminals can hold a base Code indexed by VL. VEX reserves bit 15 for ModRM.
     bits = 16 if evex else 15
-    capacity = ((1 << bits) - len(code_ids)) // len(axes)
+    vl_flag = 1 << (len(code_ids) - 1).bit_length()
+    terminals = 2 * vl_flag if evex else len(code_ids)
+    capacity = ((1 << bits) - terminals) // len(axes)
     if capacity < 1:
         raise ValueError("Vector dispatch index overflow")
     shift = capacity.bit_length() - 1
@@ -249,6 +251,15 @@ def vector_pages(
         )
         if len(set(branches)) == 1:
             return branches[0]
+        if axis == "Vl":
+            base = branches[0]
+            if 0 < base < len(code_ids) - 2 and branches == (
+                base,
+                base + 1,
+                base + 2,
+                0,
+            ):
+                return vl_flag | base
         if (axis, branches) not in nodes:
             if len(edges) % 2:
                 edges.append(0)
@@ -280,12 +291,18 @@ def vector_pages(
     opcode_pages(text, "Head", maps)
     text.append(f"static EDGES: [u16;{len(edges)}] = {edges};")
     arms = [f"{tag} => {fields[axis][1]}," for tag, axis in enumerate(axes, tag_base)]
+    resolve = ""
+    if evex:
+        resolve = f"""if id & {vl_flag} != 0 {{
+            if state.vl == 3 {{ return Err(DecodeError::InvalidInstruction); }}
+            id = (id & {vl_flag - 1}) + u16::from(state.vl);
+        }}"""
     text.append(f"""
         impl Head {{
             #[inline]
             pub(crate) fn identify(self, state: &crate::x86::decoder::State) -> Result<(Code, &'static Form), DecodeError> {{
                 let mut id = {"self.0" if evex else "self.0 & 0x7fff"};
-                while id >= {len(code_ids)} {{
+                while id >= {tag_base << shift if evex else len(code_ids)} {{
                     let row = usize::from(id & {(1 << shift) - 1});
                     let value = match id >> {shift} {{
                         {"".join(arms)}
@@ -293,7 +310,7 @@ def vector_pages(
                     }};
                     id = EDGES[row * 2 + usize::from(value)];
                 }}
-                let code = Code(id);
+                {resolve}let code = Code(id);
                 let index = code.encoding_index().ok_or(DecodeError::InvalidInstruction)?;
                 Ok((code, &FORMS[index - Code::{"EVEX" if evex else "VEX"}_START]))
             }}
