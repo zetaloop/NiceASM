@@ -1003,8 +1003,13 @@ impl Instruction {
     }
 
     #[inline]
+    pub(super) fn memory_shape(&self) -> (u16, Option<Broadcast>) {
+        self.code().memory_shape(self.flags & (1 << BROADCAST) != 0)
+    }
+
+    #[inline]
     pub(super) fn memory(&self) -> Memory {
-        let (size, broadcast) = self.code().memory_shape(self.flags & (1 << BROADCAST) != 0);
+        let (size, broadcast) = self.memory_shape();
         Memory {
             size,
             broadcast,

@@ -192,10 +192,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
                     entries = current;
                     return Some(item);
                 }
-                if let Some(item) = self
-                    .context()
-                    .memory_use(u, uses, &self.values, &mut padlock)
-                {
+                if let Some(item) = self.memory_use(u, uses, &mut padlock) {
                     return Some(item);
                 }
             }
@@ -743,22 +740,20 @@ impl Effects<'_> {
             }),
         })
     }
+}
 
-    fn memory_use<V: super::RegisterValues>(
-        self,
-        u: &Use,
-        uses: &[Use],
-        values: &V,
-        padlock: &mut PadLock,
-    ) -> Option<MemoryAccess> {
+impl<V: super::RegisterValues> Effects<'_, V> {
+    #[inline(never)]
+    fn memory_use(&self, u: &Use, uses: &[Use], padlock: &mut PadLock) -> Option<MemoryAccess> {
         use Register as R;
+        let values = &self.values;
         let i = self.instruction;
         let env = self.env;
-        let size = self.address_size();
+        let size = self.context().address_size();
         let nesting = || (i.values[1] & 31) as u16;
         let (origin, mut access) = if let Location::When(key) = u.0 {
             let (origin, when) = generated::memory::GUARDED[usize::from(key)];
-            (origin, self.qualify(when, u.1)?)
+            (origin, self.context().qualify(when, u.1)?)
         } else {
             (u.0, u.1)
         };
@@ -771,7 +766,7 @@ impl Effects<'_> {
                 R::SS,
                 off.into(),
             )),
-            _ => self.derived_address(origin, uses)?,
+            _ => self.context().derived_address(origin, uses)?,
         };
         let conditional = |a| match a {
             Access::Read => Access::ConditionalRead,
@@ -791,8 +786,11 @@ impl Effects<'_> {
         let mask = match u.2 {
             Extent::Predicated(_) | Extent::Conditional | Extent::Elements(..) => {
                 let read = |input| values.read(input);
-                let selection =
-                    u.2.selection(i, self.status_register(), V::PROVIDED.then_some(&read));
+                let selection = u.2.selection(
+                    i,
+                    self.context().status_register(),
+                    V::PROVIDED.then_some(&read),
+                );
                 match selection.active() {
                     Some(false) => return None,
                     None => access = conditional(access),
@@ -855,7 +853,7 @@ impl Effects<'_> {
                 MemoryRange::Within(bytes as u16)
             }
             Extent::Message => {
-                let input = self.hash_input(V::PROVIDED.then_some(values));
+                let input = self.context().hash_input(V::PROVIDED.then_some(values));
                 *padlock = PadLock::Digest(input.digest);
                 match input.data {
                     Some(false) => return None,
@@ -877,7 +875,8 @@ impl Effects<'_> {
             }
             Extent::Cipher => {
                 if matches!(padlock, PadLock::Empty) {
-                    *padlock = PadLock::Cipher(self.cipher(V::PROVIDED.then_some(values)));
+                    *padlock =
+                        PadLock::Cipher(self.context().cipher(V::PROVIDED.then_some(values)));
                 }
                 let PadLock::Cipher(c) = padlock else {
                     unreachable!()
@@ -911,20 +910,17 @@ impl Effects<'_> {
             Extent::Bytes(n) => MemoryRange::Bytes(n),
             Extent::Within(n) => MemoryRange::Within(n),
             Extent::Operand | Extent::Predicated(_) | Extent::Conditional => {
-                let m = i.memory();
+                let (size, broadcast) = i.memory_shape();
                 if let Some(mask) = mask {
-                    if m.broadcast.is_some() {
-                        MemoryRange::Bytes(m.size)
+                    if broadcast.is_some() {
+                        MemoryRange::Bytes(size)
                     } else {
-                        MemoryRange::MaskedSpan {
-                            mask,
-                            bytes: m.size,
-                        }
+                        MemoryRange::MaskedSpan { mask, bytes: size }
                     }
-                } else if m.size == 0 {
+                } else if size == 0 {
                     MemoryRange::Dynamic
                 } else {
-                    MemoryRange::Bytes(m.size)
+                    MemoryRange::Bytes(size)
                 }
             }
             Extent::Elements(_, bytes, lanes, layout) => {
