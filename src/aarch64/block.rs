@@ -424,34 +424,30 @@ impl Block {
         self.add(inst, Some(target.into()), true)
     }
 
-    fn assembled(
+    #[doc(hidden)]
+    pub fn prepared(
         &mut self,
-        mnemonic: impl AssemblyTarget,
-        operands: &[Operand],
-        target: Option<Target>,
-    ) -> Option<Instruction> {
-        match Instruction::assemble(mnemonic, operands) {
-            Ok(i) => Some(i),
+        inst: Result<Instruction, Error>,
+        target: Option<(Target, bool)>,
+    ) -> &mut Self {
+        match inst {
+            Ok(i) => match target {
+                None => self.push(i),
+                Some((t, false)) => self.push_target(i, t),
+                Some((t, true)) => self.push_lo12(i, t),
+            },
             Err(e) => {
-                self.nodes
-                    .push(Node::Error(BlockErrorKind::Encode(e), target));
-                None
+                self.nodes.push(Node::Error(
+                    BlockErrorKind::Encode(e),
+                    target.map(|(t, _)| t),
+                ));
+                self
             }
         }
     }
 
-    #[doc(hidden)]
-    pub fn operand_error(&mut self) -> &mut Self {
-        self.nodes
-            .push(Node::Error(BlockErrorKind::Encode(Error::Operand), None));
-        self
-    }
-
     pub fn emit(&mut self, mnemonic: impl AssemblyTarget, operands: &[Operand]) -> &mut Self {
-        if let Some(i) = self.assembled(mnemonic, operands, None) {
-            self.push(i);
-        }
-        self
+        self.prepared(Instruction::assemble(mnemonic, operands), None)
     }
 
     /// Assembles the complete operand list and replaces its PC-relative target.
@@ -462,10 +458,10 @@ impl Block {
         target: impl Into<Target>,
     ) -> &mut Self {
         let target = target.into();
-        if let Some(i) = self.assembled(mnemonic, operands, Some(target)) {
-            self.push_target(i, target);
-        }
-        self
+        self.prepared(
+            Instruction::assemble(mnemonic, operands),
+            Some((target, false)),
+        )
     }
 
     /// Assembles the complete operand list and binds its page-offset field.
@@ -476,10 +472,10 @@ impl Block {
         target: impl Into<Target>,
     ) -> &mut Self {
         let target = target.into();
-        if let Some(i) = self.assembled(mnemonic, operands, Some(target)) {
-            self.push_lo12(i, target);
-        }
-        self
+        self.prepared(
+            Instruction::assemble(mnemonic, operands),
+            Some((target, true)),
+        )
     }
 
     /// Appends a direct branch with a single target operand.
@@ -489,17 +485,11 @@ impl Block {
         target: impl Into<Target>,
     ) -> &mut Self {
         let target = target.into();
-        if let Some(i) = self.assembled(mnemonic, &[Operand::Address(0)], Some(target)) {
-            if i.branch_target().is_some() {
-                self.push_target(i, target);
-            } else {
-                self.nodes.push(Node::Error(
-                    BlockErrorKind::Encode(Error::Operand),
-                    Some(target),
-                ));
-            }
+        let inst = Instruction::assemble(mnemonic, &[Operand::Address(0)]);
+        if matches!(inst, Ok(i) if i.branch_target().is_none()) {
+            return self.prepared(Err(Error::Operand), Some((target, false)));
         }
-        self
+        self.prepared(inst, Some((target, false)))
     }
 
     fn add(&mut self, input: impl BlockInput, target: Option<Target>, exact: bool) -> &mut Self {

@@ -47,7 +47,7 @@ macro_rules! __niceasm {
             use ::core::borrow::BorrowMut as _;
             ($block).borrow_mut()
         };
-        $crate::__niceasm!(@reserve $arch block; $($(@ $label)* $($op)?;)*);
+        $crate::__niceasm!(@reserve $arch block; $($(@ $label)* $([$op $($args)*])?;)*);
         let labels = $names.map(|_: &str| block.label());
         let _ = &labels;
         $(

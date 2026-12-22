@@ -17,13 +17,12 @@
 /// ```
 #[macro_export]
 macro_rules! aarch64 {
-    (@reserve $b:ident; $($(@ $label:tt)* $($op:ident)?;)*) => {{
+    (@reserve $b:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {{
         // Consecutive position-independent words share one layout node.
         let (nodes, words) = const {
             let mut rows: &[bool] = &[$(
                 $({ let _ = stringify!($label); false },)*
-                $(matches!($crate::aarch64::Mnemonic::from_name(stringify!($op)),
-                    Some(op) if !op.takes_target()),)?
+                $($crate::aarch64!(@row [] () $op $($args)*),)?
             )*];
             let (mut nodes, mut words, mut fixed) = (0, 0, false);
             while let Some((&word, rest)) = rows.split_first() {
@@ -36,128 +35,180 @@ macro_rules! aarch64 {
         };
         $b.reserve_assembly(nodes, words);
     }};
-    (@row $b:ident $labels:tt $op:ident () $(=> $cpu:expr)?) => {
-        $crate::aarch64!(@emit $b $labels $op [] $(=> $cpu)?)
+    (@row [] () byte $($args:tt)*) => { false };
+    (@row [] () align $($args:tt)*) => { false };
+    (@row [] () balign $($args:tt)*) => { false };
+    (@row [] () p2align $($args:tt)*) => { false };
+    (@row $b:tt $labels:tt $op:ident () $(=> $cpu:expr)?) => {
+        $crate::aarch64!(@emit ($b $labels $op $(=> $cpu)?) [] [])
     };
-    (@row $b:ident $labels:tt $op:ident $(.$cond:ident)? $(($($arg:tt)+))+ $(=> $cpu:expr)?) => {
-        $crate::aarch64!(@args $b $labels $op [$((.$cond))?] $(($($arg)+))+ $(=> $cpu)?)
+    (@row $b:tt $labels:tt $op:ident $(.$cond:ident)? $(($($arg:tt)+))+ $(=> $cpu:expr)?) => {
+        $crate::aarch64!(@args ($b $labels $op $(=> $cpu)?) [] $((.$cond))? $(($($arg)+))+)
+    };
+    // The target value is independent of the operand used for selection.
+    (@args $ctx:tt [$($done:tt)*] (@ $($target:tt)+)) => {
+        $crate::aarch64!(@emit $ctx [$($done)* ([] Some($crate::aarch64::Operand::Address(0)))] [false $($target)+])
+    };
+    (@args $ctx:tt [$($done:tt)*] (:lo12:@ $($target:tt)+)) => {
+        $crate::aarch64!(@emit $ctx [$($done)* ([] Some($crate::aarch64::Operand::Immediate(0)))] [true $($target)+])
+    };
+    (@args $ctx:tt $done:tt ([$base:tt, :lo12:@ $($target:tt)+])) => {
+        $crate::aarch64!(@args $ctx $done ([$base]) [true $($target)+])
     };
     // A post-index or a shift follows its operand after a comma.
-    (@args $b:ident $labels:tt $op:ident [$($done:tt)*] ([$base:tt]) ($($offset:tt)+) $(=> $cpu:expr)?) => {
-        $crate::aarch64!(@emit $b $labels $op [$($done)* ([$base] , $($offset)+)] $(=> $cpu)?)
+    (@args $ctx:tt $done:tt ([$base:tt]) ($($offset:tt)+)) => {
+        $crate::aarch64!(@memory ($ctx $done [] Post $base) $($offset)+)
     };
-    (@args $b:ident $labels:tt $op:ident [$($done:tt)*] ($($source:tt)+) ($kind:ident $(#)? $amount:literal) $(=> $cpu:expr)?) => {
-        $crate::aarch64!(@emit $b $labels $op [$($done)* (shift ($($source)+) $kind $amount)] $(=> $cpu)?)
+    (@args $ctx:tt $done:tt ([$base:tt, $($offset:tt)+] !) $($tail:tt)*) => {
+        $crate::aarch64!(@memory ($ctx $done [$($tail)*] Pre $base) $($offset)+)
     };
-    (@args $b:ident $labels:tt $op:ident [$($done:tt)*] ($($source:tt)+) ($kind:ident $(#)? {$amount:expr}) $(=> $cpu:expr)?) => {
-        $crate::aarch64!(@emit $b $labels $op [$($done)* (shift ($($source)+) $kind {$amount})] $(=> $cpu)?)
+    (@args $ctx:tt $done:tt ([$base:tt $(, $($offset:tt)+)?]) $($tail:tt)*) => {
+        $crate::aarch64!(@memory ($ctx $done [$($tail)*] None $base) $($($offset)+)?)
     };
-    (@args $b:ident $labels:tt $op:ident [$($done:tt)*] ($($arg:tt)+) $($rest:tt)*) => {
-        $crate::aarch64!(@args $b $labels $op [$($done)* ($($arg)+)] $($rest)*)
+    (@args $ctx:tt $done:tt ($($source:tt)+) ($kind:ident $(#)? $amount:literal)) => {
+        $crate::aarch64!(@input ($ctx $done [] ($kind $amount)) $($source)+)
     };
-    (@args $b:ident $labels:tt $op:ident $args:tt $(=> $cpu:expr)?) => {
-        $crate::aarch64!(@emit $b $labels $op $args $(=> $cpu)?)
+    (@args $ctx:tt $done:tt ($($source:tt)+) ($kind:ident $(#)? {$amount:expr})) => {
+        $crate::aarch64!(@input ($ctx $done [] ($kind $amount, @)) $($source)+)
     };
-    (@emit $b:ident $labels:tt $op:ident [$(($($arg:tt)+))*] $(=> $cpu:expr)?) => {'instruction: {
-        let op = const { $crate::aarch64::Mnemonic::from_name(stringify!($op))
-            .expect(concat!("unknown A64 mnemonic ", stringify!($op))) };
-        let mut target: Option<($crate::aarch64::Target, bool)> = None;
-        let mut operands: [$crate::aarch64::Operand; _] =
-            [$(match $crate::aarch64!(@input target $labels $($arg)+) {
+    (@args $ctx:tt $done:tt ($($arg:tt)+) $($tail:tt)*) => {
+        $crate::aarch64!(@input ($ctx $done [$($tail)*]) $($arg)+)
+    };
+    (@args $ctx:tt $done:tt $([$($binding:tt)*])?) => {
+        $crate::aarch64!(@emit $ctx $done [$($($binding)*)?])
+    };
+    // Only the final address or a binding can split a run of fixed words.
+    (@input (([] () $($op:tt)*) $done:tt [$($tail:tt)*] $($shift:tt)*) $($value:tt)*) => {
+        $crate::aarch64!(@args ([] () $($op)*) $done $($tail)*)
+    };
+    // An identifier in the dependency list is a static register. `@` and braces require Rust values.
+    (@input $next:tt # {$value:expr}) => {
+        $crate::aarch64!(@take $next [@] i128::try_from($value).ok()
+            .filter(|&n| (i64::MIN as i128..=u64::MAX as i128).contains(&n))
+            .map(|n| $crate::aarch64::Operand::Immediate(n as u64)))
+    };
+    (@input $next:tt {$value:expr}) => {
+        $crate::aarch64!(@take $next [@] Some($crate::aarch64::Operand::from($value)))
+    };
+    (@input $next:tt $reg:ident . $arr:tt [$lane:literal]) => {
+        $crate::aarch64!(@take $next [] Some($crate::aarch64!(@operand $reg.$arr[$lane])))
+    };
+    (@input $next:tt $reg:ident . $arr:tt [$lane:expr]) => {
+        $crate::aarch64!(@take $next [@] Some($crate::aarch64!(@operand $reg.$arr[$lane])))
+    };
+    (@input $next:tt $(#)? $value:literal) => {
+        $crate::aarch64!(@take $next [] Some($crate::aarch64::Operand::Immediate($crate::__niceasm!(@integer $value))))
+    };
+    (@input $next:tt $($value:tt)+) => {
+        $crate::aarch64!(@take $next [] Some($crate::aarch64!(@operand $($value)+)))
+    };
+    (@take ($ctx:tt [$($done:tt)*] [$($tail:tt)*]) $deps:tt $v:expr) => {
+        $crate::aarch64!(@args $ctx [$($done)* ($deps $v)] $($tail)*)
+    };
+    (@take ($ctx:tt $done:tt [] ($kind:ident $amount:expr $(, $live:tt)?)) [$($deps:tt)*] $v:expr) => {
+        $crate::aarch64!(@take ($ctx $done []) [$($deps)* $($live)?] {
+            let source = $v;
+            let amount = $amount;
+            let name = const {
+                let name = stringify!($kind);
+                assert!($crate::aarch64::ModifierKind::from_name(name).is_some()
+                    || name.eq_ignore_ascii_case("msl"), "unknown modifier");
+                name
+            };
+            match source { Some(op) => op.modified(name, amount), None => None }
+        })
+    };
+    (@memory (([] () $($op:tt)*) $done:tt [] $wb:ident $base:tt) $($offset:tt)*) => { true };
+    (@memory $next:tt) => { $crate::aarch64!(@memory $next 0) };
+    (@memory $next:tt # {$v:expr}) => {
+        $crate::aarch64!(@address $next [@] i64::try_from($v).ok().map($crate::aarch64::Offset::from))
+    };
+    (@memory $next:tt $(#)? $v:literal) => {
+        $crate::aarch64!(@address $next [] Some({
+            let n: i64 = $v;
+            $crate::aarch64::Offset::Immediate($crate::aarch64::Imm::new(n as u64))
+        }))
+    };
+    (@memory $next:tt {$v:expr}) => {
+        $crate::aarch64!(@address $next [@] $crate::aarch64::Offset::try_from($v).ok())
+    };
+    (@memory $next:tt $r:ident) => {
+        $crate::aarch64!(@address $next [] Some($crate::aarch64::Offset::Register($crate::aarch64!(@base $r))))
+    };
+    (@memory $next:tt $reg:tt, $kind:ident # $n:tt) => {
+        $crate::aarch64!(@memory $next $reg, $kind $n)
+    };
+    (@memory $next:tt $reg:tt, $kind:ident {$n:expr}) => {
+        $crate::aarch64!(@index $next [$reg @] $reg $kind $n)
+    };
+    (@memory $next:tt $reg:tt, $kind:ident $($n:literal)?) => {
+        $crate::aarch64!(@index $next [$reg] $reg $kind $crate::aarch64!(@amount $($n)?))
+    };
+    (@amount) => { 0 };
+    (@amount $n:literal) => { $n };
+    (@index $next:tt $deps:tt $reg:tt $kind:ident $n:expr) => {
+        $crate::aarch64!(@address $next $deps Some($crate::aarch64::Offset::Register(
+            $crate::aarch64::RegOperand::modified($crate::__niceasm!(@reg aarch64 $reg),
+                const { $crate::aarch64::ModifierKind::from_name(stringify!($kind)).expect("unknown register modifier") }, $n))))
+    };
+    (@base $r:ident) => { $crate::aarch64::RegOperand::vector($crate::__niceasm!(@reg aarch64 $r), None, None) };
+    (@base {$r:expr}) => { $crate::aarch64::RegOperand::from($r) };
+    (@address ($ctx:tt $done:tt $tail:tt $wb:ident $base:tt) [$($deps:tt)*] $offset:expr) => {
+        $crate::aarch64!(@take ($ctx $done $tail) [$base $($deps)*] {
+            let base = $crate::aarch64!(@base $base);
+            match $offset {
+                Some(offset) => Some($crate::aarch64::Operand::Memory($crate::aarch64::Memory {
+                    base, offset, writeback: $crate::aarch64::Writeback::$wb,
+                })),
+                None => None,
+            }
+        })
+    };
+    (@emit ([] () $op:ident $($cpu:tt)*) $ops:tt [$low:tt $($target:tt)+]) => { false };
+    (@emit ([] () $op:ident $($cpu:tt)*) $ops:tt []) => { !$crate::aarch64!(@name $op).takes_target() };
+    (@emit ($b:ident $labels:tt $op:ident) [$( ([$($id:ident)*] $arg:expr) )*] $binding:tt) => {{
+        let inst = const { 'request: {
+            let name = $crate::aarch64!(@name $op);
+            break 'request $crate::aarch64::Instruction::template(name, &mut [$(match $arg {
                 Some(op) => op,
-                None => break 'instruction $b.operand_error(),
-            }),*];
-        op.resolve_address(&mut operands);
-        let mnemonic = (op $(,$cpu)?);
-        break 'instruction match target {
-            Some((dest, true)) => $b.emit_lo12(mnemonic, &operands, dest),
-            Some((dest, false)) => $b.emit_target(mnemonic, &operands, dest),
-            None => $b.emit(mnemonic, &operands),
-        }
+                None => break 'request Err($crate::aarch64::Error::Operand),
+            }),*])
+        }};
+        $b.prepared(inst, $crate::aarch64!(@target $labels $binding))
     }};
-    (@operand $dst:ident $labels:tt .$cond:ident) => {
+    (@emit ($b:ident $labels:tt $op:ident $(=> $cpu:expr)?) [$( ($deps:tt $arg:expr) )*] $binding:tt) => {'instruction: {
+        let mut operands: [$crate::aarch64::Operand; _] = [$(match $arg {
+            Some(op) => op,
+            None => break 'instruction $b.prepared(Err($crate::aarch64::Error::Operand), None),
+        }),*];
+        let target = $crate::aarch64!(@target $labels $binding);
+        let name = $crate::aarch64!(@name $op);
+        name.resolve_address(&mut operands);
+        break 'instruction $b.prepared($crate::aarch64::Instruction::assemble((name $(,$cpu)?), &operands), target)
+    }};
+    (@name $op:ident) => {
+        const { $crate::aarch64::Mnemonic::from_name(stringify!($op))
+            .expect(concat!("unknown A64 mnemonic ", stringify!($op))) }
+    };
+    (@target $labels:tt []) => { None };
+    (@target $labels:tt [$low:tt $($dest:tt)+]) => {
+        Some(($crate::__niceasm!(@target aarch64 $labels $($dest)+), $low))
+    };
+    (@operand .$cond:ident) => {
         $crate::aarch64::Operand::Condition(const {
             $crate::aarch64::Condition::from_name(stringify!($cond))
                 .expect(concat!("unknown condition ", stringify!($cond)))
         })
     };
-    (@operand $dst:ident $labels:tt @$name:tt $($offset:tt)*) => {{
-        $dst = Some(($crate::__niceasm!(@target aarch64 $labels $name $($offset)*), false));
-        $crate::aarch64::Operand::Address(0)
-    }};
-    (@operand $dst:ident $labels:tt :lo12:@$name:tt $($offset:tt)*) => {{
-        $dst = Some(($crate::__niceasm!(@target aarch64 $labels $name $($offset)*), true));
-        $crate::aarch64::Operand::Immediate(0)
-    }};
-    (@input $dst:ident $labels:tt [$base:tt, :lo12:@$name:tt $($offset:tt)*]) => {{
-        let base = $crate::__niceasm!(@reg aarch64 $base);
-        $dst = Some(($crate::__niceasm!(@target aarch64 $labels $name $($offset)*), true));
-        Some($crate::aarch64::Operand::Memory($crate::aarch64::Memory::new(base, 0)))
-    }};
-    (@input $dst:ident $labels:tt [$base:tt, $($offset:tt)+] !) => {
-        $crate::aarch64!(@memory pre $base $($offset)+)
-    };
-    (@input $dst:ident $labels:tt [$base:tt] , $($offset:tt)+) => {
-        $crate::aarch64!(@memory post $base $($offset)+)
-    };
-    (@input $dst:ident $labels:tt [$base:tt $(, $($offset:tt)+)?]) => {
-        $crate::aarch64!(@memory new $base $($($offset)+)?)
-    };
-    (@memory $method:ident $base:tt $($offset:tt)*) => {{
-        let base = $crate::__niceasm!(@reg aarch64 $base);
-        $crate::aarch64!(@offset $($offset)*).map(|offset|
-            $crate::aarch64::Operand::Memory($crate::aarch64::Memory::$method(base, offset)))
-    }};
-    (@offset) => { Some(0i64) };
-    (@offset # {$v:expr}) => { i64::try_from($v).ok() };
-    (@offset $(#)? $v:literal) => { Some({let n: i64 = $v; n}) };
-    (@offset $reg:tt, $kind:ident # $n:tt) => {
-        Some($crate::aarch64!(@modified $reg $kind $n))
-    };
-    (@offset $reg:tt, $kind:ident $($n:tt)?) => {
-        Some($crate::aarch64!(@modified $reg $kind $($n)?))
-    };
-    (@offset $reg:ident) => { Some($crate::__niceasm!(@reg aarch64 $reg)) };
-    (@offset {$v:expr}) => { $crate::aarch64::Offset::try_from($v).ok() };
-    (@modified $reg:tt $kind:ident $($n:tt)?) => {
-        $crate::aarch64::RegOperand::modified($crate::__niceasm!(@reg aarch64 $reg),
-            const { $crate::aarch64::ModifierKind::from_name(stringify!($kind)).expect("unknown register modifier") },
-            $crate::aarch64!(@amount $($n)?))
-    };
-    (@amount) => { 0 };
-    (@amount {$v:expr}) => { $v };
-    (@amount $v:literal) => { $v };
-    (@input $dst:ident $labels:tt # {$value:expr}) => {
-        i128::try_from($value).ok()
-            .filter(|&n| (i64::MIN as i128..=u64::MAX as i128).contains(&n))
-            .map(|n| $crate::aarch64::Operand::Immediate(n as u64))
-    };
-    (@input $dst:ident $labels:tt # $v:literal) => {
-        Some($crate::aarch64::Operand::Immediate($crate::__niceasm!(@integer $v)))
-    };
-    (@input $dst:ident $labels:tt shift ($($source:tt)+) $kind:ident $amount:tt) => {{
-        let source = $crate::aarch64!(@input $dst $labels $($source)+);
-        let amount = $crate::aarch64!(@amount $amount);
-        let name = const {
-            let name = stringify!($kind);
-            assert!($crate::aarch64::ModifierKind::from_name(name).is_some()
-                || name.eq_ignore_ascii_case("msl"), "unknown modifier");
-            name
-        };
-        source.and_then(|op| op.modified(name, amount))
-    }};
-    (@input $dst:ident $labels:tt $($value:tt)+) => {
-        Some($crate::aarch64!(@operand $dst $labels $($value)+))
-    };
-    (@operand $dst:ident $labels:tt $reg:ident . $arr:tt $([$lane:expr])?) => {
+    (@operand $reg:ident . $arr:tt $([$lane:expr])?) => {
         $crate::aarch64::Operand::Register($crate::aarch64::RegOperand::vector(
             $crate::__niceasm!(@reg aarch64 $reg),
             Some(const { $crate::aarch64::Arrangement::from_name(stringify!($arr)).expect("unknown vector arrangement") }),
-            $crate::aarch64!(@index $($lane)?)))
+            $crate::aarch64!(@lane $($lane)?)))
     };
-    (@index) => { None };
-    (@index $lane:expr) => { Some($lane) };
-    (@operand $dst:ident $labels:tt $reg:ident / $pred:ident) => {
+    (@lane) => { None };
+    (@lane $lane:expr) => { Some($lane) };
+    (@operand $reg:ident / $pred:ident) => {
         $crate::aarch64::Operand::Register($crate::aarch64::RegOperand::predicate(
             $crate::__niceasm!(@reg aarch64 $reg), const {
                 if stringify!($pred).eq_ignore_ascii_case("m") {
@@ -168,7 +219,7 @@ macro_rules! aarch64 {
                 }
             }))
     };
-    (@operand $dst:ident $labels:tt $name:ident) => {
+    (@operand $name:ident) => {
         const {
             if let Some(r) = $crate::aarch64::Register::from_name(stringify!($name)) {
                 $crate::aarch64::Operand::Register($crate::aarch64::RegOperand::vector(r, None, None))
@@ -177,10 +228,6 @@ macro_rules! aarch64 {
                     .expect(concat!("unknown register or condition ", stringify!($name))))
             }
         }
-    };
-    (@operand $dst:ident $labels:tt {$value:expr}) => { $crate::aarch64::Operand::from($value) };
-    (@operand $dst:ident $labels:tt $value:literal) => {
-        $crate::aarch64::Operand::Immediate($crate::__niceasm!(@integer $value))
     };
     ($block:expr; $($source:tt)*) => { $crate::__niceasm!(aarch64 $block; $($source)* ;) };
 }
