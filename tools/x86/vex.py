@@ -244,10 +244,12 @@ def generate(
             if len(low) > 1:
                 raise ValueError(code)
             p64 = options.get(2, next(iter(options.values())))[2]
+            # Outside 64-bit mode the prefix decoder already limits ModRM registers to 0..7.
+            p32 = p64 if role in ("R", "B") else next(iter(low), p64)
             if slot in v.memory:
                 assert role == "B"
                 role = "Rm"
-            props.append((role, (next(iter(low), p64), p64)))
+            props.append((role, (p32, p64)))
         shape_id = shapes.setdefault(
             (tuple(props), signatures[code], v.tail, v.index, v.flags), len(shapes)
         )
@@ -324,14 +326,18 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         writers[encode_fields(slots)].append(str(s))
         body = []
         roles = {r for r, _ in slots}
-        if "Memory" in roles or "Rm" in roles:
+        distinct = "Form::DISTINCT" in flags
+        last = []
+        if roles & {"Memory", "Rm"}:
             address = f"d.read_address(instruction,1,Register::{index},{tail})?;"
             if "Rm" in roles:
-                body.extend(
-                    ["let memory=d.state.mod_bits!=3;", f"if memory {{{address}}}"]
-                )
-            else:
+                body.append("let memory=d.state.mod_bits!=3;")
+                address = f"if memory {{{address}}}"
+            # A truncated displacement takes precedence over register errors.
+            if tail or distinct or any("Check" in policy for _, policy in slots):
                 body.append(address)
+            else:
+                last.append(address)
         if tail:
             body.append(
                 f"let tail=d.vex_tail::<{tail},{str('Form::IMMEDIATE' in flags).lower()}>()?;"
@@ -371,7 +377,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             signature, "memory" if "Rm" in roles else "Memory" in roles
         )
         body.append(f"instruction.decoded(code,{operand_layout},0);")
-        if "Form::DISTINCT" in flags:
+        if distinct:
             assert signature in {
                 ("Register", "Memory", "Register"),
                 ("Register", "Register", "Register"),
@@ -379,17 +385,12 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             body.append(
                 "if !form.distinct(instruction){return Err(DecodeError::InvalidInstruction);}"
             )
+        body.extend(last)
         decoder = (
-            "d"
-            if tail
-            or roles & {"R", "N", "B", "Rm", "Memory"}
-            or "Form::DISTINCT" in flags
-            else "_"
+            "d" if tail or roles & {"R", "N", "B", "Rm", "Memory"} or distinct else "_"
         )
         form_arg = (
-            "form"
-            if roles & {"R", "N", "B", "Rm", "S", "Fixed"} or "Form::DISTINCT" in flags
-            else "_"
+            "form" if roles & {"R", "N", "B", "Rm", "S", "Fixed"} or distinct else "_"
         )
         readers.append(
             f"impl Decode<Code> for Layout<{s}>{{type Params=Form;#[inline(always)]"
