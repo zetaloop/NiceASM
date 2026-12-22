@@ -674,9 +674,35 @@ impl Instruction {
     }
 
     #[inline]
+    fn slot(&self, index: usize) -> Option<Slot> {
+        (index < usize::from(self.header.layout.count)).then(|| self.header.layout.slots[index])
+    }
+
+    #[inline]
     pub fn operand(&self, index: usize) -> Option<Operand> {
-        (index < usize::from(self.header.layout.count))
-            .then(|| self.get_operand(index, self.header.layout.slots[index]))
+        Some(self.get_operand(index, self.slot(index)?))
+    }
+
+    /// The register at this explicit operand position, if any.
+    #[inline]
+    pub fn register(&self, index: usize) -> Option<Register> {
+        (self.slot(index)? == Slot::Register).then(|| self.registers[index])
+    }
+
+    /// The immediate at this operand position, including the second immediate of `ENTER`.
+    #[inline]
+    pub fn immediate(&self, index: usize) -> Option<u64> {
+        match self.slot(index)? {
+            Slot::Immediate => Some(self.values[0]),
+            Slot::Immediate2 => Some(self.values[1]),
+            _ => None,
+        }
+    }
+
+    /// Position of the explicit memory or address-generation operand for [`Self::address`].
+    #[inline]
+    pub fn memory_operand_index(&self) -> Option<usize> {
+        self.header.layout.memory_index()
     }
 
     /// The architectural role of an explicit operand, including merge masking.
@@ -706,10 +732,7 @@ impl Instruction {
 
     #[inline]
     pub fn set_operand(&mut self, index: usize, operand: Operand) -> Result<(), Error> {
-        if index >= usize::from(self.header.layout.count) {
-            return Err(Error::OperandIndex);
-        }
-        let slot = self.header.layout.slots[index];
+        let slot = self.slot(index).ok_or(Error::OperandIndex)?;
         match (slot, operand) {
             (Slot::Register, Operand::Memory(_)) | (Slot::Memory, Operand::Register(_)) => {
                 let memory = matches!(operand, Operand::Memory(_));

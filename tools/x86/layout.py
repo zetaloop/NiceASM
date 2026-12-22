@@ -107,7 +107,13 @@ def emit(names: list[str], signatures: dict[str, Shape], offsets: list[int]) -> 
         rows.append(f"[OperandLayout::{name(reg)},OperandLayout::{name(mem)}]")
 
     capacity = max(map(len, options))
-    text = ["impl OperandLayout {"]
+    positions = {slots.index("Memory") for slots in options if "Memory" in slots}
+    text = [
+        "impl OperandLayout {",
+        "#[inline] pub(crate) fn memory_index(&self)->Option<usize>{match self.slots{",
+        *(f"[{'_,' * i}Slot::Memory,..]=>Some({i})," for i in sorted(positions)),
+        "_=>None,}}",
+    ]
     for slots in options:
         padded = slots + ("Register",) * (capacity - len(slots))
         values = ",".join("Slot::" + s for s in padded)

@@ -1,4 +1,4 @@
-use super::{Access, Bitness, Effects, Mnemonic, Operand, Register, generated};
+use super::{Access, Bitness, Effects, Mnemonic, Operand, Register, RegisterInput, generated};
 
 pub(crate) enum StackRule {
     Adjust(i16),
@@ -23,24 +23,22 @@ impl<V: super::RegisterValues> Effects<'_, V> {
 impl Effects<'_> {
     fn stack_increment(self, values: &impl super::RegisterValues) -> Option<i64> {
         let i = self.instruction;
-        let imm = |n| match i.operand(n) {
-            Some(Operand::Immediate(v)) => Some(v),
-            _ => None,
-        };
         let writes_sp = || {
-            i.operands().enumerate().any(|(n, o)| {
-                matches!(o, Operand::Register(r) if r.enclosing(Bitness::Bits64) == Register::RSP)
+            (0..i.operands().len()).any(|n| {
+                i.register(n)
+                    .is_some_and(|r| r.enclosing(Bitness::Bits64) == Register::RSP)
                     && i.operand_access(n).is_some_and(Access::may_write)
             })
         };
         match generated::stack_rule(self) {
             StackRule::Unchanged => Some(0),
             StackRule::Adjust(n) => (!writes_sp()).then_some(n.into()),
-            StackRule::Enter(size) => {
-                Some(-i64::from(size) * (1 + (imm(1)? & 31) as i64) - i64::from(imm(0)? as u16))
-            }
+            StackRule::Enter(size) => Some(
+                -i64::from(size) * (1 + (i.immediate(1)? & 31) as i64)
+                    - i64::from(i.immediate(0)? as u16),
+            ),
             StackRule::Return(size) => {
-                Some(i64::from(size) + i64::from(imm(0).unwrap_or(0) as u16))
+                Some(i64::from(size) + i64::from(i.immediate(0).unwrap_or(0) as u16))
             }
             StackRule::Replace => None,
             StackRule::SystemCall => (self.env.fred_enabled() == Some(false)).then_some(0),
@@ -55,17 +53,15 @@ impl Effects<'_> {
                     Mnemonic::RETF => self.env.real_segments() == Some(true),
                     _ => self.env.mode == Some(super::Mode::Real),
                 };
-                real.then(|| i64::from(bytes) + i64::from(imm(0).unwrap_or(0) as u16))
+                real.then(|| i64::from(bytes) + i64::from(i.immediate(0).unwrap_or(0) as u16))
             }
             StackRule::Other if i.code().mnemonic() == Mnemonic::JMP_FAR => {
                 (self.far().task.max == 0).then_some(0)
             }
             StackRule::Other if !writes_sp() => Some(0),
             StackRule::Other => {
-                let Operand::Register(dest) = i.operand(0)? else {
-                    return None;
-                };
-                let same = |n| i.operand(n) == Some(Operand::Register(dest));
+                let dest = i.register(0)?;
+                let same = |n| i.register(n) == Some(dest);
                 let width = dest.bit_size(self.env.code)?;
                 let stack_width = u16::from(self.env.stack.bits());
                 if i.code().mnemonic() == Mnemonic::MOV && same(1) {
@@ -81,7 +77,10 @@ impl Effects<'_> {
                             return None;
                         }
                         let shift = 64 - stack_width;
-                        let v = ((self.scalar(i.operand(n)?, values)? << shift) as i64) >> shift;
+                        let value = i
+                            .immediate(n)
+                            .or_else(|| values.read(RegisterInput::Register(i.register(n)?)))?;
+                        let v = ((value << shift) as i64) >> shift;
                         Some(if i.code().mnemonic() == Mnemonic::SUB {
                             v.wrapping_neg()
                         } else {

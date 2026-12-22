@@ -1,6 +1,6 @@
 use super::{Decoder, EditError, FieldKind, Record};
 use crate::x86::{
-    EncodeError, Encoding, Error, Instruction, Memory, Operand, Register,
+    EncodeError, Encoding, Error, Instruction, Memory, Register,
     encoder::{Buffer, address_delta, branch_form, disp8, encode_into},
     generated::{evex, legacy, vex},
     instruction::MEMORY_SLOT,
@@ -186,9 +186,7 @@ impl Record {
 
     fn image(&self, mut inst: Instruction, slots: &Prefixes) -> Result<Image, EditError> {
         use FieldKind::*;
-        let mem = inst
-            .operands()
-            .position(|op| matches!(op, Operand::Memory(_)));
+        let mem = inst.memory_operand_index();
         let relative = inst
             .near_branch_target()
             .filter(|_| branch_form(inst.code()).is_some());
