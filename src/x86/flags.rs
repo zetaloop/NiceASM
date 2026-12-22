@@ -1,4 +1,7 @@
-use super::{Effects, generated};
+use super::{
+    Effects, RegisterValues,
+    generated::flags::{ACTIONS, CHECKS, IDS, RULES, leaf},
+};
 
 /// Possible actions on architectural RFLAGS bits. Actions can overlap across runtime outcomes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -81,32 +84,33 @@ pub(crate) enum EntryKind {
     Into,
 }
 
-impl<V: super::RegisterValues> Effects<'_, V> {
+impl<V: RegisterValues> Effects<'_, V> {
     /// Flag roles in the issuing context, including possible outcomes of runtime counts and conditions.
     pub fn flags(&self) -> FlagEffects {
-        self.context()
-            .flag_effects(V::PROVIDED.then_some(&self.values))
+        self.flag_effects(V::PROVIDED.then_some(&self.values))
+    }
+
+    pub(super) fn flag_effects(&self, values: Option<&impl RegisterValues>) -> FlagEffects {
+        match RULES[usize::from(IDS[self.instruction.code().0 as usize])] {
+            FlagRule::Plain(id) => ACTIONS[usize::from(id)],
+            rule => self.context().dynamic_flags(rule, values),
+        }
     }
 }
 
 impl Effects<'_> {
-    fn flag_rule(self) -> FlagRule {
-        use generated::flags::{IDS, RULES};
-        let inst = self.instruction;
-        let rule = RULES[usize::from(IDS[inst.code().0 as usize])];
-        if let FlagRule::Checked(id, guard) = rule {
-            if self.permitted(generated::flags::CHECKS[usize::from(guard)]) == Some(false) {
-                return FlagRule::Plain(0);
-            }
-            RULES[usize::from(id)]
-        } else {
-            rule
-        }
-    }
-
-    pub(super) fn flag_effects(self, values: Option<&impl super::RegisterValues>) -> FlagEffects {
+    fn dynamic_flags(
+        self,
+        mut rule: FlagRule,
+        values: Option<&impl RegisterValues>,
+    ) -> FlagEffects {
         use super::RegisterInput::Register;
-        let rule = self.flag_rule();
+        if let FlagRule::Checked(id, guard) = rule {
+            if self.permitted(CHECKS[usize::from(guard)]) == Some(false) {
+                return FlagEffects::default();
+            }
+            rule = RULES[usize::from(id)];
+        }
         let inst = self.instruction;
         let input = match rule {
             FlagRule::Shift(..) if inst.modifiers().no_flags => return FlagEffects::default(),
@@ -125,15 +129,11 @@ impl Effects<'_> {
 
     fn flag_result(self, rule: FlagRule, input: Option<u64>) -> FlagEffects {
         use FlagEffects as F;
-        let action = |id: u8| generated::flags::ACTIONS[usize::from(id)];
+        let action = |id: u8| ACTIONS[usize::from(id)];
         let inst = self.instruction;
         match rule {
             FlagRule::Checked(..) => unreachable!(),
-            FlagRule::Leaves(rows) => action(generated::flags::leaf(
-                rows[self.env.code as usize],
-                input,
-                self.env,
-            )),
+            FlagRule::Leaves(rows) => action(leaf(rows[self.env.code as usize], input, self.env)),
             FlagRule::Plain(id) => action(id),
             FlagRule::Bitness(ids) => action(ids[self.env.code as usize]),
             FlagRule::Suppress(a, b) => action(if inst.modifiers().no_flags { b } else { a }),
