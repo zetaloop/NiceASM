@@ -23,7 +23,7 @@ sys.argv[0] = str(Path(sys.argv[0]).absolute())
 
 def fetch(url: str) -> HTTPResponse:
     request = urllib.request.Request(
-        url, headers={"User-Agent": "niceasm (https://github.com/zetaloop/niceasm)"}
+        url, headers={"User-Agent": "NiceASM (https://github.com/zetaloop/NiceASM)"}
     )
     return urllib.request.urlopen(request)
 
