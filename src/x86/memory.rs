@@ -176,8 +176,9 @@ impl Selection {
 impl<V: super::RegisterValues> Effects<'_, V> {
     /// Architectural data accesses. Masked or repeated operations describe their range without
     /// enumerating the contents of runtime registers.
+    #[inline]
     pub fn memory(&self) -> impl Iterator<Item = MemoryAccess> {
-        let uses = generated::memory::uses(self.context(), self.values.selector());
+        let uses = generated::memory::uses(self);
         let mut entries = uses.iter();
         let mut far = None;
         let mut padlock = PadLock::default();

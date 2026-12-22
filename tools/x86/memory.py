@@ -532,11 +532,17 @@ def generate(
                         f"Conflicting memory effects: {name} {key} {easz} {uses}"
                     )
 
+    slots = {
+        name: n
+        for name in cases
+        for n, op in enumerate(codes[name].operands)
+        if op.memory
+    }
+
     def axes(name: str):
-        slot = next((n for n, op in enumerate(codes[name].operands) if op.memory), 0)
         return (
             "e.env.code as u8",
-            f"u8::from(e.instruction.memory_operand({slot}))",
+            f"u8::from(e.instruction.memory_operand({slots.get(name, 0)}))",
             "e.instruction.repeat_prefix()",
             "e.address_size() as u8 + 1",
         )
@@ -549,7 +555,28 @@ def generate(
         ),
         len(plans),
     )
-    ids, selectors = effect_ids(names, len(plans) + len(lookups), cases, axes, checks)
+    # A single memory plan and an empty register alternative need only the r/m slot.
+    shift = max(slots.values()).bit_length()
+    optional = {}
+    for name, slot in slots.items():
+        if name in checks:
+            continue
+        alternatives = set(), set()
+        for (_, memory, _, _), plan in cases[name].items():
+            alternatives[memory].add(plan)
+        reg, mem = alternatives
+        if reg == {0} and len(mem) == 1 and 0 not in mem:
+            (plan,) = mem
+            assert isinstance(plan, int) and plan < len(plans)
+            optional[name] = (plan << shift) | slot
+            del cases[name]
+
+    count = len(plans) + len(lookups)
+    ids, selectors = effect_ids(names, count, cases, axes, checks)
+    start = count + len(selectors)
+    for index, name in enumerate(names):
+        if name in optional:
+            ids[index] = start + optional[name]
     entries = []
     slices = []
     guarded = {}
@@ -573,7 +600,11 @@ def generate(
         f"static SPANS:[(u16,u8);{len(slices)}]=[{','.join(slices)}];\n"
         f"static RULES:[u{8 if max(ids) < 256 else 16};{len(ids)}]={ids};\n"
         + leaves.emit(lookups)
-        + f"fn plan(e:Effects<'_>)->usize{{match RULES[e.instruction.code().0 as usize]{{{arms}v=>usize::from(v)}}}}\n"
-        f"pub(crate) fn uses(e:Effects<'_>,input:Option<u64>)->&'static [Use]{{let id=plan(e);let id=if id<{len(plans)}{{id}}else{{selected(id,input,e.env)}};let (s,n)=SPANS[id];&USES[usize::from(s)..usize::from(s)+usize::from(n)]}}"
+        + f"fn plan(e:Effects<'_>,id:u16,input:Option<u64>)->usize{{let id=match id{{{arms}v=>usize::from(v)}};if id<{len(plans)}{{id}}else{{selected(id,input,e.env)}}}}\n"
+        "#[inline]pub(crate) fn uses<V:crate::x86::RegisterValues>(e:&Effects<'_,V>)->&'static [Use]{"
+        f"let rule=RULES[e.instruction.code().0 as usize];let id=if rule>={start}{{let value=rule-{start};"
+        f"if !e.instruction.memory_operand(usize::from(value&{(1 << shift) - 1})){{return &[];}}usize::from(value>>{shift})"
+        f"}}else if rule<{len(plans)}{{usize::from(rule)}}else{{plan(e.context(),rule,e.values.selector())}};"
+        "let (s,n)=SPANS[id];&USES[usize::from(s)..usize::from(s)+usize::from(n)]}"
     )
     return predicates
