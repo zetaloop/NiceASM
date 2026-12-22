@@ -704,7 +704,7 @@ class Form:
         kind = "Signed" if signed == "Sign" else "Unsigned"
         return f"Relative{{wire:{self.wire(*keys)},shift:{len(zeros)},kind:OffsetKind::{kind},invert:{invert},align:{str(align).lower()}}}"
 
-    def transform(self) -> str:
+    def transform(self) -> tuple[str, str | None]:
         # Identification already matched every fixed bit. Only the variable fields need work.
         steps = []
         if self.should:
@@ -716,12 +716,10 @@ class Form:
         if (sign := self.zero_sign()) != "0":
             steps.append(f"inst.fields |= {sign};")
         if "Slot::Address" in self.slots():
-            steps.append(
-                f"(inst.fields,inst.target)={self.relative()}.extract(inst.fields,pc);"
-            )
+            return "".join(steps), self.relative()
         if expansion := self.expansion():
             steps.append(f"{expansion}.normalize(inst);")
-        return "".join(steps)
+        return "".join(steps), None
 
     def predicate(self) -> str:
         if "ConditionPassed()" not in self.operation:
@@ -1371,10 +1369,19 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         )
     flags = [effects.flags(f) for f in rows]
     constraints = [f.execution_constraint() or "false" for f in rows]
-    transforms = {"": 0}
+    steps = [f.transform() for f in rows]
+    # Transform zero leaves the word intact. The next IDs also index the PC-relative rules.
+    transforms: dict[tuple[str, str | None], int] = {("", None): 0}
+    for step in steps:
+        if step[1] is not None:
+            transforms.setdefault(step, len(transforms))
+    relatives = [rule for _, rule in transforms if rule is not None]
+    lines.append(
+        f"static RELATIVES:[Relative;{len(relatives)}]=[{','.join(relatives)}];"
+    )
     lines.append(f"pub(super) static FORMS: [Form;{len(rows)}] = [")
-    for f, rule, constraint in zip(rows, flags, constraints, strict=True):
-        transform = transforms.setdefault(f.transform(), len(transforms))
+    for f, rule, constraint, step in zip(rows, flags, constraints, steps, strict=True):
+        transform = transforms.setdefault(step, len(transforms))
         lines.append(
             f"Form{{encoding:Encoding::{f.encoding},transform:{transform},value:{f.value | f.default:#x},mnemonic:Mnemonic::{f.mnemonic},predicate:Predicate::{f.predicate()},"
             f"has_flags:{str(rule != 'FlagEffects::default()').lower()},constrained_condition:{str(constraint != 'false').lower()}}},"
@@ -1383,9 +1390,18 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     lines.append(
         "pub(super) fn transform(inst:&mut Instruction,pc:u32,id:u8){let word=inst.fields;match id{"
     )
-    lines.extend(f"{i}=>{{{body}}}," for body, i in transforms.items() if body)
+    for (body, relative), i in transforms.items():
+        if relative is not None:
+            body += (
+                f"(inst.fields,inst.target)=RELATIVES[{i - 1}].extract(inst.fields,pc);"
+            )
+        if body:
+            lines.append(f"{i}=>{{{body}}},")
     lines.append("_=>unreachable!(),}}")
     lines.append("impl Code {")
+    lines.append(
+        "pub(super) fn relative(self)->Option<&'static Relative>{RELATIVES.get(usize::from(self.form().transform.wrapping_sub(1)))}"
+    )
     for method, selected in (
         ("copied_source", (f for f in rows if f.copied())),
         ("scalar_only", (f for f in rows if effects.scalar_only(f))),
@@ -1398,14 +1414,6 @@ def generate(source: Path, registers: Path, output: Path) -> None:
             "slots(self)->&'static [Slot]",
             ["&[" + ",".join(f.slots()) + "]" for f in rows],
             "&[]",
-        ),
-        (
-            "relative(self)->Option<Relative>",
-            [
-                f"Some({f.relative()})" if "Slot::Address" in f.slots() else "None"
-                for f in rows
-            ],
-            "None",
         ),
         ("reserved(self)->u32", [str(f.should) for f in rows], "0"),
         ("zero_sign(self,word:u32)->u32", [f.zero_sign() for f in rows], "0"),
