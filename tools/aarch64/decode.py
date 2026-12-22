@@ -7,7 +7,7 @@ type Patterns = dict[str, list[tuple[int, int, str]]]
 
 
 def identify(
-    index: ET.Element, classes: Patterns, canonical: dict[str, str]
+    index: ET.Element, classes: Patterns, canonical: dict[str, str], overlays: set[str]
 ) -> list[str]:
     lines = []
     paths = Counter(
@@ -69,10 +69,12 @@ def identify(
                 else:
                     default = target
             body = node_dispatch(matches, [*guards, default])
-        visibility = "pub(super) " if node is hierarchy else ""
+        prefix = "pub(super) " if node is hierarchy else ""
+        if name in overlays:
+            prefix = "const "
         lines.extend(
             [
-                f"{visibility}fn {function}(word: u32) -> Option<(Code,u32)> {{",
+                f"{prefix}fn {function}(word: u32) -> Option<(Code,u32)> {{",
                 *body,
                 "}",
             ]

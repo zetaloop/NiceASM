@@ -70,33 +70,30 @@ impl VectorForm {
         RegOperand::vector(reg, element.arrangement, element.lane.read(word))
     }
 
-    pub fn encode(self, r: RegOperand) -> Result<(u32, u32), Error> {
+    pub const fn encode(self, r: RegOperand) -> Result<(u32, u32), Error> {
         let arrangement = r.arrangement();
-        if r.register.class != self.class || r.modifier().is_some() || r.predication().is_some() {
+        if r.register.class as u8 != self.class as u8
+            || r.modifier().is_some()
+            || r.predication().is_some()
+        {
             return Err(Error::Operand);
         }
-        let (shape, element) = self
-            .elements
-            .iter()
-            .enumerate()
-            .find(|(_, e)| {
-                e.arrangement == arrangement && r.register.number & !e.register_mask == e.fixed
-            })
-            .ok_or(Error::Operand)?;
-        let (shape_bits, mut shape_mask) =
-            deposit(self.shape, shape as u64).ok_or(Error::Operand)?;
+        let shape = locate!(self.elements, |e| {
+            super::Arrangement::same(e.arrangement, arrangement)
+                && r.register.number & !e.register_mask == e.fixed
+        });
+        let element = &self.elements[shape];
+        let (shape_bits, mut shape_mask) = pass!(deposit(self.shape, shape as u64));
         let ignored = element.unbound;
         if ignored != 0 {
-            shape_mask &= !deposit(self.shape, u64::from(ignored))
-                .ok_or(Error::Operand)?
-                .0;
+            shape_mask &= !pass!(deposit(self.shape, ignored as u64)).0;
         }
-        let (lane_bits, lane_mask) = element.lane.encode(r.index()).ok_or(Error::Operand)?;
+        let (lane_bits, lane_mask) = pass!(element.lane.encode(r.index()));
         Ok((
-            u32::from(r.register.number & element.register_mask) << self.register
+            ((r.register.number & element.register_mask) as u32) << self.register
                 | (shape_bits & shape_mask)
                 | lane_bits,
-            u32::from(element.register_mask) << self.register | shape_mask | lane_mask,
+            (element.register_mask as u32) << self.register | shape_mask | lane_mask,
         ))
     }
 }

@@ -66,14 +66,16 @@ impl SysReg {
         Self::lookup(raw, 1 << u8::from(write))
     }
 
-    pub(super) fn encode(self, write: bool) -> Result<u16, Error> {
+    pub(super) const fn encode(self, write: bool) -> Result<u16, Error> {
         if self.0 & 0x8000 != 0 {
             return Ok(self.0);
         }
-        let index = usize::from(self.0);
-        (system::ACCESS[index] & (1 << u8::from(write)) != 0)
-            .then_some(system::REGISTERS[index])
-            .ok_or(Error::Operand)
+        let index = self.0 as usize;
+        if system::ACCESS[index] & (1 << write as u8) != 0 {
+            Ok(system::REGISTERS[index])
+        } else {
+            Err(Error::Operand)
+        }
     }
 }
 
@@ -143,9 +145,9 @@ impl SysOp {
         }
     }
 
-    pub(super) fn encode(self, word: u32) -> Result<u16, Error> {
+    pub(super) const fn encode(self, word: u32) -> Result<u16, Error> {
         if self.0 & 0x8000 == 0
-            && system::OPERATIONS[usize::from(self.0)] >> 14 != ((word >> 21) as u16 & 3)
+            && system::OPERATIONS[self.0 as usize] >> 14 != ((word >> 21) as u16 & 3)
         {
             return Err(Error::Operand);
         }

@@ -496,17 +496,17 @@ def lane_methods(lanes: Lanes) -> list[str]:
         case = f"Self::L{i}"
         if value is None:
             read.append(f"{case} => None,")
-            write.append(f"({case},None) => Some((0,0)),")
+            write.append(f"({case},None) => Ok((0,0)),")
         elif isinstance(value, int):
             read.append(f"{case} => Some({value}),")
-            write.append(f"({case},Some({value})) => Some((0,0)),")
+            write.append(f"({case},Some({value})) => Ok((0,0)),")
         else:
             parts = wire(value)
             read.append(
                 f"{case} => Some(super::operand::extract({parts},bits).0 as u8),"
             )
             write.append(
-                f"({case},Some(n)) => super::operand::deposit({parts},u64::from(n)),"
+                f"({case},Some(n)) => super::operand::deposit({parts},n as u64),"
             )
     return [
         "#[derive(Clone,Copy)] pub(super) enum Lane {"
@@ -515,9 +515,9 @@ def lane_methods(lanes: Lanes) -> list[str]:
         "impl Lane { #[inline] pub(super) fn read(self,bits:u32)->Option<u8>{ match self {",
         *read,
         "} }",
-        "pub(super) fn encode(self,index:Option<u8>)->Option<(u32,u32)>{ match (self,index) {",
+        "pub(super) const fn encode(self,index:Option<u8>)->Result<(u32,u32),Error>{ match (self,index) {",
         *write,
-        "_=>None,} } }",
+        "_=>Err(Error::Operand),} } }",
     ]
 
 

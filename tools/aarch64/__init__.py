@@ -1289,7 +1289,8 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
                 f"[{f.ignored:#x}, {rotation}, {constrained & ~ones:#x}, {ones:#x},{','.join(index_masks)}]",
             )
         )
-    lines.extend(identify(index, classes, canonical))
+    overlays = {f.group for f in rows if f.catch_all}
+    lines.extend(identify(index, classes, canonical, overlays))
     for name, ty, default, entries in (
         (
             "accepts",
@@ -1307,7 +1308,7 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
                 if f.excluded
             ]
             + [
-                (f, f"id_{f.group}(bits).is_some_and(|(c,_)| c == code)")
+                (f, f"matches!(id_{f.group}(bits),Some((c,_)) if c.0 == code.0)")
                 for f in rows
                 if f.catch_all
             ],
@@ -1333,8 +1334,9 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
         groups: defaultdict[str, list[str]] = defaultdict(list)
         for f, expression in entries:
             groups[expression].append(f"Code::{f.name}")
+        qualifier = "const " if name == "accepts" else ""
         lines.append(
-            f"pub(super) fn {name}(code: Code, bits: u32) -> {ty} {{ match code {{"
+            f"pub(super) {qualifier}fn {name}(code: Code, bits: u32) -> {ty} {{ match code {{"
         )
         for expr, codes in groups.items():
             lines.append(f"{' | '.join(codes)} => {expr},")

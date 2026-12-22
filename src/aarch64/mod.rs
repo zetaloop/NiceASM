@@ -1,3 +1,37 @@
+macro_rules! pass {
+    ($e:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        }
+    };
+}
+
+macro_rules! field {
+    ($e:expr) => {
+        match $e {
+            Some(v) => v,
+            None => return Err(Error::Operand),
+        }
+    };
+}
+
+macro_rules! locate {
+    ($list:expr, |$v:ident| $cond:expr) => {{
+        let mut n = 0;
+        loop {
+            if n == $list.len() {
+                return Err(Error::Operand);
+            }
+            let $v = &$list[n];
+            if $cond {
+                break n;
+            }
+            n += 1;
+        }
+    }};
+}
+
 mod alias;
 mod block;
 pub mod cpu;
@@ -126,45 +160,56 @@ pub struct Instruction {
 }
 
 impl Instruction {
-    pub fn new(code: Code, operands: &[Operand]) -> Result<Self, Error> {
-        Self::from_operands(code, operands)?.checked()
+    pub const fn new(code: Code, operands: &[Operand]) -> Result<Self, Error> {
+        pass!(Self::from_operands(code, operands)).checked()
     }
 
-    fn from_operands(code: Code, operands: &[Operand]) -> Result<Self, Error> {
-        if operands.len() != code.slots().len() {
+    const fn from_operands(code: Code, operands: &[Operand]) -> Result<Self, Error> {
+        let slots = code.slots();
+        if operands.len() != slots.len() {
             return Err(Error::OperandCount);
         }
-        Self::build(code, |i, _| operands[i])
-    }
-
-    fn build(code: Code, operand: impl Fn(usize, Slot) -> Operand) -> Result<Self, Error> {
-        let slots = code.slots();
-        let form = code.form();
-        let mut result = Self {
-            code,
-            target: 0,
-            fields: form.value,
-        };
-        let mut assigned = form.mask;
-        let first = usize::from(form.first);
-        for i in (first..slots.len()).chain(0..first) {
-            let slot = slots[i];
-            let op = operand(i, slot);
-            if let (Slot::Address, Operand::Address(target)) = (slot, op) {
-                result.target = target;
-                continue;
+        let (mut result, mut assigned) = Self::blank(code);
+        let mut i = code.form().first as usize;
+        let mut remaining = slots.len();
+        while remaining != 0 {
+            pass!(result.put(slots[i], operands[i], &mut assigned));
+            i += 1;
+            if i == slots.len() {
+                i = 0;
             }
-            let (bits, mask) = slot.encode(op, result.fields)?;
-            if (bits ^ result.fields) & assigned & mask != 0 {
-                return Err(Error::Operand);
-            }
-            result.fields |= bits;
-            assigned |= mask;
+            remaining -= 1;
         }
         Ok(result)
     }
 
-    fn checked(self) -> Result<Self, Error> {
+    const fn blank(code: Code) -> (Self, u32) {
+        let form = code.form();
+        (
+            Self {
+                code,
+                fields: form.value,
+                target: 0,
+            },
+            form.mask,
+        )
+    }
+
+    const fn put(&mut self, slot: Slot, op: Operand, assigned: &mut u32) -> Result<(), Error> {
+        if let (Slot::Address, Operand::Address(target)) = (slot, op) {
+            self.target = target;
+            return Ok(());
+        }
+        let (bits, mask) = pass!(slot.encode(op, self.fields));
+        if (bits ^ self.fields) & *assigned & mask != 0 {
+            return Err(Error::Operand);
+        }
+        self.fields |= bits;
+        *assigned |= mask;
+        Ok(())
+    }
+
+    const fn checked(self) -> Result<Self, Error> {
         if generated::accepts(self.code, self.fields) {
             Ok(self)
         } else {
@@ -194,15 +239,21 @@ impl Instruction {
     }
 
     pub fn set_operand(&mut self, index: usize, value: Operand) -> Result<(), Error> {
-        if index >= self.code.slots().len() {
+        let slots = self.code.slots();
+        if index >= slots.len() {
             return Err(Error::OperandCount);
         }
-        let updated = Self::build(
-            self.code,
-            |i, slot| if i == index { value } else { slot.read(self) },
-        )?
-        .checked()?;
-        *self = updated;
+        let (mut updated, mut assigned) = Self::blank(self.code);
+        let first = usize::from(self.code.form().first);
+        for i in (first..slots.len()).chain(0..first) {
+            let slot = slots[i];
+            updated.put(
+                slot,
+                if i == index { value } else { slot.read(self) },
+                &mut assigned,
+            )?;
+        }
+        *self = updated.checked()?;
         Ok(())
     }
 

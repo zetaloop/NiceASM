@@ -31,15 +31,15 @@ impl TableForm {
         }
     }
 
-    pub fn encode(self, table: Zt0) -> Result<(u32, u32), Error> {
+    pub const fn encode(self, table: Zt0) -> Result<(u32, u32), Error> {
         match (self, table) {
             (Self::Whole, Zt0::Whole) => Ok((0, 0)),
             (Self::VectorLength(start), Zt0::Whole) => Ok((0, 3 << start)),
             (Self::Bytes(start), Zt0::ByteOffset(n)) if n <= 56 && n.is_multiple_of(8) => {
-                Ok((u32::from(n / 8) << start, 7 << start))
+                Ok((((n / 8) as u32) << start, 7 << start))
             }
             (Self::VectorLength(start), Zt0::VectorLength(n)) if n <= 3 => {
-                Ok((u32::from(n) << start, 3 << start))
+                Ok(((n as u32) << start, 3 << start))
             }
             _ => Err(Error::Operand),
         }
@@ -231,13 +231,13 @@ impl TileForm {
         }
     }
 
-    pub fn encode(self, tile: Tile) -> Result<(u32, u32), Error> {
-        if tile.element != self.element || tile.number > self.mask {
+    pub const fn encode(self, tile: Tile) -> Result<(u32, u32), Error> {
+        if tile.element as u8 != self.element as u8 || tile.number > self.mask {
             return Err(Error::Operand);
         }
         Ok((
-            u32::from(tile.number) << self.start,
-            u32::from(self.mask) << self.start,
+            (tile.number as u32) << self.start,
+            (self.mask as u32) << self.start,
         ))
     }
 }
@@ -260,9 +260,9 @@ impl SliceIndex {
         (index, ((word >> shift) as u8 & mask) * self.count)
     }
 
-    fn encode(self, index: Register, offset: u8, count: u8) -> Result<(u32, u32), Error> {
+    const fn encode(self, index: Register, offset: u8, count: u8) -> Result<(u32, u32), Error> {
         let (shift, mask, base) = self.index;
-        if index.class != RegisterClass::W
+        if !matches!(index.class, RegisterClass::W)
             || index.number & !mask != base
             || count != self.count
             || !offset.is_multiple_of(self.count)
@@ -275,8 +275,8 @@ impl SliceIndex {
             return Err(Error::Operand);
         }
         Ok((
-            u32::from(index.number & mask) << shift | u32::from(offset) << start,
-            u32::from(mask) << shift | u32::from(limit) << start,
+            ((index.number & mask) as u32) << shift | (offset as u32) << start,
+            (mask as u32) << shift | (limit as u32) << start,
         ))
     }
 }
@@ -303,11 +303,12 @@ impl SliceForm {
         }
     }
 
-    pub fn encode(&self, s: TileSlice) -> Result<(u32, u32), Error> {
-        let (index, index_mask) = self.index.encode(s.index, s.offset, s.count)?;
-        let (bits, held) = self.tile.encode(s.tile)?;
+    pub const fn encode(&self, s: TileSlice) -> Result<(u32, u32), Error> {
+        let (index, index_mask) = pass!(self.index.encode(s.index, s.offset, s.count));
+        let (bits, held) = pass!(self.tile.encode(s.tile));
         Ok((
-            bits | index | u32::from(s.direction == SliceDirection::Vertical) << self.vertical,
+            bits | index
+                | ((matches!(s.direction, SliceDirection::Vertical)) as u32) << self.vertical,
             held | index_mask | 1 << self.vertical,
         ))
     }
@@ -332,16 +333,12 @@ impl ArrayForm {
         }
     }
 
-    pub fn encode(&self, slice: ArraySlice) -> Result<(u32, u32), Error> {
+    pub const fn encode(&self, slice: ArraySlice) -> Result<(u32, u32), Error> {
         if slice.groups != self.groups {
             return Err(Error::Operand);
         }
-        let size = self
-            .elements
-            .iter()
-            .position(|&e| e == slice.element)
-            .ok_or(Error::Operand)?;
-        let (bits, mask) = self.index.encode(slice.index, slice.offset, slice.count)?;
+        let size = locate!(self.elements, |e| Arrangement::same(*e, slice.element));
+        let (bits, mask) = pass!(self.index.encode(slice.index, slice.offset, slice.count));
         Ok((
             bits | (size as u32) << self.size_bit,
             mask | ((self.elements.len() - 1) as u32) << self.size_bit,

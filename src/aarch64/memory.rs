@@ -138,32 +138,36 @@ impl VectorIndex {
         )
     }
 
-    fn encode(self, r: RegOperand) -> Result<(u32, u32), Error> {
+    const fn encode(self, r: RegOperand) -> Result<(u32, u32), Error> {
         if r.index().is_some() || r.predication().is_some() {
             return Err(Error::Operand);
         }
-        let m = r.modifier().unwrap_or(Modifier {
-            kind: ModifierKind::Lsl,
-            amount: 0,
-        });
-        let signed = if m.kind == self.kind {
+        let m = match r.modifier() {
+            Some(m) => m,
+            None => Modifier {
+                kind: ModifierKind::Lsl,
+                amount: 0,
+            },
+        };
+        let signed = if m.kind as u8 == self.kind as u8 {
             0
-        } else if m.kind == ModifierKind::Sxtw && self.signed != 0 {
+        } else if matches!(m.kind, ModifierKind::Sxtw) && self.signed != 0 {
             self.signed
         } else {
             return Err(Error::Operand);
         };
-        let shift = m
-            .amount
-            .checked_sub(self.amount)
-            .filter(|&v| v <= self.mask)
-            .ok_or(Error::Operand)?;
-        let (bits, mask) =
-            self.register
-                .encode(RegOperand::vector(r.register, r.arrangement(), None))?;
+        let shift = field!(m.amount.checked_sub(self.amount));
+        if shift > self.mask {
+            return Err(Error::Operand);
+        }
+        let (bits, mask) = pass!(self.register.encode(RegOperand::vector(
+            r.register,
+            r.arrangement(),
+            None
+        )));
         Ok((
-            bits | signed | u32::from(shift) << self.shift,
-            mask | self.signed | u32::from(self.mask) << self.shift,
+            bits | signed | (shift as u32) << self.shift,
+            mask | self.signed | (self.mask as u32) << self.shift,
         ))
     }
 }
@@ -301,27 +305,30 @@ impl AddressForm {
         }
     }
 
-    pub fn encode(self, mem: Memory) -> Result<(u32, u32), Error> {
-        if mem.writeback != self.writeback {
+    pub const fn encode(self, mem: Memory) -> Result<(u32, u32), Error> {
+        if mem.writeback as u8 != self.writeback as u8 {
             return Err(Error::Operand);
         }
         let (base, base_mask) = match self.base {
             BaseForm::Stack(start) => {
                 let r = mem.base.register;
-                if r.class != RegisterClass::X || r == Register::XZR || mem.base != r.into() {
+                if !matches!(r.class, RegisterClass::X)
+                    || matches!(r, Register::XZR)
+                    || !matches!(mem.base.view, super::register::RegisterView::Plain)
+                {
                     return Err(Error::Operand);
                 }
-                (u32::from(r.number()) << start, 31 << start)
+                ((r.number() as u32) << start, 31 << start)
             }
-            BaseForm::Vector(form) => form.encode(mem.base)?,
+            BaseForm::Vector(form) => pass!(form.encode(mem.base)),
         };
         let (bits, mask) = match (self.offset, mem.offset) {
             (OffsetForm::Unsigned { wire, shift }, Offset::Immediate(bytes))
                 if bytes.signed() >= 0 && bytes.value() & ((1 << shift) - 1) == 0 =>
             {
-                super::operand::deposit(wire, bytes.value() >> shift).ok_or(Error::Operand)?
+                pass!(super::operand::deposit(wire, bytes.value() >> shift))
             }
-            (OffsetForm::Vector(index), Offset::Register(r)) => index.encode(r)?,
+            (OffsetForm::Vector(index), Offset::Register(r)) => pass!(index.encode(r)),
             (
                 OffsetForm::VectorLength {
                     wire,
@@ -332,22 +339,24 @@ impl AddressForm {
                 Offset::VectorLength(v) | Offset::Immediate(v @ Imm::ZERO),
             ) => {
                 let v = v.signed();
-                let scale = i64::from(scale);
+                let scale = scale as i64;
                 let raw = v / scale;
-                let limit = 1i64 << (width - u8::from(signed));
+                let limit = 1i64 << (width - signed as u8);
                 let min = if signed { -limit } else { 0 };
-                if v % scale != 0 || !(min..limit).contains(&raw) {
+                if v % scale != 0 || raw < min || raw >= limit {
                     return Err(Error::Operand);
                 }
-                super::operand::deposit(wire, raw as u64 & ((1 << width) - 1))
-                    .ok_or(Error::Operand)?
+                pass!(super::operand::deposit(
+                    wire,
+                    raw as u64 & ((1 << width) - 1)
+                ))
             }
             (OffsetForm::Register { field, shift, .. }, Offset::Register(r))
-                if r.register.class == RegisterClass::X
+                if matches!(r.register.class, RegisterClass::X)
                     && r.register.number < 32
-                    && r == RegOperand::modified(r.register, ModifierKind::Lsl, shift) =>
+                    && r.same(RegOperand::modified(r.register, ModifierKind::Lsl, shift)) =>
             {
-                (u32::from(r.register.number) << field, 31 << field)
+                ((r.register.number as u32) << field, 31 << field)
             }
             (
                 OffsetForm::Register {
@@ -358,14 +367,16 @@ impl AddressForm {
                 Offset::Immediate(Imm::ZERO),
             ) => (31 << field, 31 << field),
             (OffsetForm::Multiple { start, mask, unit }, Offset::Immediate(n)) => {
-                let field = (0..=mask)
-                    .find(|s| i64::from(unit) << s == n.signed())
-                    .ok_or(Error::Operand)?;
-                (u32::from(field) << start, u32::from(mask) << start)
+                let mut field = 0;
+                while (unit as i64) << field != n.signed() {
+                    if field == mask {
+                        return Err(Error::Operand);
+                    }
+                    field += 1;
+                }
+                ((field as u32) << start, (mask as u32) << start)
             }
-            (OffsetForm::Fixed(offset), Offset::Immediate(n))
-                if n.signed() == i64::from(offset) =>
-            {
+            (OffsetForm::Fixed(offset), Offset::Immediate(n)) if n.signed() == offset as i64 => {
                 (0, 0)
             }
             (
@@ -387,7 +398,10 @@ impl AddressForm {
                     return Err(Error::Operand);
                 }
                 let mask = (1u32 << width) - 1;
-                let sign_mask = sign.map_or(0, |s| 1 << s);
+                let sign_mask = match sign {
+                    Some(s) => 1 << s,
+                    None => 0,
+                };
                 (
                     ((value as u32 & mask) << start) | if value < 0 { sign_mask } else { 0 },
                     (mask << start) | sign_mask,
@@ -402,14 +416,14 @@ impl AddressForm {
                 },
                 Offset::Register(reg),
             ) => {
-                let (selector, amount) = reg.extension(RegisterClass::X)?;
+                let (selector, amount) = pass!(reg.extension(RegisterClass::X));
                 if amount != 0 && amount != shift {
                     return Err(Error::Operand);
                 }
                 (
-                    u32::from(reg.register.number) << index
-                        | u32::from(selector) << option
-                        | u32::from(amount != 0) << scaled,
+                    (reg.register.number as u32) << index
+                        | (selector as u32) << option
+                        | ((amount != 0) as u32) << scaled,
                     31 << index | 7 << option | 1 << scaled,
                 )
             }

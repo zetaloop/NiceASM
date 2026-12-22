@@ -130,27 +130,27 @@ impl Selector {
         }
     }
 
-    pub fn value(self, operand: Operand) -> Result<u64, Error> {
+    pub const fn value(self, operand: Operand) -> Result<u64, Error> {
         match (self, operand) {
-            (Self::Pattern, Operand::Pattern(p)) => Ok(u64::from(p.0)),
-            (Self::VectorCount, Operand::VectorCount(count)) => Ok(u64::from(count.0)),
-            (Self::ScalablePrefetch, Operand::Prefetch(hint)) => {
-                super::generated::SCALABLE_PREFETCH
-                    .iter()
-                    .position(|&h| h == hint)
-                    .map(|n| n as u64)
-                    .ok_or(Error::Operand)
-            }
+            (Self::Pattern, Operand::Pattern(p)) => Ok(p.0 as u64),
+            (Self::VectorCount, Operand::VectorCount(count)) => Ok(count.0 as u64),
+            (Self::ScalablePrefetch, Operand::Prefetch(hint)) => Ok(locate!(
+                super::generated::SCALABLE_PREFETCH,
+                |h| match (*h, hint) {
+                    (Prefetch::Memory(a), Prefetch::Memory(b))
+                    | (Prefetch::Range(a), Prefetch::Range(b))
+                    | (Prefetch::Scalable(a), Prefetch::Scalable(b)) => a == b,
+                    _ => false,
+                }
+            ) as u64),
             (Self::Prefetch(names), Operand::Prefetch(Prefetch::Memory(v)))
                 if v < 32 && super::generated::PREFETCH_NAMES & !names & (1 << v) == 0 =>
             {
-                Ok(u64::from(v))
+                Ok(v as u64)
             }
-            (Self::RangePrefetch, Operand::Prefetch(Prefetch::Range(v))) => Ok(u64::from(v)),
+            (Self::RangePrefetch, Operand::Prefetch(Prefetch::Range(v))) => Ok(v as u64),
             (Self::Barrier, Operand::Barrier(Barrier { bits, nxs: false }))
-            | (Self::BarrierNxs, Operand::Barrier(Barrier { bits, nxs: true })) => {
-                Ok(u64::from(bits))
-            }
+            | (Self::BarrierNxs, Operand::Barrier(Barrier { bits, nxs: true })) => Ok(bits as u64),
             (
                 Self::Prefetch(_)
                 | Self::RangePrefetch

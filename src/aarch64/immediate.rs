@@ -11,10 +11,16 @@ fn low(width: u32) -> u64 {
     u64::MAX >> (64 - width)
 }
 
-fn element(raw: u32) -> Option<u32> {
-    let length = ((raw >> 12 & 1) << 6 | !raw & 63).checked_ilog2()?;
+const fn element(raw: u32) -> Option<u32> {
+    let Some(length) = ((raw >> 12 & 1) << 6 | !raw & 63).checked_ilog2() else {
+        return None;
+    };
     let size = 1 << length;
-    (size > 1 && raw & (size - 1) != size - 1).then_some(size)
+    if size > 1 && raw & (size - 1) != size - 1 {
+        Some(size)
+    } else {
+        None
+    }
 }
 
 pub(super) fn unused_rotation(word: u32, start: u8) -> Option<u32> {
@@ -22,8 +28,9 @@ pub(super) fn unused_rotation(word: u32, start: u8) -> Option<u32> {
     Some((64 - size) << (start + 6))
 }
 
-pub(super) fn vector_width(raw: u32) -> u32 {
-    element(raw).expect("allocated logical mask").max(8)
+pub(super) const fn vector_width(raw: u32) -> u32 {
+    let n = element(raw).expect("allocated logical mask");
+    if n < 8 { 8 } else { n }
 }
 
 pub(super) fn mask(raw: u32, width: u32) -> u64 {
@@ -36,8 +43,10 @@ pub(super) fn mask(raw: u32, width: u32) -> u64 {
     bits.rotate_right((raw >> 6) & 63) & low(width)
 }
 
-pub(super) fn encode_mask(value: u64, width: u32) -> Option<u32> {
-    let mut v = sized(value, width)?;
+pub(super) const fn encode_mask(value: u64, width: u32) -> Option<u32> {
+    let Some(mut v) = sized(value, width) else {
+        return None;
+    };
     let mut repeated = width;
     while repeated < 64 {
         v |= v << repeated;
@@ -56,7 +65,7 @@ pub(super) fn encode_mask(value: u64, width: u32) -> Option<u32> {
     let rotation = edges.trailing_zeros().wrapping_neg() & (size - 1);
     let ones = v.count_ones() / repeats;
     Some(
-        (u32::from(size == 64) << 12)
+        (((size == 64) as u32) << 12)
             | rotation << 6
             | ((size * 2).wrapping_neg() | (ones - 1)) & 63,
     )

@@ -70,6 +70,10 @@ impl Register {
         };
         Some(Self { class, ..self })
     }
+
+    pub(super) const fn same(self, other: Self) -> bool {
+        self.class as u8 == other.class as u8 && self.number == other.number
+    }
 }
 
 macro_rules! spellings {
@@ -156,6 +160,14 @@ impl Arrangement {
             Self::Q | Self::Q1 => 16,
         }
     }
+
+    pub(super) const fn same(a: Option<Self>, b: Option<Self>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => a as u8 == b as u8,
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -171,6 +183,21 @@ pub(super) enum RegisterView {
     Arranged(Arrangement),
     Lane(Option<Arrangement>, u8),
     Predicate(Predication),
+}
+
+impl RegisterView {
+    pub(super) const fn same(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Plain, Self::Plain) => true,
+            (Self::Predicate(a), Self::Predicate(b)) => a as u8 == b as u8,
+            (Self::Arranged(a), Self::Arranged(b)) => a as u8 == b as u8,
+            (Self::Lane(a, i), Self::Lane(b, j)) => i == j && Arrangement::same(a, b),
+            (Self::Modified(a, x), Self::Modified(b, y)) => {
+                x.kind as u8 == y.kind as u8 && x.amount == y.amount && Arrangement::same(a, b)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -310,7 +337,7 @@ impl RegOperand {
         }
     }
 
-    fn parts(self) -> Result<(ModifierKind, u8), Error> {
+    const fn parts(self) -> Result<(ModifierKind, u8), Error> {
         match self.view {
             RegisterView::Plain => Ok((ModifierKind::Lsl, 0)),
             RegisterView::Modified(None, m) => Ok((m.kind, m.amount)),
@@ -318,7 +345,7 @@ impl RegOperand {
         }
     }
 
-    fn extension_class(wide: RegisterClass, option: u8) -> RegisterClass {
+    const fn extension_class(wide: RegisterClass, option: u8) -> RegisterClass {
         if option & 3 == 3 {
             wide
         } else {
@@ -338,25 +365,28 @@ impl RegOperand {
         )
     }
 
-    pub(super) fn extension(self, wide: RegisterClass) -> Result<(u8, u8), Error> {
-        let (kind, amount) = self.parts()?;
+    pub(super) const fn extension(self, wide: RegisterClass) -> Result<(u8, u8), Error> {
+        let (kind, amount) = pass!(self.parts());
         let option = match kind {
-            ModifierKind::Lsl if self.register.class == wide => {
-                if wide == RegisterClass::X {
+            ModifierKind::Lsl if self.register.class as u8 == wide as u8 => {
+                if matches!(wide, RegisterClass::X) {
                     3
                 } else {
                     2
                 }
             }
-            _ => (kind as u8)
-                .checked_sub(ModifierKind::Uxtb as u8)
-                .ok_or(Error::Operand)?,
+            _ => field!((kind as u8).checked_sub(ModifierKind::Uxtb as u8)),
         };
-        if self.register.number >= 32 || self.register.class != Self::extension_class(wide, option)
+        if self.register.number >= 32
+            || self.register.class as u8 != Self::extension_class(wide, option) as u8
         {
             return Err(Error::Operand);
         }
         Ok((option, amount))
+    }
+
+    pub(super) const fn same(self, other: Self) -> bool {
+        self.register.same(other.register) && self.view.same(other.view)
     }
 }
 
@@ -404,12 +434,12 @@ impl RegisterForm {
         }
     }
 
-    pub fn encode(self, reg: RegOperand) -> Result<(u32, u32), Error> {
+    pub const fn encode(self, reg: RegOperand) -> Result<(u32, u32), Error> {
         let (op, amount) = if self.extended {
-            reg.extension(self.class)?
+            pass!(reg.extension(self.class))
         } else {
-            let (kind, amount) = reg.parts()?;
-            if reg.register.class != self.class || reg.register.number >= 32 {
+            let (kind, amount) = pass!(reg.parts());
+            if reg.register.class as u8 != self.class as u8 || reg.register.number >= 32 {
                 return Err(Error::Operand);
             }
             (kind as u8, amount)
@@ -418,12 +448,12 @@ impl RegisterForm {
             return Err(Error::Operand);
         }
         Ok((
-            u32::from(reg.register.number) << self.register
-                | u32::from(op) << self.modifier.0
-                | u32::from(amount) << self.amount.0,
+            (reg.register.number as u32) << self.register
+                | (op as u32) << self.modifier.0
+                | (amount as u32) << self.amount.0,
             31 << self.register
-                | u32::from(self.modifier.1) << self.modifier.0
-                | u32::from(self.amount.1) << self.amount.0,
+                | (self.modifier.1 as u32) << self.modifier.0
+                | (self.amount.1 as u32) << self.amount.0,
         ))
     }
 }
