@@ -384,8 +384,8 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 .map(Into::into)
                 .for_each(&mut emit);
         }
-        if plan.extended {
-            effects.extended(&mut emit, inputs);
+        if let Some(action) = &plan.extended {
+            effects.extended(action, &mut emit, inputs);
         }
         if plan.general {
             effects.general().map(Into::into).for_each(&mut emit);
@@ -397,10 +397,15 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         }
     }
 
-    fn extended(&self, emit: &mut dyn FnMut(RegisterAccess), inputs: cpu::Inputs) {
+    fn extended(
+        &self,
+        action: &Extension,
+        emit: &mut dyn FnMut(RegisterAccess),
+        inputs: cpu::Inputs,
+    ) {
         let mut absent = 0;
         if self.cpu.is_some() {
-            let used = super::float::optional_fields(self.instruction);
+            let used = super::float::optional_fields(self.instruction, action);
             for &(feature, bits) in generated::registers::fp::OPTIONAL {
                 if bits & used != 0
                     && inputs.get(feature).unwrap_or_else(|| self.feature(feature)) == Some(false)
@@ -412,8 +417,8 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         let inst = self.instruction;
         let env = self.env;
         match self.values.snapshot() {
-            Some(values) => extended(inst, env, values, emit, absent),
-            None => extended(inst, env, &(), emit, absent),
+            Some(values) => extended(inst, env, values, action, emit, absent),
+            None => extended(inst, env, &(), action, emit, absent),
         }
     }
 }
@@ -422,6 +427,7 @@ fn extended(
     inst: &crate::aarch64::Instruction,
     env: crate::aarch64::Environment,
     values: &(impl RegisterValues + ?Sized),
+    action: &Extension,
     emit: &mut dyn FnMut(RegisterAccess),
     absent: u32,
 ) {
@@ -438,107 +444,113 @@ fn extended(
             }
             values.read(r)
         })
-        .emit(emit, absent);
+        .emit(action, emit, absent);
 }
 
 pub(in crate::aarch64) struct Plan {
-    pub extended: bool,
+    pub extended: Option<Extension>,
     pub control: bool,
     pub general: bool,
     pub vector: bool,
 }
 
+pub(in crate::aarch64) enum Extension {
+    Simd(super::simd::Operation),
+    Lookup(super::lookup::Lookup),
+    Matrix(super::matrix::Matrix),
+    Shift,
+    Choice,
+    Lanes,
+    Address,
+    Region,
+    PredicateSlice,
+    Copy,
+    Predicate(super::predicate::Action),
+    Ffr,
+    System,
+    Float(Option<super::float::Merge>),
+}
+
 impl<V: RegisterValues> Effects<'_, V> {
-    fn emit(&self, mut emit: impl FnMut(RegisterAccess), absent: u32) {
+    fn emit(&self, action: &Extension, mut emit: &mut dyn FnMut(RegisterAccess), absent: u32) {
         let inst = self.instruction;
         let env = self.env;
-        if let Some(op) = generated::registers::simd(inst.code()) {
-            self.simd(op, emit);
-            return;
-        }
-        if let Some(lookup) = generated::registers::lookup(inst.code()) {
-            self.lookup(lookup, emit);
-            return;
-        }
-        if let Some(op) = generated::registers::matrix_transfer(inst.code()) {
-            self.matrix_transfer(op, emit, absent);
-            return;
-        }
-        if let Some((old, source, saturate)) = generated::registers::shift(inst) {
-            let lengths = VectorLengths::current(env.vl_bytes);
-            let vector = |number| {
-                Storage::Register(Register {
-                    class: crate::aarch64::RegisterClass::Z,
-                    number,
-                })
-            };
-            let d = vector((inst.fields & 31) as u8);
-            let n = vector(((inst.fields >> 5) & 31) as u8);
-            fixed([(Some(d), old), (Some(n), source)], false, lengths)
-                .map(Into::into)
-                .for_each(&mut emit);
-            emit(RegisterAccess {
-                storage: d,
-                access: Access::Write,
-                lengths,
-                bits: None,
-            });
-            if saturate {
-                emit(RegisterAccess {
-                    storage: Storage::System(SysReg::FPSR),
-                    access: Access::ConditionalWrite,
-                    lengths,
-                    bits: Some(Selection::Fixed(Runs {
-                        first: generated::registers::QC,
-                        size: 1,
-                        stride: 0,
-                        count: 1,
-                    })),
-                });
+        match *action {
+            Extension::Simd(op) => self.simd(op, emit),
+            Extension::Lookup(op) => self.lookup(op, emit),
+            Extension::Matrix(op) => self.matrix_transfer(op, emit, absent),
+            Extension::Choice => {
+                generated::registers::choice(inst)
+                    .unwrap()
+                    .registers(env, &self.values, emit)
             }
-            return;
-        }
-        if let Some(choice) = generated::registers::choice(inst) {
-            choice.registers(env, &self.values, emit);
-            return;
-        }
-        if let Some(memory) = self.lanes() {
-            memory.registers(env).for_each(emit);
-            return;
-        }
-        if let Some(rows) = self.address_use() {
-            rows.for_each(emit);
-            return;
-        }
-        if let Some(rows) = self.region() {
-            rows.for_each(emit);
-            return;
-        }
-        if let Some(rows) = self.predicate_slice() {
-            rows.for_each(emit);
-            return;
-        }
-        if let Some(rows) = self.element_copy() {
-            rows.map(Into::into).for_each(emit);
-            return;
-        }
-        if let Some(action) = generated::registers::predicate(inst.code()) {
-            self.predicate(action, absent, emit);
-            return;
-        }
-        if let Some(rows) = self.ffr() {
-            rows.for_each(emit);
-            return;
-        }
-        if let Some(transfer) = self.transfer() {
-            transfer.registers().map(Into::into).for_each(emit);
-            return;
-        }
-        if let Some(rows) = self.floating(&mut emit, absent) {
-            rows.map(Into::into).for_each(&mut emit);
-        }
-        if let Some(rows) = self.scalar_float() {
-            rows.map(Into::into).for_each(emit);
+            Extension::Lanes => {
+                if let Some(memory) = self.lanes() {
+                    memory.registers(env).for_each(emit);
+                }
+            }
+            Extension::Address => self.address_use().into_iter().flatten().for_each(emit),
+            Extension::Region => self.region().into_iter().flatten().for_each(emit),
+            Extension::PredicateSlice => {
+                self.predicate_slice().into_iter().flatten().for_each(emit)
+            }
+            Extension::Copy => self
+                .element_copy()
+                .into_iter()
+                .flatten()
+                .map(Into::into)
+                .for_each(emit),
+            Extension::Predicate(op) => self.predicate(op, absent, emit),
+            Extension::Ffr => self.ffr().into_iter().flatten().for_each(emit),
+            Extension::System => {
+                if let Some(transfer) = self.transfer() {
+                    transfer.registers().map(Into::into).for_each(emit);
+                }
+            }
+            Extension::Float(ref merge) => {
+                if let Some(rows) = self.floating(&mut emit, absent, merge.is_some()) {
+                    rows.map(Into::into).for_each(&mut emit);
+                }
+                if let Some(rule) = merge
+                    && let Some(rows) = self.scalar_float(rule)
+                {
+                    rows.map(Into::into).for_each(emit);
+                }
+            }
+            Extension::Shift => {
+                let (old, source, saturate) = generated::registers::shift(inst).unwrap();
+                let lengths = VectorLengths::current(env.vl_bytes);
+                let vector = |number| {
+                    Storage::Register(Register {
+                        class: crate::aarch64::RegisterClass::Z,
+                        number,
+                    })
+                };
+                let d = vector((inst.fields & 31) as u8);
+                let n = vector(((inst.fields >> 5) & 31) as u8);
+                fixed([(Some(d), old), (Some(n), source)], false, lengths)
+                    .map(Into::into)
+                    .for_each(&mut emit);
+                emit(RegisterAccess {
+                    storage: d,
+                    access: Access::Write,
+                    lengths,
+                    bits: None,
+                });
+                if saturate {
+                    emit(RegisterAccess {
+                        storage: Storage::System(SysReg::FPSR),
+                        access: Access::ConditionalWrite,
+                        lengths,
+                        bits: Some(Selection::Fixed(Runs {
+                            first: generated::registers::QC,
+                            size: 1,
+                            stride: 0,
+                            count: 1,
+                        })),
+                    });
+                }
+            }
         }
     }
 }

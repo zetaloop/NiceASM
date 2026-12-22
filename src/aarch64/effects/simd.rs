@@ -10,10 +10,11 @@ pub(in crate::aarch64) enum Segment {
     Even,
     Odd,
     Carry,
-    Indexed(u32),
+    Indexed(u8),
     Rotated,
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::aarch64) enum Input {
     None,
     Whole,
@@ -23,6 +24,8 @@ pub(in crate::aarch64) enum Input {
     Estimate,
     Words(u8),
 }
+
+#[derive(Clone, Copy)]
 pub(in crate::aarch64) enum Operation {
     Group {
         retain: bool,
@@ -500,7 +503,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                             let unit = shape(r).0;
                             match rule {
                                 Segment::Indexed(n) => {
-                                    let size = unit * n;
+                                    let size = unit * u32::from(n);
                                     Coverage::range(u32::from(r.index().unwrap()) * size, size)
                                 }
                                 Segment::Carry => Coverage::lanes(unit, unit + 1, 2 * unit, 128),

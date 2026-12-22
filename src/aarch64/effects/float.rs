@@ -1,7 +1,7 @@
 use super::generated::registers;
 use super::generated::registers::fp::*;
 use super::predicate::{MIN_PL, Predicate};
-use super::ranges::{Access, Coverage, RegisterAccess, Selection, VectorLengths, fixed};
+use super::ranges::{Access, Coverage, Extension, RegisterAccess, Selection, VectorLengths, fixed};
 use super::{Effects, Register, RegisterInput, RegisterValues, Storage, SysReg, generated};
 use crate::aarch64::{Operand, Predication, RegList, RegOperand, RegisterClass, Runs};
 
@@ -51,7 +51,12 @@ fn format_known(values: &impl RegisterValues, field: u64) -> bool {
             .all(|i| mode_bit(values, field.trailing_zeros() + i) == Some(false))
 }
 
-pub(super) fn optional_fields(inst: &crate::aarch64::Instruction) -> u32 {
+pub(super) fn optional_fields(inst: &crate::aarch64::Instruction, action: &Extension) -> u32 {
+    match action {
+        Extension::Predicate(super::predicate::Action::Trig) => return AH,
+        Extension::Float(_) | Extension::Matrix(_) => (),
+        _ => return 0,
+    }
     let op = registers::floating(inst);
     let kind = match op.as_ref().map(|op| &op.inputs) {
         Some(Inputs::Multiply(_, kind)) => *kind,
@@ -68,14 +73,8 @@ pub(super) fn optional_fields(inst: &crate::aarch64::Instruction) -> u32 {
     if let Some(op) = op {
         bits |= op.control.read | op.control.conditional | op.identity;
     }
-    if registers::merge(inst.code()).is_some() {
+    if matches!(action, Extension::Float(Some(_))) {
         bits |= 1 << generated::NEP;
-    }
-    if matches!(
-        registers::predicate(inst.code()),
-        Some(super::predicate::Action::Trig)
-    ) {
-        bits |= AH;
     }
     bits
 }
@@ -199,9 +198,6 @@ fn scalar_range(r: RegOperand) -> (u32, u32) {
 impl<V: RegisterValues> Effects<'_, V> {
     pub(super) fn element_copy(&self) -> Option<impl Iterator<Item = RegisterAccess<Runs>>> {
         let inst = self.instruction;
-        if !registers::element_copy(inst.code()) {
-            return None;
-        }
         let Operand::Register(dest) = inst.operand(0)? else {
             unreachable!()
         };
@@ -285,9 +281,11 @@ impl<V: RegisterValues> Effects<'_, V> {
         }
     }
 
-    pub(super) fn scalar_float(&self) -> Option<impl Iterator<Item = RegisterAccess<Runs>>> {
+    pub(super) fn scalar_float(
+        &self,
+        rule: &Merge,
+    ) -> Option<impl Iterator<Item = RegisterAccess<Runs>>> {
         let inst = self.instruction;
-        let rule = registers::merge(inst.code())?;
         let paths = self.fp_paths()?;
         let lengths = paths.lengths;
         let mut operands = inst.operands();
@@ -1342,6 +1340,7 @@ impl<V: RegisterValues> Effects<'_, V> {
         &self,
         emit: &mut F,
         absent: u32,
+        merge: bool,
     ) -> Option<impl Iterator<Item = RegisterAccess<Runs>> + use<V, F>> {
         let mut op = registers::floating(self.instruction)?;
         let mut paths = self.fp_paths()?;
@@ -1387,7 +1386,6 @@ impl<V: RegisterValues> Effects<'_, V> {
             return None;
         }
         let kind = op.control.kind;
-        let merge = registers::merge(self.instruction.code()).is_some();
         let compare = !merge
             && matches!(op.inputs, Inputs::None)
             && matches!(

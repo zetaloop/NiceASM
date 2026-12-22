@@ -10,13 +10,14 @@ pub(super) const MIN_PL: u32 = LENGTHS[0];
 const MAX_PL: u32 = LENGTHS[LENGTHS.len() - 1];
 type Plane = [u64; (MAX_PL as usize).div_ceil(64)];
 
+#[derive(Clone, Copy)]
 pub(in crate::aarch64) enum Action {
     Index,
     Move,
     BitDeposit,
     BitExtract,
     BitGroup,
-    Exponent([u32; 3]),
+    Exponent([u8; 3]),
     Trig,
     Write,
     While,
@@ -142,7 +143,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             Action::Exponent(widths) => {
                 let src = reg(ops.next().unwrap());
                 let step = u32::from(src.arrangement().unwrap().element_bytes());
-                let size = widths[step.ilog2() as usize - 1];
+                let size = u32::from(widths[step.ilog2() as usize - 1]);
                 emit(role(
                     src.register,
                     Access::Read,

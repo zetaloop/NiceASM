@@ -2,6 +2,7 @@ use super::ranges::{Access, Coverage, RegisterAccess, Selection, VectorLengths};
 use super::{Effects, RegisterInput, RegisterValues, Storage, generated};
 use crate::aarch64::{Arrangement, Operand, RegList, Register, RegisterClass};
 
+#[derive(Clone, Copy)]
 pub(in crate::aarch64) enum Lookup {
     Packed { bits: u32, word_stride: bool },
     Elements { preserve: bool, segmented: bool },

@@ -51,6 +51,7 @@ impl Sources {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::aarch64) enum Matrix {
     Transfer,
     Slice {

@@ -592,10 +592,7 @@ def generate(forms: list[Form], rows: list[dict], helpers: dict[str, str]) -> li
         return f"Controls{{kind:Rule::{kind},read:{sum(control[k] for k in read)},conditional:{sum(control[k] for k in conditional)},status:{sum(status[k] for k in written)}}}"
 
     groups: defaultdict[str, list[str]] = defaultdict(list)
-    merges: defaultdict[tuple[int, bool, str], list[str]] = defaultdict(list)
     for f in forms:
-        if f.merge:
-            merges[*f.merge, f.floating.sign if f.floating else "Full"].append(f.name)
         if not (op := f.floating):
             continue
         precision = op.precision or op.step
@@ -657,13 +654,6 @@ def generate(forms: list[Form], rows: list[dict], helpers: dict[str, str]) -> li
         ),
         "];",
         "}",
-        "pub(in crate::aarch64) fn merge(code:Code)->Option<Merge>{Some(match code{",
-        *(
-            "|".join(f"Code::{n}" for n in names)
-            + f"=>Merge{{shift:{pos},accumulator:{str(accumulator).lower()},sign:Sign::{sign}}},"
-            for (pos, accumulator, sign), names in merges.items()
-        ),
-        "_=>return None,})}",
         "pub(in crate::aarch64) fn floating(inst:&Instruction)->Option<Floating>{let word=inst.fields;Some(match inst.code(){",
         *(
             "|".join(f"Code::{n}" for n in names) + f"=>{action},"

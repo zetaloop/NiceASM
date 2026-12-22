@@ -175,73 +175,74 @@ def emit(
             lines.append(f"{'|'.join(codes)}=>{expr},")
         lines.append("_=>return None,})}")
 
-    def by_code(name: str, ty: str, entries: Iterator[tuple[Form, str]]) -> None:
-        variants(
-            f"{name}(code:Code)->Option<{ty}>{{Some(match code{{",
-            ((f, f"{ty}::{v}") for f, v in entries if v),
-        )
-
     def by_word(name: str, ty: str, entries: Iterator[tuple[Form, str]]) -> None:
         variants(
             f"{name}(inst:&Instruction)->Option<{ty}>{{let word=inst.fields;Some(match inst.code(){{",
             entries,
         )
 
-    def predicates():
-        for f in forms:
-            if f.predicate and not f.choice:
-                action = f.predicate
-                if action == "Estimate":
-                    action = f"Field({low},{int(high) - int(low) + 1})"
-                if action == "Exponent":
-                    action = f"Exponent({exponent})"
-                yield f, action
-
-    def matrices():
-        for f in forms:
-            if f.matrix:
-                yield f, f.matrix
-            elif (
-                f.group
-                in {
-                    "mortlach_zero",
-                    "mortlach_multi_zero",
-                    "mortlach_zero_zt",
-                    "mortlach_extract_zt",
-                    "mortlach_insert_zt",
-                    "mortlach_move_to_zt",
-                }
-                or f.product
-                or re.fullmatch(
-                    r"mortlach_(?:i\d+i\d+|bini\d+)(?:_2in4ss)?_prod4?", f.group
-                )
-            ):
-                yield f, "Transfer"
-
-    for f in forms:
+    def extensions(f: Form) -> Iterator[str]:
         if f.simd:
-            assert not (f.choice or f.lookup or f.matrix or f.lanes), f.name
+            yield f"Simd(Operation::{f.simd})"
         if f.lookup:
             assert len(f.operands) == 3
+            yield f"Lookup(Lookup::{f.lookup})"
+        if f.matrix:
+            yield f"Matrix(Matrix::{f.matrix})"
+        elif (
+            f.group
+            in {
+                "mortlach_zero",
+                "mortlach_multi_zero",
+                "mortlach_zero_zt",
+                "mortlach_extract_zt",
+                "mortlach_insert_zt",
+                "mortlach_move_to_zt",
+            }
+            or f.product
+            or re.fullmatch(
+                r"mortlach_(?:i\d+i\d+|bini\d+)(?:_2in4ss)?_prod4?", f.group
+            )
+        ):
+            yield "Matrix(Matrix::Transfer)"
+        if f.choice:
+            yield "Choice"
+        elif f.predicate:
+            action = f.predicate
+            if action == "Estimate":
+                action = f"Field({low},{int(high) - int(low) + 1})"
+            if action == "Exponent":
+                action = f"Exponent({exponent})"
+            yield f"Predicate(Action::{action})"
+        if f.shift:
+            yield "Shift"
         if f.lanes:
             assert len(f.operands) in (2, 3)
+            yield "Address" if len(f.operands) == 2 else "Lanes"
+        if f.region:
+            yield "Region"
+        if f.group == "sve_int_pred_dup":
+            yield "PredicateSlice"
+        if f.element_copy:
+            yield "Copy"
+        if f.ffr:
+            yield "Ffr"
+        if f.group in {"systemmove", "systemmovepr"}:
+            yield "System"
+        if f.merge:
+            assert f.floating
+            pos, accumulator = f.merge
+            yield f"Float(Some(Merge{{shift:{pos},accumulator:{str(accumulator).lower()},sign:Sign::{f.floating.sign}}}))"
+        elif f.floating:
+            yield "Float(None)"
 
     lines.append("use crate::aarch64::effects::predicate::Action;")
-    by_code("predicate", "Action", predicates())
     lines.append("use crate::aarch64::effects::simd::{Operation,Input,Segment,Shift};")
-    by_code("simd", "Operation", ((f, f.simd) for f in forms))
     lines.append("use crate::aarch64::effects::lookup::Lookup;")
-    by_code("lookup", "Lookup", ((f, f.lookup) for f in forms))
     qc = register_fields(system.descriptions, "FPSR")["QC"]
     lines.append(f"pub(in crate::aarch64) const QC:u32={qc.bit_length() - 1};")
     by_word("shift", "(Coverage,Coverage,bool)", ((f, f.shift) for f in forms))
     lines.append("use crate::aarch64::effects::matrix::Matrix;")
-    by_code("matrix_transfer", "Matrix", matrices())
-    lines.append(
-        "pub(in crate::aarch64) fn element_copy(code:Code)->bool{matches!(code,"
-        + "|".join(f"Code::{f.name}" for f in forms if f.element_copy)
-        + ")}"
-    )
     lines.append("use crate::aarch64::effects::general::VectorTransfer;")
     by_word(
         "vector_memory",
@@ -287,31 +288,21 @@ def emit(
     plans: dict[str, int] = {}
     index = []
     for f in forms:
+        actions = list(extensions(f))
+        assert len(actions) <= 1, (f.name, actions)
+        action = f"Some(Extension::{actions[0]})" if actions else "None"
         traits = dict(
             control=f.pc or f.mops or (f.nzcv and not f.choice),
             general=f.general,
             vector=f.vector_memory,
-            extended=not (f.general or f.pc)
-            or f.floating
-            or f.merge
-            or f.lanes
-            or f.element_copy
-            or f.choice
-            or f.predicate
-            or f.simd
-            or f.matrix
-            or f.lookup
-            or f.shift
-            or f.region
-            or f.ffr,
         )
         plan = ",".join(
             f"{key}:{str(bool(value)).lower()}" for key, value in traits.items()
         )
-        index.append(plans.setdefault(plan, len(plans)))
+        index.append(plans.setdefault(f"{plan},extended:{action}", len(plans)))
     lines.extend(
         [
-            "use crate::aarch64::effects::ranges::Plan;",
+            "use crate::aarch64::effects::ranges::{Extension,Plan};",
             "pub(in crate::aarch64) fn plan(code:Code)->&'static Plan{",
             f"static INDEX:[u8;{len(index)}]={index};",
             f"static PLANS:[Plan;{len(plans)}]=[",
