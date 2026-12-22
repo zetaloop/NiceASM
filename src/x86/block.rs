@@ -547,6 +547,11 @@ impl LongJump {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BranchWork {
     None,
+    Align {
+        align: u32,
+        next: u32,
+        larger: u32,
+    },
     Direct {
         rule: BranchRule,
         len: u8,
@@ -593,7 +598,7 @@ impl BranchWork {
                 ..
             } => u64::from(short_len + test.skip_len() + tail.len()),
             Self::Far(far) => far.len().into(),
-            Self::None => unreachable!(),
+            Self::None | Self::Align { .. } => unreachable!(),
         }
     }
 }
@@ -603,6 +608,7 @@ struct Placement<'a> {
     ip: u64,
     mask: u64,
     offsets: Vec<u64>,
+    first_align: u32,
 }
 
 impl Placement<'_> {
@@ -1456,12 +1462,13 @@ impl Block {
 impl Placement<'_> {
     fn estimate_target(
         &self,
-        cursor: (usize, u64),
+        cursor: (usize, u64, u32),
+        works: &[BranchWork],
         target: Target,
         next_offsets: &[u64],
         blocks: &[Self],
     ) -> u64 {
-        let (i, after_i) = cursor;
+        let (i, after_i, mut alignment) = cursor;
         let (ip, mask) = (self.ip, self.mask);
         let offsets = &self.offsets;
         match target {
@@ -1474,16 +1481,17 @@ impl Placement<'_> {
                     next_offsets[t_idx]
                 } else {
                     let mut shift = after_i as i64 - offsets[i + 1] as i64;
-                    for k in i + 1..t_idx {
-                        if shift == 0 {
-                            break;
-                        }
-                        if let Node::Align { align, .. } = self.block.nodes[k] {
-                            let new_s = (offsets[k] as i64 + shift) as u64;
-                            let pad = (ip.wrapping_add(new_s) & mask).wrapping_neg()
-                                & (u64::from(align) - 1);
-                            shift = (new_s + pad) as i64 - offsets[k + 1] as i64;
-                        }
+                    while shift != 0 && alignment < t_node {
+                        let k = alignment as usize;
+                        let BranchWork::Align { align, larger, .. } = works[k] else {
+                            unreachable!()
+                        };
+                        let new_s = (offsets[k] as i64 + shift) as u64;
+                        let pad =
+                            (ip.wrapping_add(new_s) & mask).wrapping_neg() & (u64::from(align) - 1);
+                        shift = (new_s + pad) as i64 - offsets[k + 1] as i64;
+                        // Both IPs now agree modulo this alignment and every smaller power of two.
+                        alignment = larger;
                     }
                     (offsets[t_idx] as i64 + shift) as u64
                 };
@@ -1652,6 +1660,7 @@ impl Block {
             Bitness::Bits64 => u64::MAX,
         };
         let n = self.nodes.len();
+        let mut last_align = n as u32;
         let mut works = vec![BranchWork::None; n];
         let mut offsets = Vec::with_capacity(n + 1);
         let mut cur = 0u64;
@@ -1664,6 +1673,12 @@ impl Block {
                 }
                 Node::Fixed { len, .. } => cur += u64::from(*len),
                 Node::Align { align, .. } => {
+                    works[i] = BranchWork::Align {
+                        align: *align,
+                        next: last_align,
+                        larger: n as u32,
+                    };
+                    last_align = i as u32;
                     cur += (ip.wrapping_add(cur) & mask).wrapping_neg() & (u64::from(*align) - 1);
                 }
                 Node::RipMem {
@@ -1699,6 +1714,27 @@ impl Block {
             offsets.push(cur);
         }
 
+        // Reverse the alignment list, using the larger links as a monotone stack.
+        let mut first_align = n as u32;
+        while let Some(&BranchWork::Align { align, next, .. }) = works.get(last_align as usize) {
+            let mut larger = first_align;
+            while let Some(&BranchWork::Align {
+                align: size,
+                larger: link,
+                ..
+            }) = works.get(larger as usize)
+                && size <= align
+            {
+                larger = link;
+            }
+            works[last_align as usize] = BranchWork::Align {
+                align,
+                next: first_align,
+                larger,
+            };
+            first_align = last_align;
+            last_align = next;
+        }
         for f in &self.fixups {
             self.check_label(f.item, f.target, blocks)?;
         }
@@ -1708,6 +1744,7 @@ impl Block {
                 ip,
                 mask,
                 offsets,
+                first_align,
             },
             Pass {
                 works,
@@ -1727,7 +1764,7 @@ impl Placement<'_> {
         pass: &mut Pass,
         shorter: &mut dyn FnMut() -> bool,
     ) -> Result<bool, BlockError> {
-        let (ip, mask, offsets) = (self.ip, self.mask, &self.offsets);
+        let (ip, mask) = (self.ip, self.mask);
         let block = self.block;
         let Pass {
             works,
@@ -1737,13 +1774,18 @@ impl Placement<'_> {
         } = pass;
         let mut changed = false;
         let mut cur = 0u64;
-        next_offsets[0] = 0;
+        let mut alignment = self.first_align;
 
         for (i, node) in block.nodes.iter().enumerate() {
+            next_offsets[i] = cur;
             let cur_ip = ip.wrapping_add(cur) & mask;
             match node {
                 Node::Fixed { len, .. } => cur += u64::from(*len),
                 Node::Align { align, .. } => {
+                    let BranchWork::Align { next, .. } = works[i] else {
+                        unreachable!()
+                    };
+                    alignment = next;
                     cur += cur_ip.wrapping_neg() & (u64::from(*align) - 1);
                 }
                 Node::RipMem { len, .. } | Node::AbsBranch { len, .. } => {
@@ -1767,8 +1809,15 @@ impl Placement<'_> {
                         inst,
                         target,
                     };
-                    let target_at =
-                        |len| self.estimate_target((i, cur + len), target, next_offsets, blocks);
+                    let target_at = |len| {
+                        self.estimate_target(
+                            (i, cur + len, alignment),
+                            works,
+                            target,
+                            next_offsets,
+                            blocks,
+                        )
+                    };
                     let prev = works[i];
                     let mut widths = Widths {
                         node: i,
@@ -1786,7 +1835,8 @@ impl Placement<'_> {
                                     .delta(cur_ip, target_at(u64::from(len)))
                                     .is_some() =>
                         {
-                            prev
+                            cur += u64::from(len);
+                            continue;
                         }
                         BranchWork::Direct { mut rule, .. } => loop {
                             let code = rule.code;
@@ -1862,20 +1912,18 @@ impl Placement<'_> {
                             &mut widths,
                         )?,
                         BranchWork::Far(_) => prev,
-                        BranchWork::None => unreachable!(),
+                        BranchWork::None | BranchWork::Align { .. } => unreachable!(),
                     };
-                    changed |= next != prev;
-                    works[i] = next;
+                    if next != prev {
+                        works[i] = next;
+                        changed = true;
+                    }
                     cur += next.len();
                 }
                 Node::Error { .. } => unreachable!(),
             }
-            next_offsets[i + 1] = cur;
-            if cur != offsets[i + 1] {
-                changed = true;
-            }
         }
-
+        next_offsets[block.nodes.len()] = cur;
         Ok(changed)
     }
 
@@ -2038,7 +2086,7 @@ impl Placement<'_> {
                             BranchWork::Far(far) => {
                                 far.write(site, block, cur_ip, dest, pool_ip, output)?;
                             }
-                            BranchWork::None => unreachable!(),
+                            BranchWork::None | BranchWork::Align { .. } => unreachable!(),
                         }
                     }
                     Node::Error { .. } => unreachable!(),
