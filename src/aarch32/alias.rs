@@ -168,22 +168,34 @@ enum Arguments {
 /// Assembly spelling of an instruction, including tied and implicit operands.
 pub struct Preferred<'a> {
     inst: &'a Instruction,
-    name: Mnemonic,
     fields: &'static [Field],
     count: u8,
-    args: Arguments,
+    alias: Option<(Mnemonic, Arguments)>,
 }
 
 impl Instruction {
+    #[inline]
     pub fn preferred(&self) -> Preferred<'_> {
+        let layout = &generated::LAYOUTS[self.code.0 as usize];
+        let fields = layout.fields();
+        if matches!(layout.alias, Alias::Direct) {
+            Preferred {
+                inst: self,
+                fields,
+                count: fields.len() as u8,
+                alias: None,
+            }
+        } else {
+            self.alias(&layout.alias, fields)
+        }
+    }
+
+    fn alias(&self, alias: &Alias, mut fields: &'static [Field]) -> Preferred<'_> {
         use Mnemonic as M;
         let mut name = self.mnemonic();
-        let layout = &generated::LAYOUTS[self.code.0 as usize];
-        let mut fields = layout.fields();
         let mut count = fields.len();
         let mut args = Arguments::Direct;
-        match layout.alias {
-            Alias::Direct => {}
+        match alias {
             Alias::CoprocessorMemory => {
                 count += 2;
                 args = Arguments::CoprocessorMemory;
@@ -282,28 +294,28 @@ impl Instruction {
         }
         Preferred {
             inst: self,
-            name,
             fields,
             count: count as u8,
-            args,
+            alias: Some((name, args)),
         }
     }
 }
 
 impl Preferred<'_> {
     pub fn mnemonic(&self) -> Mnemonic {
-        self.name
+        self.alias
+            .map_or_else(|| self.inst.mnemonic(), |(name, _)| name)
     }
 
     pub(super) fn wide_suffix(&self) -> bool {
         // Narrow PUSH and POP require aligned accesses, unlike single-register STR and LDR.
         self.inst.code.wide_suffix()
-            || matches!(self.args, Arguments::Stack(list) if list.is_power_of_two())
+            || matches!(self.alias, Some((_, Arguments::Stack(list))) if list.is_power_of_two())
                 && self.inst.code.form().encoding == super::Encoding::Wide
     }
 
     pub(super) fn invalid_bits(&self) -> bool {
-        matches!(self.args, Arguments::Bits(bits) if !bits.valid())
+        matches!(self.alias, Some((_, Arguments::Bits(bits))) if !bits.valid())
     }
 
     #[inline]
@@ -312,9 +324,16 @@ impl Preferred<'_> {
         if i >= count {
             return None;
         }
+        match self.alias {
+            None | Some((_, Arguments::Direct)) => Some(self.fields[i].read(self.inst)),
+            Some((_, args)) => self.transformed(i, args),
+        }
+    }
+
+    fn transformed(&self, i: usize, args: Arguments) -> Option<Operand> {
+        let count = usize::from(self.count);
         let read = |i: usize| self.fields[i].read(self.inst);
-        Some(match self.args {
-            Arguments::Direct => read(i),
+        Some(match args {
             Arguments::Stack(list) => Operand::List(list),
             Arguments::CoprocessorMemory => match i {
                 0 => Operand::Coprocessor(14),

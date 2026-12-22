@@ -378,7 +378,8 @@ impl fmt::Display for Instruction {
             };
             return write!(f, ".inst{suffix} {:#010x}", self.fields);
         }
-        let name = preferred.mnemonic().name();
+        let mnemonic = preferred.mnemonic();
+        let name = mnemonic.name();
         let (stem, suffix) = name.split_at(name.find('.').unwrap_or(name.len()));
         f.write_str(stem)?;
         if let Some(Operand::It(state)) = self.operand(0) {
@@ -399,7 +400,7 @@ impl fmt::Display for Instruction {
             f.write_str(".w")?;
         }
         f.write_str(suffix)?;
-        if preferred.mnemonic() == Mnemonic::TSB {
+        if mnemonic == Mnemonic::TSB {
             return f.write_str(" csync");
         }
         for (i, op) in preferred.operands().enumerate() {
@@ -444,9 +445,7 @@ impl fmt::Display for Instruction {
                         }
                     }
                 }
-                Operand::Immediate(v)
-                    if matches!(preferred.mnemonic(), Mnemonic::LDC | Mnemonic::STC) =>
-                {
+                Operand::Immediate(v) if matches!(mnemonic, Mnemonic::LDC | Mnemonic::STC) => {
                     write!(f, "{{{}}}", v.value())?
                 }
                 Operand::Float(v) => write!(f, "#{:?}", v.value())?,
@@ -458,7 +457,7 @@ impl fmt::Display for Instruction {
                     (self.fields >> 8 & 15) * 2
                 )?,
                 Operand::Address(_)
-                    if matches!(preferred.mnemonic(), Mnemonic::LDC | Mnemonic::STC)
+                    if matches!(mnemonic, Mnemonic::LDC | Mnemonic::STC)
                         && preferred.operands().len() == 4 =>
                 {
                     f.write_str("[pc]")?
