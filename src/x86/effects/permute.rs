@@ -42,9 +42,21 @@ pub(crate) enum Shuffle {
 }
 
 impl Shuffle {
+    fn all_inputs(self, all: u64, lane: u8) -> Option<[u64; 2]> {
+        Some(match self {
+            Self::Broadcast(n) => [(1 << n) - 1, 0],
+            Self::Interleave(high) => {
+                // The low halves plus their copies shifted by half a lane fill the vector.
+                let low = all / ((1 << (lane / 2)) + 1);
+                [if high { all ^ low } else { low }; 2]
+            }
+            Self::Pack => [all; 2],
+            _ => return None,
+        })
+    }
+
     // Source positions for one active output. SAD uses bytes on both sides of the map.
-    fn inputs(self, j: u32, count: u32, unit: u32, imm: u32) -> [u64; 2] {
-        let lane = (128 / unit).min(count);
+    fn inputs(self, j: u32, count: u32, lane: u32, imm: u32) -> [u64; 2] {
         let base = j & !(lane - 1);
         let local = j - base;
         let select = |i: u32, n: u32| (imm >> (i * n.ilog2() % 8)) & (n - 1);
@@ -296,32 +308,45 @@ impl Effects<'_> {
         let first = usize::from(first);
         let registers = [0, first, first + 1].map(|j| i.registers[j].enclosing(self.env.code));
         let mut elements = [Lanes::default(); 3];
-        let merge = !i.modifiers().zeroing;
         let step = if matches!(kind, Shuffle::Sad | Shuffle::DoubleSad) {
             2
         } else {
             1
         };
-        for j in 0..u32::from(count) {
-            let bit = 1 << j;
-            let old = ((1 << step) - 1) << (j * step);
-            if merge && selection.selected & bit == 0 {
-                elements[0].possible |= old;
-                if selection.unknown & bit == 0 {
-                    elements[0].certain |= old;
+        let all = u64::MAX >> (64 - count);
+        let lane = (128 / unit).min(count);
+        if selection.selected == all
+            && let Some(inputs) = kind.all_inputs(all, lane)
+        {
+            for (lanes, mask) in elements[1..].iter_mut().zip(inputs) {
+                *lanes = Lanes {
+                    certain: mask,
+                    possible: mask,
+                };
+            }
+        } else {
+            let merge = !i.modifiers().zeroing;
+            for j in 0..u32::from(count) {
+                let bit = 1 << j;
+                let old = ((1 << step) - 1) << (j * step);
+                if merge && selection.selected & bit == 0 {
+                    elements[0].possible |= old;
+                    if selection.unknown & bit == 0 {
+                        elements[0].certain |= old;
+                    }
                 }
-            }
-            if (selection.selected | selection.unknown) & bit == 0 {
-                continue;
-            }
-            let inputs = kind.inputs(j, count.into(), unit.into(), i.values[0] as u8 as u32);
-            for (slot, source) in [1, 2].into_iter().zip(inputs) {
-                let lanes = &mut elements[slot];
-                lanes.possible |= source;
-                if selection.selected & bit != 0 {
-                    lanes.certain |= source;
-                } else if merge && registers[slot] == registers[0] {
-                    lanes.certain |= source & old;
+                if (selection.selected | selection.unknown) & bit == 0 {
+                    continue;
+                }
+                let inputs = kind.inputs(j, count.into(), lane.into(), i.values[0] as u8 as u32);
+                for (slot, source) in [1, 2].into_iter().zip(inputs) {
+                    let lanes = &mut elements[slot];
+                    lanes.possible |= source;
+                    if selection.selected & bit != 0 {
+                        lanes.certain |= source;
+                    } else if merge && registers[slot] == registers[0] {
+                        lanes.certain |= source & old;
+                    }
                 }
             }
         }
