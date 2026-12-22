@@ -331,7 +331,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         if roles & {"Memory", "Rm"}:
             address = f"d.read_address(instruction,1,Register::{index},{tail})?;"
             if "Rm" in roles:
-                body.append("let memory=d.state.mod_bits!=3;")
+                body.append("let memory=d.state.mod_bits()!=3;")
                 address = f"if memory {{{address}}}"
             # A truncated displacement takes precedence over register errors.
             if tail or distinct or any("Check" in policy for _, policy in slots):
@@ -356,9 +356,9 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
                 role
             ]
             expr = {
-                "reg": "d.state.reg | d.state.reg_ext",
+                "reg": "d.state.reg() | d.state.reg_ext",
                 "vvvv": "d.state.vvvv",
-                "rm": "d.state.rm | d.state.base_ext",
+                "rm": "d.state.rm() | d.state.base_ext",
                 "suffix": "(tail as u8)>>4",
             }[source]
             policies = {

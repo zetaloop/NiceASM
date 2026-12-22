@@ -198,13 +198,13 @@ def vector_pages(
 ) -> None:
     fields = {
         "Bitness": (3, "state.bitness"),
-        "Reg": (8, "state.reg"),
-        "Memory": (2, "u8::from(state.mod_bits != 3)"),
+        "Reg": (8, "state.reg()"),
+        "Memory": (2, "u8::from(state.mod_bits() != 3)"),
         "Vl": (4, "state.vl"),
         "B": (2, "(state.p2 >> 4) & 1"),
         "Nf": (2, "(state.p2 >> 2) & 1"),
         "Scc": (16, "state.p2 & 15"),
-        "Rm": (8, "state.rm"),
+        "Rm": (8, "state.rm()"),
         "Reserved": (2, "u8::from(state.vvvv == 0)"),
         "R": (2, "state.reg_ext >> 3"),
         "Addr16": (2, "u8::from(state.easz == 1)"),

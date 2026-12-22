@@ -180,7 +180,7 @@ impl Decoder<'_> {
             n += 1;
             // A vector register selector can follow ModRM even in a register-only form.
             let sib = if head.map.is_none() {
-                self.state.mod_bits != 3 && self.state.rm == 4 && self.state.easz != 1
+                self.state.has_sib()
             } else {
                 n < first
             };

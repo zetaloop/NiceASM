@@ -12,8 +12,8 @@ impl Decoder<'_> {
     ) -> Result<(), DecodeError> {
         let state = &self.state;
         let sib = state.sib;
-        let mod_bits = state.mod_bits;
-        let rm = state.rm;
+        let mod_bits = state.mod_bits();
+        let rm = state.rm();
         let mut scale = 0;
         let (base, index, disp_only) = if state.easz == 1 {
             const BASE: [Register; 8] = [

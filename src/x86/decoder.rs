@@ -21,9 +21,7 @@ pub(crate) struct State {
     pub hint: u8,
     pub vl: u8,
     pub vvvv: u8,
-    pub mod_bits: u8,
-    pub reg: u8,
-    pub rm: u8,
+    modrm: u8,
     pub sib: u8,
     pub reg_ext: u8,
     pub base_ext: u8,
@@ -31,6 +29,24 @@ pub(crate) struct State {
     pub vector_rm_ext: u8,
     pub ubit: u8,
     pub p2: u8,
+}
+
+impl State {
+    pub(crate) fn mod_bits(&self) -> u8 {
+        self.modrm >> 6
+    }
+
+    pub(crate) fn reg(&self) -> u8 {
+        (self.modrm >> 3) & 7
+    }
+
+    pub(crate) fn rm(&self) -> u8 {
+        self.modrm & 7
+    }
+
+    fn has_sib(&self) -> bool {
+        self.mod_bits() != 3 && self.rm() == 4 && self.easz != 1
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,7 +320,7 @@ impl<'a> Decoder<'a> {
         self.state.vl = (p2 >> 5) & 3;
         self.state.p2 = p2;
         self.modrm(modrm, true)?;
-        let memory = self.state.mod_bits != 3;
+        let memory = self.state.mod_bits() != 3;
         if self.state.vl == 3 && (memory || p2 & 0x10 == 0) {
             return Err(DecodeError::InvalidInstruction);
         }
@@ -327,10 +343,8 @@ impl<'a> Decoder<'a> {
 
     #[inline(always)]
     fn modrm(&mut self, byte: u8, addressing: bool) -> Result<(), DecodeError> {
-        self.state.mod_bits = byte >> 6;
-        self.state.reg = (byte >> 3) & 7;
-        self.state.rm = byte & 7;
-        if addressing && byte < 0xc0 && byte & 7 == 4 && self.state.easz != 1 {
+        self.state.modrm = byte;
+        if addressing && self.state.has_sib() {
             self.state.sib = self.byte()?;
         }
         Ok(())

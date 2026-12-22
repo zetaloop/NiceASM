@@ -530,7 +530,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         tail = sum(IMM_TAILS.get(role, 0) for role in slots)
         has_rm = any(role.endswith("Rm") for role in slots)
         has_mem = "Memory" in slots
-        body = ["let memory = d.state.mod_bits != 3;"]
+        body = ["let memory = d.state.mod_bits() != 3;"]
         if has_mem or has_rm:
             addr = f"d.read_address(instruction, i64::from(form.scale((d.state.p2 >> 4) & 1)), form.index_bank(), {tail})?;"
             body.append(f"if memory {{ {addr} }}" if has_rm else addr)
@@ -556,22 +556,22 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             if role == "AddrR":
                 regs.append(
                     f"let bank = if d.state.easz == 2 {{ Register::EAX }} else {{ Register::RAX }};"
-                    f"instruction.registers[{i}] = Register(bank.0 + u16::from(d.state.reg | d.state.reg_ext));"
+                    f"instruction.registers[{i}] = Register(bank.0 + u16::from(d.state.reg() | d.state.reg_ext));"
                 )
                 continue
             val = {
-                "R": "d.state.reg | d.state.reg_ext",
-                "RCheck": "low(d.state.reg | d.state.reg_ext)?",
+                "R": "d.state.reg() | d.state.reg_ext",
+                "RCheck": "low(d.state.reg() | d.state.reg_ext)?",
                 "N": "if d.state.bitness == 2 { d.state.vvvv } else { d.state.vvvv & 7 }",
                 "NNoRsp": "no_rsp(d.state.vvvv)?",
-                "VecB": "d.state.rm | d.state.vector_rm_ext",
-                "VecRm": "d.state.rm | d.state.vector_rm_ext",
-                "VecBCheck": "low(d.state.rm | d.state.vector_rm_ext)?",
-                "GprB": "d.state.rm | d.state.base_ext",
-                "GprRm": "d.state.rm | d.state.base_ext",
-                "GprBNoRsp": "no_rsp(d.state.rm | d.state.base_ext)?",
-                "MaskB": "d.state.rm",
-                "MaskRm": "d.state.rm",
+                "VecB": "d.state.rm() | d.state.vector_rm_ext",
+                "VecRm": "d.state.rm() | d.state.vector_rm_ext",
+                "VecBCheck": "low(d.state.rm() | d.state.vector_rm_ext)?",
+                "GprB": "d.state.rm() | d.state.base_ext",
+                "GprRm": "d.state.rm() | d.state.base_ext",
+                "GprBNoRsp": "no_rsp(d.state.rm() | d.state.base_ext)?",
+                "MaskB": "d.state.rm()",
+                "MaskRm": "d.state.rm()",
             }[role]
             line = f"instruction.registers[{i}] = Register(form.bank({i}).0 + u16::from({val}));"
             regs.append(f"if !memory {{ {line} }}" if role.endswith("Rm") else line)

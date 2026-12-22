@@ -84,7 +84,7 @@ impl Form {
             || (flags & Self::R_EXT_ZERO != 0 && state.reg_ext != 0)
             || (!apx && self.requires_apx(state.reg_ext >= 16, state.vvvv >= 16))
             || (memory
-                && ((flags & Self::SIB != 0 && state.rm != 4)
+                && ((flags & Self::SIB != 0 && state.rm() != 4)
                     || (flags & Self::NO_ADDR16 != 0 && state.easz == 1)))
         {
             return Err(DecodeError::InvalidInstruction);
