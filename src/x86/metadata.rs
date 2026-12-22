@@ -356,6 +356,11 @@ impl Register {
         generated::REGISTER_CLASSES[self.0 as usize]
     }
 
+    /// Zero-based index within the register class, e.g. 0 for `AH` in `GPR8H` and 4 for `SPL` in `GPR8`.
+    pub const fn index(self) -> usize {
+        generated::REGISTER_INDICES[self.0 as usize] as usize
+    }
+
     pub fn bit_size(self, bitness: Bitness) -> Option<u16> {
         let width = generated::REGISTER_WIDTHS[self.0 as usize][bitness as usize];
         (width != 0).then_some(width)

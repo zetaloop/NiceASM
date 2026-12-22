@@ -1332,11 +1332,15 @@ def write_tables(
         identifiers("IsaSet", isa_sets, isa_sets),
     ]
     reg_classes = []
+    reg_indices = []
+    class_counts = defaultdict(int)
     reg_widths = []
     reg_enclosing = []
     for register in registers:
         enclosing32 = register.max_enclosing_reg_32 or register.max_enclosing_reg
         reg_classes.append(f"RegisterClass::{identifier(register.rtype)}")
+        reg_indices.append(class_counts[register.rtype])
+        class_counts[register.rtype] += 1
         reg_widths.append(str(widths_by_name[register.name]))
         reg_enclosing.append(
             f"[Register::{enclosing32}, Register::{register.max_enclosing_reg}]"
@@ -1346,6 +1350,7 @@ def write_tables(
             f"pub(crate) static REGISTER_CLASSES: [RegisterClass; {len(registers)}] = ["
             + ", ".join(reg_classes)
             + "];",
+            f"pub(crate) static REGISTER_INDICES: [u8; {len(registers)}] = {reg_indices};",
             f"pub(crate) static REGISTER_WIDTHS: [[u16; 3]; {len(registers)}] = ["
             + ", ".join(reg_widths)
             + "];",
