@@ -151,7 +151,7 @@ impl<V, C> Effects<'_, V, C> {
         }
         let low = u32::MAX >> (31 - (range.msb - range.lsb));
         let field = low << range.lsb;
-        if !insert || self.instruction.code.slots().len() == 3 {
+        if !insert || self.instruction.code.fields().len() == 3 {
             self.core(
                 1,
                 false,

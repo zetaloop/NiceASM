@@ -275,6 +275,30 @@ class Form:
             return "Optional"
         return "Direct"
 
+    def alias(self) -> str:
+        if self.group in CP_MEMORY:
+            return "CoprocessorMemory"
+        if self.group in COPROCESSOR:
+            return "Coprocessor"
+        if self.mnemonic in ("VLDM", "VSTMDB") and not self.literal():
+            return "VectorStack"
+        if self.mnemonic in ("LDM", "STMDB") and not self.template.endswith("^"):
+            return "Stack"
+        if (
+            self.mnemonic in ("LDR", "STR")
+            and "Rm" not in self.fields
+            and self.writeback() == ("Post" if self.mnemonic == "LDR" else "Pre")
+        ):
+            return "Single"
+        if self.mnemonic == "VORR":
+            return "Move"
+        if self.name == "MUL_T1":
+            return "Multiply"
+        binding = self.binding()
+        if binding in ("Repeated", "Singles", "Pair"):
+            return binding
+        return "Direct"
+
     def registers(self) -> list[str]:
         slots = []
         for k, sp in dict.fromkeys(re.findall(r"<(R\w+)>|\b(SP)\b", self.template)):
@@ -1313,6 +1337,30 @@ def identify(rows: list[Form], held: int = 0) -> list[str]:
     return [*lines, "None"]
 
 
+def layouts(rows: list[Form]) -> list[str]:
+    slots = {}
+    offsets = {}
+    fields = []
+    layouts = []
+    for f in rows:
+        shape = tuple(f.slots())
+        if shape not in offsets:
+            offsets[shape] = len(fields)
+            fields.extend(slots.setdefault(s, len(slots)) for s in shape)
+        layouts.append(f"Layout::new({offsets[shape]},{len(shape)},Alias::{f.alias()})")
+    return [
+        "use super::operand::{Alias,Field,Layout};",
+        f"pub(super) static SLOTS:[Slot;{len(slots)}]=[{','.join(slots)}];",
+        f"pub(super) static FIELDS:[Field;{len(fields)}]=["
+        + ",".join(f"Field({i})" for i in fields)
+        + "];",
+        f"pub(super) static LAYOUTS:[Layout;{len(rows)}]=[{','.join(layouts)}];",
+        f"pub(super) static READERS:[fn(&Instruction)->Operand;{len(slots)}]=["
+        + ",".join(f"Field::extract::<{i}>" for i in range(len(slots)))
+        + "];",
+    ]
+
+
 def generate(source: Path, registers: Path, output: Path) -> None:
     rows = list(forms(source))
     lines = ["use super::*;"]
@@ -1334,6 +1382,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         }
         wires.append(wire)
     lines.append(f"pub(super) const CP_FIELDS:[operand::Wire;2]=[{','.join(wires)}];")
+    lines.extend(layouts(rows))
     lines.extend(selectors(source, "Barrier", ("dmb", "dsb")))
     lines.extend(selectors(source, "BankedReg", ("mrs_br", "msr_br")))
     lines.append("impl Psr {")
@@ -1410,11 +1459,6 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         variants = "|".join(f"Self::{f.name}" for f in selected)
         lines.append(f"pub(super) fn {method}(self)->bool{{matches!(self,{variants})}}")
     for sig, values, default in [
-        (
-            "slots(self)->&'static [Slot]",
-            ["&[" + ",".join(f.slots()) + "]" for f in rows],
-            "&[]",
-        ),
         ("reserved(self)->u32", [str(f.should) for f in rows], "0"),
         ("zero_sign(self,word:u32)->u32", [f.zero_sign() for f in rows], "0"),
         (

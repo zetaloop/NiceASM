@@ -517,6 +517,75 @@ impl Structure {
     }
 }
 
+pub(super) enum Alias {
+    Direct,
+    CoprocessorMemory,
+    Coprocessor,
+    VectorStack,
+    Stack,
+    Single,
+    Move,
+    Multiply,
+    Bits,
+    Shift,
+    Repeated,
+    Singles,
+    Pair,
+}
+
+pub(super) struct Layout {
+    start: u16,
+    count: u8,
+    pub alias: Alias,
+}
+
+impl Layout {
+    pub(super) const fn new(start: u16, count: u8, alias: Alias) -> Self {
+        use super::generated::{FIELDS, SLOTS};
+        let alias = if count == 0 {
+            alias
+        } else {
+            let last = FIELDS[start as usize + count as usize - 1];
+            match SLOTS[last.0 as usize] {
+                Slot::Bits { .. } => Alias::Bits,
+                Slot::Shift(..)
+                | Slot::FixedShift(..)
+                | Slot::Rotate(..)
+                | Slot::Variable(..)
+                | Slot::RegShift(_) => Alias::Shift,
+                _ => alias,
+            }
+        };
+        Self {
+            start,
+            count,
+            alias,
+        }
+    }
+
+    pub(super) fn fields(&self) -> &'static [Field] {
+        let start = usize::from(self.start);
+        &super::generated::FIELDS[start..start + usize::from(self.count)]
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Field(pub u8);
+
+impl Field {
+    pub(super) fn slot(&self) -> &'static Slot {
+        &super::generated::SLOTS[usize::from(self.0)]
+    }
+
+    pub(super) fn read(self, inst: &Instruction) -> Operand {
+        super::generated::READERS[usize::from(self.0)](inst)
+    }
+
+    pub(super) fn extract<const I: usize>(inst: &Instruction) -> Operand {
+        super::generated::SLOTS[I].read(inst)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
     Structure(Structure, u8, u32),
@@ -567,6 +636,8 @@ pub(super) enum Slot {
 }
 
 impl Slot {
+    // Each field reader specializes this match for one constant slot.
+    #[inline(always)]
     pub(super) fn read(&self, inst: &Instruction) -> Operand {
         let w = inst.fields;
         match *self {

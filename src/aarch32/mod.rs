@@ -40,7 +40,7 @@ pub use memory::{Memory, Offset, Writeback};
 pub use operand::{
     BankedReg, Barrier, BitRange, Operand, Psr, RegList, Register, Shift, ShiftKind, VReg,
 };
-use operand::{Base, Slot, Structure};
+use operand::{Base, Field, Slot, Structure};
 pub use record::{Decoder, Encoded, Record, encode};
 use relative::{OffsetKind, Relative};
 pub use system::SysReg;
@@ -131,6 +131,14 @@ impl Code {
         &generated::FORMS[self.0 as usize]
     }
 
+    fn fields(self) -> &'static [Field] {
+        generated::LAYOUTS[self.0 as usize].fields()
+    }
+
+    fn slot(self, index: usize) -> Option<&'static Slot> {
+        self.fields().get(index).map(Field::slot)
+    }
+
     pub fn isa(self) -> Isa {
         match self.form().encoding {
             Encoding::Arm => Isa::A32,
@@ -167,7 +175,7 @@ impl Instruction {
         condition: Option<Condition>,
         operands: &[Operand],
     ) -> Result<Self, Error> {
-        if operands.len() != code.slots().len() {
+        if operands.len() != code.fields().len() {
             return Err(Error::OperandCount);
         }
         let inst = Self::build(code, slot, condition, |i| operands[i])?;
@@ -210,8 +218,8 @@ impl Instruction {
             }
             _ => {}
         }
-        for (i, s) in code.slots().iter().enumerate() {
-            s.put(&mut inst, operand(i))?;
+        for (i, field) in code.fields().iter().enumerate() {
+            field.slot().put(&mut inst, operand(i))?;
         }
         inst.fields = code.canonical(inst.fields);
         if generated::identify(code.form().encoding, inst.fields) != Some(code) {
@@ -299,7 +307,7 @@ impl Instruction {
     }
 
     fn list(&self) -> RegList {
-        let index = usize::from(!matches!(self.code.slots()[0], Slot::Structure(..)));
+        let index = usize::from(!matches!(self.code.slot(0), Some(Slot::Structure(..))));
         match self.operand(index) {
             Some(Operand::Vectors(list) | Operand::Broadcast(list) | Operand::Lanes(list, _)) => {
                 list
@@ -309,23 +317,23 @@ impl Instruction {
     }
 
     pub fn operand(&self, index: usize) -> Option<Operand> {
-        self.code.slots().get(index).map(|s| s.read(self))
+        self.code.fields().get(index).map(|s| s.read(self))
     }
 
     pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + DoubleEndedIterator + '_ {
-        self.code.slots().iter().map(|s| s.read(self))
+        self.code.fields().iter().map(|s| s.read(self))
     }
 
     pub fn set_operand(&mut self, index: usize, value: Operand) -> Result<(), Error> {
-        let slots = self.code.slots();
-        if index >= slots.len() {
+        let fields = self.code.fields();
+        if index >= fields.len() {
             return Err(Error::OperandCount);
         }
         let updated = Self::build(self.code, self.slot, self.condition(), |i| {
             if i == index {
                 value
             } else {
-                slots[i].read(self)
+                fields[i].read(self)
             }
         })?;
         if index == 0 {
@@ -352,8 +360,8 @@ impl fmt::Display for Instruction {
         });
         if unnamed
             || matches!(
-                self.code.slots(),
-                [Slot::Structure(..), ..] | [_, Slot::Vectors { .. }, ..]
+                (self.code.slot(0), self.code.slot(1)),
+                (Some(Slot::Structure(..)), _) | (_, Some(Slot::Vectors { .. }))
             ) && {
                 let list = self.list();
                 list.count == 0 || list.registers().is_none()
@@ -415,9 +423,7 @@ impl fmt::Display for Instruction {
                     }
                     f.write_str("}")?;
                 }
-                Operand::Address(_)
-                    if matches!(self.code.slots().get(1), Some(Slot::Vectors { .. })) =>
-                {
+                Operand::Address(_) if matches!(self.code.slot(1), Some(Slot::Vectors { .. })) => {
                     f.write_str("pc")?
                 }
                 Operand::Writeback(r) => write!(f, "{r}!")?,

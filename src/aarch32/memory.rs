@@ -1,6 +1,6 @@
 use super::{
     Code, Error, Instruction, Operand, Register, Shift, ShiftKind, Slot,
-    operand::{self, Wire},
+    operand::{self, Field, Wire},
 };
 use core::fmt;
 
@@ -111,16 +111,22 @@ impl Instruction {
     pub fn writeback(&self) -> Option<Register> {
         match self.code {
             Code::PUSH_T1 | Code::POP_T1 => Some(Register::SP),
-            _ => match self.code.slots() {
-                [Slot::Base(base), ..] => match base.read(self.fields) {
-                    Operand::Writeback(r) => Some(r),
+            _ => {
+                let fields = self.code.fields();
+                match (
+                    fields.first().map(Field::slot),
+                    fields.last().map(Field::slot),
+                ) {
+                    (Some(Slot::Base(base)), _) => match base.read(self.fields) {
+                        Operand::Writeback(r) => Some(r),
+                        _ => None,
+                    },
+                    (_, Some(Slot::Memory(_, Writeback::Pre | Writeback::Post))) => {
+                        Some(Register::ALL[(self.fields >> 16 & 15) as usize])
+                    }
                     _ => None,
-                },
-                [.., Slot::Memory(_, Writeback::Pre | Writeback::Post)] => {
-                    Some(Register::ALL[(self.fields >> 16 & 15) as usize])
                 }
-                _ => None,
-            },
+            }
         }
     }
 }
@@ -199,6 +205,7 @@ pub(super) enum AddressForm {
 }
 
 impl AddressForm {
+    #[inline(always)]
     pub fn read(self, word: u32) -> Memory {
         let base = Register::ALL[(word >> 3 & 7) as usize];
         let rn = Register::ALL[(word >> 16 & 15) as usize];

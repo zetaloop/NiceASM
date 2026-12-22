@@ -1,6 +1,7 @@
 use super::{
     Barrier, BitRange, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, Memory, Mnemonic,
-    Operand, Register, Shift, ShiftKind, Slot, Writeback, cpu, encode,
+    Operand, Register, Shift, ShiftKind, Slot, cpu, encode, generated,
+    operand::{Alias, Field},
 };
 
 /// Requested encoding width. An explicit width also applies after block layout.
@@ -168,7 +169,7 @@ enum Arguments {
 pub struct Preferred<'a> {
     inst: &'a Instruction,
     name: Mnemonic,
-    slots: &'static [Slot],
+    fields: &'static [Field],
     count: u8,
     args: Arguments,
 }
@@ -177,15 +178,17 @@ impl Instruction {
     pub fn preferred(&self) -> Preferred<'_> {
         use Mnemonic as M;
         let mut name = self.mnemonic();
-        let mut slots = self.code.slots();
-        let mut count = slots.len();
+        let layout = &generated::LAYOUTS[self.code.0 as usize];
+        let mut fields = layout.fields();
+        let mut count = fields.len();
         let mut args = Arguments::Direct;
-        match name {
-            M::LDC | M::STC => {
+        match layout.alias {
+            Alias::Direct => {}
+            Alias::CoprocessorMemory => {
                 count += 2;
                 args = Arguments::CoprocessorMemory;
             }
-            M::MRC | M::MCR | M::MRRC | M::MCRR => {
+            Alias::Coprocessor => {
                 count = if matches!(name, M::MRC | M::MCR) {
                     6
                 } else {
@@ -193,14 +196,14 @@ impl Instruction {
                 };
                 args = Arguments::Coprocessor;
             }
-            M::VLDM | M::VSTMDB if slots[0].read(self) == Register::SP.writeback() => {
+            Alias::VectorStack if fields[0].read(self) == Register::SP.writeback() => {
                 name = if name == M::VLDM { M::VPOP } else { M::VPUSH };
-                slots = &slots[1..];
+                fields = &fields[1..];
                 count = 1;
             }
-            M::LDM | M::STMDB => {
-                if slots[0].read(self) == Register::SP.writeback()
-                    && let Operand::List(list) = slots[1].read(self)
+            Alias::Stack => {
+                if fields[0].read(self) == Register::SP.writeback()
+                    && let Operand::List(list) = fields[1].read(self)
                     && list.count_ones() > 1
                 {
                     name = if name == M::LDM { M::POP } else { M::PUSH };
@@ -208,91 +211,79 @@ impl Instruction {
                     args = Arguments::Stack(list);
                 }
             }
-            M::LDR | M::STR => {
-                if matches!(slots[1], Slot::Memory(_, Writeback::Pre | Writeback::Post))
-                    && let Operand::Memory(mem) = slots[1].read(self)
+            Alias::Single => {
+                if let Operand::Memory(mem) = fields[1].read(self)
                     && ((name == M::LDR && mem == Memory::post(Register::SP, 4))
                         || (name == M::STR && mem == Memory::pre(Register::SP, -4)))
-                    && let Operand::Register(rt) = slots[0].read(self)
+                    && let Operand::Register(rt) = fields[0].read(self)
                 {
                     name = if name == M::LDR { M::POP } else { M::PUSH };
                     count = 1;
                     args = Arguments::Stack(1 << rt as u8);
                 }
             }
-            M::VORR if slots[1].read(self) == slots[2].read(self) => {
+            Alias::Move if fields[1].read(self) == fields[2].read(self) => {
                 name = M::VMOV;
                 count = 2;
             }
-            _ if self.code == Code::MUL_T1 => {
+            Alias::Multiply => {
                 count = 3;
                 args = Arguments::Multiply;
             }
-            _ => match slots.last() {
-                Some(s @ Slot::Bits { .. }) => {
-                    let Operand::Bits(range) = s.read(self) else {
-                        unreachable!()
-                    };
-                    count += usize::from(range.valid());
-                    args = Arguments::Bits(range);
-                }
-                Some(
-                    s @ (Slot::Shift(..)
-                    | Slot::FixedShift(..)
-                    | Slot::Rotate(..)
-                    | Slot::Variable(..)
-                    | Slot::RegShift(_)),
-                ) => {
-                    let Operand::Shift(shift) = s.read(self) else {
-                        unreachable!()
-                    };
-                    let flags = name == M::MOVS;
-                    match shift {
-                        Shift::Immediate(ShiftKind::Lsl | ShiftKind::Ror, 0) => count -= 1,
-                        Shift::Rrx if flags || name == M::MOV => {
-                            name = if flags { M::RRXS } else { M::RRX };
-                            count -= 1;
-                        }
-                        Shift::Immediate(k, _) | Shift::Register(k, _)
-                            if flags || name == M::MOV =>
-                        {
-                            name = k.mnemonic(flags);
-                            args = Arguments::Shift(shift);
-                        }
-                        _ => {}
+            Alias::Bits => {
+                let Operand::Bits(range) = fields[count - 1].read(self) else {
+                    unreachable!()
+                };
+                count += usize::from(range.valid());
+                args = Arguments::Bits(range);
+            }
+            Alias::Shift => {
+                let Operand::Shift(shift) = fields[count - 1].read(self) else {
+                    unreachable!()
+                };
+                let flags = name == M::MOVS;
+                match shift {
+                    Shift::Immediate(ShiftKind::Lsl | ShiftKind::Ror, 0) => count -= 1,
+                    Shift::Rrx if flags || name == M::MOV => {
+                        name = if flags { M::RRXS } else { M::RRX };
+                        count -= 1;
                     }
-                }
-                _ => match self.code.binding() {
-                    Binding::Repeated => {
-                        count = 3;
-                        args = Arguments::Repeat;
-                    }
-                    Binding::Singles => {
-                        let first = if matches!(slots[0], Slot::Vector(..)) {
-                            0
-                        } else {
-                            2
-                        };
-                        if slots[first].read(self) != Operand::Vector(super::VReg::S31) {
-                            count += 1;
-                            args = Arguments::Singles(first as u8);
-                        }
-                    }
-                    Binding::Pair
-                        if let Operand::Register(r) = slots[count - 2].read(self)
-                            && r != Register::PC =>
-                    {
-                        count += 1;
-                        args = Arguments::Pair(Register::ALL[r as usize + 1]);
+                    Shift::Immediate(k, _) | Shift::Register(k, _) if flags || name == M::MOV => {
+                        name = k.mnemonic(flags);
+                        args = Arguments::Shift(shift);
                     }
                     _ => {}
-                },
-            },
+                }
+            }
+            Alias::Repeated => {
+                count = 3;
+                args = Arguments::Repeat;
+            }
+            Alias::Singles => {
+                let first = if matches!(fields[0].slot(), Slot::Vector(..)) {
+                    0
+                } else {
+                    2
+                };
+                if fields[first].read(self) != Operand::Vector(super::VReg::S31) {
+                    count += 1;
+                    args = Arguments::Singles(first as u8);
+                }
+            }
+            Alias::Pair => {
+                if let Operand::Register(r) = fields[count - 2].read(self)
+                    && r != Register::PC
+                {
+                    count += 1;
+                    args = Arguments::Pair(Register::ALL[r as usize + 1]);
+                }
+            }
+            _ => {}
         }
         Preferred {
             inst: self,
             name,
-            slots,
+            fields,
             count: count as u8,
             args,
         }
@@ -321,7 +312,7 @@ impl Preferred<'_> {
         if i >= count {
             return None;
         }
-        let read = |i: usize| self.slots[i].read(self.inst);
+        let read = |i: usize| self.fields[i].read(self.inst);
         Some(match self.args {
             Arguments::Direct => read(i),
             Arguments::Stack(list) => Operand::List(list),
@@ -373,7 +364,8 @@ impl Code {
         pc: u32,
     ) -> Result<Instruction, Error> {
         let build = |args: &[Operand]| Instruction::new(self, slot, cond, args);
-        let slots = self.slots();
+        let slots = self.fields();
+        let last = slots.last().map(Field::slot);
         if let [
             prefix @ ..,
             Operand::Immediate(byte),
@@ -381,7 +373,7 @@ impl Code {
         ] = ops
             && prefix.len() + 1 == slots.len()
             && matches!(self.expansion(), Some(super::Expansion::Arm))
-            && matches!(slots.last(), Some(Slot::Modified))
+            && matches!(last, Some(Slot::Modified))
         {
             let n = rotation.value();
             if byte.value() > 255 || n > 30 || n & 1 != 0 {
@@ -437,7 +429,7 @@ impl Code {
                 _ => return Err(Error::Operand),
             }
         }
-        if let Some(Slot::Bits { .. }) = slots.last()
+        if let Some(Slot::Bits { .. }) = last
             && let [
                 regs @ ..,
                 Operand::Immediate(lsb),
@@ -459,9 +451,9 @@ impl Code {
         if ops.len() == slots.len() {
             let inst = Instruction::build(self, slot, cond, |i| {
                 if matches!(
-                    (slots[i], ops[i]),
+                    (slots[i].slot(), ops[i]),
                     (Slot::Address, Operand::Register(Register::PC))
-                ) && matches!(slots.get(1), Some(Slot::Vectors { .. }))
+                ) && matches!(self.slot(1), Some(Slot::Vectors { .. }))
                 {
                     return Operand::Address(pc);
                 }
@@ -473,7 +465,7 @@ impl Code {
                         writeback: super::Writeback::None,
                         alignment: 0,
                     }),
-                ) = (slots[i], ops[i])
+                ) = (slots[i].slot(), ops[i])
                     && let Some(rule) = self.relative()
                     && !rule.is_branch()
                     && self.mnemonic() != Mnemonic::ADR
@@ -486,7 +478,7 @@ impl Code {
             return Ok(inst);
         }
         if !matches!(ops.last(), Some(Operand::Shift(_))) {
-            let default = match slots.last() {
+            let default = match last {
                 Some(Slot::Shift(..) | Slot::FixedShift(ShiftKind::Lsl, _)) => Some(ShiftKind::Lsl),
                 Some(Slot::Rotate(_)) => Some(ShiftKind::Ror),
                 _ => None,
