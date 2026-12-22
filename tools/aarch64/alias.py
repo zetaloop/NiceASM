@@ -13,6 +13,8 @@ from . import vector
 if TYPE_CHECKING:
     from . import Form
 
+type Recipe = tuple[tuple[str, ...], tuple[str, ...]]
+
 
 @dataclass(frozen=True)
 class SystemSpelling:
@@ -508,14 +510,14 @@ def aliases(
 def emit(
     rows: list[Form],
     ordered: list[Form],
-    upper_names: set[str],
+    mnemonics: list[str],
     tables: vector.Tables,
     index: ET.Element,
 ) -> list[str]:
     lines = ["use super::{Error, Instruction, Operand, Spelling};"]
-    choices: defaultdict[str, list[str]] = defaultdict(list)
+    choices: defaultdict[str, dict[str, dict[int, list[Recipe]]]] = defaultdict(dict)
     for f in ordered:
-        choices[f.mnemonic].append(f.name)
+        choices[f.mnemonic][f.name] = {len(f.operands): []}
     spellings = [(f.mnemonic, f.readers) for f in rows]
     indices = {spelling: i for i, spelling in enumerate(spellings)}
     preferred = []
@@ -524,9 +526,6 @@ def emit(
         if any(a.preferred for a in f.aliases):
             aliases[i >> 6] |= 1 << (i & 63)
     system: defaultdict[str, list[str]] = defaultdict(list)
-    recipes: defaultdict[
-        tuple[str, str, int], list[tuple[tuple[str, ...], tuple[str, ...]]]
-    ] = defaultdict(list)
 
     # Both tables index the same transfer by size, register class and operation.
     def transfers(group: str):
@@ -552,7 +551,6 @@ def emit(
         source = by_name[code]
         other = by_name[unscaled[key]]
         assert source.operands[0] == other.operands[0] or source.selector
-        choices[source.mnemonic].append(other.name)
         setup = ()
         if source.selector:
             assert other.selector
@@ -561,32 +559,31 @@ def emit(
                 f"if ops[0] == Operand::Immediate({value}) {{return Err(Error::Operand);}}"
                 for _, value in sorted(missing)
             )
-        recipes[source.mnemonic, other.name, 2].append((("ops[0]", "ops[1]"), setup))
+        choices[source.mnemonic][other.name] = {2: [(("ops[0]", "ops[1]"), setup)]}
     for f in ordered:
         check = ()
         if f.tied is not None:
             count = len(f.readers)
             values = tuple(f"ops[{i}]" for i in range(count) if i != f.tied)
             check = (f"if ops[0] != ops[{f.tied}] {{return Err(Error::Operand);}}",)
-            recipes[f.mnemonic, f.name, count].append((values, check))
+            choices[f.mnemonic][f.name][count] = [(values, check)]
         for a in f.aliases:
-            if a.mnemonic != f.mnemonic:
-                if a.code not in choices[a.mnemonic]:
-                    choices[a.mnemonic].append(a.code)
+            variants = choices[a.mnemonic].setdefault(a.code, {})
+            count = len(a.read)
             if f.tied is not None:
                 assert len(a.read) == len(f.readers) and not a.setup and not a.preferred
                 full = a.write[: f.tied] + a.write[f.tied + 1 :]
-                recipes[a.mnemonic, a.code, len(a.read)].append((full, check))
-                args = [f"ops[{i}]" for i in range(len(a.read) - 1)]
+                variants.setdefault(count, []).append((full, check))
+                args = [f"ops[{i}]" for i in range(count - 1)]
                 args.insert(f.tied, args[0])
-                recipes[a.mnemonic, a.code, len(a.read) - 1].append(
+                variants.setdefault(count - 1, []).append(
                     (full, (f"let ops=[{','.join(args)}];",))
                 )
                 continue
             recipe = a.write, a.setup
-            variants = recipes[a.mnemonic, a.code, len(a.read)]
-            if recipe not in variants:
-                variants.append(recipe)
+            recipes = variants.setdefault(count, [])
+            if recipe not in recipes:
+                recipes.append(recipe)
             if not a.preferred:
                 continue
             spelling = (a.mnemonic, a.read)
@@ -641,47 +638,63 @@ def emit(
             "_ => Spelling(inst.code.0), } }",
         ]
     )
-    lines.append(
-        "pub(super) fn candidates(name: Mnemonic) -> (Mnemonic,&'static [Code]) { match name {"
-    )
-    for name, codes in choices.items():
-        pattern = (
-            f"Mnemonic::{name} | Mnemonic::{name}2"
-            if name in upper_names
-            else f"Mnemonic::{name}"
-        )
-        lines.append(
-            f"{pattern} => (Mnemonic::{name}, &["
-            + ",".join(f"Code::{c}" for c in codes)
-            + "]),"
-        )
-    lines.append("_ => unreachable!(), } }")
-    lines.append(
-        "pub(super) fn construct(name: Mnemonic, code: Code, ops: &[Operand]) -> Result<Instruction, Error> { match (name,code,ops.len()) {"
-    )
-    by_recipe = defaultdict(list)
-    for key, variants in recipes.items():
-        by_recipe[tuple(variants)].append(key)
-    for variants, group in by_recipe.items():
-        pattern = " | ".join(
-            f"(Mnemonic::{mnemonic},Code::{code},{count})"
-            for mnemonic, code, count in group
-        )
-        lines.append(f"{pattern} => {{")
-        for i, (values, setup) in enumerate(variants):
-            if len(variants) > 1:
+    lines.extend(candidates(mnemonics, choices, by_name))
+    return lines
+
+
+def candidates(
+    mnemonics: list[str],
+    choices: dict[str, dict[str, dict[int, list[Recipe]]]],
+    forms: dict[str, Form],
+) -> list[str]:
+    index = []
+    entries = []
+    transforms = {}
+    for name in mnemonics:
+        if name not in choices:
+            assert name.endswith("2") and name[:-1] in choices
+            index.append(index[-1])
+            continue
+        start = len(entries)
+        for code, variants in choices[name].items():
+            for count, recipes in variants.items():
+                identity = tuple(f"ops[{i}]" for i in range(count))
+                if forms[code].catch_all:
+                    assert not recipes
+                    transform = 1
+                elif not recipes or recipes == [(identity, ())]:
+                    transform = 0
+                else:
+                    transform = transforms.setdefault(
+                        tuple(recipes), len(transforms) + 2
+                    )
+                # Only unchanged inputs can be tested against the base encoding's first slot.
+                direct = count > 0 and all(
+                    args[:1] == ("ops[0]",) for args, _ in recipes
+                )
+                entries.append(
+                    f"Candidate::new(Code::{code},{count},{transform},{str(direct).lower()})"
+                )
+        index.append(f"(Mnemonic::{name},{start},{len(entries)})")
+    lines = [
+        "use super::alias::Candidate;",
+        "pub(super) fn candidates(name:Mnemonic)->(Mnemonic,&'static [Candidate]){",
+        f"static INDEX:[(Mnemonic,u16,u16);{len(index)}]=[{','.join(index)}];",
+        f"static ENTRIES:[Candidate;{len(entries)}]=[{','.join(entries)}];",
+        "let (base,start,end)=INDEX[name.0 as usize];",
+        "(base,&ENTRIES[start as usize..end as usize])}",
+        "pub(super) fn construct(name:Mnemonic,code:Code,transform:u8,ops:&[Operand])->Result<Instruction,Error>{match transform{",
+        "1=>Instruction::from_operands(code, ops).and_then(|i| super::decode(i.fields, 0)),",
+    ]
+    for recipes, transform in transforms.items():
+        lines.append(f"{transform}=>{{")
+        for i, (values, setup) in enumerate(recipes):
+            if len(recipes) > 1:
                 lines.append("(|| {" if i == 0 else ".or_else(|_| {")
             lines.extend(setup)
             lines.append("Instruction::new(code, &[" + ",".join(values) + "])")
-            if len(variants) > 1:
+            if len(recipes) > 1:
                 lines.append("})()" if i == 0 else "})")
         lines.append("}")
-    for f in ordered:
-        if f.catch_all:
-            lines.append(
-                f"(_, Code::{f.name}, _) => Instruction::from_operands(code, ops).and_then(|i| super::decode(i.fields, 0)),"
-            )
-    lines.append(
-        "_ if name != code.mnemonic() => Err(Error::OperandCount), _ => Instruction::new(code, ops), } }"
-    )
+    lines.append("_=>unreachable!(),}}")
     return lines

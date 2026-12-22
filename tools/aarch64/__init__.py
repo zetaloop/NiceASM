@@ -1339,7 +1339,7 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
         for expr, codes in groups.items():
             lines.append(f"{' | '.join(codes)} => {expr},")
         lines.append(f"_ => {default}, }} }}")
-    lines.extend(alias.emit(rows, ordered, upper_names, vectors, index))
+    lines.extend(alias.emit(rows, ordered, names, vectors, index))
     lines.extend(effects.emit(rows))
     lines.extend(registers.stack(rows))
     lines.extend(formatter.generate(rows))

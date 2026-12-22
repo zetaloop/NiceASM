@@ -1,5 +1,6 @@
 use super::{
-    Error, Instruction, Mnemonic, Operand, Register, RegisterClass, cpu, encode, generated,
+    Arrangement, Code, Error, Instruction, Mnemonic, Operand, Register, RegisterClass, Slot, cpu,
+    encode, generated,
 };
 
 /// An assembly mnemonic, optionally paired with a borrowed CPU target.
@@ -87,6 +88,54 @@ pub fn assemble(
     select(mnemonic, operands, |inst| encode(&inst, ip))
 }
 
+pub(super) struct Candidate {
+    code: Code,
+    count: u8,
+    transform: u8,
+    first: u32,
+}
+
+// Plain register classes and vector arrangements occupy opposite ends of the mask.
+const fn signature(class: RegisterClass, arrangement: Option<Arrangement>) -> u32 {
+    match arrangement {
+        None => 2 << class as u8,
+        Some(a) => 0x8000_0000 >> a as u8,
+    }
+}
+
+impl Candidate {
+    pub(super) const fn new(code: Code, count: u8, transform: u8, direct: bool) -> Self {
+        let first = if direct {
+            match code.slots()[0] {
+                Slot::Register(c, _) | Slot::StackRegister(c, _) => signature(c, None),
+                Slot::Vector(v) => {
+                    let mut mask = 0;
+                    let mut i = 0;
+                    while i < v.elements.len() {
+                        mask |= signature(v.class, v.elements[i].arrangement);
+                        i += 1;
+                    }
+                    mask
+                }
+                Slot::List(..)
+                | Slot::ArraySlice(_)
+                | Slot::Tile(_)
+                | Slot::TileSlice(_)
+                | Slot::Zt0(_) => 1,
+                _ => u32::MAX,
+            }
+        } else {
+            u32::MAX
+        };
+        Self {
+            code,
+            count,
+            transform,
+            first,
+        }
+    }
+}
+
 fn select<T>(
     target: impl AssemblyTarget,
     operands: &[Operand],
@@ -97,8 +146,26 @@ fn select<T>(
     let cpu = target.cpu();
     let mut inputs = cpu::Inputs::default();
     let (base, candidates) = generated::candidates(mnemonic);
-    for &code in candidates {
-        match generated::construct(base, code, operands).and_then(|i| {
+    let first = match operands.first() {
+        Some(Operand::Register(r)) => signature(r.register.class(), r.arrangement()),
+        _ => 1,
+    };
+    for candidate in candidates {
+        if candidate.count as usize != operands.len() {
+            continue;
+        }
+        if candidate.first & first == 0 {
+            if error == Error::OperandCount {
+                error = Error::Operand;
+            }
+            continue;
+        }
+        let result = if candidate.transform == 0 {
+            Instruction::new(candidate.code, operands)
+        } else {
+            generated::construct(base, candidate.code, candidate.transform, operands)
+        };
+        match result.and_then(|i| {
             if i.spell(base) != mnemonic {
                 return Err(Error::Operand);
             }
