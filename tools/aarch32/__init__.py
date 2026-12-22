@@ -1361,6 +1361,35 @@ def layouts(rows: list[Form]) -> list[str]:
     ]
 
 
+def candidates(rows: list[Form], mnemonics: list[str]) -> list[str]:
+    groups: defaultdict[tuple[str, bool], list[Form]] = defaultdict(list)
+    for f in rows:
+        for name in dict.fromkeys((f.mnemonic, f.spelling())):
+            groups[name, f.encoding != "Arm"].append(f)
+
+    aliases = []
+    starts = [0]
+    codes = []
+    for name in mnemonics:
+        if (name, False) not in groups and (name, True) not in groups:
+            aliases.append(f"Self::{name}")
+        for thumb in (False, True):
+            forms = groups[name, thumb]
+            forms.sort(key=lambda f: (f.encoding == "Wide", f.group.endswith("_nimm")))
+            codes.extend(f"Code::{f.name}" for f in forms)
+            starts.append(len(codes))
+    return [
+        "pub(super) fn alias_only(self)->bool{matches!(self,"
+        + "|".join(aliases)
+        + ")}",
+        "pub(super) fn candidates(self,isa:Isa)->&'static [Code]{",
+        f"static STARTS:[u16;{len(starts)}]={starts};",
+        f"static CODES:[Code;{len(codes)}]=[{','.join(codes)}];",
+        "let i=self.0 as usize*2+isa as usize;",
+        "&CODES[STARTS[i] as usize..STARTS[i+1] as usize]}",
+    ]
+
+
 def generate(source: Path, registers: Path, output: Path) -> None:
     rows = list(forms(source))
     lines = ["use super::*;"]
@@ -1561,14 +1590,8 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         + "|".join(f"Self::{key}" for key in addresses)
         + ")}"
     )
-    lines.append("pub(super) fn candidates(self)->&'static [Code]{match self {")
-    for m in mnemonics:
-        candidates = [f for f in rows if m in (f.mnemonic, f.spelling())]
-        candidates.sort(key=lambda f: (f.encoding == "Wide", f.group.endswith("_nimm")))
-        lines.append(
-            f"Self::{m}=>&[" + ",".join("Code::" + f.name for f in candidates) + "],"
-        )
-    lines.append("_=>unreachable!()}}}")
+    lines.extend(candidates(rows, mnemonics))
+    lines.append("}")
     lines.append(
         "pub(super) fn identify(encoding:Encoding,word:u32)->Option<Code>{match encoding{"
     )

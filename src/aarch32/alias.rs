@@ -585,10 +585,7 @@ pub(super) fn select<T>(
     } = request;
     let mut select = |base: Mnemonic, ops: &[Operand]| {
         let mut error = Error::OperandCount;
-        for &code in base.candidates() {
-            if code.isa() != isa {
-                continue;
-            }
+        for &code in base.candidates(isa) {
             if width.is_some_and(|w| w as usize != code.byte_len()) {
                 if error == Error::OperandCount {
                     error = Error::Operand;
@@ -773,7 +770,7 @@ pub(super) fn select<T>(
         } else {
             Mnemonic::MOVS
         };
-    } else if mnemonic.candidates().is_empty() {
+    } else if mnemonic.alias_only() {
         let flags = ShiftKind::ALL.iter().any(|k| k.mnemonic(true) == mnemonic);
         let k = ShiftKind::ALL
             .into_iter()
