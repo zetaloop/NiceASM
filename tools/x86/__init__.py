@@ -1314,7 +1314,7 @@ def write_tables(
         "pub(crate) mod memory;",
         "pub(crate) mod vex;",
         identifiers("Code", names, names),
-        layout.emit(names, signatures),
+        layout.emit(names, signatures, mnemonic_offsets),
         address_rules(encodings, variants, specs, codes),
         stack_rules(agi, encodings, variants, checks),
         leaves.table_rules(codes, checks, effects.ACCESS),

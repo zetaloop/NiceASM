@@ -1,4 +1,5 @@
 from collections import defaultdict
+from itertools import accumulate, pairwise
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -56,7 +57,45 @@ def signatures(codes: dict[str, Definition]) -> dict[str, Shape]:
     return shapes
 
 
-def emit(names: list[str], signatures: dict[str, Shape]) -> str:
+def candidates(
+    ids: list[int], options: dict[Shape, list[int]], offsets: list[int]
+) -> str:
+    # Relative Code indices let mnemonics with the same layouts share candidate lists.
+    lists: dict[tuple[int, ...], int] = {(): 0}
+    rows = {}
+    groups = []
+    for start, end in pairwise(offsets):
+        forms = ids[start:end]
+        row = []
+        for accepted in options.values():
+            matches = tuple(i for i, form in enumerate(forms) if form in accepted)
+            row.append(lists.setdefault(matches, len(lists)))
+        groups.append(rows.setdefault(tuple(row), len(rows)))
+
+    codes = [i for matches in lists for i in matches]
+    starts = list(accumulate(map(len, lists), initial=0))
+    text = [
+        "pub(super) fn candidates(mnemonic:usize, slots:&[Slot])->&'static [u8]{",
+        f"static GROUPS:[u8;{len(groups)}]={groups};",
+        f"static ROWS:[[u8;{len(options)}];{len(rows)}]=[",
+        *(f"{list(row)}," for row in rows),
+        "];",
+        f"static STARTS:[u16;{len(starts)}]={starts};",
+        f"static CODES:[u8;{len(codes)}]={codes};",
+        "let column=match slots {",
+    ]
+    for i, shape in enumerate(options):
+        pattern = ",".join(f"Slot::{s}" for s in shape)
+        text.append(f"[{pattern}]=>{i},")
+    text.append("""
+        _=>return &[],};
+        let list=ROWS[GROUPS[mnemonic] as usize][column] as usize;
+        &CODES[STARTS[list] as usize..STARTS[list+1] as usize]
+    }""")
+    return "\n".join(text)
+
+
+def emit(names: list[str], signatures: dict[str, Shape], offsets: list[int]) -> str:
     groups = {}
     ids = [groups.setdefault(signatures[n], len(groups)) for n in names]
     options = defaultdict(list)
@@ -64,7 +103,7 @@ def emit(names: list[str], signatures: dict[str, Shape]) -> str:
     for shape, group in groups.items():
         reg, mem = (resolved(shape, m) for m in (False, True))
         for slots in dict.fromkeys((reg, mem)):
-            options[slots].append(str(group))
+            options[slots].append(group)
         rows.append(f"[OperandLayout::{name(reg)},OperandLayout::{name(mem)}]")
 
     capacity = max(map(len, options))
@@ -107,12 +146,13 @@ def emit(names: list[str], signatures: dict[str, Shape]) -> str:
                 else:
                     body.append(f"inst.values[0]=*v{i};")
         text.append(
-            f"({' | '.join(accepted)},[{','.join(pattern)}])=>{{{''.join(body)}OperandLayout::{name(slots)}}},"
+            f"({' | '.join(map(str, accepted))},[{','.join(pattern)}])=>{{{''.join(body)}OperandLayout::{name(slots)}}},"
         )
     text.extend(
         [
             "_=>return Err(if usize::from(OPERAND_FORMS[usize::from(sig)][0].count)==operands.len(){Error::OperandKind}else{Error::OperandCount}),",
             "}; inst.header.layout=layout; Ok(inst) }",
+            candidates(ids, options, offsets),
         ]
     )
     return "\n".join(text)

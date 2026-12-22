@@ -4,7 +4,7 @@ use core::fmt;
 use super::encoder::{Buffer, EncodeError, encode_into, encoding_requirements};
 use super::generated::{
     MNEMONIC_OFFSETS, MODES, OPERAND_SLOTS, REG_CLASS_IDS, REG_CLASS_MASKS, SELECT_FLAGS,
-    assembly_size,
+    assembly_size, candidates,
 };
 use super::metadata::{OperandLayout, Slot};
 use super::{
@@ -161,6 +161,18 @@ fn record_error(best: &mut Option<EncodeError>, err: EncodeError) {
     }
 }
 
+#[cold]
+fn layout_error(codes: impl Iterator<Item = u16>, count: usize) -> AssembleError {
+    let mut error = AssembleError::Encode(EncodeError::Bitness);
+    for id in codes {
+        if usize::from(Code(id).forms()[0].count) == count {
+            return AssembleError::Operand(Error::OperandKind);
+        }
+        error = AssembleError::Operand(Error::OperandCount);
+    }
+    error
+}
+
 #[inline]
 fn classes_fit(raw_id: u16, reg_bits: &[u32; OPERAND_SLOTS]) -> bool {
     let masks = &REG_CLASS_MASKS[usize::from(REG_CLASS_IDS[raw_id as usize])];
@@ -229,7 +241,6 @@ pub(crate) fn select(
     let mut literals = 0u8;
     let mut mem_operand: Option<Memory> = None;
     let mut branch_target: Option<u64> = None;
-    let mut count_checked = false;
     let mut invalid_kind = false;
 
     for (i, &operand) in operands.iter().enumerate() {
@@ -288,23 +299,16 @@ pub(crate) fn select(
 
     let mode_bit = 1u8 << (bitness as u8);
     if invalid_kind {
-        if !(start..end).any(|id| MODES[id as usize] & mode_bit != 0) {
-            return Err(AssembleError::Encode(EncodeError::Bitness));
-        }
-        if !(start..end).any(|id| {
-            MODES[id as usize] & mode_bit != 0
-                && usize::from(Code(id).forms()[0].count) == operands.len()
-        }) {
-            return Err(AssembleError::Operand(Error::OperandCount));
-        }
-        return Err(AssembleError::Operand(Error::OperandKind));
+        return Err(layout_error(
+            (start..end).filter(|&id| MODES[id as usize] & mode_bit != 0),
+            operands.len(),
+        ));
     }
 
-    let input_layout = OperandLayout {
+    template.header.layout = OperandLayout {
         slots,
         count: operands.len() as u8,
     };
-    template.header.layout = input_layout;
     template.apply_modifiers(modifiers, mem_operand.is_some())?;
     let eval_ip = match ip {
         Some(addr) => addr,
@@ -322,7 +326,6 @@ pub(crate) fn select(
     let need_size_check =
         mem_operand.is_some_and(|m| m.size == 0 || m.broadcast == Some(Broadcast::Auto));
 
-    let mut mode_matched = false;
     let mut layout_matched = false;
     let mut size_rejected = false;
     let mut target_rejected = false;
@@ -344,7 +347,9 @@ pub(crate) fn select(
             .is_none_or(|size| assembly_size(code, bitness) == Some(size))
     };
 
-    for raw_id in start..end {
+    let choices = candidates(m_idx, &slots[..operands.len()]);
+    for &delta in choices {
+        let raw_id = start + u16::from(delta);
         let flags = SELECT_FLAGS[raw_id as usize];
         if flags & 1 != 0 {
             continue;
@@ -356,17 +361,7 @@ pub(crate) fn select(
         if MODES[raw_id as usize] & eligible == 0 {
             continue;
         }
-        mode_matched = true;
         let code = Code(raw_id);
-        let forms = code.forms();
-        if usize::from(forms[0].count) == operands.len() {
-            count_checked = true;
-        } else {
-            continue;
-        }
-        if forms[0] != input_layout && forms[1] != input_layout {
-            continue;
-        }
         layout_matched = true;
 
         if !classes_fit(raw_id, &reg_bits) || !fits_size(code) {
@@ -432,28 +427,26 @@ pub(crate) fn select(
         return Ok((template, best_len));
     }
 
-    if !mode_matched {
-        return Err(AssembleError::Encode(EncodeError::Bitness));
-    }
-    if !count_checked {
-        return Err(AssembleError::Operand(Error::OperandCount));
-    }
     if !layout_matched {
-        return Err(AssembleError::Operand(Error::OperandKind));
+        return Err(layout_error(
+            (start..end).filter(|&id| {
+                SELECT_FLAGS[id as usize] & 1 == 0 && MODES[id as usize] & eligible != 0
+            }),
+            operands.len(),
+        ));
     }
     if target_rejected {
         return Err(AssembleError::UnsupportedTarget);
     }
     if size_rejected {
-        for raw_id in start..end {
+        for &delta in choices {
+            let raw_id = start + u16::from(delta);
             let flags = SELECT_FLAGS[raw_id as usize];
             if flags & 1 != 0 || MODES[raw_id as usize] & eligible == 0 {
                 continue;
             }
             let code = Code(raw_id);
-            let forms = code.forms();
-            if (forms[0] != input_layout && forms[1] != input_layout)
-                || !fits_size(code)
+            if !fits_size(code)
                 || !classes_fit(raw_id, &reg_bits)
                 || !mem_operand.is_some_and(|m| m.shape(code) == Err(Error::MemorySize))
             {
