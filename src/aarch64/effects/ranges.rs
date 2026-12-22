@@ -414,12 +414,14 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
                 }
             }
         }
-        let inst = self.instruction;
-        let env = self.env;
-        match self.values.snapshot() {
-            Some(values) => extended(inst, env, values, action, emit, absent),
-            None => extended(inst, env, &(), action, emit, absent),
-        }
+        extended(
+            self.instruction,
+            self.env,
+            self.values.reader(),
+            action,
+            emit,
+            absent,
+        );
     }
 }
 

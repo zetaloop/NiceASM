@@ -28,22 +28,39 @@ pub trait RegisterValues: Source {
 }
 
 pub trait Source {
+    // Specialize the default inputs and share one reader across all explicit snapshots.
+    fn reader(&self) -> &(impl RegisterValues + ?Sized)
+    where
+        Self: Sized;
+
     fn snapshot(&self) -> Option<&dyn RegisterValues>;
 }
 
 impl<V: RegisterValues> Source for &V {
+    fn reader(&self) -> &(impl RegisterValues + ?Sized) {
+        V::reader(self)
+    }
+
     fn snapshot(&self) -> Option<&dyn RegisterValues> {
         V::snapshot(self)
     }
 }
 
 impl Source for () {
+    fn reader(&self) -> &(impl RegisterValues + ?Sized) {
+        self
+    }
+
     fn snapshot(&self) -> Option<&dyn RegisterValues> {
         None
     }
 }
 
 impl<F: Fn(RegisterInput) -> Option<u64>> Source for Snapshot<F> {
+    fn reader(&self) -> &(impl RegisterValues + ?Sized) {
+        self as &dyn RegisterValues
+    }
+
     fn snapshot(&self) -> Option<&dyn RegisterValues> {
         Some(self)
     }
