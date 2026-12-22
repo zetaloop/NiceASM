@@ -649,6 +649,9 @@ def candidates(
 ) -> list[str]:
     index = []
     entries = []
+    overlays = [f for f in forms.values() if f.catch_all]
+    groups = {f.group for f in overlays}
+    assert all(f.relative is None for f in forms.values() if f.group in groups)
     transforms = {}
     for name in mnemonics:
         if name not in choices:
@@ -684,7 +687,10 @@ def candidates(
         "let (base,start,end)=INDEX[name.0 as usize];",
         "(base,&ENTRIES[start as usize..end as usize])}",
         "pub(super) fn construct(name:Mnemonic,code:Code,transform:u8,ops:&[Operand])->Result<Instruction,Error>{match transform{",
-        "1=>Instruction::from_operands(code, ops).and_then(|i| super::decode(i.fields, 0)),",
+        "1=>{let mut inst=Instruction::from_operands(code,ops)?;",
+        "(inst.code,inst.fields)=match code{",
+        *(f"Code::{f.name}=>id_{f.group}(inst.fields)," for f in overlays),
+        "_=>unreachable!(),}.ok_or(Error::UnknownInstruction)?;Ok(inst)},",
     ]
     for recipes, transform in transforms.items():
         lines.append(f"{transform}=>{{")
