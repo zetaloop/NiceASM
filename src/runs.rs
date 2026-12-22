@@ -21,14 +21,19 @@ impl Runs {
     /// Groups selected bits into equally spaced intervals of equal width.
     pub fn from_mask(mut bits: u128) -> impl Iterator<Item = Self> {
         Self::group(core::iter::from_fn(move || {
-            if bits == 0 {
-                return None;
-            }
-            let first = bits.trailing_zeros();
-            let size = (bits >> first).trailing_ones();
-            bits ^= (u128::MAX >> (128 - size)) << first;
-            Some(first..first + size)
+            let (range, rest) = Self::split_mask(bits)?;
+            bits = rest;
+            Some(range)
         }))
+    }
+
+    pub(crate) fn split_mask(bits: u128) -> Option<(Range<u32>, u128)> {
+        if bits == 0 {
+            return None;
+        }
+        // Fill the trailing zeros so the carry skips the first run of ones.
+        let end = (bits | (bits - 1)).wrapping_add(1);
+        Some((bits.trailing_zeros()..end.trailing_zeros(), bits & end))
     }
 
     pub(crate) fn group(intervals: impl Iterator<Item = Range<u32>>) -> impl Iterator<Item = Self> {
