@@ -180,7 +180,7 @@ def projection(
                     "Operand::Immediate(0)",
                 ),
                 (
-                    f"if ops[{len(readers) - 1}] != Operand::Float(super::FloatImm::new(0.0)) {{ return Err(Error::Operand); }}",
+                    f"if !matches!(ops[{len(readers) - 1}], Operand::Float(f) if f.value().to_bits() == 0) {{ return Err(Error::Operand); }}",
                 ),
             )
     if re.fullmatch(r"<Zd>\.<T>,\s*<Zn>\.<T>\[0\]", operands) and symbols == [
@@ -198,7 +198,7 @@ def projection(
         scalar, _ = vector.scalar("<V>", "<n>", definitions, fields, tables)
         return (
             (readers[0], f"{scalar}.read(inst)"),
-            ("ops[0]", "super::alias::vector_element(ops[1])?"),
+            ("ops[0]", "pass!(super::alias::vector_element(ops[1]))"),
             (),
         )
     if any(s.startswith(("<P", "<Z")) for s in symbols):
@@ -223,7 +223,7 @@ def projection(
                 ),
                 (
                     *(f"ops[{i}]" for i in range(len(readers) - 1)),
-                    f"super::alias::vector_complement(ops[{len(readers) - 1}],ops[0])?",
+                    f"pass!(super::alias::vector_complement(ops[{len(readers) - 1}],ops[0]))",
                 ),
                 (),
             )
@@ -238,7 +238,7 @@ def projection(
         for i, term in enumerate(operands.split(",")):
             if literal := re.search(r"\.([BHSD])\[", term):
                 checks.append(
-                    f"if !matches!(ops[{i}], Operand::Register(r) if r.arrangement()==Some(super::Arrangement::{literal[1]})) {{return Err(Error::Operand);}}"
+                    f"if !matches!(ops[{i}], Operand::Register(r) if matches!(r.arrangement(),Some(super::Arrangement::{literal[1]}))) {{return Err(Error::Operand);}}"
                 )
         return readers, args, tuple(checks)
     operands = operands.replace("[<Xn|SP>]", "<Xn|SP>")
@@ -279,7 +279,7 @@ def projection(
                 ),
                 (
                     "ops[0]",
-                    f"super::immediate::wide(super::alias::number(ops[1])?, {width}, {invert})?",
+                    f"pass!(super::immediate::wide(pass!(super::alias::number(ops[1])), {width}, {invert}))",
                 ),
                 (),
             )
@@ -308,12 +308,12 @@ def projection(
         if "<width>" in slots:
             lo, width = slots["<lsb>"], slots["<width>"]
             setup.append(
-                f"let (lsb, width) = super::alias::range(ops[{lo}], ops[{width}], {size})?;"
+                f"let (lsb, width) = pass!(super::alias::range(ops[{lo}], ops[{width}], {size}));"
             )
         else:
             setup.extend(
                 [
-                    f"let shift = super::alias::number(ops[{slots['<shift>']}])?;",
+                    f"let shift = pass!(super::alias::number(ops[{slots['<shift>']}]));",
                     f"if shift >= {size} {{ return Err(Error::Operand); }}",
                 ]
             )
@@ -335,7 +335,7 @@ def projection(
                     start, width = fields[account.attrib["encodedin"]]
                     assert width == 5
                     read[t] = f"{tables.register(cls, start)}.read(inst)"
-                    write.append(f"ops[{j}].bare()?.into()")
+                    write.append(f"Operand::reg(pass!(ops[{j}].bare()))")
                 else:
                     read.setdefault(t, readers[i])
                     write.append(f"ops[{j}]")
@@ -353,9 +353,9 @@ def projection(
             inverted = conditions(explanations["<invcond>"])
             assert inverted == {n: normal[n ^ 1] for n in range(14)}
             read["<invcond>"] = f"super::alias::invert({readers[i]}).unwrap()"
-            write.append(f"super::alias::invert(ops[{slots['<invcond>']}])?")
+            write.append(f"pass!(super::alias::invert(ops[{slots['<invcond>']}]))")
         elif t in ("WZR", "XZR"):
-            write.append(f"Register::{t}.into()")
+            write.append(f"Operand::reg(Register::{t})")
         elif t.isdecimal():
             write.append(f"Operand::Immediate({t})")
         elif m := re.fullmatch(r"\(-(<\w+>)MOD(32|64)\)", t):
@@ -394,11 +394,11 @@ def projection(
                 forward, inverse = "wrapping_sub", "wrapping_add"
             read[key] = f"Operand::Immediate({imm(i)}.{forward}({amount}))"
             write.append(
-                f"Operand::Immediate(super::alias::number(ops[{slots[key]}])?.{inverse}({amount}))"
+                f"Operand::Immediate(pass!(super::alias::number(ops[{slots[key]}])).{inverse}({amount}))"
             )
         elif register(t) and (key := re.sub(r"^<X", "<W", t)) in slots:
             read[key] = f"super::alias::narrow({readers[i]})"
-            write.append(f"super::alias::widen(ops[{slots[key]}])?")
+            write.append(f"pass!(super::alias::widen(ops[{slots[key]}]))")
         else:
             raise ValueError(f"{alias.attrib['name']}: {t}")
     return tuple(read[s] for s in symbols), tuple(write), tuple(setup)
@@ -430,9 +430,8 @@ def scalable_registers(
     def convert(expr: str, before: str, after: str, result: str) -> str:
         if before == after:
             return expr
-        return (
-            f"super::alias::register_view({expr},{view(before)},{view(after)}){result}"
-        )
+        call = f"super::alias::register_view({expr},{view(before)},{view(after)})"
+        return result.format(call)
 
     args = terms(written)
     values = terms(equivalent)
@@ -446,8 +445,8 @@ def scalable_registers(
     for (s, style), reader in zip(values, readers, strict=True):
         i, requested = slots[s]
         if s not in read or style == requested:
-            read[s] = convert(reader, style, requested, ".unwrap()")
-        write.append(convert(f"ops[{i}]", requested, style, "?"))
+            read[s] = convert(reader, style, requested, "{}.unwrap()")
+        write.append(convert(f"ops[{i}]", requested, style, "pass!({})"))
     return tuple(read[s] for s, _ in args), tuple(write), ()
 
 
@@ -556,7 +555,7 @@ def emit(
             assert other.selector
             missing = set(source.selector.names) - set(other.selector.names)
             setup = tuple(
-                f"if ops[0] == Operand::Immediate({value}) {{return Err(Error::Operand);}}"
+                f"if matches!(ops[0],Operand::Immediate({value})) {{return Err(Error::Operand);}}"
                 for _, value in sorted(missing)
             )
         choices[source.mnemonic][other.name] = {2: [(("ops[0]", "ops[1]"), setup)]}
@@ -565,7 +564,9 @@ def emit(
         if f.tied is not None:
             count = len(f.readers)
             values = tuple(f"ops[{i}]" for i in range(count) if i != f.tied)
-            check = (f"if ops[0] != ops[{f.tied}] {{return Err(Error::Operand);}}",)
+            check = (
+                f"if !ops[0].same_registers(ops[{f.tied}]) {{return Err(Error::Operand);}}",
+            )
             choices[f.mnemonic][f.name][count] = [(values, check)]
         for a in f.aliases:
             variants = choices[a.mnemonic].setdefault(a.code, {})
@@ -681,26 +682,30 @@ def candidates(
         index.append(f"(Mnemonic::{name},{start},{len(entries)})")
     lines = [
         "use super::alias::Candidate;",
-        "pub(super) fn candidates(name:Mnemonic)->(Mnemonic,&'static [Candidate]){",
+        "pub(super) const fn candidates(name:Mnemonic)->(Mnemonic,&'static [Candidate]){",
         f"static INDEX:[(Mnemonic,u16,u16);{len(index)}]=[{','.join(index)}];",
         f"static ENTRIES:[Candidate;{len(entries)}]=[{','.join(entries)}];",
         "let (base,start,end)=INDEX[name.0 as usize];",
-        "(base,&ENTRIES[start as usize..end as usize])}",
-        "pub(super) fn construct(name:Mnemonic,code:Code,transform:u8,ops:&[Operand])->Result<Instruction,Error>{match transform{",
-        "1=>{let mut inst=Instruction::from_operands(code,ops)?;",
-        "(inst.code,inst.fields)=match code{",
+        "(base,ENTRIES.split_at(end as usize).0.split_at(start as usize).1)}",
+        "pub(super) const fn construct(name:Mnemonic,code:Code,transform:u8,ops:&[Operand])->Result<Instruction,Error>{match transform{",
+        "1=>{let mut inst=pass!(Instruction::from_operands(code,ops));",
+        "let selected=match code{",
         *(f"Code::{f.name}=>id_{f.group}(inst.fields)," for f in overlays),
-        "_=>unreachable!(),}.ok_or(Error::UnknownInstruction)?;Ok(inst)},",
+        "_=>unreachable!(),};",
+        "let Some(fields)=selected else{return Err(Error::UnknownInstruction)};",
+        "(inst.code,inst.fields)=fields;Ok(inst)},",
     ]
     for recipes, transform in transforms.items():
         lines.append(f"{transform}=>{{")
         for i, (values, setup) in enumerate(recipes):
-            if len(recipes) > 1:
-                lines.append("(|| {" if i == 0 else ".or_else(|_| {")
+            if i + 1 < len(recipes):
+                lines.append(
+                    "{const fn attempt(code:Code,ops:&[Operand])->Result<Instruction,Error>{"
+                )
             lines.extend(setup)
             lines.append("Instruction::new(code, &[" + ",".join(values) + "])")
-            if len(recipes) > 1:
-                lines.append("})()" if i == 0 else "})")
+            if i + 1 < len(recipes):
+                lines.append("} if let Ok(i)=attempt(code,ops){return Ok(i);} }")
         lines.append("}")
     lines.append("_=>unreachable!(),}}")
     return lines

@@ -83,7 +83,7 @@ impl From<Condition> for Operand {
 
 impl From<Register> for Operand {
     fn from(value: Register) -> Self {
-        Self::Register(value.into())
+        Self::reg(value)
     }
 }
 
@@ -100,6 +100,20 @@ impl From<super::PstateField> for Operand {
 }
 
 impl Operand {
+    pub(super) const fn reg(register: Register) -> Self {
+        Self::Register(RegOperand::vector(register, None, None))
+    }
+
+    pub(super) const fn same_registers(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Register(a), Self::Register(b)) => a.same(b),
+            (Self::List(a), Self::List(b)) => {
+                a.first.same(b.first) && a.count == b.count && a.stride == b.stride
+            }
+            _ => false,
+        }
+    }
+
     const fn same_constant(self, op: Operand) -> bool {
         match (self, op) {
             (Self::Float(a), Self::Float(b)) => a.value().to_bits() == b.value().to_bits(),

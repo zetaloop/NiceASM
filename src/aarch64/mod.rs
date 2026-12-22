@@ -97,7 +97,7 @@ pub struct Mnemonic(u16);
 
 impl Mnemonic {
     #[doc(hidden)]
-    pub fn resolve_address(self, operands: &mut [Operand]) {
+    pub const fn resolve_address(self, operands: &mut [Operand]) {
         if self.takes_target()
             && let Some(last) = operands.last_mut()
             && let Operand::Immediate(address) = *last

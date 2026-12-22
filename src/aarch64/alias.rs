@@ -78,6 +78,12 @@ impl Instruction {
     pub fn assemble(mnemonic: impl AssemblyTarget, operands: &[Operand]) -> Result<Self, Error> {
         select(mnemonic, operands, Ok)
     }
+
+    #[doc(hidden)]
+    pub const fn template(mnemonic: Mnemonic, operands: &mut [Operand]) -> Result<Self, Error> {
+        mnemonic.resolve_address(operands);
+        Selection::new(mnemonic, operands).next()
+    }
 }
 
 pub fn assemble(
@@ -136,81 +142,119 @@ impl Candidate {
     }
 }
 
+struct Selection<'a> {
+    mnemonic: Mnemonic,
+    base: Mnemonic,
+    operands: &'a [Operand],
+    remaining: &'static [Candidate],
+    first: u32,
+    error: Error,
+}
+
+impl<'a> Selection<'a> {
+    const fn new(mnemonic: Mnemonic, operands: &'a [Operand]) -> Self {
+        let (base, remaining) = generated::candidates(mnemonic);
+        let first = match operands.first() {
+            Some(Operand::Register(r)) => signature(r.register.class(), r.arrangement()),
+            _ => 1,
+        };
+        Self {
+            mnemonic,
+            base,
+            operands,
+            remaining,
+            first,
+            error: Error::OperandCount,
+        }
+    }
+
+    const fn reject(&mut self, error: Error) {
+        match (self.error, error) {
+            (Error::UnsupportedTarget, _) | (_, Error::OperandCount) => {}
+            (Error::OperandCount, _) => self.error = error,
+            (_, Error::Operand) => {}
+            _ => self.error = error,
+        }
+    }
+
+    const fn next(&mut self) -> Result<Instruction, Error> {
+        while let Some((candidate, rest)) = self.remaining.split_first() {
+            self.remaining = rest;
+            if candidate.count as usize != self.operands.len() {
+                continue;
+            }
+            if candidate.first & self.first == 0 {
+                self.reject(Error::Operand);
+                continue;
+            }
+            let result = if candidate.transform == 0 {
+                Instruction::new(candidate.code, self.operands)
+            } else {
+                generated::construct(
+                    self.base,
+                    candidate.code,
+                    candidate.transform,
+                    self.operands,
+                )
+            };
+            match result {
+                Ok(i) if i.spell(self.base).0 == self.mnemonic.0 => return Ok(i),
+                Ok(_) => self.reject(Error::Operand),
+                Err(e) => self.reject(e),
+            }
+        }
+        Err(self.error)
+    }
+}
+
 fn select<T>(
     target: impl AssemblyTarget,
     operands: &[Operand],
     finish: impl Fn(Instruction) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let mut error = Error::OperandCount;
-    let mnemonic = target.mnemonic();
+    let mut selection = Selection::new(target.mnemonic(), operands);
     let cpu = target.cpu();
     let mut inputs = cpu::Inputs::default();
-    let (base, candidates) = generated::candidates(mnemonic);
-    let first = match operands.first() {
-        Some(Operand::Register(r)) => signature(r.register.class(), r.arrangement()),
-        _ => 1,
-    };
-    for candidate in candidates {
-        if candidate.count as usize != operands.len() {
-            continue;
-        }
-        if candidate.first & first == 0 {
-            if error == Error::OperandCount {
-                error = Error::Operand;
-            }
-            continue;
-        }
-        let result = if candidate.transform == 0 {
-            Instruction::new(candidate.code, operands)
-        } else {
-            generated::construct(base, candidate.code, candidate.transform, operands)
-        };
-        match result.and_then(|i| {
-            if i.spell(base) != mnemonic {
-                return Err(Error::Operand);
-            }
-            let value = finish(i)?;
-            if let Some(cpu) = cpu
-                && i.requirements().evaluate(cpu, &mut inputs) != Some(true)
+    loop {
+        let i = selection.next()?;
+        match finish(i) {
+            Ok(_)
+                if cpu.is_some_and(|cpu| {
+                    i.requirements().evaluate(cpu, &mut inputs) != Some(true)
+                }) =>
             {
-                return Err(Error::UnsupportedTarget);
+                selection.reject(Error::UnsupportedTarget);
             }
-            Ok(value)
-        }) {
             Ok(value) => return Ok(value),
-            Err(_) if error == Error::UnsupportedTarget => {}
-            Err(Error::OperandCount) => {}
-            Err(Error::Operand) if error != Error::OperandCount => {}
-            Err(e) => error = e,
+            Err(e) => selection.reject(e),
         }
     }
-    Err(error)
 }
 
-pub(super) fn number(op: Operand) -> Result<u64, Error> {
+pub(super) const fn number(op: Operand) -> Result<u64, Error> {
     match op {
         Operand::Immediate(v) => Ok(v),
         _ => Err(Error::Operand),
     }
 }
 
-pub(super) fn register_view(
+pub(super) const fn register_view(
     op: Operand,
     from: super::register::RegisterView,
     to: super::register::RegisterView,
 ) -> Result<Operand, Error> {
     if let Operand::Register(mut r) = op
-        && r.view == from
+        && r.view.same(from)
     {
         r.view = to;
-        Ok(r.into())
+        Ok(Operand::Register(r))
     } else {
         Err(Error::Operand)
     }
 }
 
-pub(super) fn vector_element(op: Operand) -> Result<Operand, Error> {
-    let r = op.bare()?;
+pub(super) const fn vector_element(op: Operand) -> Result<Operand, Error> {
+    let r = pass!(op.bare());
     let element = match r.class {
         RegisterClass::B => super::Arrangement::B,
         RegisterClass::H => super::Arrangement::H,
@@ -219,18 +263,17 @@ pub(super) fn vector_element(op: Operand) -> Result<Operand, Error> {
         RegisterClass::Q => super::Arrangement::Q,
         _ => return Err(Error::Operand),
     };
-    Ok(super::RegOperand::vector(
+    Ok(Operand::Register(super::RegOperand::vector(
         Register {
             class: RegisterClass::Z,
             ..r
         },
         Some(element),
         Some(0),
-    )
-    .into())
+    )))
 }
 
-pub(super) fn invert(op: Operand) -> Result<Operand, Error> {
+pub(super) const fn invert(op: Operand) -> Result<Operand, Error> {
     use super::Condition;
     match op {
         Operand::Condition(c) if !matches!(c, Condition::Al | Condition::Nv) => {
@@ -240,8 +283,8 @@ pub(super) fn invert(op: Operand) -> Result<Operand, Error> {
     }
 }
 
-pub(super) fn range(lsb: Operand, width: Operand, size: u64) -> Result<(u64, u64), Error> {
-    let (lsb, width) = (number(lsb)?, number(width)?);
+pub(super) const fn range(lsb: Operand, width: Operand, size: u64) -> Result<(u64, u64), Error> {
+    let (lsb, width) = (pass!(number(lsb)), pass!(number(width)));
     if lsb < size && width > 0 && width <= size - lsb {
         Ok((lsb, width))
     } else {
@@ -258,16 +301,15 @@ pub(super) fn narrow(op: Operand) -> Operand {
     .into()
 }
 
-pub(super) fn widen(op: Operand) -> Result<Operand, Error> {
+pub(super) const fn widen(op: Operand) -> Result<Operand, Error> {
     if let Ok(r) = op.bare()
-        && r.class() == RegisterClass::W
+        && matches!(r.class(), RegisterClass::W)
         && r.number < 32
     {
-        Ok(Register {
+        Ok(Operand::reg(Register {
             class: RegisterClass::X,
             ..r
-        }
-        .into())
+        }))
     } else {
         Err(Error::Operand)
     }
@@ -298,7 +340,7 @@ pub(super) fn sve_mask_preferred(field: u32) -> bool {
     true
 }
 
-pub(super) fn vector_complement(value: Operand, register: Operand) -> Result<Operand, Error> {
+pub(super) const fn vector_complement(value: Operand, register: Operand) -> Result<Operand, Error> {
     let Operand::Register(r) = register else {
         return Err(Error::Operand);
     };
@@ -310,6 +352,6 @@ pub(super) fn vector_complement(value: Operand, register: Operand) -> Result<Ope
         _ => return Err(Error::Operand),
     };
     Ok(Operand::Immediate(
-        !number(value)? & (u64::MAX >> (64 - width)),
+        !pass!(number(value)) & (u64::MAX >> (64 - width)),
     ))
 }

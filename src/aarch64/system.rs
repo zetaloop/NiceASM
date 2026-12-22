@@ -132,17 +132,32 @@ impl SysOp {
         self.definition().map(|(name, _)| name)
     }
 
-    fn definition(self) -> Option<(Mnemonic, RegisterUse)> {
-        system::SPELLINGS.get(usize::from(self.0)).copied()
+    const fn definition(self) -> Option<(Mnemonic, RegisterUse)> {
+        if self.0 & 0x8000 == 0 {
+            Some(system::SPELLINGS[self.0 as usize])
+        } else {
+            None
+        }
     }
 
-    pub(super) fn read(word: u32) -> Self {
+    pub(super) const fn read(word: u32) -> Self {
         let selector = (word >> 5) as u16 & 0x3fff;
         let space = ((word >> 21) as u16 & 3) << 14;
-        match system::OPERATIONS.binary_search(&(space | selector)) {
-            Ok(i) => Self(i as u16),
-            Err(_) => Self(0x8000 | selector),
+        let key = space | selector;
+        let (mut lo, mut hi) = (0, system::OPERATIONS.len());
+        while lo < hi {
+            let i = (lo + hi) / 2;
+            let op = system::OPERATIONS[i];
+            if op == key {
+                return Self(i as u16);
+            }
+            if op < key {
+                lo = i + 1;
+            } else {
+                hi = i;
+            }
         }
+        Self(0x8000 | selector)
     }
 
     pub(super) const fn encode(self, word: u32) -> Result<u16, Error> {
@@ -154,21 +169,21 @@ impl SysOp {
         Ok(self.selector())
     }
 
-    pub(super) fn for_alias(
+    pub(super) const fn for_alias(
         self,
         code: Code,
         name: Mnemonic,
         registers: bool,
     ) -> Result<Self, Error> {
         let word = code.form().value;
-        let key = self.encode(word)?;
+        let key = pass!(self.encode(word));
         let op = if self.0 & 0x8000 != 0 {
-            Self::read(word | u32::from(key) << 5)
+            Self::read(word | (key as u32) << 5)
         } else {
             self
         };
-        let (family, usage) = op.definition().ok_or(Error::Operand)?;
-        if family != name {
+        let (family, usage) = field!(op.definition());
+        if family.0 != name.0 {
             return Err(Error::Operand);
         }
         if matches!(

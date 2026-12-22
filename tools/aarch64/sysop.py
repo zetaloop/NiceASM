@@ -72,17 +72,17 @@ def aliases(source: Path, code: str, readers: tuple[str, ...]) -> tuple[Alias, .
         has_reg = any(i != f.selector for i in f.slots)
         for keep in (False, True) if f.optional else (has_reg,):
             slots = [i for i in f.slots if keep or i == f.selector]
-            args = ["Register::XZR.into()"] * len(readers)
+            args = ["Operand::reg(Register::XZR)"] * len(readers)
             setup = ()
             if f.selector in slots:
                 i = slots.index(f.selector)
                 setup = (
                     f"let Operand::SysOp(operation)=ops[{i}] else {{return Err(Error::Operand);}};",
-                    f"let operation=operation.for_alias(code,name,{str(keep).lower()})?;",
+                    f"let operation=pass!(operation.for_alias(code,name,{str(keep).lower()}));",
                 )
-                args[f.selector] = "operation.into()"
+                args[f.selector] = "Operand::SysOp(operation)"
             else:
-                args[f.selector] = f"super::SysOp::{name}.into()"
+                args[f.selector] = f"Operand::SysOp(super::SysOp::{name})"
             for i, slot in enumerate(slots):
                 if slot != f.selector:
                     args[slot] = f"ops[{i}]"
@@ -98,7 +98,7 @@ def aliases(source: Path, code: str, readers: tuple[str, ...]) -> tuple[Alias, .
             )
     if f_base := next((f for f in families(source).values() if f.code == code), None):
         if f_base.base != "SYSL":
-            args = ["Register::XZR.into()"] * len(readers)
+            args = ["Operand::reg(Register::XZR)"] * len(readers)
             args[f_base.selector] = "ops[0]"
             result.append(
                 Alias(

@@ -253,7 +253,7 @@ def direct(
                 assert hints[raw] in ("", f"super::Hint::{value}")
                 hints[raw] = f"super::Hint::{value}"
                 if label == "[absent]":
-                    default = raw, f"{hints[raw]}.into()"
+                    default = raw, f"Operand::Hint({hints[raw]})"
             assert all(hints)
             slots.append(f"Slot::Hint({start}, &[{', '.join(hints)}])")
         else:
@@ -265,7 +265,7 @@ def direct(
                     r"Defaults to ([WX])(\d+|ZR) if absent", text(definition)
                 ):
                     raw = 31 if m[2] == "ZR" else int(m[2])
-                    default = raw, f"Register::{m[1]}{m[2]}.into()"
+                    default = raw, f"Operand::reg(Register::{m[1]}{m[2]})"
                 else:
                     m = re.search(r"defaulting to (\d+)", text(definition))
                     assert m, name
@@ -274,7 +274,7 @@ def direct(
         literal := text(template).strip().removeprefix(mnemonic).strip()
     ):
         if reg := re.fullmatch(r"([WX])(\d+)", literal):
-            operand = f"Operand::Register(super::RegOperand {{ register: Register::{reg[0]}, view: super::register::RegisterView::Plain }})"
+            operand = f"Operand::reg(Register::{reg[0]})"
         else:
             assert literal in {"CSYNC", "DSYNC"}
             operand = f"Operand::Hint(super::Hint::{literal.title()})"
@@ -727,7 +727,7 @@ def forms(
                         (
                             roles[selection.symbol],
                             dict(selection.names)["ALL"],
-                            "super::PredicatePattern::ALL.into()",
+                            "Operand::Pattern(super::PredicatePattern::ALL)",
                         )
                     ]
                     pattern_slots.append(

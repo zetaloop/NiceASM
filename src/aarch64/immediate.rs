@@ -7,7 +7,7 @@ impl From<f64> for Operand {
     }
 }
 
-fn low(width: u32) -> u64 {
+const fn low(width: u32) -> u64 {
     u64::MAX >> (64 - width)
 }
 
@@ -80,14 +80,14 @@ pub(super) fn wide_value(op: Operand, width: u32, invert: bool) -> u64 {
     (if invert { !value } else { value }) & low(width)
 }
 
-pub(super) fn wide(value: u64, width: u32, invert: bool) -> Result<Operand, Error> {
-    let value = sized(value, width).ok_or(Error::Operand)? ^ if invert { low(width) } else { 0 };
+pub(super) const fn wide(value: u64, width: u32, invert: bool) -> Result<Operand, Error> {
+    let value = field!(sized(value, width)) ^ if invert { low(width) } else { 0 };
     let shift = if value == 0 {
         0
     } else {
         value.trailing_zeros() & !15
     };
-    if value >> shift > u64::from(u16::MAX) {
+    if value >> shift > u16::MAX as u64 {
         return Err(Error::Operand);
     }
     Ok(Operand::shifted(value >> shift, shift as u8))
