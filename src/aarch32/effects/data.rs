@@ -2,10 +2,13 @@ use super::super::{Isa, MemoryOrder, Mode, Offset, Register, Shift, Storage, Sys
 use super::integer::{Core, source};
 use super::{Effects, MemoryAddress, RegisterAccess};
 
+#[derive(Clone, Copy)]
 pub(in crate::aarch32) enum Data {
     Core {
         load: bool,
         bytes: u8,
+        low: bool,
+        writeback: bool,
         exclusive: bool,
         order: MemoryOrder,
         unprivileged: bool,

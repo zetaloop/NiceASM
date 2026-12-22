@@ -26,12 +26,19 @@ pub use storage::{Environment, Mode, Storage};
 
 use super::{
     Access, Condition, Encoding, Flag, Instruction, ItSlot, Operand, Psr, Register, Runs, Shift,
-    ShiftKind, cpu,
+    ShiftKind, cpu, generated,
 };
 
+pub(super) struct Plan {
+    pub rule: Rule,
+    pub scalar: bool,
+    pub control: Option<Control>,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Rule {
     None,
-    Integer(u8, &'static [u32]),
+    Integer(u8, u8),
     BitField(bool),
     SelectBytes,
     Upper,
@@ -88,6 +95,7 @@ pub(super) enum Rule {
     Srs(Index),
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Inputs {
     Whole,
     Magnitude,
@@ -100,6 +108,7 @@ pub(super) enum Inputs {
     Complex(u8),
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum ResultKind {
     Value,
     Compare,
@@ -403,8 +412,8 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         if self.unsupported(&mut inputs) {
             return;
         }
-        let rule = self.instruction.code.register_rule();
-        let (flags, execute, count) = self.evaluate(!matches!(rule, Rule::None));
+        let plan = self.instruction.code.register_plan();
+        let (flags, execute, count) = self.evaluate(!matches!(plan.rule, Rule::None));
         for (mask, access) in [
             (flags.read & !flags.conditional_read, Access::Read),
             (flags.conditional_read, Access::ConditionalRead),
@@ -413,7 +422,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         ] {
             RegisterAccess::mask(Storage::Cpsr, access, mask, &mut emit);
         }
-        if execute == Some(false) || self.instruction.code.scalar_only() && !self.scalar_enabled() {
+        if execute == Some(false) || plan.scalar && !self.scalar_enabled() {
             return;
         }
         let conditional = execute.is_none();
@@ -422,14 +431,19 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
         {
             self.restore_status(transfer, conditional, &mut emit);
         }
-        if let Some(control) = self.instruction.code.fp_control() {
+        if let Some(control) = plan.control {
             self.fp_control(control, conditional, &mut emit);
         }
-        match rule {
+        match plan.rule {
             Rule::None => {}
-            Rule::Integer(writes, reads) => {
-                self.integer(writes, reads, flags, count, conditional, &mut emit)
-            }
+            Rule::Integer(writes, reads) => self.integer(
+                writes,
+                generated::INTEGER_READS[usize::from(reads)],
+                flags,
+                count,
+                conditional,
+                &mut emit,
+            ),
             Rule::Address(data) => self.data(data, conditional, &mut emit),
             Rule::BitField(insert) => self.bit_field(insert, conditional, &mut emit),
             Rule::SelectBytes => self.select_bytes(conditional, &mut emit),
@@ -452,7 +466,7 @@ impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
             Rule::SynchronizeErrors => self.synchronize_errors(&mut emit),
             Rule::Status => self.status(conditional, &mut emit),
             Rule::It | Rule::Endian | Rule::Pan | Rule::ChangeMode => {
-                self.control(rule, conditional, &mut emit)
+                self.control(plan.rule, conditional, &mut emit)
             }
             Rule::List { load, pair, .. } => self.multiple(load, pair, conditional, &mut emit),
             Rule::Vectors { load, limit, .. } => self.vectors(load, limit, conditional, &mut emit),

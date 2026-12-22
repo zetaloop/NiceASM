@@ -1,6 +1,7 @@
 use super::super::{BankedReg, Mode, Operand, Psr, Register, Storage};
 use super::{Effects, RegisterAccess};
 
+#[derive(Clone, Copy)]
 pub(in crate::aarch32) enum Index {
     Ia,
     Ib,

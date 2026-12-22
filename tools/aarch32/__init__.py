@@ -1361,6 +1361,30 @@ def layouts(rows: list[Form]) -> list[str]:
     ]
 
 
+def register_plans(rows: list[Form]) -> list[str]:
+    masks: dict[tuple[int, ...], int] = {}
+    plans = {}
+    index = []
+    for f in rows:
+        rule = effects.register_rule(f, f.group in FP_MEMORY, masks)
+        control = effects.fp_control(f)
+        scalar = str(effects.scalar_only(f)).lower()
+        plan = f"effects::Plan{{rule:effects::Rule::{rule},control:{control},scalar:{scalar}}}"
+        index.append(plans.setdefault(plan, len(plans)))
+    return [
+        f"pub(super) static INTEGER_READS:[&[u32];{len(masks)}]=[",
+        *("&[" + ",".join(f"{n:#x}" for n in reads) + "]," for reads in masks),
+        "];",
+        "impl Code {",
+        "pub(super) fn register_plan(self)->&'static effects::Plan{",
+        f"static INDEX:[u16;{len(index)}]={index};",
+        f"static PLANS:[effects::Plan;{len(plans)}]=[{','.join(plans)}];",
+        "&PLANS[INDEX[self.0 as usize] as usize]}",
+        "pub(super) fn register_rule(self)->effects::Rule{self.register_plan().rule}",
+        "}",
+    ]
+
+
 def candidates(rows: list[Form], mnemonics: list[str]) -> list[str]:
     groups: defaultdict[tuple[str, bool], list[Form]] = defaultdict(list)
     for f in rows:
@@ -1476,13 +1500,13 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         if body:
             lines.append(f"{i}=>{{{body}}},")
     lines.append("_=>unreachable!(),}}")
+    lines.extend(register_plans(rows))
     lines.append("impl Code {")
     lines.append(
         "pub(super) fn relative(self)->Option<&'static Relative>{RELATIVES.get(usize::from(self.form().transform.wrapping_sub(1)))}"
     )
     for method, selected in (
         ("copied_source", (f for f in rows if f.copied())),
-        ("scalar_only", (f for f in rows if effects.scalar_only(f))),
         ("wide_suffix", (f for f in rows if f.wide_suffix)),
     ):
         variants = "|".join(f"Self::{f.name}" for f in selected)
@@ -1504,19 +1528,6 @@ def generate(source: Path, registers: Path, output: Path) -> None:
             "cumulative_saturation(self,inst:&Instruction)->bool",
             [effects.saturation(f) for f in rows],
             "false",
-        ),
-        (
-            "fp_control(self)->Option<effects::Control>",
-            [effects.fp_control(f) for f in rows],
-            "None",
-        ),
-        (
-            "register_rule(self)->effects::Rule",
-            [
-                "effects::Rule::" + effects.register_rule(f, f.group in FP_MEMORY)
-                for f in rows
-            ],
-            "effects::Rule::None",
         ),
         (
             "transfer(self,inst:&Instruction)->Option<effects::Transfer>",

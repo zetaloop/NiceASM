@@ -292,6 +292,7 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
                 order,
                 exclusive,
                 unprivileged,
+                ..
             } => {
                 conditional |= unprivileged && self.env.mode.is_none_or(|m| m == Mode::Hyp);
                 if exclusive && !load {

@@ -14,6 +14,7 @@ pub(in crate::aarch32) enum Motion {
     InsertRight,
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::aarch32) struct ShiftRule {
     pub kind: Motion,
     pub width: u8,

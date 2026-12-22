@@ -307,11 +307,16 @@ def data_transfer(f: Form, slots: list[str]) -> str:
         order = "Relaxed"
         if "MemO{" in op:
             order = "Acquire" if load else "Release"
-        kind = f"Core{{load:{str(load).lower()},bytes:{size},exclusive:{str(exclusive).lower()},order:MemoryOrder::{order},unprivileged:{str('MemU_unpriv{' in op).lower()}}}"
+        low = not pair and f.fields["Rt"][1] == 3
+        kind = (
+            f"Core{{load:{str(load).lower()},bytes:{size},low:{str(low).lower()},"
+            f"writeback:{str(f.writeback() != 'None').lower()},exclusive:{str(exclusive).lower()},"
+            f"order:MemoryOrder::{order},unprivileged:{str('MemU_unpriv{' in op).lower()}}}"
+        )
     return f"Address(effects::Data::{kind})"
 
 
-def integer(f: Form) -> str:
+def integer(f: Form, masks: dict[tuple[int, ...], int]) -> str:
     op = f.operation
     slots = f.slots()
     if "CBWritePC(" in op:
@@ -379,10 +384,12 @@ def integer(f: Form) -> str:
     if "R(d)[31:16] = imm16" in op:
         return "Upper"
     assert len(reads) == count
-    return f"Integer({write},&[{','.join(f'{mask:#x}' for mask in reads)}])"
+    return f"Integer({write},{masks.setdefault(tuple(reads), len(masks))})"
 
 
-def register_rule(f: Form, fp_memory: bool) -> str:
+def register_rule(
+    f: Form, fp_memory: bool, integer_reads: dict[tuple[int, ...], int]
+) -> str:
     if rule := moves(f):
         return rule
     if "CheckCryptoEnabled32()" in f.operation:
@@ -532,7 +539,7 @@ def register_rule(f: Form, fp_memory: bool) -> str:
     ):
         if f"{call}(" in f.operation:
             return f"Entry(effects::Entry::{entry})"
-    return integer(f)
+    return integer(f, integer_reads)
 
 
 def transfer(f: Form) -> str:

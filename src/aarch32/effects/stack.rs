@@ -12,7 +12,7 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
             return Some(0);
         }
         let inst = self.instruction;
-        let rule = inst.code.register_rule();
+        let plan = inst.code.register_plan();
         let transfer = inst.code.transfer(inst);
         // A conditional ADC or RRX can use the same carry for execution and data.
         let mut carry = None;
@@ -46,7 +46,7 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
             }
             _ => (),
         }
-        let delta = match rule {
+        let delta = match plan.rule {
             Rule::Integer(writes, _) => {
                 if writes == 0 || !inst.operands().take(writes.into()).any(|o| o == SP.into()) {
                     return Some(0);
@@ -57,13 +57,19 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
                 self.arithmetic(read)?
             }
             Rule::Address(Data::Core {
-                load: true, bytes, ..
+                load: true,
+                low: false,
+                bytes,
+                ..
             }) if self.data_registers(0, bytes) & (1 << 13) != 0 => return None,
             Rule::Address(Data::Core {
                 load: false,
                 exclusive: true,
                 ..
             }) if self.reg(0) == SP => return None,
+            Rule::Address(Data::Core {
+                writeback: false, ..
+            }) => return Some(0),
             Rule::Address(_) | Rule::VectorMemory { .. } => {
                 if inst.writeback() != Some(SP) {
                     return Some(0);
@@ -73,7 +79,7 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
                 };
                 if let Rule::VectorMemory {
                     width, elements, ..
-                } = rule
+                } = plan.rule
                 {
                     let (count, excess) = self.structure(width / 8, elements);
                     if excess {
@@ -162,7 +168,7 @@ impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
                         }
                     }
                 };
-                match rule {
+                match plan.rule {
                     Rule::Banked => self.banked(false, &mut check),
                     Rule::Coprocessor => self.coprocessor(false, &inputs, &mut check),
                     _ => self.fp_status(false, &mut check),

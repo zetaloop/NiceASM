@@ -23,6 +23,7 @@ pub(in crate::aarch32) enum Float {
     FromFixed { significant: u8, rounding: bool },
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::aarch32) struct Control {
     pub op: Float,
     pub half: bool,
