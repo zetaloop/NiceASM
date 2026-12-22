@@ -9,7 +9,7 @@ use super::{
     Bitness, Code, Encoding, Instruction, Register,
     address::register_size,
     generated::{ENCODER_BITS, ENCODERS, LITERALS, evex as evex_forms, legacy as forms, vex},
-    vex::{Field, Form},
+    vex::{Fields, Form},
 };
 
 // Displacements and immediates are stored as full words before the encoded length is known.
@@ -127,7 +127,7 @@ impl fmt::Display for EncodeError {
 }
 impl core::error::Error for EncodeError {}
 
-fn number(reg: Register, bank: Register, count: u8) -> Option<u8> {
+pub(super) fn number(reg: Register, bank: Register, count: u8) -> Option<u8> {
     let n = reg.0.checked_sub(bank.0)?;
     (n < u16::from(count)).then_some(n as u8)
 }
@@ -381,45 +381,27 @@ pub(crate) fn encode_into(
             output,
         );
     };
+    encode_vex(form, bits, instruction, ip, output)
+}
+
+fn encode_vex(
+    form: &Form,
+    bits: Bitness,
+    instruction: &Instruction,
+    ip: u64,
+    output: &mut Buffer,
+) -> Result<usize, EncodeError> {
     if instruction.has_any_modifiers() {
         return Err(EncodeError::Modifiers);
     }
-    let bindings = vex::FIELDS[usize::from(form.shape)];
-    let opcode = code.opcode();
-    let mut r = (form.group >> 3) & 7;
-    let mut n = 0;
-    let mut b = form.group & 7;
-    let mut suffix = 0;
-    let memory = instruction.has_memory();
-    for (i, &(field, small, large)) in bindings.iter().enumerate() {
-        match field {
-            Field::Memory => {}
-            Field::Rm if memory => {}
-            Field::Imm => {
-                suffix |= instruction.encoded_literal(bits, 0)? as u32;
-            }
-            Field::Fixed => {
-                if instruction.registers[i] != form.bank(i) {
-                    return Err(EncodeError::Operands);
-                }
-            }
-            Field::R | Field::N | Field::B | Field::Rm | Field::S => {
-                let count = if bits == Bitness::Bits64 {
-                    large
-                } else {
-                    small.min(8)
-                };
-                let v = number(instruction.registers[i], form.bank(i), count)
-                    .ok_or(EncodeError::Operands)?;
-                match field {
-                    Field::R => r = v,
-                    Field::N => n = v,
-                    Field::S => suffix |= u32::from(v) << 4,
-                    _ => b = v,
-                }
-            }
-        }
-    }
+    let opcode = instruction.code().opcode();
+    let Fields {
+        r,
+        n,
+        mut b,
+        suffix,
+        memory,
+    } = vex::fields(form, bits, instruction)?;
     if !form.distinct(instruction) {
         return Err(EncodeError::Operands);
     }

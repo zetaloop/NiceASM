@@ -1,16 +1,12 @@
 use super::generated::vex::BANKS;
 use super::{DecodeError, Instruction, Register};
 
-#[derive(Clone, Copy)]
-pub(crate) enum Field {
-    R,
-    N,
-    B,
-    Rm,
-    S,
-    Memory,
-    Imm,
-    Fixed,
+pub(crate) struct Fields {
+    pub r: u8,
+    pub n: u8,
+    pub b: u8,
+    pub suffix: u32,
+    pub memory: bool,
 }
 
 #[derive(Clone, Copy)]

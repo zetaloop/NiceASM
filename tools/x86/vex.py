@@ -220,7 +220,7 @@ def generate(
     text = [
         "use crate::x86::{Code, Register, DecodeError, Instruction};",
         "use crate::x86::metadata::OperandLayout;",
-        "use crate::x86::vex::{Form, Field, low, Head};",
+        "use crate::x86::vex::{Form, Fields, low, Head};",
         "use crate::x86::decoder::{Decoder,handler::{Decode,Read}};",
         "struct Layout<const N:usize>;",
     ]
@@ -288,11 +288,40 @@ def generate(
     return encoder_forms, spellings
 
 
+def encode_fields(slots: tuple[Slot, ...]) -> str:
+    fields = {"R": "form.group >> 3 & 7", "N": "0", "B": "form.group & 7"}
+    setup = []
+    suffix = []
+    memory = "memory:false"
+    for i, (role, (_, high)) in enumerate(slots):
+        if role == "Memory":
+            memory = "memory:true"
+        elif role.startswith("Imm"):
+            suffix.append("inst.encoded_literal(bits,0)? as u32")
+        elif role == "Fixed":
+            setup.append(
+                f"if inst.registers[{i}]!=form.bank({i}){{return Err(EncodeError::Operands)}}"
+            )
+        else:
+            value = f"reg({i},{'count' if high == 'All' else 8})?"
+            if role == "S":
+                suffix.append(f"u32::from({value})<<4")
+            elif role == "Rm":
+                setup.append(f"let memory=inst.memory_operand({i});")
+                memory = "memory"
+                fields["B"] = f"if memory {{0}} else {{{value}}}"
+            else:
+                fields[role] = value
+    r, n, b = fields["R"], fields["N"], fields["B"]
+    tail = " | ".join(suffix) or "0"
+    return f"{''.join(setup)}Fields{{r:{r},n:{n},b:{b},suffix:{tail},{memory}}}"
+
+
 def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
-    bindings = []
+    writers = defaultdict(list)
     readers = []
     for (slots, signature, tail, index, flags), s in shapes.items():
-        operands = []
+        writers[encode_fields(slots)].append(str(s))
         body = []
         roles = {r for r, _ in slots}
         if "Memory" in roles or "Rm" in roles:
@@ -308,10 +337,6 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
                 f"let tail=d.vex_tail::<{tail},{str('Form::IMMEDIATE' in flags).lower()}>()?;"
             )
         for i, (role, (low, high)) in enumerate(slots):
-            field = "Imm" if role == "Imm4" else role
-            operands.append(
-                f"(Field::{field},{8 if low != 'All' else 16},{8 if high != 'All' else 16})"
-            )
             if role == "Memory":
                 continue
             if role.startswith("Imm"):
@@ -342,7 +367,6 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             )
             line = f"instruction.registers[{i}] = Register(form.bank({i}).0 + u16::from({val}));"
             body.append(f"if !memory {{ {line} }}" if role == "Rm" else line)
-        bindings.append(f"&[{','.join(operands)}]")
         operand_layout = layout.layout(
             signature, "memory" if "Rm" in roles else "Memory" in roles
         )
@@ -372,9 +396,15 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
             f"fn read({form_arg}:&Form,{decoder}:&mut Decoder<'_>,code:Code,instruction:&mut Instruction)"
             f"->Result<(),DecodeError>{{{' '.join(body)}Ok(())}}}}"
         )
-    text.append(
-        f"pub(crate) static FIELDS: [&[(Field,u8,u8)];{len(bindings)}]=[{','.join(bindings)}];"
-    )
+    text.append("""
+        use crate::x86::{Bitness, EncodeError, encoder::number};
+        pub(crate) fn fields(form:&Form,bits:Bitness,inst:&Instruction)->Result<Fields,EncodeError>{
+            let count=if bits==Bitness::Bits64 {16} else {8};
+            let reg=|i:usize,n|number(inst.registers[i],form.bank(i),n).ok_or(EncodeError::Operands);
+            Ok(match form.shape {
+    """)
+    text.extend(f"{'|'.join(ids)}=>{{{body}}}," for body, ids in writers.items())
+    text.append("_=>unreachable!(),})}")
     text.append(
         f"pub(crate) static READERS:[Read<Code,Form>;{len(shapes)}]=["
         + ",".join(f"Layout::<{s}>::read" for s in shapes.values())
