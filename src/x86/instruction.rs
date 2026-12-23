@@ -245,14 +245,15 @@ impl Memory {
         self
     }
 
-    pub(super) fn shape(self, code: Code) -> Result<(u16, Option<Broadcast>), Error> {
+    pub(super) const fn shape(self, code: Code) -> Result<(u16, Option<Broadcast>), Error> {
         let shape = code.memory_shape(self.broadcast.is_some());
-        if let Some(request) = self.broadcast
-            && shape
-                .1
-                .is_none_or(|actual| request != Broadcast::Auto && actual != request)
-        {
-            return Err(Error::Broadcast);
+        if let Some(request) = self.broadcast {
+            let Some(actual) = shape.1 else {
+                return Err(Error::Broadcast);
+            };
+            if !matches!(request, Broadcast::Auto) && request as u8 != actual as u8 {
+                return Err(Error::Broadcast);
+            }
         }
         if self.size != 0 && self.size != shape.0 {
             return Err(Error::MemorySize);
@@ -420,7 +421,7 @@ pub(crate) struct Header {
     pub layout: OperandLayout,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Instruction {
     pub(super) values: [u64; VALUE_SLOTS],
     pub(super) registers: [Register; REGISTER_SLOTS],
@@ -545,7 +546,25 @@ impl<'a, V> Effects<'a, V> {
     }
 }
 
+impl Default for Instruction {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
 impl Instruction {
+    pub(super) const EMPTY: Self = Self {
+        values: [0; VALUE_SLOTS],
+        registers: [Register::INVALID; REGISTER_SLOTS],
+        base: Register::INVALID,
+        index: Register::INVALID,
+        flags: 0,
+        header: Header {
+            code: Code::INVALID,
+            layout: OperandLayout::EMPTY,
+        },
+    };
+
     #[inline]
     pub(super) fn decoded(&mut self, code: Code, layout: OperandLayout, flags: u32) {
         self.header = Header { code, layout };
@@ -858,16 +877,16 @@ impl Instruction {
         }
     }
 
-    pub fn set_modifiers(&mut self, modifiers: Modifiers) -> Result<(), Error> {
+    pub const fn set_modifiers(&mut self, modifiers: Modifiers) -> Result<(), Error> {
         self.apply_modifiers(modifiers, self.has_memory())
     }
 
-    pub(super) fn apply_modifiers(
+    pub(super) const fn apply_modifiers(
         &mut self,
         modifiers: Modifiers,
         memory: bool,
     ) -> Result<(), Error> {
-        let flags = Self::modifier_flags(modifiers)?;
+        let flags = pass!(Self::modifier_flags(modifiers));
         let keep = if memory {
             if flags & ADDRESS_FLAGS != 0 {
                 return Err(Error::AddressConflict);
@@ -880,13 +899,9 @@ impl Instruction {
         Ok(())
     }
 
-    fn modifier_flags(modifiers: Modifiers) -> Result<u32, Error> {
+    const fn modifier_flags(modifiers: Modifiers) -> Result<u32, Error> {
         let mask = match modifiers.mask {
-            Some(register) => MASKS
-                .iter()
-                .position(|&candidate| candidate == register)
-                .map(|index| index as u32 + 1)
-                .ok_or(Error::Mask)?,
+            Some(r) => pass!(Self::position(&MASKS, r, Error::Mask)) as u32 + 1,
             None => 0,
         };
         if modifiers.default_flags > 15 {
@@ -897,20 +912,23 @@ impl Instruction {
             Repeat::Rep => 3,
             Repeat::Repne => 2,
         };
-        let rounding = modifiers.rounding.map_or(0, |rounding| rounding as u32 + 1);
+        let rounding = match modifiers.rounding {
+            Some(r) => r as u32 + 1,
+            None => 0,
+        };
         let sae = modifiers.suppress_exceptions || modifiers.rounding.is_some();
-        let segment = Self::segment_number(modifiers.segment)?;
-        Ok((u32::from(segment) << SEGMENT)
-            | (modifiers.address_size.map_or(0, |b| b as u32 + 1) << ADDRESS_SIZE)
+        let segment = pass!(Self::position(&SEGMENTS, modifiers.segment, Error::Segment));
+        Ok(((segment as u32) << SEGMENT)
+            | (Self::address_bits(modifiers.address_size) << ADDRESS_SIZE)
             | if modifiers.notrack { NOTRACK } else { 0 }
-            | u32::from(modifiers.lock)
+            | (modifiers.lock as u32)
             | (repeat << REPEAT)
             | (mask << MASK)
-            | (u32::from(modifiers.zeroing) << ZEROING)
-            | (u32::from(sae) << SAE)
+            | ((modifiers.zeroing as u32) << ZEROING)
+            | ((sae as u32) << SAE)
             | (rounding << ROUNDING)
-            | (u32::from(modifiers.no_flags) << NO_FLAGS)
-            | (u32::from(modifiers.default_flags) << DEFAULT_FLAGS))
+            | ((modifiers.no_flags as u32) << NO_FLAGS)
+            | ((modifiers.default_flags as u32) << DEFAULT_FLAGS))
     }
 
     pub const fn address_size(&self) -> Option<Bitness> {
@@ -922,12 +940,19 @@ impl Instruction {
         }
     }
 
-    pub fn set_address_size(&mut self, size: Option<Bitness>) {
-        self.set_address_size_bits(size.map_or(0, |size| size as u8 + 1));
+    const fn address_bits(size: Option<Bitness>) -> u32 {
+        match size {
+            Some(v) => v as u32 + 1,
+            None => 0,
+        }
     }
 
-    pub(super) fn set_address_size_bits(&mut self, value: u8) {
-        self.flags = (self.flags & !(3 << ADDRESS_SIZE)) | (u32::from(value) << ADDRESS_SIZE);
+    pub const fn set_address_size(&mut self, size: Option<Bitness>) {
+        self.set_address_size_bits(Self::address_bits(size) as u8);
+    }
+
+    pub(super) const fn set_address_size_bits(&mut self, value: u8) {
+        self.flags = (self.flags & !(3 << ADDRESS_SIZE)) | ((value as u32) << ADDRESS_SIZE);
     }
 
     #[inline]
@@ -958,20 +983,23 @@ impl Instruction {
         ((self.flags >> SEGMENT) & 7) as u8
     }
 
-    pub(super) fn set_segment_index(&mut self, index: u8) {
-        self.flags = (self.flags & !(7 << SEGMENT)) | (u32::from(index) << SEGMENT);
+    pub(super) const fn set_segment_index(&mut self, index: u8) {
+        self.flags = (self.flags & !(7 << SEGMENT)) | ((index as u32) << SEGMENT);
     }
 
-    fn segment_number(segment: Register) -> Result<u8, Error> {
-        SEGMENTS
-            .iter()
-            .position(|&r| r == segment)
-            .map(|n| n as u8)
-            .ok_or(Error::Segment)
+    const fn position(registers: &[Register], reg: Register, error: Error) -> Result<u8, Error> {
+        let mut n = 0;
+        while n < registers.len() {
+            if registers[n].0 == reg.0 {
+                return Ok(n as u8);
+            }
+            n += 1;
+        }
+        Err(error)
     }
 
-    pub fn set_segment(&mut self, segment: Register) -> Result<(), Error> {
-        self.set_segment_index(Self::segment_number(segment)?);
+    pub const fn set_segment(&mut self, segment: Register) -> Result<(), Error> {
+        self.set_segment_index(pass!(Self::position(&SEGMENTS, segment, Error::Segment)));
         Ok(())
     }
 
@@ -1022,24 +1050,24 @@ impl Instruction {
         self.set_memory(memory)
     }
 
-    pub(super) fn set_memory(&mut self, memory: Memory) -> Result<(), Error> {
+    pub(super) const fn set_memory(&mut self, memory: Memory) -> Result<(), Error> {
         if !matches!(memory.scale, 1 | 2 | 4 | 8) {
             return Err(Error::Scale);
         }
         if !matches!(memory.displacement_size, 0 | 1 | 2 | 4 | 8) {
             return Err(Error::DisplacementSize);
         }
-        self.set_segment(memory.segment)?;
+        pass!(self.set_segment(memory.segment));
         self.set_address_size(memory.address_size);
-        let scale = if memory.index == Register::INVALID {
+        let scale = if memory.index.0 == Register::INVALID.0 {
             0
         } else {
             memory.scale.ilog2()
         };
         self.flags = (self.flags & !((3 << SCALE) | (15 << DISPLACEMENT_SIZE) | (1 << BROADCAST)))
             | (scale << SCALE)
-            | (u32::from(memory.displacement_size) << DISPLACEMENT_SIZE)
-            | (u32::from(memory.broadcast.is_some()) << BROADCAST);
+            | ((memory.displacement_size as u32) << DISPLACEMENT_SIZE)
+            | ((memory.broadcast.is_some() as u32) << BROADCAST);
         self.base = memory.base;
         self.index = memory.index;
         self.values[MEMORY_SLOT] = memory.displacement as u64;

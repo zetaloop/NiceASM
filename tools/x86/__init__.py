@@ -1389,7 +1389,7 @@ def write_tables(
         size_groups[width].append(f"(Code::{name},Bits{16 << mode})")
         sized_names[width].add(codes[name].mnemonic)
     text.append(
-        "pub(crate) fn assembly_size(code:Code, bits:super::Bitness)->Option<super::Bitness>{use super::Bitness::*; match (code,bits){"
+        "pub(crate) const fn assembly_size(code:Code, bits:super::Bitness)->Option<super::Bitness>{use super::Bitness::*; match (code,bits){"
     )
     for width, group in sorted(size_groups.items()):
         text.append(f"{'|'.join(sorted(group))}=>Some(Bits{8 << width}),")

@@ -297,8 +297,8 @@ impl Mnemonic {
 
 impl Code {
     #[inline]
-    pub(crate) fn forms(self) -> &'static [OperandLayout; 2] {
-        &generated::OPERAND_FORMS[usize::from(generated::FORM_IDS[self.0 as usize])]
+    pub(crate) const fn forms(self) -> &'static [OperandLayout; 2] {
+        &generated::OPERAND_FORMS[generated::FORM_IDS[self.0 as usize] as usize]
     }
 
     #[inline]
@@ -307,7 +307,7 @@ impl Code {
     }
 
     #[inline]
-    pub(crate) fn memory_shape(self, broadcast: bool) -> (u16, Option<Broadcast>) {
+    pub(crate) const fn memory_shape(self, broadcast: bool) -> (u16, Option<Broadcast>) {
         let (normal, element) = self.memory_sizes();
         if broadcast && element != 0 {
             (element, Broadcast::from_count((normal / element) as u8))

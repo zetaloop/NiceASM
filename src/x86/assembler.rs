@@ -8,7 +8,6 @@ use super::generated::{
 use super::metadata::{OperandLayout, Slot};
 use super::{
     Bitness, Broadcast, Code, Error, Feature, Instruction, Memory, Mnemonic, Modifiers, Operand,
-    Register,
 };
 
 const _: () = assert!(OPERAND_SLOTS == 5);
@@ -22,7 +21,7 @@ pub struct Assembly {
 
 impl Assembly {
     #[doc(hidden)]
-    pub fn resolve_address(self, operands: &mut [Operand]) {
+    pub const fn resolve_address(self, operands: &mut [Operand]) {
         if self.mnemonic.takes_target()
             && let [Operand::Immediate(address)] = operands
         {
@@ -72,7 +71,7 @@ impl Mnemonic {
 
 impl Code {
     /// Recovers the assembly request, including the stack width when the mnemonic has several.
-    pub fn assembly(self, bits: Bitness) -> Assembly {
+    pub const fn assembly(self, bits: Bitness) -> Assembly {
         Assembly {
             mnemonic: self.mnemonic(),
             size: assembly_size(self, bits),
@@ -154,31 +153,10 @@ const fn error_rank(err: EncodeError) -> u8 {
     }
 }
 
-fn record_error(best: &mut Option<EncodeError>, err: EncodeError) {
-    if best.is_none_or(|prev| error_rank(err) > error_rank(prev)) {
+const fn record_error(best: &mut Option<EncodeError>, err: EncodeError) {
+    if !matches!(*best, Some(prev) if error_rank(err) <= error_rank(prev)) {
         *best = Some(err);
     }
-}
-
-#[cold]
-fn layout_error(
-    codes: impl Iterator<Item = u16>,
-    count: usize,
-    layout: Option<&OperandLayout>,
-) -> AssembleError {
-    let mut error = AssembleError::Encode(EncodeError::Bitness);
-    for id in codes {
-        let forms = Code(id).forms();
-        if layout.is_some_and(|l| forms.contains(l)) {
-            return AssembleError::Encode(EncodeError::Operands);
-        }
-        if usize::from(forms[0].count) == count {
-            error = AssembleError::Operand(Error::OperandKind);
-        } else if matches!(error, AssembleError::Encode(_)) {
-            error = AssembleError::Operand(Error::OperandCount);
-        }
-    }
-    error
 }
 
 #[inline]
@@ -209,6 +187,369 @@ pub(crate) fn select_into(
 
 pub(crate) type Candidate<'a> = dyn FnMut(Code, &[u8]) -> bool + 'a;
 
+enum InputError {
+    Layout(OperandLayout),
+    Invalid(AssembleError),
+}
+
+impl InputError {
+    const fn at(&self, request: Assembly, bits: Bitness) -> AssembleError {
+        match self {
+            Self::Layout(layout) => layout_error(request, 1 << bits as u8, layout, true),
+            Self::Invalid(error) => *error,
+        }
+    }
+}
+
+// Candidate signatures are independent of the block's code width.
+struct Request {
+    instruction: Instruction,
+    assembly: Assembly,
+    choices: &'static [u8],
+    memory: Option<Memory>,
+    explicit: bool,
+    ip: u64,
+}
+
+type Size = (u16, Option<Broadcast>);
+
+struct Choice {
+    len: usize,
+    flags: u8,
+    size: Option<Size>,
+}
+
+impl Request {
+    #[inline(always)]
+    const fn new(
+        request: Assembly,
+        operands: &[Operand],
+        modifiers: Modifiers,
+        ip: Option<u64>,
+    ) -> Result<Self, InputError> {
+        let m_idx = request.mnemonic.0 as usize;
+        if m_idx + 1 >= MNEMONIC_OFFSETS.len()
+            || MNEMONIC_OFFSETS[m_idx] == MNEMONIC_OFFSETS[m_idx + 1]
+        {
+            return Err(InputError::Invalid(AssembleError::InvalidMnemonic));
+        }
+        if operands.len() > OPERAND_SLOTS {
+            return Err(InputError::Invalid(AssembleError::Operand(
+                Error::OperandCount,
+            )));
+        }
+        let mut instruction = Instruction::EMPTY;
+        let mut key = 1;
+        let mut memory = None;
+        let mut literals = 0;
+        let mut invalid = false;
+        let mut i = 0;
+        let mut args = operands;
+        while let Some((operand, rest)) = args.split_first() {
+            args = rest;
+            key = signature(key, operand);
+            instruction.header.layout.slots[i] = match *operand {
+                Operand::Register(r) if i < instruction.registers.len() => {
+                    instruction.registers[i] = r;
+                    Slot::Register
+                }
+                Operand::Memory(m) if memory.is_none() => {
+                    memory = Some(m);
+                    if let Err(e) = instruction.set_memory(m) {
+                        return Err(InputError::Invalid(AssembleError::Operand(e)));
+                    }
+                    Slot::Memory
+                }
+                Operand::Immediate(value) if literals < 2 => {
+                    instruction.values[literals] = value;
+                    literals += 1;
+                    if literals == 1 {
+                        Slot::Immediate
+                    } else {
+                        Slot::Immediate2
+                    }
+                }
+                Operand::Branch(t) if literals == 0 => {
+                    instruction.values[0] = t;
+                    literals = 1;
+                    Slot::Branch
+                }
+                Operand::FarBranch { segment, offset } if literals == 0 => {
+                    instruction.values[0] = offset as u64 | ((segment as u64) << 32);
+                    literals = 1;
+                    Slot::FarBranch
+                }
+                _ => {
+                    invalid = true;
+                    Slot::Register
+                }
+            };
+            i += 1;
+        }
+        instruction.header.layout.count = i as u8;
+        if invalid {
+            return Err(InputError::Layout(instruction.header.layout));
+        }
+        if let Err(e) = instruction.apply_modifiers(modifiers, memory.is_some()) {
+            return Err(InputError::Invalid(AssembleError::Operand(e)));
+        }
+        let ip = match ip {
+            Some(ip) => ip,
+            None => match (
+                instruction.near_branch_target(),
+                instruction.ip_relative_memory_address(),
+            ) {
+                (Some(ip), _) | (_, Some(ip)) => ip,
+                _ => 0,
+            },
+        };
+        // A segment selector's own width says nothing about the size of its stack slot.
+        let explicit = request.size.is_some()
+            || matches!(memory, Some(m) if m.size != 0)
+            || matches!(operands.first(), Some(Operand::Register(r)) if r.class().0 != super::RegisterClass::SR.0);
+        Ok(Self {
+            instruction,
+            assembly: request,
+            memory,
+            ip,
+            explicit,
+            choices: candidates(m_idx, key),
+        })
+    }
+}
+
+struct Selection<'a> {
+    input: &'a Request,
+    bits: Bitness,
+    eligible: u8,
+    rest: &'static [u8],
+    inst: Instruction,
+    tier: u8,
+    best: Code,
+    score: u8,
+    size: Option<Size>,
+    error: Option<EncodeError>,
+    size_rejected: bool,
+    rejected: bool,
+}
+
+impl<'a> Selection<'a> {
+    #[inline(always)]
+    const fn new(input: &'a Request, bits: Bitness) -> Self {
+        let mode = 1 << bits as u8;
+        Self {
+            input,
+            bits,
+            eligible: if input.explicit { mode } else { mode << 3 },
+            rest: input.choices,
+            inst: input.instruction,
+            tier: u8::MAX,
+            best: Code::INVALID,
+            score: u8::MAX,
+            size: None,
+            error: None,
+            size_rejected: false,
+            rejected: false,
+        }
+    }
+
+    #[inline(always)]
+    const fn candidate(&mut self) -> Option<(Code, u8)> {
+        let start = MNEMONIC_OFFSETS[self.input.assembly.mnemonic.0 as usize];
+        while let Some((&delta, rest)) = self.rest.split_first() {
+            self.rest = rest;
+            let id = start + delta as u16;
+            let flags = SELECT_FLAGS[id as usize];
+            if flags & 1 != 0 {
+                continue;
+            }
+            let tier = flags >> 4;
+            if tier > self.tier {
+                break;
+            }
+            if MODES[id as usize] & self.eligible == 0 {
+                continue;
+            }
+            return Some((Code(id), flags));
+        }
+        None
+    }
+
+    #[inline(always)]
+    const fn next(&mut self, buf: &mut Buffer) -> Option<Choice> {
+        while let Some((code, flags)) = self.candidate() {
+            if !fits_size(self.input.assembly, self.bits, code) {
+                record_error(&mut self.error, EncodeError::Operands);
+                continue;
+            }
+            let tier = flags >> 4;
+            if self.inst.has_evex_modifiers() && tier != 3
+                || self.inst.has_legacy_modifiers() && tier != 0
+            {
+                record_error(&mut self.error, EncodeError::Modifiers);
+                continue;
+            }
+            let mut size = None;
+            if let Some(m) = self.input.memory {
+                match m.shape(code) {
+                    Ok(pair) => {
+                        if m.size == 0 || matches!(m.broadcast, Some(Broadcast::Auto)) {
+                            size = Some(pair);
+                        }
+                    }
+                    Err(Error::MemorySize) => {
+                        self.size_rejected = true;
+                        continue;
+                    }
+                    Err(_) => {
+                        record_error(&mut self.error, EncodeError::Modifiers);
+                        continue;
+                    }
+                }
+            }
+            self.inst.header.code = code;
+            match encode_into(self.bits, &self.inst, self.input.ip, buf) {
+                Ok(len) => return Some(Choice { len, flags, size }),
+                Err(e) => record_error(&mut self.error, e),
+            }
+        }
+        None
+    }
+
+    #[inline(always)]
+    const fn accept(
+        &mut self,
+        Choice { len, flags, size }: Choice,
+        buf: &Buffer,
+        out: &mut [u8; 15],
+    ) -> Result<(), AssembleError> {
+        if let Some(curr) = size {
+            if let Some(prev) = self.size {
+                if prev.0 != curr.0
+                    || match (prev.1, curr.1) {
+                        (Some(a), Some(b)) => a as u8 != b as u8,
+                        (None, None) => false,
+                        _ => true,
+                    }
+                {
+                    return Err(AssembleError::AmbiguousSize);
+                }
+            } else {
+                self.size = Some(curr);
+            }
+        }
+        self.tier = flags >> 4;
+        let penalty = flags >> (1 + self.bits as u8) & 1;
+        // The mode preference outranks the four-bit encoded length.
+        let score = penalty << 4 | len as u8;
+        if score < self.score {
+            self.score = score;
+            self.best = self.inst.code();
+            out.copy_from_slice(buf.split_at(15).0);
+        }
+        Ok(())
+    }
+
+    #[cold]
+    const fn wrong_size(&mut self, buf: &mut Buffer) -> Option<usize> {
+        let Some(m) = self.input.memory else {
+            return None;
+        };
+        while let Some((code, _)) = self.candidate() {
+            if fits_size(self.input.assembly, self.bits, code)
+                && matches!(m.shape(code), Err(Error::MemorySize))
+            {
+                self.inst.header.code = code;
+                if let Ok(n) = encode_into(self.bits, &self.inst, self.input.ip, buf) {
+                    return Some(n);
+                }
+            }
+        }
+        None
+    }
+
+    #[inline(always)]
+    const fn finish(&mut self) -> Result<(Instruction, usize), AssembleError> {
+        if self.best.0 != Code::INVALID.0 {
+            self.inst.header.code = self.best;
+            let literals = self.best.literals();
+            let mut i = 0;
+            while i < literals.len() {
+                self.inst.values[i] = literals[i].value(self.inst.values[i], self.bits);
+                i += 1;
+            }
+            return Ok((self.inst, (self.score & 15) as usize));
+        }
+        if self.rejected {
+            return Err(AssembleError::UnsupportedTarget);
+        }
+        if let Some(e) = self.error {
+            return Err(AssembleError::Encode(e));
+        }
+        if self.size_rejected {
+            return Err(AssembleError::Encode(EncodeError::Operands));
+        }
+        Err(layout_error(
+            self.input.assembly,
+            self.eligible,
+            &self.inst.header.layout,
+            false,
+        ))
+    }
+}
+
+const fn fits_size(request: Assembly, bits: Bitness, code: Code) -> bool {
+    match request.size {
+        None => true,
+        Some(size) => {
+            matches!(assembly_size(code, bits), Some(actual) if actual as u8 == size as u8)
+        }
+    }
+}
+
+#[cold]
+const fn layout_error(
+    request: Assembly,
+    mask: u8,
+    layout: &OperandLayout,
+    invalid: bool,
+) -> AssembleError {
+    let m = request.mnemonic.0 as usize;
+    let mut id = MNEMONIC_OFFSETS[m];
+    let mut error = AssembleError::Encode(EncodeError::Bitness);
+    while id < MNEMONIC_OFFSETS[m + 1] {
+        let code = Code(id);
+        id += 1;
+        if MODES[code.0 as usize] & mask == 0 || !invalid && SELECT_FLAGS[code.0 as usize] & 1 != 0
+        {
+            continue;
+        }
+        let forms = code.forms();
+        if forms[0].count != layout.count {
+            if matches!(error, AssembleError::Encode(_)) {
+                error = AssembleError::Operand(Error::OperandCount);
+            }
+            continue;
+        }
+        error = AssembleError::Operand(Error::OperandKind);
+        if invalid {
+            break;
+        }
+        let mut n = 0;
+        while n < forms.len() {
+            let mut k = 0;
+            while k < layout.count as usize && forms[n].slots[k] as u8 == layout.slots[k] as u8 {
+                k += 1;
+            }
+            if k == layout.count as usize {
+                return AssembleError::Encode(EncodeError::Operands);
+            }
+            n += 1;
+        }
+    }
+    error
+}
+
 pub(crate) fn select(
     bitness: Bitness,
     request: Assembly,
@@ -218,249 +559,32 @@ pub(crate) fn select(
     out: &mut [u8; 15],
     mut accept: Option<&mut Candidate<'_>>,
 ) -> Result<(Instruction, usize), AssembleError> {
-    let m_idx = request.mnemonic.0 as usize;
-    let Some(&start) = MNEMONIC_OFFSETS.get(m_idx) else {
-        return Err(AssembleError::InvalidMnemonic);
-    };
-    let Some(&end) = MNEMONIC_OFFSETS.get(m_idx + 1) else {
-        return Err(AssembleError::InvalidMnemonic);
-    };
-    if start == end {
-        return Err(AssembleError::InvalidMnemonic);
-    }
-    if operands.len() > OPERAND_SLOTS {
-        return Err(AssembleError::Operand(Error::OperandCount));
-    }
-
-    let mut template = Instruction::default();
-    let mut slots = [Slot::Register; OPERAND_SLOTS];
-    let mut key = 1;
-    let mut literals = 0u8;
-    let mut mem_operand: Option<Memory> = None;
-    let mut branch_target: Option<u64> = None;
-    let mut invalid_kind = false;
-
-    for (i, &operand) in operands.iter().enumerate() {
-        key = signature(key, &operand);
-        match operand {
-            Operand::Register(reg) => {
-                slots[i] = Slot::Register;
-                if let Some(slot) = template.registers.get_mut(i) {
-                    *slot = reg;
-                } else {
-                    invalid_kind = true;
-                }
-            }
-            Operand::Memory(mem) => {
-                if mem_operand.is_some() {
-                    invalid_kind = true;
-                } else {
-                    mem_operand = Some(mem);
-                    slots[i] = Slot::Memory;
-                    template.set_memory(mem)?;
-                }
-            }
-            Operand::Immediate(val) => {
-                if literals == 0 {
-                    slots[i] = Slot::Immediate;
-                    template.values[0] = val;
-                } else if literals == 1 {
-                    slots[i] = Slot::Immediate2;
-                    template.values[1] = val;
-                } else {
-                    invalid_kind = true;
-                }
-                literals += 1;
-            }
-            Operand::Branch(dest) => {
-                if literals != 0 {
-                    invalid_kind = true;
-                } else {
-                    slots[i] = Slot::Branch;
-                    template.values[0] = dest;
-                    branch_target = Some(dest);
-                    literals = 1;
-                }
-            }
-            Operand::FarBranch { segment, offset } => {
-                if literals != 0 {
-                    invalid_kind = true;
-                } else {
-                    slots[i] = Slot::FarBranch;
-                    template.values[0] = u64::from(offset) | (u64::from(segment) << 32);
-                    literals = 1;
-                }
-            }
-        }
-    }
-
-    let mode_bit = 1u8 << (bitness as u8);
-    if invalid_kind {
-        return Err(layout_error(
-            (start..end).filter(|&id| MODES[id as usize] & mode_bit != 0),
-            operands.len(),
-            None,
-        ));
-    }
-
-    template.header.layout = OperandLayout {
-        slots,
-        count: operands.len() as u8,
-    };
-    template.apply_modifiers(modifiers, mem_operand.is_some())?;
-    let eval_ip = match ip {
-        Some(addr) => addr,
-        None => branch_target
-            .or_else(|| {
-                mem_operand.and_then(|m| {
-                    matches!(m.base, Register::RIP | Register::EIP).then_some(m.displacement as u64)
-                })
-            })
-            .unwrap_or(0),
-    };
-
-    let has_evex_mods = template.has_evex_modifiers();
-    let has_legacy_mods = template.has_legacy_modifiers();
-    let need_size_check =
-        mem_operand.is_some_and(|m| m.size == 0 || m.broadcast == Some(Broadcast::Auto));
-
-    let mut layout_matched = false;
-    let mut size_rejected = false;
-    let mut target_rejected = false;
-    let mut best_err: Option<EncodeError> = None;
-    let mut best_tier = u8::MAX;
-    let mut best_score = (u8::MAX, usize::MAX);
-    let mut best_code = Code::INVALID;
-    let mut best_len = 0usize;
-    let mut first_size_sig = None;
-    let mut cand_buf = Buffer::default();
-    // A segment selector's own width says nothing about the size of its stack slot.
-    let explicit = request.size.is_some()
-        || mem_operand.is_some_and(|m| m.size != 0)
-        || matches!(operands.first(), Some(Operand::Register(r)) if r.class() != super::RegisterClass::SR);
-    let eligible = if explicit { mode_bit } else { mode_bit << 3 };
-    let fits_size = |code| {
-        request
-            .size
-            .is_none_or(|size| assembly_size(code, bitness) == Some(size))
-    };
-
-    let choices = candidates(m_idx, key);
-    for &delta in choices {
-        let raw_id = start + u16::from(delta);
-        let flags = SELECT_FLAGS[raw_id as usize];
-        if flags & 1 != 0 {
-            continue;
-        }
-        let tier = flags >> 4;
-        if tier > best_tier {
-            break;
-        }
-        if MODES[raw_id as usize] & eligible == 0 {
-            continue;
-        }
-        let code = Code(raw_id);
-        layout_matched = true;
-
-        if !fits_size(code) {
-            record_error(&mut best_err, EncodeError::Operands);
-            continue;
-        }
-        if (has_evex_mods && tier != 3) || (has_legacy_mods && tier != 0) {
-            record_error(&mut best_err, EncodeError::Modifiers);
-            continue;
-        }
-
-        let size_sig = if let Some(mem) = mem_operand {
-            match mem.shape(code) {
-                Ok(shape) => shape,
-                Err(Error::MemorySize) => {
-                    size_rejected = true;
-                    continue;
-                }
-                Err(_) => {
-                    record_error(&mut best_err, EncodeError::Modifiers);
-                    continue;
-                }
-            }
+    let input =
+        Request::new(request, operands, modifiers, ip).map_err(|e| e.at(request, bitness))?;
+    let mut selection = Selection::new(&input, bitness);
+    let mut buf = Buffer::default();
+    while let Some(choice) = selection.next(&mut buf) {
+        if accept
+            .as_mut()
+            .is_none_or(|f| f(selection.inst.code(), &buf[..choice.len]))
+        {
+            selection.accept(choice, &buf, out)?;
         } else {
-            (0, None)
-        };
-
-        template.header.code = code;
-        match encode_into(bitness, &template, eval_ip, &mut cand_buf) {
-            Ok(len) => {
-                if accept.as_mut().is_some_and(|f| !f(code, &cand_buf[..len])) {
-                    target_rejected = true;
-                    continue;
-                }
-                if need_size_check {
-                    if let Some(prev) = first_size_sig {
-                        if prev != size_sig {
-                            return Err(AssembleError::AmbiguousSize);
-                        }
-                    } else {
-                        first_size_sig = Some(size_sig);
-                    }
-                }
-                best_tier = tier;
-                let penalty = (flags >> (1 + bitness as u8)) & 1;
-                let score = (penalty, len);
-                if score < best_score {
-                    best_score = score;
-                    best_code = code;
-                    best_len = len;
-                    out[..len].copy_from_slice(&cand_buf[..len]);
-                }
-            }
-            Err(err) => record_error(&mut best_err, err),
+            selection.rejected = true;
         }
     }
-
-    if best_code != Code::INVALID {
-        template.header.code = best_code;
-        for (value, literal) in template.values.iter_mut().zip(best_code.literals()) {
-            *value = literal.value(*value, bitness);
-        }
-        return Ok((template, best_len));
-    }
-
-    if !layout_matched {
-        return Err(layout_error(
-            (start..end).filter(|&id| {
-                SELECT_FLAGS[id as usize] & 1 == 0 && MODES[id as usize] & eligible != 0
-            }),
-            operands.len(),
-            Some(&template.header.layout),
-        ));
-    }
-    if target_rejected {
-        return Err(AssembleError::UnsupportedTarget);
-    }
-    if size_rejected {
-        for &delta in choices {
-            let raw_id = start + u16::from(delta);
-            let flags = SELECT_FLAGS[raw_id as usize];
-            if flags & 1 != 0 || MODES[raw_id as usize] & eligible == 0 {
-                continue;
-            }
-            let code = Code(raw_id);
-            if !fits_size(code)
-                || !mem_operand.is_some_and(|m| m.shape(code) == Err(Error::MemorySize))
-            {
-                continue;
-            }
-            template.header.code = code;
-            if let Ok(len) = encode_into(bitness, &template, eval_ip, &mut cand_buf)
-                && accept.as_mut().is_none_or(|f| f(code, &cand_buf[..len]))
+    if selection.best == Code::INVALID && !selection.rejected && selection.size_rejected {
+        selection.rest = input.choices;
+        while let Some(n) = selection.wrong_size(&mut buf) {
+            if accept
+                .as_mut()
+                .is_none_or(|f| f(selection.inst.code(), &buf[..n]))
             {
                 return Err(AssembleError::Operand(Error::MemorySize));
             }
         }
     }
-    Err(AssembleError::Encode(
-        best_err.unwrap_or(EncodeError::Operands),
-    ))
+    selection.finish()
 }
 
 /// Selects and appends the shortest canonical encoding of `(mnemonic, operands)` at `ip`.
