@@ -211,6 +211,7 @@ pub(super) enum OffsetForm {
 }
 
 impl AddressForm {
+    #[inline(always)]
     pub fn preferred(self, bits: u32) -> Memory {
         let mut memory = self.read(bits);
         if matches!(self.offset,OffsetForm::Register{field,optional:true,..} if bits>>field &31==31)

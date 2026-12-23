@@ -282,7 +282,7 @@ const fn next_register(class: RegisterClass, bits: u32, start: u8) -> Register {
 }
 
 impl Slot {
-    #[inline]
+    #[inline(always)]
     pub(super) fn preferred(self, inst: &Instruction) -> Operand {
         match self {
             Self::Memory(form) => Operand::Memory(form.preferred(inst.fields)),

@@ -400,6 +400,7 @@ pub(super) struct RegisterForm {
 }
 
 impl RegisterForm {
+    #[inline(always)]
     pub fn read(self, word: u32) -> RegOperand {
         let number = (word >> self.register) as u8 & 31;
         let modifier = (word >> self.modifier.0) as u8 & self.modifier.1;
