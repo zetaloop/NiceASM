@@ -58,16 +58,18 @@ impl Register {
         Self::LR,
         Self::PC,
     ];
+
+    pub(super) fn spelling(self) -> &'static str {
+        [
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp",
+            "lr", "pc",
+        ][self as usize]
+    }
 }
 
 impl fmt::Display for Register {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::SP => f.write_str("sp"),
-            Self::LR => f.write_str("lr"),
-            Self::PC => f.write_str("pc"),
-            _ => write!(f, "r{}", *self as u8),
-        }
+        f.write_str(self.spelling())
     }
 }
 
@@ -120,19 +122,23 @@ impl Shift {
             _ => Err(Error::Operand),
         }
     }
-}
 
-impl fmt::Display for Shift {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    pub(super) fn write(&self, f: &mut impl fmt::Write) -> fmt::Result {
         let (Self::Immediate(kind, _) | Self::Register(kind, _)) = self else {
             return f.write_str("rrx");
         };
         f.write_str(["lsl ", "lsr ", "asr ", "ror "][*kind as usize])?;
         match self {
-            Self::Register(_, r) => write!(f, "{r}"),
+            Self::Register(_, r) => f.write_str(r.spelling()),
             Self::Immediate(_, n) => write!(f, "#{n}"),
             Self::Rrx => unreachable!(),
         }
+    }
+}
+
+impl fmt::Display for Shift {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f)
     }
 }
 
@@ -205,7 +211,7 @@ impl Psr {
         }
     }
 
-    pub(super) fn write(self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    pub(super) fn write(self, f: &mut impl fmt::Write) -> fmt::Result {
         match self {
             Self::APSR_NZCVQ => return f.write_str("apsr_nzcvq"),
             Self::APSR_G => return f.write_str("apsr_g"),

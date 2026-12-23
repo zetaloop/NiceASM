@@ -71,11 +71,10 @@ impl Memory {
             ..Self::new(base, offset)
         }
     }
-}
 
-impl fmt::Display for Memory {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "[{}", self.base)?;
+    pub(super) fn write(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        f.write_str("[")?;
+        f.write_str(self.base.spelling())?;
         if self.alignment != 0 {
             write!(f, ":{}", u16::from(self.alignment) * 8)?;
         }
@@ -91,10 +90,11 @@ impl fmt::Display for Memory {
                 shift,
                 subtract,
             } => {
-                let sign = if subtract { "-" } else { "" };
-                write!(f, ", {sign}{index}")?;
+                f.write_str(if subtract { ", -" } else { ", " })?;
+                f.write_str(index.spelling())?;
                 if shift != Shift::Immediate(ShiftKind::Lsl, 0) {
-                    write!(f, ", {shift}")?;
+                    f.write_str(", ")?;
+                    shift.write(f)?;
                 }
             }
         }
@@ -103,6 +103,12 @@ impl fmt::Display for Memory {
             Writeback::Pre => "]!",
             Writeback::Post => "",
         })
+    }
+}
+
+impl fmt::Display for Memory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f)
     }
 }
 
