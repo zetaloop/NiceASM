@@ -19,6 +19,80 @@ macro_rules! immediates {
 }
 pub(crate) use immediates;
 
+macro_rules! block_inputs {
+    ($ip:ty) => {
+        /// An instruction supplied to a block, optionally in a fixed original encoding.
+        pub trait BlockInput {
+            /// The semantic instruction used to identify direct targets.
+            fn instruction(&self) -> &Instruction;
+
+            /// The original encoding of that instruction when its physical layout is fixed.
+            fn record(&self) -> Option<&Record> {
+                None
+            }
+        }
+
+        impl BlockInput for Instruction {
+            fn instruction(&self) -> &Instruction {
+                self
+            }
+        }
+
+        impl BlockInput for Record {
+            fn instruction(&self) -> &Instruction {
+                self.instruction()
+            }
+
+            fn record(&self) -> Option<&Record> {
+                Some(self)
+            }
+        }
+
+        impl<T: BlockInput + ?Sized> BlockInput for &T {
+            fn instruction(&self) -> &Instruction {
+                (*self).instruction()
+            }
+
+            fn record(&self) -> Option<&Record> {
+                (*self).record()
+            }
+        }
+
+        /// A block input at its original instruction address.
+        pub trait BlockEntry {
+            type Input: BlockInput;
+
+            /// Returns the original instruction pointer and the input to place there.
+            fn entry(&self) -> ($ip, &Self::Input);
+        }
+
+        impl BlockEntry for ($ip, Instruction) {
+            type Input = Instruction;
+
+            fn entry(&self) -> ($ip, &Instruction) {
+                (self.0, &self.1)
+            }
+        }
+
+        impl BlockEntry for Record {
+            type Input = Self;
+
+            fn entry(&self) -> ($ip, &Self) {
+                (self.ip(), self)
+            }
+        }
+
+        impl<T: BlockEntry + ?Sized> BlockEntry for &T {
+            type Input = T::Input;
+
+            fn entry(&self) -> ($ip, &Self::Input) {
+                (*self).entry()
+            }
+        }
+    };
+}
+pub(crate) use block_inputs;
+
 // Collect the local names before emitting any instructions so forward references and
 // trailing labels work without one recursive macro expansion per instruction.
 #[doc(hidden)]

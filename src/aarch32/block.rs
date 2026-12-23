@@ -10,64 +10,7 @@ pub use crate::label::{Label, Target};
 /// The same source byte address can have both an Arm and a Thumb entry.
 pub type EntryMap = crate::label::EntryMap<(Isa, u32)>;
 
-/// An instruction, optionally with its original encoding and placement.
-pub trait BlockInput {
-    fn instruction(&self) -> &Instruction;
-    fn record(&self) -> Option<&Record> {
-        None
-    }
-}
-
-impl BlockInput for Instruction {
-    fn instruction(&self) -> &Instruction {
-        self
-    }
-}
-
-impl BlockInput for Record {
-    fn instruction(&self) -> &Instruction {
-        self.instruction()
-    }
-    fn record(&self) -> Option<&Record> {
-        Some(self)
-    }
-}
-
-impl<T: BlockInput + ?Sized> BlockInput for &T {
-    fn instruction(&self) -> &Instruction {
-        (*self).instruction()
-    }
-    fn record(&self) -> Option<&Record> {
-        (*self).record()
-    }
-}
-
-/// An entry at its original byte address, before any change in layout.
-pub trait BlockEntry {
-    type Input: BlockInput;
-    fn entry(&self) -> (u32, &Self::Input);
-}
-
-impl BlockEntry for (u32, Instruction) {
-    type Input = Instruction;
-    fn entry(&self) -> (u32, &Instruction) {
-        (self.0, &self.1)
-    }
-}
-
-impl BlockEntry for Record {
-    type Input = Self;
-    fn entry(&self) -> (u32, &Self) {
-        (self.ip(), self)
-    }
-}
-
-impl<T: BlockEntry + ?Sized> BlockEntry for &T {
-    type Input = T::Input;
-    fn entry(&self) -> (u32, &Self::Input) {
-        (*self).entry()
-    }
-}
+crate::macros::block_inputs!(u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockErrorKind {

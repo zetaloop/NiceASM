@@ -201,72 +201,7 @@ impl fmt::Display for BlockError {
 
 impl core::error::Error for BlockError {}
 
-/// An instruction supplied to a block, optionally in a fixed original encoding.
-pub trait BlockInput {
-    /// The semantic instruction used to identify direct targets.
-    fn instruction(&self) -> &Instruction;
-
-    /// The original encoding of that instruction when its physical layout is fixed.
-    fn record(&self) -> Option<&Record> {
-        None
-    }
-}
-
-impl BlockInput for Instruction {
-    fn instruction(&self) -> &Instruction {
-        self
-    }
-}
-
-impl BlockInput for Record {
-    fn instruction(&self) -> &Instruction {
-        self.instruction()
-    }
-
-    fn record(&self) -> Option<&Record> {
-        Some(self)
-    }
-}
-
-impl<T: BlockInput + ?Sized> BlockInput for &T {
-    fn instruction(&self) -> &Instruction {
-        (*self).instruction()
-    }
-
-    fn record(&self) -> Option<&Record> {
-        (*self).record()
-    }
-}
-
-/// An input instruction at its original code-segment offset.
-pub trait BlockEntry {
-    type Input: BlockInput;
-    fn entry(&self) -> (u64, &Self::Input);
-}
-
-impl BlockEntry for (u64, Instruction) {
-    type Input = Instruction;
-
-    fn entry(&self) -> (u64, &Instruction) {
-        (self.0, &self.1)
-    }
-}
-
-impl BlockEntry for Record {
-    type Input = Self;
-
-    fn entry(&self) -> (u64, &Self) {
-        (self.ip(), self)
-    }
-}
-
-impl<T: BlockEntry + ?Sized> BlockEntry for &T {
-    type Input = T::Input;
-
-    fn entry(&self) -> (u64, &Self::Input) {
-        (*self).entry()
-    }
-}
+crate::macros::block_inputs!(u64);
 
 /// Resolved layout metadata produced when encoding a [`Block`].
 #[derive(Debug, Clone, PartialEq, Eq)]

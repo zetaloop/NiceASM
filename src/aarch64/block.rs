@@ -7,66 +7,7 @@ use super::{
     AssemblyTarget, Code, Error, Instruction, Operand, Record, Relative, Slot, memory::OffsetForm,
 };
 
-pub trait BlockInput {
-    fn instruction(&self) -> &Instruction;
-    fn record(&self) -> Option<&Record> {
-        None
-    }
-}
-
-impl BlockInput for Instruction {
-    fn instruction(&self) -> &Instruction {
-        self
-    }
-}
-
-impl BlockInput for Record {
-    fn instruction(&self) -> &Instruction {
-        self.instruction()
-    }
-    fn record(&self) -> Option<&Record> {
-        Some(self)
-    }
-}
-
-impl<T: BlockInput + ?Sized> BlockInput for &T {
-    fn instruction(&self) -> &Instruction {
-        (*self).instruction()
-    }
-    fn record(&self) -> Option<&Record> {
-        (*self).record()
-    }
-}
-
-/// An instruction and its address in the source block.
-pub trait BlockEntry {
-    type Input: BlockInput;
-    fn entry(&self) -> (u64, &Self::Input);
-}
-
-impl BlockEntry for (u64, Instruction) {
-    type Input = Instruction;
-
-    fn entry(&self) -> (u64, &Instruction) {
-        (self.0, &self.1)
-    }
-}
-
-impl BlockEntry for Record {
-    type Input = Self;
-
-    fn entry(&self) -> (u64, &Self) {
-        (self.ip(), self)
-    }
-}
-
-impl<T: BlockEntry + ?Sized> BlockEntry for &T {
-    type Input = T::Input;
-
-    fn entry(&self) -> (u64, &Self::Input) {
-        (*self).entry()
-    }
-}
+crate::macros::block_inputs!(u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockErrorKind {
