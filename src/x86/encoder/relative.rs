@@ -182,6 +182,7 @@ struct Spellings {
     index: usize,
 }
 
+#[inline(always)]
 const fn spellings(
     form: &Branch,
     bits: Bitness,

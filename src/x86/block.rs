@@ -1680,6 +1680,10 @@ impl Block {
         let blocks = [(self, ip)];
         with_spellings(&blocks, |shorter| {
             let (position, work) = self.prepare(ip, &blocks)?;
+            // The initial offsets already describe the shortest permitted branch heads.
+            if let Ok(layout) = position.write(core::slice::from_ref(&position), &work, output) {
+                return Ok(layout);
+            }
             let mut positions = [position];
             let mut passes = [work];
             settle(&mut positions, &mut passes, shorter)?;
@@ -1787,7 +1791,7 @@ impl Block {
             Pass {
                 works,
                 pool: Vec::new(),
-                next_offsets: vec![0; n + 1],
+                next_offsets: Vec::new(),
                 spellings: Vec::new(),
             },
         ))
@@ -1813,6 +1817,9 @@ impl Placement<'_> {
         let mut changed = false;
         let mut cur = 0u64;
         let mut alignment = self.first_align;
+        if next_offsets.is_empty() {
+            *next_offsets = vec![0; block.nodes.len() + 1];
+        }
 
         for (i, node) in block.nodes.iter().enumerate() {
             next_offsets[i] = cur;
