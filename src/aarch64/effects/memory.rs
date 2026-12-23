@@ -427,7 +427,8 @@ impl MemoryAccess {
         })
     }
 
-    /// Specializes the recorded geometry without consulting any new register values.
+    /// Computes the access range for the supplied vector lengths in bytes without reading registers again.
+    /// Returns `None` if the access does not apply at the specified vector length.
     pub fn resolve(self, vl_bytes: u32, svl_bytes: u32) -> Option<Self> {
         self.at(Environment {
             vl_bytes: Some(vl_bytes),

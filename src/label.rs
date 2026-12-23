@@ -81,7 +81,7 @@ impl Sub<i64> for Label {
     }
 }
 
-/// Pre-allocated entry labels and original-address index for splicing or instrumenting a sequence of instructions.
+/// Maps original instruction addresses to labels. The labels stay in input order even if you place the instructions in a different order.
 pub struct EntryMap<K = u64> {
     labels: Vec<Label>,
     entries: Vec<(K, Target)>,
@@ -112,7 +112,7 @@ impl<K: Copy + Ord> EntryMap<K> {
         }
     }
 
-    /// The mapped instruction targets at an original instruction address.
+    /// Returns all matches. An address can occur more than once in the input.
     pub fn targets(&self, ip: K) -> impl Iterator<Item = Target> + '_ {
         let start = self.entries.partition_point(|&(entry, _)| entry < ip);
         self.entries[start..]

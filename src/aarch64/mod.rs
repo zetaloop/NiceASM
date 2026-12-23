@@ -1,3 +1,9 @@
+//! A64 instructions, decoded from a word with [`decode`] or from a byte stream with [`Decoder`].
+//!
+//! [`Instruction::operand`] and [`Instruction::set_operand`] use positions in the base encoding. For example, `cmp x0, x1` is encoded as `subs xzr, x0, x1`. Operand zero is `xzr` on the instruction and `x0` on the alias returned by [`Instruction::preferred`].
+//!
+//! [`encode`] recomputes PC-relative fields at the new instruction address. For `ADRP` the target is a page address. Use [`Block::push_lo12`] to refer to the same label in the `ADD` or memory instruction that supplies the offset within that page.
+
 macro_rules! field {
     ($e:expr) => {
         match $e {

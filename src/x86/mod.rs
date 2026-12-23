@@ -1,3 +1,11 @@
+//! 16-, 32- and 64-bit x86. [`Bitness`] selects the code size.
+//!
+//! A [`Code`] selects an encoding. To let the assembler choose among encodings, pass a mnemonic to [`assemble`] or [`Block::emit`].
+//!
+//! [`Formatter::with_ip`] measures IP-relative addresses from the start of the instruction. [`Formatter::with_next_ip`] measures them from the end. If reassembly changes the instruction length at the same address, only the first form preserves the target.
+//!
+//! [`Instruction::effects`] accepts a [`Bitness`] for queries that need only the code size. Supply an [`Environment`] to specify additional facts such as the stack address size.
+
 macro_rules! need {
     ($e:expr, $err:ident) => {
         match $e {
@@ -51,8 +59,10 @@ pub use flags::FlagEffects;
 pub use formatter::{Formatted, Formatter, Symbol, SymbolKind, Syntax};
 pub use generated::cpu::Feature;
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};
+#[doc(hidden)]
+pub use instruction::AddressTerm;
 pub use instruction::{
-    AddressTerm, Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand, RegisterInput,
+    Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand, RegisterInput,
     RegisterValues, Repeat, Rounding, Snapshot,
 };
 pub use memory::{

@@ -71,13 +71,13 @@ pub struct Environment {
     pub full_a64: Option<bool>,
 }
 
-/// Architectural storage shared by different operand spellings.
+/// The register or processor state an operand accesses. For example, `W0` and `X0` share the same storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Storage {
     Register(Register),
     Stack(ExceptionLevel),
     System(SysReg),
-    /// The access selector is known, but its backing storage depends on execution state.
+    /// The execution state determines which register this selector accesses.
     Selector(SysReg),
     Pc,
     Ffr,
@@ -267,7 +267,7 @@ impl Instruction {
     }
 }
 
-/// NZCV register accesses, using the architectural bit positions [31:28].
+/// NZCV register accesses in bits 31 through 28.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FlagEffects {
     /// Bits that may be read, including conditional reads.
@@ -415,7 +415,7 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
         }
     }
 
-    /// Supplies register inputs on demand. Return `None` for an unknown value.
+    /// `read` supplies register values from before the instruction executes. Return `None` for an unknown value.
     pub fn with_registers<F: Fn(RegisterInput) -> Option<u64>>(
         self,
         read: F,

@@ -245,7 +245,7 @@ impl Requirements {
         }
     }
 
-    /// True for every completion of the supplied facts, false for none, or unknown.
+    /// Returns `None` if support depends on a CPU feature whose value is unknown.
     pub fn supported_by(&self, mut read: impl FnMut(Feature) -> Option<bool>) -> Option<bool> {
         if self.count == 0 {
             return if self.accepted[0] {

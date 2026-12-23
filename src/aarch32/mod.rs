@@ -1,3 +1,9 @@
+//! A32 and Thumb (T32), selected by [`Isa`].
+//!
+//! Use [`Decoder::thumb`] to resume decoding in an IT block. [`Record::it_state`] gives the state on entry, while [`Decoder::it_state`] gives the state for the next instruction.
+//!
+//! [`Instruction::operand`] uses the operand order of the base encoding. Use [`Instruction::preferred`] for the mnemonic and operands shown in assembly.
+
 mod alias;
 mod block;
 pub mod cpu;

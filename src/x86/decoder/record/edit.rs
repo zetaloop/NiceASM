@@ -21,7 +21,7 @@ struct Prefixes {
 }
 
 impl Record {
-    /// Edits the instruction using the fields present in its original spelling.
+    /// Edits the instruction using the fields present in its original encoding.
     /// An error leaves both the bytes and the instruction unchanged.
     pub fn edit(
         &mut self,

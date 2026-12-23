@@ -737,7 +737,7 @@ impl Block {
         Ok(self)
     }
 
-    /// Pre-allocates entry labels for editing or splicing, indexed by the supplied code-segment offsets.
+    /// Allocates one label per entry. To run inserted code on branches to an entry, place its label before the inserted code.
     pub fn map_entries(&mut self, entries: &[impl BlockEntry]) -> EntryMap {
         let mut map = EntryMap::with_capacity(entries.len());
         self.labels.reserve(entries.len());
@@ -749,7 +749,7 @@ impl Block {
         map
     }
 
-    /// Appends `entry`, binding its direct branch target through `map` when it matches a mapped entry address.
+    /// Redirects a direct branch to the label at its original target address. If several entries match, encoding fails with [`BlockErrorKind::AmbiguousTarget`]. IP-relative data references keep their original addresses.
     pub fn push_mapped(&mut self, map: &EntryMap, entry: impl BlockEntry) -> &mut Self {
         let (_, input) = entry.entry();
         if let Some(dest) = input.instruction().near_branch_target() {
@@ -783,7 +783,7 @@ impl Block {
         (block, labels)
     }
 
-    /// Appends entries, binding internal direct branches to their target instruction's [`Label`].
+    /// Collects the entries before calling [`Self::extend_from_slice`], so forward branches can refer to later entries in the same iterator.
     pub fn extend_entries<E: BlockEntry>(
         &mut self,
         entries: impl IntoIterator<Item = E>,
@@ -792,7 +792,7 @@ impl Block {
         self.extend_from_slice(&list)
     }
 
-    /// Appends a slice of entries, binding internal direct branches to their target instruction's [`Label`].
+    /// Only direct branches between entries in this call are updated. For branches between separate groups, create one map with [`Self::map_entries`] and pass it to [`Self::push_mapped`] for each group.
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
         if entries.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
             let base_lbl = self.labels.len();
@@ -822,7 +822,7 @@ impl Block {
         map.into_labels()
     }
 
-    /// Appends entries and binds internal branches without returning entry labels.
+    /// Use this when you don't need the labels returned by [`Self::extend_from_slice`]. If the addresses are strictly increasing, only branch targets need labels.
     pub fn push_entries(&mut self, entries: &[impl BlockEntry]) -> &mut Self {
         if entries.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
             let mut slot_labels: Vec<Option<Label>> = Vec::new();
@@ -920,12 +920,12 @@ impl Block {
         self.add_input(input, Some(target.into()))
     }
 
-    /// Appends `instruction` without changing its `Code` width on displacement overflow.
+    /// Requires the selected `Code`. An out-of-range branch fails during encoding even if a wider form could reach the target.
     pub fn push_exact(&mut self, instruction: Instruction) -> &mut Self {
         self.add_instruction(instruction, None, true)
     }
 
-    /// Appends `instruction` bound to `target` without changing its `Code` width on displacement overflow.
+    /// Like [`Self::push_target`], but the displacement must fit the selected `Code`.
     pub fn push_exact_target(
         &mut self,
         instruction: Instruction,
@@ -934,7 +934,7 @@ impl Block {
         self.add_instruction(instruction, Some(target.into()), true)
     }
 
-    /// Appends an instruction assembled from `(mnemonic, operands)`.
+    /// Selects an encoding for the supplied operands. [`Self::encode`] reports any selection or layout error.
     #[inline]
     pub fn emit(&mut self, mnemonic: impl Into<Assembly>, operands: &[Operand]) -> &mut Self {
         self.add_assembled(
@@ -945,7 +945,7 @@ impl Block {
         )
     }
 
-    /// Appends an instruction assembled from `(mnemonic, operands, modifiers)`.
+    /// Like [`Self::emit`], with explicit modifiers such as `LOCK` or a vector mask.
     #[inline]
     pub fn emit_with(
         &mut self,
@@ -956,7 +956,7 @@ impl Block {
         self.add_assembled(mnemonic.into(), operands, modifiers, Binding::Operand)
     }
 
-    /// Appends an instruction assembled from `(mnemonic, operands)` bound to an explicit branch or IP-relative memory `target`.
+    /// Include the branch or IP-relative memory operand in `operands`. During layout, `target` replaces its destination address.
     #[inline]
     pub fn emit_target(
         &mut self,
@@ -972,7 +972,7 @@ impl Block {
         )
     }
 
-    /// Appends an instruction assembled from `(mnemonic, operands, modifiers)` bound to an explicit branch or IP-relative memory `target`.
+    /// Like [`Self::emit_target`], with explicit instruction modifiers.
     #[inline]
     pub fn emit_with_target(
         &mut self,
@@ -989,7 +989,7 @@ impl Block {
         )
     }
 
-    /// Appends a direct branch or call mnemonic targeting `target`, starting from its shortest form.
+    /// Starts with the shortest form of a direct branch or call. The final displacement may require a longer form.
     #[inline]
     pub fn branch(
         &mut self,
@@ -999,7 +999,7 @@ impl Block {
         self.branch_with(mnemonic, Modifiers::default(), target)
     }
 
-    /// Appends a direct branch or call mnemonic with `modifiers` targeting `target`, starting from its shortest form.
+    /// Like [`Self::branch`], with explicit instruction modifiers.
     pub fn branch_with(
         &mut self,
         mnemonic: impl Into<Assembly>,
@@ -2225,7 +2225,8 @@ pub fn encode_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayo
     })
 }
 
-/// Relocates decoded blocks to their respective new offsets. A direct target matching a unique input instruction follows that instruction across blocks; other addresses remain fixed. Fall-through follows output placement.
+/// Updates direct branches across all input blocks when exactly one instruction matches the original target address. Other addresses stay fixed.
+/// If execution can continue past the last instruction of a block, place its successor immediately after it or add an explicit jump.
 ///
 /// Each layout's [`BlockLayout::label_offsets`] lists the starts of that block's instructions in input order.
 pub fn relocate_blocks<E: BlockEntry>(

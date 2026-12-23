@@ -78,7 +78,7 @@ pub struct RegisterAccess<B = Selection> {
     pub bits: Option<B>,
 }
 
-/// The geometry of one access before its execution lengths and index values are supplied.
+/// Which register bits an instruction accesses, including ranges that depend on vector lengths or register indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Selection {
     Fixed(Runs),

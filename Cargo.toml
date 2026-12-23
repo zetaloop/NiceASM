@@ -4,8 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT AND Apache-2.0"
 repository = "https://github.com/zetaloop/NiceASM"
-description = "Machine-code instruction tools"
+description = "Decode, edit, assemble and relocate x86 and Arm machine code"
 include = ["src", "LICENSE", "README.md"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints.rust]
 warnings = "deny"

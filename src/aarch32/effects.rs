@@ -129,9 +129,9 @@ pub enum RegisterInput {
     Register(Register),
     /// An explicitly selected register bank, independent of the current mode.
     Banked(super::BankedReg),
-    /// One NZCV bit in bit zero.
+    /// Return the flag value in the least significant bit.
     Flag(Flag),
-    /// One of CPSR.GE[3:0], returned in bit zero.
+    /// One of `CPSR.GE[3:0]`, returned in bit zero.
     Ge(u8),
     /// One raw storage bit, including architecturally mapped AArch64 fields.
     /// Return the value in bit zero or `None` if the bit is not observable.
@@ -188,7 +188,7 @@ pub struct Effects<'a, V = (), C = fn(super::Feature) -> Option<bool>> {
     cpu: Option<&'a C>,
 }
 
-/// One direction of access in the coordinates of the backing register.
+/// Bit positions are relative to `storage`. For example, a read of `S1` uses bits 32 through 63 of `Q0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RegisterAccess {
     pub storage: Storage,
@@ -252,7 +252,7 @@ impl Instruction {
     }
 }
 
-/// APSR accesses in architectural bit positions: NZCV, Q and GE[3:0].
+/// APSR accesses at the architectural bit positions of NZCV, Q and `GE[3:0]`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FlagEffects {
     /// Bits that may be read, including the execution condition.

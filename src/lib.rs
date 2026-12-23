@@ -1,5 +1,21 @@
 #![no_std]
 
+//! Decode, edit, assemble and relocate x86 and Arm machine code.
+//!
+//! The `x86` feature is enabled by default. Enable `aarch32` for A32 and Thumb or `aarch64` for A64. You can combine these features on any host.
+//!
+//! Decoding an instruction requires no heap allocation. Blocks and formatted `String` values use `alloc`.
+//!
+//! ## Editing and relocating instructions
+//!
+//! Use `Decoder::decode_record` for an in-place edit. `Record::edit` leaves the record unchanged if the replacement doesn't fit. If a branch may need more space, pass the `Instruction` returned by `Decoder::decode` to `Block::push`.
+//!
+//! `Block::from_entries` updates direct branches between entries in the same slice. To move several blocks with branches between them, pass them together to `relocate_blocks`.
+//!
+//! ## Hardware support and execution state
+//!
+//! `requirements()` describes which CPUs support an encoding. An instruction can still require a higher privilege level than the current one. Use `effects()` with the known execution state to find out which registers and memory locations the instruction may access.
+
 extern crate alloc;
 
 #[cfg(any(feature = "aarch32", feature = "aarch64"))]

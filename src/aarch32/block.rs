@@ -243,6 +243,7 @@ impl Block {
         self.labels = 0;
     }
 
+    /// A block containing only labels is empty.
     pub fn is_empty(&self) -> bool {
         self.nodes.iter().all(|n| matches!(n, Node::Place(_)))
     }
@@ -355,7 +356,8 @@ impl Block {
         self.append(item, target)
     }
 
-    /// Semantic inputs can relax; records retain their original encoding.
+    /// A Thumb branch supplied as an [`Instruction`] can use a wider encoding to reach its target.
+    /// For a [`Record`], the new displacement must fit the original field.
     pub fn push(&mut self, input: impl BlockInput) -> &mut Self {
         self.add(input, None)
     }
@@ -363,6 +365,8 @@ impl Block {
     pub fn push_target(&mut self, input: impl BlockInput, target: impl Into<Target>) -> &mut Self {
         self.add(input, Some(target.into()))
     }
+
+    /// Requires the selected encoding even if a wider Thumb instruction could reach the target.
     pub fn push_exact(&mut self, instruction: Instruction) -> &mut Self {
         self.append(Input::Exact(instruction), None)
     }
@@ -437,13 +441,13 @@ impl Block {
         self.append(input, target)
     }
 
-    /// Selects an encoding in the current logical IT slot. Alignment can change
-    /// the encoding, but not the requested operation or its execution condition.
+    /// If you omit the condition, the current IT slot determines it. Any NOPs inserted for alignment must leave the instruction in a slot with the same condition.
+    /// [`Self::encode`] reports any selection or layout error.
     pub fn emit(&mut self, mnemonic: impl AssemblyTarget, operands: &[Operand]) -> &mut Self {
         mnemonic.select(|request, filter| self.assembled(request, operands, None, filter))
     }
 
-    /// Binds the address operand of a complete assembly request.
+    /// Include the address operand in `operands`. Its value is replaced with the address of `target` during layout.
     pub fn emit_target(
         &mut self,
         mnemonic: impl AssemblyTarget,
@@ -509,7 +513,7 @@ impl Block {
         );
     }
 
-    /// Allocates labels for splicing code into an imported instruction stream.
+    /// Allocates one label per entry. [`Self::push_mapped`] matches both the instruction set and the original byte address.
     pub fn map_entries(&mut self, entries: &[impl BlockEntry]) -> EntryMap {
         let mut map = EntryMap::with_capacity(entries.len());
         self.index(&mut map, entries, Target::from);
@@ -523,12 +527,14 @@ impl Block {
         }
     }
 
+    /// Only direct branches between entries in this call are updated. For branches between separate groups, create one map with [`Self::map_entries`] and pass it to [`Self::push_mapped`] for each group.
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
         let map = self.map_entries(entries);
         self.import(&map, entries, map.labels());
         map.into_labels()
     }
 
+    /// Collects the entries before calling [`Self::extend_from_slice`], so forward branches can refer to later entries in the same iterator.
     pub fn extend_entries<E: BlockEntry>(
         &mut self,
         entries: impl IntoIterator<Item = E>,
@@ -560,9 +566,8 @@ impl Block {
         block
     }
 
-    /// Infers the entry state from a record or from the remaining IT slots.
-    /// For a semantic fragment ending before the last slot, use [`Self::thumb`]
-    /// and [`Self::extend_from_slice`] with the known entry state.
+    /// Infers the initial IT state from the first record or from the remaining IT slots.
+    /// If a sequence of `Instruction` values starts and ends inside an IT block, the remaining slots may be unknown. In that case, pass the initial state to [`Self::thumb`] and append the instructions with [`Self::extend_from_slice`].
     pub fn from_entries(entries: &[impl BlockEntry]) -> (Self, Vec<Label>) {
         let mut block = Self::start(entries);
         let labels = block.extend_from_slice(entries);

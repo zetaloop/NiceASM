@@ -209,7 +209,7 @@ impl Block {
         self.data.reserve(4 * words);
     }
 
-    /// Whether no code, data, or pending emission has been appended.
+    /// A block containing only labels is empty.
     pub fn is_empty(&self) -> bool {
         self.nodes.iter().all(|node| matches!(node, Node::Place(_)))
     }
@@ -253,6 +253,7 @@ impl Block {
         label
     }
 
+    /// Allocates one label per entry. If you insert code before an entry, place the label before that code to include it in the branch path, or after it to skip it.
     pub fn map_entries(&mut self, entries: &[impl BlockEntry]) -> EntryMap {
         let mut map = EntryMap::with_capacity(entries.len());
         map.extend(
@@ -263,7 +264,7 @@ impl Block {
         map
     }
 
-    /// Binds direct control transfers to unique source entries; data addresses stay fixed.
+    /// Redirects a direct branch to the label at its original target address. If several entries match, encoding fails with [`BlockErrorKind::AmbiguousTarget`]. Data references keep their original addresses.
     pub fn push_mapped(&mut self, map: &EntryMap, entry: impl BlockEntry) -> &mut Self {
         let (_, input) = entry.entry();
         if let Some(ip) = input.instruction().branch_target() {
@@ -282,12 +283,14 @@ impl Block {
         self.push(input)
     }
 
+    /// Updates direct branches between entries and returns their labels in input order.
     pub fn from_entries(entries: &[impl BlockEntry]) -> (Self, Vec<Label>) {
         let mut block = Self::new();
         let labels = block.extend_from_slice(entries);
         (block, labels)
     }
 
+    /// Collects the entries before calling [`Self::extend_from_slice`], so forward branches can refer to later entries in the same iterator.
     pub fn extend_entries<E: BlockEntry>(
         &mut self,
         entries: impl IntoIterator<Item = E>,
@@ -296,7 +299,7 @@ impl Block {
         self.extend_from_slice(&entries)
     }
 
-    /// Imports a sequence and binds direct transfers between its entries.
+    /// Only direct branches between entries in this call are updated. For branches between separate groups, create one map with [`Self::map_entries`] and pass it to [`Self::push_mapped`] for each group.
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
         self.reserve_assembly(2 * entries.len(), entries.len());
         let map = self.map_entries(entries);
@@ -349,7 +352,8 @@ impl Block {
         self
     }
 
-    /// Semantic conditional branches can expand into direct transfers. Original records keep their word.
+    /// A conditional branch supplied as an [`Instruction`] can expand if its target is out of range. For example, `b.eq` can become a `b.ne` that skips an unconditional `b`.
+    /// For a [`Record`], the new displacement must fit the original field.
     pub fn push(&mut self, input: impl BlockInput) -> &mut Self {
         self.add(input, None, false)
     }
@@ -359,6 +363,7 @@ impl Block {
         self.add(input, Some(target.into()), false)
     }
 
+    /// Requires the selected encoding even if a longer branch sequence could reach the target.
     pub fn push_exact(&mut self, instruction: Instruction) -> &mut Self {
         self.add(instruction, None, true)
     }
@@ -393,11 +398,12 @@ impl Block {
         }
     }
 
+    /// Selects an encoding from the operands. [`Self::encode`] reports any selection or layout error.
     pub fn emit(&mut self, mnemonic: impl AssemblyTarget, operands: &[Operand]) -> &mut Self {
         self.prepared(Instruction::assemble(mnemonic, operands), None)
     }
 
-    /// Assembles the complete operand list and replaces its PC-relative target.
+    /// Include the PC-relative operand in `operands`. Its value is replaced with the address of `target` during layout.
     pub fn emit_target(
         &mut self,
         mnemonic: impl AssemblyTarget,
@@ -411,7 +417,7 @@ impl Block {
         )
     }
 
-    /// Assembles the complete operand list and binds its page-offset field.
+    /// Uses the low 12 bits of `target` for the page offset in `operands`. Use the same label for the corresponding `ADRP`.
     pub fn emit_lo12(
         &mut self,
         mnemonic: impl AssemblyTarget,
