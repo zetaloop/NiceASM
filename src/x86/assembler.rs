@@ -6,7 +6,7 @@ use super::generated::{
 };
 use super::metadata::{OperandLayout, Slot};
 use super::{
-    Bitness, Broadcast, Code, Error, Feature, Instruction, Memory, Mnemonic, Modifiers, Operand,
+    Bitness, Broadcast, Code, Error, Instruction, Memory, Mnemonic, Modifiers, Operand, cpu,
 };
 
 const _: () = assert!(OPERAND_SLOTS == 5);
@@ -78,29 +78,12 @@ impl Code {
     }
 }
 
-/// The code width, optionally paired with a caller-supplied CPU feature query.
-pub trait AssemblyTarget {
-    fn bitness(&self) -> Bitness;
-    fn cpu(&mut self) -> Option<&mut dyn FnMut(Feature) -> Option<bool>>;
-}
-
-impl AssemblyTarget for Bitness {
-    fn bitness(&self) -> Bitness {
-        *self
-    }
-    fn cpu(&mut self) -> Option<&mut dyn FnMut(Feature) -> Option<bool>> {
-        None
-    }
-}
-
-impl<F: FnMut(Feature) -> Option<bool>> AssemblyTarget for (Bitness, F) {
-    fn bitness(&self) -> Bitness {
-        self.0
-    }
-    fn cpu(&mut self) -> Option<&mut dyn FnMut(Feature) -> Option<bool>> {
-        Some(&mut self.1)
-    }
-}
+crate::macros::assembly_target!(
+    /// The code width, optionally paired with a borrowed CPU target.
+    AssemblyTarget,
+    Bitness,
+    bitness
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssembleError {
@@ -160,7 +143,7 @@ const fn record_error(best: &mut Option<EncodeError>, err: EncodeError) {
 
 #[inline]
 pub(crate) fn select_into(
-    mut target: impl AssemblyTarget,
+    target: impl AssemblyTarget,
     mnemonic: Assembly,
     operands: &[Operand],
     modifiers: Modifiers,
@@ -170,7 +153,7 @@ pub(crate) fn select_into(
     let bits = target.bitness();
     let mut accept = target.cpu().map(|read| {
         move |code: Code, raw: &[u8]| {
-            encoding_requirements(bits, code, raw).supported_by(&mut *read) == Some(true)
+            encoding_requirements(bits, code, raw).supported_by(read) == Some(true)
         }
     });
     select(

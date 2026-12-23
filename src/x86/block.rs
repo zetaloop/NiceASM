@@ -639,9 +639,17 @@ pub struct Block {
 }
 
 impl Block {
-    /// Captures the supplied CPU capabilities once for instruction selection and layout.
-    pub fn new(mut target: impl AssemblyTarget) -> Self {
-        Self::with_features(target.bitness(), Features::capture(&mut target))
+    pub fn new(bitness: Bitness) -> Self {
+        Self::with_features(bitness, Features::default())
+    }
+
+    /// Captures the CPU capabilities once for instruction selection and layout.
+    pub fn with_cpu(bitness: Bitness, cpu: &(impl super::cpu::Target + ?Sized)) -> Self {
+        Self::for_target((bitness, cpu))
+    }
+
+    fn for_target(target: impl AssemblyTarget) -> Self {
+        Self::with_features(target.bitness(), Features::capture(&target))
     }
 
     fn with_features(bitness: Bitness, features: Features) -> Self {
@@ -778,7 +786,7 @@ impl Block {
         target: impl AssemblyTarget,
         entries: &[impl BlockEntry],
     ) -> (Self, Vec<Label>) {
-        let mut block = Self::new(target);
+        let mut block = Self::for_target(target);
         let labels = block.extend_from_slice(entries);
         (block, labels)
     }
@@ -2230,12 +2238,12 @@ pub fn encode_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayo
 ///
 /// Each layout's [`BlockLayout::label_offsets`] lists the starts of that block's instructions in input order.
 pub fn relocate_blocks<E: BlockEntry>(
-    mut target: impl AssemblyTarget,
+    target: impl AssemblyTarget,
     blocks: &[(&[E], u64)],
     far_branch: FarBranch,
 ) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
     let bitness = target.bitness();
-    let features = Features::capture(&mut target);
+    let features = Features::capture(&target);
     let mut map = EntryMap::with_capacity(blocks.iter().map(|(list, _)| list.len()).sum());
     let mut built = Vec::with_capacity(blocks.len());
     for (i, &(list, _)) in blocks.iter().enumerate() {
@@ -2269,7 +2277,7 @@ pub fn relocate(
     new_ip: u64,
     far_branch: FarBranch,
 ) -> Result<(Vec<u8>, BlockLayout), BlockError> {
-    let mut block = Block::new(target);
+    let mut block = Block::for_target(target);
     block.far_branch = far_branch;
     block.push_entries(instructions);
     block.encode(new_ip)
@@ -2283,7 +2291,7 @@ pub fn relocate_into(
     far_branch: FarBranch,
     output: &mut Vec<u8>,
 ) -> Result<BlockLayout, BlockError> {
-    let mut block = Block::new(target);
+    let mut block = Block::for_target(target);
     block.far_branch = far_branch;
     block.push_entries(instructions);
     block.encode_into(new_ip, output)

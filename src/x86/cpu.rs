@@ -142,17 +142,17 @@ pub(crate) struct Features {
 type EncodingCheck = fn(&Features, Bitness, Code, &[u8]) -> bool;
 
 impl Features {
-    pub fn capture(target: &mut impl super::AssemblyTarget) -> Self {
+    pub fn capture(target: &impl super::AssemblyTarget) -> Self {
         let mut features = Self::default();
         if let Some(read) = target.cpu() {
             // Taking the function address here keeps CPU tables out of unconstrained consumers.
             features.check = Some(|features, bits, code, raw| {
                 super::encoder::encoding_requirements(bits, code, raw)
-                    .supported_by(|f| features.read(f))
+                    .supported_by(&|f| features.read(f))
                     == Some(true)
             });
             for f in Feature::all() {
-                if let Some(value) = read(f) {
+                if let Some(value) = read.feature(f) {
                     let i = usize::from(f.0);
                     features.known[i / 64] |= 1 << (i % 64);
                     features.present[i / 64] |= u64::from(value) << (i % 64);
@@ -186,7 +186,7 @@ fn groups(i: usize) -> impl ExactSizeIterator<Item = &'static [Feature]> {
         })
 }
 
-fn supported(i: usize, mut read: impl FnMut(Feature) -> Option<bool>) -> Option<bool> {
+fn supported(i: usize, read: impl Fn(Feature) -> Option<bool>) -> Option<bool> {
     let mut answer = Some(false);
     for group in groups(i) {
         let mut matched = Some(true);
@@ -215,8 +215,8 @@ impl IsaSet {
         groups(usize::from(self.0))
     }
 
-    pub fn supported_by(self, read: impl FnMut(Feature) -> Option<bool>) -> Option<bool> {
-        supported(usize::from(self.0), read)
+    pub fn supported_by(self, cpu: &(impl Target + ?Sized)) -> Option<bool> {
+        supported(usize::from(self.0), |f| cpu.feature(f))
     }
 }
 
@@ -271,7 +271,8 @@ impl Requirements {
     }
 
     /// Returns `None` if support depends on a CPU feature whose value is unknown.
-    pub fn supported_by(&self, mut read: impl FnMut(Feature) -> Option<bool>) -> Option<bool> {
+    pub fn supported_by(&self, cpu: &(impl Target + ?Sized)) -> Option<bool> {
+        let read = |f| cpu.feature(f);
         if self.count == 0 {
             return if self.accepted[0] {
                 supported(self.basis, read)

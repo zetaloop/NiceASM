@@ -19,6 +19,30 @@ macro_rules! immediates {
 }
 pub(crate) use immediates;
 
+macro_rules! assembly_target {
+    ($(#[$attr:meta])* $trait:ident, $key:ty, $get:ident) => {
+        $(#[$attr])*
+        pub trait $trait {
+            type Cpu: cpu::Target + ?Sized;
+            fn $get(&self) -> $key;
+            fn cpu(&self) -> Option<&Self::Cpu>;
+        }
+
+        impl $trait for $key {
+            type Cpu = cpu::Profile;
+            fn $get(&self) -> $key { *self }
+            fn cpu(&self) -> Option<&Self::Cpu> { None }
+        }
+
+        impl<C: cpu::Target + ?Sized> $trait for ($key, &C) {
+            type Cpu = C;
+            fn $get(&self) -> $key { self.0 }
+            fn cpu(&self) -> Option<&C> { Some(self.1) }
+        }
+    };
+}
+pub(crate) use assembly_target;
+
 macro_rules! block_inputs {
     ($ip:ty) => {
         /// An instruction supplied to a block, optionally in a fixed original encoding.
