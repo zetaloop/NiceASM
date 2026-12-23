@@ -52,7 +52,7 @@ pub use decoder::{
     Record,
 };
 pub use effects::{RegisterAccess, RegisterBits};
-pub use encoder::{EncodeError, encode};
+pub use encoder::{EncodeError, Encoded, encode, encode_into};
 pub use environment::{Environment, Mode, ShadowStacks};
 pub use far::{FarTarget, GateCode};
 pub use flags::FlagEffects;

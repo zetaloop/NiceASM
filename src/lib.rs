@@ -4,7 +4,7 @@
 //!
 //! All three backends are enabled by default. With `default-features = false`, select any combination of `x86`, `aarch32` (A32 and Thumb) and `aarch64` (A64) on any host.
 //!
-//! Decoding an instruction requires no heap allocation. Blocks and formatted `String` values use `alloc`.
+//! Single-instruction decoding, editing, assembly from typed operands and encoding require no heap allocation. Blocks, assembly from text and formatted `String` values use `alloc`.
 //!
 //! ## Editing and relocating instructions
 //!

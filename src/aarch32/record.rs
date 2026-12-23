@@ -20,8 +20,12 @@ impl Encoded {
         }
     }
 
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes[..self.len as usize]
+    pub const fn byte_len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub const fn bytes(&self) -> &[u8] {
+        self.bytes.split_at(self.byte_len()).0
     }
 
     fn word(&self, code: Code) -> u32 {

@@ -2,7 +2,7 @@ use core::{fmt, ops::Range};
 
 use super::{Bitness, DecodeError, Decoder, DecoderOptions, Instruction, legacy};
 use crate::x86::{
-    Code, EncodeError, Error, Feature, Register, Requirements,
+    Code, EncodeError, Encoded, Error, Feature, Register, Requirements,
     encoder::{branch_form, relative::Reach},
     generated,
 };
@@ -324,6 +324,15 @@ impl Record {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.len)]
+    }
+
+    /// Re-encodes this record at a new address while retaining its original fields.
+    pub fn encode(&self, ip: u64) -> Result<Encoded, EncodeError> {
+        let mut bytes = self.bytes;
+        if let Some((target, field)) = self.address_field() {
+            field.write(&mut bytes[..usize::from(self.len)], ip, target)?;
+        }
+        Ok(Encoded::from_bytes(&bytes[..usize::from(self.len)]))
     }
 
     pub(crate) fn address_field(&self) -> Option<(u64, AddressField)> {

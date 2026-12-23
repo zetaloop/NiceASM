@@ -1,7 +1,6 @@
-use alloc::vec::Vec;
 use core::fmt;
 
-use super::encoder::{Buffer, EncodeError, encode_into, encoding_requirements};
+use super::encoder::{Buffer, EncodeError, Encoded, encode_raw, encoding_requirements};
 use super::generated::{
     MNEMONIC_OFFSETS, MODES, OPERAND_SLOTS, SELECT_FLAGS, assembly_size, candidates, signature,
 };
@@ -408,7 +407,7 @@ impl<'a> Selection<'a> {
                 }
             }
             self.inst.header.code = code;
-            match encode_into(self.bits, &self.inst, self.input.ip, buf) {
+            match encode_raw(self.bits, &self.inst, self.input.ip, buf) {
                 Ok(len) => return Some(Choice { len, flags, size }),
                 Err(e) => record_error(&mut self.error, e),
             }
@@ -460,7 +459,7 @@ impl<'a> Selection<'a> {
                 && matches!(m.shape(code), Err(Error::MemorySize))
             {
                 self.inst.header.code = code;
-                if let Ok(n) = encode_into(self.bits, &self.inst, self.input.ip, buf) {
+                if let Ok(n) = encode_raw(self.bits, &self.inst, self.input.ip, buf) {
                     return Some(n);
                 }
             }
@@ -626,27 +625,25 @@ impl Assembly {
     }
 }
 
-/// Selects and appends the shortest canonical encoding of `(mnemonic, operands)` at `ip`.
+/// Selects the shortest canonical encoding at `ip`.
 #[inline]
 pub fn assemble(
     target: impl AssemblyTarget,
     mnemonic: impl Into<Assembly>,
     operands: &[Operand],
     ip: u64,
-    output: &mut Vec<u8>,
-) -> Result<usize, AssembleError> {
-    assemble_with(target, mnemonic, operands, Modifiers::default(), ip, output)
+) -> Result<Encoded, AssembleError> {
+    assemble_with(target, mnemonic, operands, Modifiers::default(), ip)
 }
 
-/// Selects and appends the shortest canonical encoding of `(mnemonic, operands, modifiers)` at `ip`.
+/// Selects the shortest canonical encoding with the requested modifiers at `ip`.
 pub fn assemble_with(
     target: impl AssemblyTarget,
     mnemonic: impl Into<Assembly>,
     operands: &[Operand],
     modifiers: Modifiers,
     ip: u64,
-    output: &mut Vec<u8>,
-) -> Result<usize, AssembleError> {
+) -> Result<Encoded, AssembleError> {
     let mut buf = [0u8; 15];
     let (_, len) = select_into(
         target,
@@ -656,6 +653,5 @@ pub fn assemble_with(
         Some(ip),
         &mut buf,
     )?;
-    output.extend_from_slice(&buf[..len]);
-    Ok(len)
+    Ok(Encoded::from_bytes(&buf[..len]))
 }

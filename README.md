@@ -2,7 +2,7 @@
 
 NiceASM is a `no_std` Rust library for decoding, editing, assembling and relocating x86 and Arm machine code.
 
-It has no external Rust dependencies. Decoding individual instructions requires no heap allocation.
+It has no external Rust dependencies. You can decode, edit, assemble and encode individual instructions without heap allocation.
 
 ## Choosing a backend
 

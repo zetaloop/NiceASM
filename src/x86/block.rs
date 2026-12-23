@@ -1327,7 +1327,7 @@ impl Block {
                 let mut probe = instruction;
                 probe.values[0] = 0;
                 let mut buf = encoder::Buffer::default();
-                match encoder::encode_into(self.bitness, &probe, 0, &mut buf) {
+                match encoder::encode_raw(self.bitness, &probe, 0, &mut buf) {
                     Ok(len) => self.nodes.push(Node::AbsBranch {
                         item,
                         inst: instruction,
@@ -1348,7 +1348,7 @@ impl Block {
             let mut probe = instruction;
             probe.values[MEMORY_SLOT] = 0;
             let mut buf = encoder::Buffer::default();
-            match encoder::encode_into(self.bitness, &probe, 0, &mut buf) {
+            match encoder::encode_raw(self.bitness, &probe, 0, &mut buf) {
                 Ok(len) => self.nodes.push(Node::RipMem {
                     item,
                     inst: instruction,
@@ -1377,7 +1377,7 @@ impl Block {
 
     fn encode_fixed(&mut self, item: u32, instruction: Instruction) -> &mut Self {
         let start = self.bytes.len() as u32;
-        match encoder::encode(self.bitness, &instruction, 0, &mut self.bytes) {
+        match encoder::encode_into(self.bitness, &instruction, 0, &mut self.bytes) {
             Ok(len) => self.append_fixed(start, len as u32),
             Err(e) => self.nodes.push(Node::Error {
                 item,
@@ -1978,7 +1978,7 @@ impl Placement<'_> {
                     } => {
                         let mut patched = *inst;
                         patched.values[MEMORY_SLOT] = resolve(*target);
-                        let written = encoder::encode(block.bitness, &patched, cur_ip, output)
+                        let written = encoder::encode_into(block.bitness, &patched, cur_ip, output)
                             .map_err(|e| {
                                 BlockError::new(*item, Some(*target), BlockErrorKind::Encode(e))
                             })?;
@@ -1992,7 +1992,7 @@ impl Placement<'_> {
                     } => {
                         let mut patched = *inst;
                         patched.values[0] = resolve(*target);
-                        let written = encoder::encode(block.bitness, &patched, cur_ip, output)
+                        let written = encoder::encode_into(block.bitness, &patched, cur_ip, output)
                             .map_err(|e| {
                                 BlockError::new(*item, Some(*target), BlockErrorKind::Encode(e))
                             })?;

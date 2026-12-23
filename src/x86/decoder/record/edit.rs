@@ -1,7 +1,7 @@
 use super::{Decoder, EditError, FieldKind, Record};
 use crate::x86::{
     EncodeError, Encoding, Error, Instruction, Memory, Register,
-    encoder::{Buffer, address_delta, branch_form, disp8, encode_into},
+    encoder::{Buffer, address_delta, branch_form, disp8, encode_raw},
     generated::{evex, legacy, vex},
     instruction::MEMORY_SLOT,
     metadata::Slot,
@@ -219,7 +219,7 @@ impl Record {
             }
         }
         let mut buf = Buffer::default();
-        let len = encode_into(self.bitness, &inst, 0, &mut buf).map_err(EditError::Encode)?;
+        let len = encode_raw(self.bitness, &inst, 0, &mut buf).map_err(EditError::Encode)?;
         let mut d = Decoder::new(self.bitness, &buf[..len], 0);
         d.options = self.options;
         let canonical = d.decode_record().map_err(EditError::Decode)?;

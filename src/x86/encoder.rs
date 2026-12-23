@@ -390,25 +390,65 @@ pub(super) fn branch_form(code: Code) -> Option<&'static relative::Branch> {
     forms::BRANCHES.get(id.checked_sub(forms::ENCODINGS.len())?)
 }
 
+/// A single x86 instruction in encoding order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Encoded {
+    bytes: [u8; 15],
+    len: u8,
+}
+
+impl Encoded {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        let mut output = [0; 15];
+        output[..bytes.len()].copy_from_slice(bytes);
+        Self {
+            bytes: output,
+            len: bytes.len() as u8,
+        }
+    }
+
+    pub const fn byte_len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub const fn bytes(&self) -> &[u8] {
+        self.bytes.split_at(self.byte_len()).0
+    }
+}
+
+impl AsRef<[u8]> for Encoded {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
+/// Encodes one instruction at `ip`.
 #[inline]
-/// Appends the encoding at `ip` and returns its byte length. An error leaves `output` unchanged.
-pub fn encode(
+pub fn encode(bits: Bitness, instruction: &Instruction, ip: u64) -> Result<Encoded, EncodeError> {
+    let mut buf = Buffer::default();
+    let len = encode_raw(bits, instruction, ip, &mut buf)?;
+    Ok(Encoded::from_bytes(&buf[..len]))
+}
+
+/// Appends the encoding at `ip` and returns its length. An error leaves `output` unchanged.
+#[inline]
+pub fn encode_into(
     bits: Bitness,
     instruction: &Instruction,
     ip: u64,
     output: &mut Vec<u8>,
 ) -> Result<usize, EncodeError> {
     let mut buf = Buffer::default();
-    let len = encode_into(bits, instruction, ip, &mut buf)?;
+    let len = encode_raw(bits, instruction, ip, &mut buf)?;
     output.extend_from_slice(&buf[..len]);
     Ok(len)
 }
 
 impl Instruction {
-    /// CPU requirements of the canonical encoding that `encode` would append at `ip`.
+    /// CPU requirements of the canonical encoding that `encode` would return at `ip`.
     pub fn requirements(&self, bits: Bitness, ip: u64) -> Result<super::Requirements, EncodeError> {
         let mut bytes = Buffer::default();
-        let n = encode_into(bits, self, ip, &mut bytes)?;
+        let n = encode_raw(bits, self, ip, &mut bytes)?;
         Ok(encoding_requirements(bits, self.code(), &bytes[..n]))
     }
 }
@@ -423,7 +463,7 @@ pub(crate) fn encoding_requirements(
 }
 
 #[inline]
-pub(crate) const fn encode_into(
+pub(crate) const fn encode_raw(
     bits: Bitness,
     instruction: &Instruction,
     ip: u64,
