@@ -319,14 +319,14 @@ impl Preferred<'_> {
     }
 
     #[inline]
-    pub fn operand(&self, i: usize) -> Option<Operand> {
+    pub fn operand(&self, index: usize) -> Option<Operand> {
         let count = usize::from(self.count);
-        if i >= count {
+        if index >= count {
             return None;
         }
         match self.alias {
-            None | Some((_, Arguments::Direct)) => Some(self.fields[i].read(self.inst)),
-            Some((_, args)) => self.transformed(i, args),
+            None | Some((_, Arguments::Direct)) => Some(self.fields[index].read(self.inst)),
+            Some((_, args)) => self.transformed(index, args),
         }
     }
 

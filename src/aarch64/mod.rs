@@ -229,7 +229,7 @@ impl Instruction {
         self.code.slots().iter().map(|s| s.read(self))
     }
 
-    pub fn set_operand(&mut self, index: usize, value: Operand) -> Result<(), Error> {
+    pub fn set_operand(&mut self, index: usize, operand: Operand) -> Result<(), Error> {
         let slots = self.code.slots();
         if index >= slots.len() {
             return Err(Error::OperandCount);
@@ -240,7 +240,7 @@ impl Instruction {
             let slot = slots[i];
             updated.put(
                 slot,
-                if i == index { value } else { slot.read(self) },
+                if i == index { operand } else { slot.read(self) },
                 &mut assigned,
             )?;
         }

@@ -326,20 +326,20 @@ impl Instruction {
         self.code.fields().iter().map(|s| s.read(self))
     }
 
-    pub fn set_operand(&mut self, index: usize, value: Operand) -> Result<(), Error> {
+    pub fn set_operand(&mut self, index: usize, operand: Operand) -> Result<(), Error> {
         let fields = self.code.fields();
         if index >= fields.len() {
             return Err(Error::OperandCount);
         }
         let updated = Self::build(self.code, self.slot, self.condition(), |i| {
             if i == index {
-                value
+                operand
             } else {
                 fields[i].read(self)
             }
         })?;
         if index == 0 {
-            updated.check_base(Some(value))?;
+            updated.check_base(Some(operand))?;
         }
         *self = updated;
         Ok(())

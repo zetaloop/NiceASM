@@ -793,69 +793,69 @@ impl Block {
     }
 
     /// Appends a slice of entries, binding internal direct branches to their target instruction's [`Label`].
-    pub fn extend_from_slice(&mut self, list: &[impl BlockEntry]) -> Vec<Label> {
-        if list.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
+    pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
+        if entries.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
             let base_lbl = self.labels.len();
-            self.labels.resize(base_lbl + list.len(), None);
-            let labels: Vec<Label> = (base_lbl..base_lbl + list.len())
+            self.labels.resize(base_lbl + entries.len(), None);
+            let labels: Vec<Label> = (base_lbl..base_lbl + entries.len())
                 .map(|id| Label(id as u32))
                 .collect();
-            for (entry, &lbl) in list.iter().zip(&labels) {
-                let (_, inst) = entry.entry();
-                self.place(lbl);
-                if let Some(dest) = inst.instruction().near_branch_target()
-                    && let Ok(pos) = list.binary_search_by_key(&dest, |e| e.entry().0)
+            for (entry, &label) in entries.iter().zip(&labels) {
+                let (_, input) = entry.entry();
+                self.place(label);
+                if let Some(dest) = input.instruction().near_branch_target()
+                    && let Ok(pos) = entries.binary_search_by_key(&dest, |e| e.entry().0)
                 {
-                    self.push_target(inst, labels[pos]);
+                    self.push_target(input, labels[pos]);
                     continue;
                 }
-                self.push(inst);
+                self.push(input);
             }
             return labels;
         }
 
-        let map = self.map_entries(list);
-        for (entry, &lbl) in list.iter().zip(map.labels()) {
-            self.place(lbl);
+        let map = self.map_entries(entries);
+        for (entry, &label) in entries.iter().zip(map.labels()) {
+            self.place(label);
             self.push_mapped(&map, entry);
         }
         map.into_labels()
     }
 
     /// Appends entries and binds internal branches without returning entry labels.
-    pub fn push_entries(&mut self, list: &[impl BlockEntry]) -> &mut Self {
-        if list.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
+    pub fn push_entries(&mut self, entries: &[impl BlockEntry]) -> &mut Self {
+        if entries.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
             let mut slot_labels: Vec<Option<Label>> = Vec::new();
-            for entry in list {
+            for entry in entries {
                 if let Some(dest) = entry.entry().1.instruction().near_branch_target()
-                    && let Ok(pos) = list.binary_search_by_key(&dest, |e| e.entry().0)
+                    && let Ok(pos) = entries.binary_search_by_key(&dest, |e| e.entry().0)
                 {
                     if slot_labels.is_empty() {
-                        slot_labels.resize(list.len(), None);
+                        slot_labels.resize(entries.len(), None);
                     }
                     if slot_labels[pos].is_none() {
                         slot_labels[pos] = Some(self.label());
                     }
                 }
             }
-            for (idx, entry) in list.iter().enumerate() {
-                let (_, inst) = entry.entry();
-                if let Some(&Some(lbl)) = slot_labels.get(idx) {
-                    self.place(lbl);
+            for (idx, entry) in entries.iter().enumerate() {
+                let (_, input) = entry.entry();
+                if let Some(&Some(label)) = slot_labels.get(idx) {
+                    self.place(label);
                 }
                 if !slot_labels.is_empty()
-                    && let Some(dest) = inst.instruction().near_branch_target()
-                    && let Ok(pos) = list.binary_search_by_key(&dest, |e| e.entry().0)
+                    && let Some(dest) = input.instruction().near_branch_target()
+                    && let Ok(pos) = entries.binary_search_by_key(&dest, |e| e.entry().0)
                 {
-                    self.push_target(inst, slot_labels[pos].expect("allocated target label"));
+                    self.push_target(input, slot_labels[pos].expect("allocated target label"));
                     continue;
                 }
-                self.push(inst);
+                self.push(input);
             }
             return self;
         }
 
-        let _ = self.extend_from_slice(list);
+        let _ = self.extend_from_slice(entries);
         self
     }
 
@@ -911,17 +911,13 @@ impl Block {
 
     /// Appends an [`Instruction`] with branch relaxation, or a [`Record`] in its original layout and code width.
     /// A record whose target does not fit its original field produces [`EncodeError::Displacement`] at emission.
-    pub fn push(&mut self, instruction: impl BlockInput) -> &mut Self {
-        self.add_input(instruction, None)
+    pub fn push(&mut self, input: impl BlockInput) -> &mut Self {
+        self.add_input(input, None)
     }
 
     /// Appends an instruction or record with an explicit direct branch or IP-relative memory target.
-    pub fn push_target(
-        &mut self,
-        instruction: impl BlockInput,
-        target: impl Into<Target>,
-    ) -> &mut Self {
-        self.add_input(instruction, Some(target.into()))
+    pub fn push_target(&mut self, input: impl BlockInput, target: impl Into<Target>) -> &mut Self {
+        self.add_input(input, Some(target.into()))
     }
 
     /// Appends `instruction` without changing its `Code` width on displacement overflow.

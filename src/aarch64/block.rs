@@ -359,12 +359,16 @@ impl Block {
         self.add(input, Some(target.into()), false)
     }
 
-    pub fn push_exact(&mut self, inst: Instruction) -> &mut Self {
-        self.add(inst, None, true)
+    pub fn push_exact(&mut self, instruction: Instruction) -> &mut Self {
+        self.add(instruction, None, true)
     }
 
-    pub fn push_exact_target(&mut self, inst: Instruction, target: impl Into<Target>) -> &mut Self {
-        self.add(inst, Some(target.into()), true)
+    pub fn push_exact_target(
+        &mut self,
+        instruction: Instruction,
+        target: impl Into<Target>,
+    ) -> &mut Self {
+        self.add(instruction, Some(target.into()), true)
     }
 
     #[doc(hidden)]
@@ -583,14 +587,14 @@ impl Block {
         Ok((out, layout))
     }
 
-    pub fn encode_into(&self, ip: u64, out: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
+    pub fn encode_into(&self, ip: u64, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
         let mut placed = [(Vec::new(), self.layout(0, ip, &[])?)];
-        match self.write(0, &placed, &[], out) {
+        match self.write(0, &placed, &[], output) {
             Ok(()) => {}
             Err(e) if self.relaxable && e.may_move() => {
                 let mut wide = [Vec::new()];
                 settle(&[(self, ip)], &mut placed, &mut wide)?;
-                self.write(0, &placed, &wide[0], out)?;
+                self.write(0, &placed, &wide[0], output)?;
             }
             Err(e) => return Err(e),
         }

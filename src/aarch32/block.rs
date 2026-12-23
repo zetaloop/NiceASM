@@ -303,13 +303,13 @@ impl Block {
     }
 
     /// Aligns the next byte. Each inserted Thumb NOP consumes one IT slot.
-    pub fn align(&mut self, n: u32) -> &mut Self {
-        if !n.is_power_of_two() {
-            return self.error(BlockErrorKind::InvalidAlignment(n), None);
+    pub fn align(&mut self, alignment: u32) -> &mut Self {
+        if !alignment.is_power_of_two() {
+            return self.error(BlockErrorKind::InvalidAlignment(alignment), None);
         }
-        if n > 1 {
+        if alignment > 1 {
             self.aligned_in_it = self.state.slot() != ItSlot::Outside;
-            self.nodes.push(Node::Align(n));
+            self.nodes.push(Node::Align(alignment));
         }
         self
     }
@@ -363,11 +363,15 @@ impl Block {
     pub fn push_target(&mut self, input: impl BlockInput, target: impl Into<Target>) -> &mut Self {
         self.add(input, Some(target.into()))
     }
-    pub fn push_exact(&mut self, inst: Instruction) -> &mut Self {
-        self.append(Input::Exact(inst), None)
+    pub fn push_exact(&mut self, instruction: Instruction) -> &mut Self {
+        self.append(Input::Exact(instruction), None)
     }
-    pub fn push_exact_target(&mut self, inst: Instruction, target: impl Into<Target>) -> &mut Self {
-        self.append(Input::Exact(inst), Some(target.into()))
+    pub fn push_exact_target(
+        &mut self,
+        instruction: Instruction,
+        target: impl Into<Target>,
+    ) -> &mut Self {
+        self.append(Input::Exact(instruction), Some(target.into()))
     }
 
     fn assembled(

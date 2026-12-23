@@ -41,8 +41,8 @@ impl AsRef<[u8]> for Encoded {
 }
 
 /// Emits just this instruction, including a single slot of a Thumb IT block.
-pub fn encode(inst: &Instruction, ip: u32) -> Result<Encoded, Error> {
-    encode_word(inst, ip, inst.fields)
+pub fn encode(instruction: &Instruction, ip: u32) -> Result<Encoded, Error> {
+    encode_word(instruction, ip, instruction.fields)
 }
 
 fn encode_word(inst: &Instruction, ip: u32, mut fields: u32) -> Result<Encoded, Error> {

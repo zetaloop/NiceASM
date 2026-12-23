@@ -403,7 +403,7 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     }
 
     /// Supplies target capabilities separately from the current execution state.
-    pub fn with_cpu<'b, F: cpu::Target>(self, read: &'b F) -> Effects<'b, V, F>
+    pub fn with_cpu<'b, F: cpu::Target>(self, target: &'b F) -> Effects<'b, V, F>
     where
         'a: 'b,
     {
@@ -411,7 +411,7 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
             instruction: self.instruction,
             env: self.env,
             values: self.values,
-            cpu: Some(read),
+            cpu: Some(target),
         }
     }
 
