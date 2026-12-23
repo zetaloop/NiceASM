@@ -53,7 +53,7 @@ use core::fmt;
 pub use crate::Runs;
 pub use crate::arm::{Condition, Feature, Flag, FloatImm, Imm};
 use alias::Spelling;
-pub use alias::{AssemblyTarget, Preferred, assemble};
+pub use alias::{AssemblyRequest, Preferred, assemble};
 pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, EntryMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,

@@ -1,15 +1,15 @@
 //! A64 assembly. Numeric branch operands are byte addresses. `.` is the instruction's address.
 use super::{
-    Arrangement, ArraySlice, Barrier, Block, Condition, FloatImm, Hint, Instruction, Memory,
-    Mnemonic, ModifierKind, Offset, Operand, PredicatePattern, PredicateSlice, Predication,
-    Prefetch, PstateField, RegList, RegOperand, Register, SliceDirection, SysOp, SysReg, Target,
-    Tile, TileMask, VectorCount, Zt0, generated,
+    Arrangement, ArraySlice, Barrier, Block, Condition, FloatImm, Hint, Memory, Mnemonic,
+    ModifierKind, Offset, Operand, PredicatePattern, PredicateSlice, Predication, Prefetch,
+    PstateField, RegList, RegOperand, Register, SliceDirection, SysOp, SysReg, Target, Tile,
+    TileMask, VectorCount, Zt0, generated,
 };
 pub use crate::text::ParseError;
 use crate::text::{self, Output, Symbols, integer, number, word};
 use alloc::vec::Vec;
 
-pub fn parse(source: &str) -> Result<Block, ParseError> {
+pub fn parse(source: &str) -> Result<Block<'static>, ParseError> {
     let mut block = Block::new();
     block.append_text(source)?;
     Ok(block)
@@ -182,7 +182,9 @@ fn instruction(
         ops.push(operand);
     }
     op.resolve_address(ops);
-    let inst = Instruction::assemble(op, ops).map_err(|_| "cannot encode operands")?;
+    let inst = block
+        .assemble(op, ops)
+        .map_err(|_| "cannot encode operands")?;
     let flags = inst.code().format_flags();
     let multiplier = flags & 1 << 10 != 0 && ops.len() == inst.code().slots().len();
     if flags & 0x3ff != punctuation & 0x3ff || multiplier != (punctuation & 1 << 10 != 0) {

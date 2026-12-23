@@ -4,7 +4,7 @@ use core::{fmt, ops::Range};
 pub use crate::label::{EntryMap, Label, Target};
 
 use super::{
-    AssemblyTarget, Code, Error, Instruction, Operand, Record, Relative, Slot, memory::OffsetForm,
+    Code, Error, Instruction, Mnemonic, Operand, Record, Relative, Slot, cpu, memory::OffsetForm,
 };
 
 crate::macros::block_inputs!(u64);
@@ -184,8 +184,11 @@ enum Node {
     Error(BlockErrorKind, Option<Target>),
 }
 
+type Select = fn(&dyn cpu::Target, Mnemonic, &[Operand]) -> Result<Instruction, Error>;
+
 #[derive(Default, Clone)]
-pub struct Block {
+pub struct Block<'a> {
+    cpu: Option<(&'a (dyn cpu::Target + Sync), Select)>,
     data: Vec<u8>,
     nodes: Vec<Node>,
     labels: u32,
@@ -193,9 +196,19 @@ pub struct Block {
     sources: crate::text::SourceMap,
 }
 
-impl Block {
+impl<'a> Block<'a> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a block whose assembly requests use `cpu` as their hardware target.
+    pub fn with_cpu(cpu: &'a (dyn cpu::Target + Sync)) -> Self {
+        Self {
+            cpu: Some((cpu, |cpu, mnemonic, operands| {
+                Instruction::assemble((mnemonic, cpu), operands)
+            })),
+            ..Self::new()
+        }
     }
 
     pub(crate) fn text_locations(&mut self) -> (usize, &mut crate::text::SourceMap) {
@@ -220,6 +233,28 @@ impl Block {
         self.labels = 0;
         self.relaxable = false;
         self.sources.clear();
+    }
+
+    #[doc(hidden)]
+    pub fn assemble(&self, mnemonic: Mnemonic, operands: &[Operand]) -> Result<Instruction, Error> {
+        match self.cpu {
+            Some((cpu, select)) => select(cpu, mnemonic, operands),
+            None => Instruction::assemble(mnemonic, operands),
+        }
+    }
+
+    #[doc(hidden)]
+    #[inline]
+    pub fn template(
+        &self,
+        mnemonic: Mnemonic,
+        operands: &[Operand],
+        inst: Result<Instruction, Error>,
+    ) -> Result<Instruction, Error> {
+        match self.cpu {
+            Some((cpu, select)) => select(cpu, mnemonic, operands),
+            None => inst,
+        }
     }
 
     /// Appends assembly with local labels. A parse error discards the appended statements.
@@ -399,46 +434,36 @@ impl Block {
     }
 
     /// Selects an encoding from the operands. [`Self::encode`] reports any selection or layout error.
-    pub fn emit(&mut self, mnemonic: impl AssemblyTarget, operands: &[Operand]) -> &mut Self {
-        self.prepared(Instruction::assemble(mnemonic, operands), None)
+    pub fn emit(&mut self, mnemonic: Mnemonic, operands: &[Operand]) -> &mut Self {
+        self.prepared(self.assemble(mnemonic, operands), None)
     }
 
     /// Include the PC-relative operand in `operands`. Its value is replaced with the address of `target` during layout.
     pub fn emit_target(
         &mut self,
-        mnemonic: impl AssemblyTarget,
+        mnemonic: Mnemonic,
         operands: &[Operand],
         target: impl Into<Target>,
     ) -> &mut Self {
         let target = target.into();
-        self.prepared(
-            Instruction::assemble(mnemonic, operands),
-            Some((target, false)),
-        )
+        self.prepared(self.assemble(mnemonic, operands), Some((target, false)))
     }
 
     /// Uses the low 12 bits of `target` for the page offset in `operands`. Use the same label for the corresponding `ADRP`.
     pub fn emit_lo12(
         &mut self,
-        mnemonic: impl AssemblyTarget,
+        mnemonic: Mnemonic,
         operands: &[Operand],
         target: impl Into<Target>,
     ) -> &mut Self {
         let target = target.into();
-        self.prepared(
-            Instruction::assemble(mnemonic, operands),
-            Some((target, true)),
-        )
+        self.prepared(self.assemble(mnemonic, operands), Some((target, true)))
     }
 
     /// Appends a direct branch with a single target operand.
-    pub fn branch(
-        &mut self,
-        mnemonic: impl AssemblyTarget,
-        target: impl Into<Target>,
-    ) -> &mut Self {
+    pub fn branch(&mut self, mnemonic: Mnemonic, target: impl Into<Target>) -> &mut Self {
         let target = target.into();
-        let inst = Instruction::assemble(mnemonic, &[Operand::Address(0)]);
+        let inst = self.assemble(mnemonic, &[Operand::Address(0)]);
         if matches!(inst, Ok(i) if i.branch_target().is_none()) {
             return self.prepared(Err(Error::Operand), Some((target, false)));
         }
@@ -643,7 +668,7 @@ fn padding(ip: u64, alignment: u32) -> usize {
 }
 
 fn settle(
-    blocks: &[(&Block, u64)],
+    blocks: &[(&Block<'_>, u64)],
     placed: &mut [Placed],
     wide: &mut [Vec<Option<Long>>],
 ) -> Result<(), BlockError> {
@@ -689,7 +714,9 @@ fn settle(
     }
 }
 
-pub fn encode_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
+pub fn encode_blocks(
+    blocks: &[(&Block<'_>, u64)],
+) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
     let mut placed = Vec::with_capacity(blocks.len());
     for (i, &(b, ip)) in blocks.iter().enumerate() {
         placed.push((Vec::new(), b.layout(i, ip, &[])?));

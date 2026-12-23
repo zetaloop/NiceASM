@@ -2,8 +2,8 @@ use alloc::{vec, vec::Vec};
 use core::{fmt, ops::Range};
 
 use super::{
-    Assembly, AssemblyTarget, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, ItState,
-    Mnemonic, Operand, Record, alias, encode,
+    Assembly, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, ItState, Mnemonic,
+    Operand, Record, alias, cpu, encode,
 };
 pub use crate::label::{Label, Target};
 
@@ -193,7 +193,8 @@ enum Node {
 
 /// One instruction stream. Interworking transfers can reference other blocks.
 #[derive(Clone)]
-pub struct Block {
+pub struct Block<'a> {
+    cpu: Option<&'a (dyn cpu::Target + Sync)>,
     isa: Isa,
     entry: ItState,
     state: ItState,
@@ -205,9 +206,10 @@ pub struct Block {
     sources: crate::text::SourceMap,
 }
 
-impl Block {
+impl<'a> Block<'a> {
     pub fn new(isa: Isa) -> Self {
         Self {
+            cpu: None,
             isa,
             entry: ItState::default(),
             state: ItState::default(),
@@ -217,6 +219,14 @@ impl Block {
             labels: 0,
             data: Vec::new(),
             sources: Default::default(),
+        }
+    }
+
+    /// Creates an instruction stream whose assembly requests use `cpu` as their hardware target.
+    pub fn with_cpu(isa: Isa, cpu: &'a (dyn cpu::Target + Sync)) -> Self {
+        Self {
+            cpu: Some(cpu),
+            ..Self::new(isa)
         }
     }
 
@@ -380,6 +390,16 @@ impl Block {
 
     fn assembled(
         &mut self,
+        request: Assembly,
+        ops: &[Operand],
+        target: Option<Target>,
+    ) -> &mut Self {
+        let cpu = self.cpu.map(|cpu| cpu as &dyn cpu::Target);
+        alias::filtered(cpu, |filter| self.select(request, ops, target, filter))
+    }
+
+    fn select(
+        &mut self,
         mut request: Assembly,
         ops: &[Operand],
         target: Option<Target>,
@@ -443,35 +463,32 @@ impl Block {
 
     /// If you omit the condition, the current IT slot determines it. Any NOPs inserted for alignment must leave the instruction in a slot with the same condition.
     /// [`Self::encode`] reports any selection or layout error.
-    pub fn emit(&mut self, mnemonic: impl AssemblyTarget, operands: &[Operand]) -> &mut Self {
-        mnemonic.select(|request, filter| self.assembled(request, operands, None, filter))
+    pub fn emit(&mut self, mnemonic: impl Into<Assembly>, operands: &[Operand]) -> &mut Self {
+        self.assembled(mnemonic.into(), operands, None)
     }
 
     /// Include the address operand in `operands`. Its value is replaced with the address of `target` during layout.
     pub fn emit_target(
         &mut self,
-        mnemonic: impl AssemblyTarget,
+        mnemonic: impl Into<Assembly>,
         operands: &[Operand],
         target: impl Into<Target>,
     ) -> &mut Self {
-        mnemonic.select(|request, filter| {
-            self.assembled(request, operands, Some(target.into()), filter)
-        })
+        self.assembled(mnemonic.into(), operands, Some(target.into()))
     }
 
     /// Appends a direct branch or call with a single address operand.
     pub fn branch(
         &mut self,
-        mnemonic: impl AssemblyTarget,
+        mnemonic: impl Into<Assembly>,
         target: impl Into<Target>,
     ) -> &mut Self {
         let target = Some(target.into());
-        mnemonic.select(|request, filter| {
-            if !matches!(request.mnemonic, Mnemonic::B | Mnemonic::BL | Mnemonic::BLX) {
-                return self.error(BlockErrorKind::Encode(Error::Operand), target);
-            }
-            self.assembled(request, &[Operand::Address(0)], target, filter)
-        })
+        let request = mnemonic.into();
+        if !matches!(request.mnemonic, Mnemonic::B | Mnemonic::BL | Mnemonic::BLX) {
+            return self.error(BlockErrorKind::Encode(Error::Operand), target);
+        }
+        self.assembled(request, &[Operand::Address(0)], target)
     }
 
     /// Binds direct transfers using the original address, including the PC read by `BX PC`.
@@ -602,14 +619,14 @@ impl Isa {
 }
 
 struct Plan<'a> {
-    block: &'a Block,
+    block: &'a Block<'a>,
     steps: Vec<(&'a Node, usize)>,
     layout: BlockLayout,
     it: Vec<Range<usize>>,
 }
 
 impl<'a> Plan<'a> {
-    fn new(block: &'a Block, ip: u32) -> Self {
+    fn new(block: &'a Block<'a>, ip: u32) -> Self {
         let layout = BlockLayout {
             ip,
             len: 0,
@@ -944,7 +961,9 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
     }
 }
 
-pub fn encode_blocks(blocks: &[(&Block, u32)]) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
+pub fn encode_blocks(
+    blocks: &[(&Block<'_>, u32)],
+) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
     let mut plans: Vec<_> = blocks.iter().map(|&(b, ip)| Plan::new(b, ip)).collect();
     settle(&mut plans)?;
     let bytes = plans

@@ -95,32 +95,24 @@ impl From<Mnemonic> for Assembly {
 
 pub(super) type Filter<'a> = dyn FnMut(&Instruction) -> bool + 'a;
 
-/// An assembly request, optionally paired with a borrowed CPU target.
-pub trait AssemblyTarget {
-    fn select<R>(self, select: impl FnOnce(Assembly, Option<&mut Filter<'_>>) -> R) -> R;
-}
+crate::macros::assembly_target!(
+    /// The instruction set and optional target for a single assembly request.
+    AssemblyTarget,
+    Isa,
+    isa
+);
 
-impl AssemblyTarget for Mnemonic {
-    fn select<R>(self, select: impl FnOnce(Assembly, Option<&mut Filter<'_>>) -> R) -> R {
-        select(self.into(), None)
-    }
-}
-
-impl AssemblyTarget for Assembly {
-    fn select<R>(self, select: impl FnOnce(Self, Option<&mut Filter<'_>>) -> R) -> R {
-        select(self, None)
-    }
-}
-
-impl<M: Into<Assembly>, C: cpu::Target> AssemblyTarget for (M, &C) {
-    fn select<R>(self, select: impl FnOnce(Assembly, Option<&mut Filter<'_>>) -> R) -> R {
-        let mut inputs = cpu::Inputs::default();
-        let target: &dyn cpu::Target = self.1;
-        select(
-            self.0.into(),
-            Some(&mut |i| i.requirements().evaluate(target, &mut inputs) == Some(true)),
-        )
-    }
+pub(super) fn filtered<R>(
+    target: Option<&(impl cpu::Target + ?Sized)>,
+    select: impl FnOnce(Option<&mut Filter<'_>>) -> R,
+) -> R {
+    let Some(cpu) = target else {
+        return select(None);
+    };
+    let mut inputs = cpu::Inputs::default();
+    select(Some(&mut |i| {
+        i.requirements().evaluate(cpu, &mut inputs) == Some(true)
+    }))
 }
 
 impl Mnemonic {
@@ -580,35 +572,37 @@ impl Code {
 impl Instruction {
     /// Selects an instruction at `ip`. The address determines which branches are in range and how PC-relative offsets translate to absolute targets.
     pub fn assemble(
-        isa: Isa,
+        target: impl AssemblyTarget,
         slot: ItSlot,
-        mnemonic: impl AssemblyTarget,
+        mnemonic: impl Into<Assembly>,
         operands: &[Operand],
         ip: u32,
     ) -> Result<Self, Error> {
-        Ok(assemble_at(isa, slot, mnemonic, operands, ip)?.0)
+        Ok(assemble_at(target, slot, mnemonic, operands, ip)?.0)
     }
 }
 
 /// Selects the shortest applicable encoding at `ip`. Use [`Mnemonic::with_condition`] to specify an execution condition.
 pub fn assemble(
-    isa: Isa,
+    target: impl AssemblyTarget,
     slot: ItSlot,
-    mnemonic: impl AssemblyTarget,
+    mnemonic: impl Into<Assembly>,
     operands: &[Operand],
     ip: u32,
 ) -> Result<Encoded, Error> {
-    Ok(assemble_at(isa, slot, mnemonic, operands, ip)?.1)
+    Ok(assemble_at(target, slot, mnemonic, operands, ip)?.1)
 }
 
 fn assemble_at(
-    isa: Isa,
+    target: impl AssemblyTarget,
     slot: ItSlot,
-    mnemonic: impl AssemblyTarget,
+    mnemonic: impl Into<Assembly>,
     operands: &[Operand],
     ip: u32,
 ) -> Result<(Instruction, Encoded), Error> {
-    mnemonic.select(|request, filter| {
+    let isa = target.isa();
+    let request = mnemonic.into();
+    filtered(target.cpu(), |filter| {
         select(isa, slot, request, operands, isa.pc(ip), filter, |inst| {
             if inst.bx_pc() && inst.branch_at(ip).is_none() {
                 return Err(Error::Condition);

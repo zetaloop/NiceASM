@@ -157,19 +157,19 @@ impl Assembly {
 /// ```
 #[macro_export]
 macro_rules! aarch32 {
-    (@row $b:ident $labels:tt $op:ident ($arg:ident) $(=> $cpu:expr)?) => {{
+    (@row $b:ident $labels:tt $op:ident ($arg:ident)) => {{
         let (op, arg) = const { $crate::aarch32::Assembly::single(stringify!($op),stringify!($arg))
             .expect(concat!("invalid instruction or operand: ",stringify!($op $arg))) };
-        $b.emit((op $(,$cpu)?), &[arg])
+        $b.emit(op, &[arg])
     }};
-    (@row $b:ident $labels:tt $op:ident $(.$suffix:tt)* $(($($arg:tt)*))+ $(=> $cpu:expr)?) => {
-        $crate::aarch32!(@args [$b $labels $op $(.$suffix)*] [] $(($($arg)*))+ $(=> $cpu)?)
+    (@row $b:ident $labels:tt $op:ident $(.$suffix:tt)* $(($($arg:tt)*))+) => {
+        $crate::aarch32!(@args [$b $labels $op $(.$suffix)*] [] $(($($arg)*))+)
     };
-    (@args $ctx:tt [$($done:tt)*] ([$base:tt $(: $align:literal)?]) ({$($option:tt)*}) $(=> $cpu:expr)?) => {
-        $crate::aarch32!(@emit $ctx [$($done)* ([$base $(: $align)?]) (braced [$($done)* ()] {$($option)*})] $(=> $cpu)?)
+    (@args $ctx:tt [$($done:tt)*] ([$base:tt $(: $align:literal)?]) ({$($option:tt)*})) => {
+        $crate::aarch32!(@emit $ctx [$($done)* ([$base $(: $align)?]) (braced [$($done)* ()] {$($option)*})])
     };
-    (@args $ctx:tt [$($done:tt)*] ([$base:tt $(: $align:literal)?]) ($($post:tt)+) $(=> $cpu:expr)?) => {
-        $crate::aarch32!(@emit $ctx [$($done)* ([$base $(: $align)?], $($post)+)] $(=> $cpu)?)
+    (@args $ctx:tt [$($done:tt)*] ([$base:tt $(: $align:literal)?]) ($($post:tt)+)) => {
+        $crate::aarch32!(@emit $ctx [$($done)* ([$base $(: $align)?], $($post)+)])
     };
     (@args $ctx:tt [$($done:tt)*] ({$($in:tt)*} $($tail:tt)*) $($rest:tt)*) => {
         $crate::aarch32!(@args $ctx [$($done)* (braced [$($done)*] {$($in)*} $($tail)*)] $($rest)*)
@@ -177,19 +177,19 @@ macro_rules! aarch32 {
     (@args $ctx:tt [$($done:tt)*] ($($arg:tt)*) $($rest:tt)*) => {
         $crate::aarch32!(@args $ctx [$($done)* ($($arg)*)] $($rest)*)
     };
-    (@args $ctx:tt $args:tt $(=> $cpu:expr)?) => {
-        $crate::aarch32!(@emit $ctx $args $(=> $cpu)?)
+    (@args $ctx:tt $args:tt) => {
+        $crate::aarch32!(@emit $ctx $args)
     };
-    (@emit [$b:ident $labels:tt $op:ident $(.$suffix:tt)*] [()] $(=> $cpu:expr)?) => {
-        $crate::aarch32!(@emit [$b $labels $op $(.$suffix)*] [] $(=> $cpu)?)
+    (@emit [$b:ident $labels:tt $op:ident $(.$suffix:tt)*] [()]) => {
+        $crate::aarch32!(@emit [$b $labels $op $(.$suffix)*] [])
     };
-    (@emit [$b:ident $labels:tt $op:ident $(.$suffix:tt)*] $args:tt $(=> $cpu:expr)?) => {
+    (@emit [$b:ident $labels:tt $op:ident $(.$suffix:tt)*] $args:tt) => {
         $crate::aarch32!(@emit $b $labels $op const {
             $crate::aarch32::Assembly::from_name(concat!(stringify!($op),$(".",stringify!($suffix)),*))
                 .expect(concat!("unknown AArch32 mnemonic ",stringify!($op)))
-        }, $args $(=> $cpu)?)
+        }, $args)
     };
-    (@emit $b:ident $labels:tt $op:ident $request:expr, [$(($($arg:tt)+))*] $(=> $cpu:expr)?) => {'instruction: {
+    (@emit $b:ident $labels:tt $op:ident $request:expr, [$(($($arg:tt)+))*]) => {'instruction: {
         let request = $request;
         let mut target: Option<$crate::aarch32::Target> = None;
         let mut operands: [$crate::aarch32::Operand; _] =
@@ -198,10 +198,10 @@ macro_rules! aarch32 {
                 None => break 'instruction $b.operand_error(),
             }),*];
         if request.resolve_address(&mut operands).is_none(){break 'instruction $b.operand_error()}
-        let op = (request $(,$cpu)?);
+
         break 'instruction match target {
-            Some(t) => $b.emit_target(op, &operands, t),
-            None => $b.emit(op, &operands),
+            Some(t) => $b.emit_target(request, &operands, t),
+            None => $b.emit(request, &operands),
         }
     }};
     (@input $r:tt $dst:ident $labels:tt $op:ident @$name:tt $($offset:tt)*) => {{

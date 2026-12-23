@@ -21,11 +21,11 @@ macro_rules! aarch64 {
     (@row [] () align $($args:tt)*) => { false };
     (@row [] () balign $($args:tt)*) => { false };
     (@row [] () p2align $($args:tt)*) => { false };
-    (@row $b:tt $labels:tt $op:ident () $(=> $cpu:expr)?) => {
-        $crate::aarch64!(@emit ($b $labels $op $(=> $cpu)?) [] [])
+    (@row $b:tt $labels:tt $op:ident ()) => {
+        $crate::aarch64!(@emit ($b $labels $op) [] [])
     };
-    (@row $b:tt $labels:tt $op:ident $(.$cond:ident)? $(($($arg:tt)+))+ $(=> $cpu:expr)?) => {
-        $crate::aarch64!(@args ($b $labels $op $(=> $cpu)?) [] $((.$cond))? $(($($arg)+))+)
+    (@row $b:tt $labels:tt $op:ident $(.$cond:ident)? $(($($arg:tt)+))+) => {
+        $crate::aarch64!(@args ($b $labels $op) [] $((.$cond))? $(($($arg)+))+)
     };
     // The target value is independent of the operand used for selection.
     (@args $ctx:tt [$($done:tt)*] (@ $($target:tt)+)) => {
@@ -146,19 +146,26 @@ macro_rules! aarch64 {
             }
         })
     };
-    (@emit ([] () $op:ident $($cpu:tt)*) $ops:tt [$low:tt $($target:tt)+]) => { false };
-    (@emit ([] () $op:ident $($cpu:tt)*) $ops:tt []) => { !$crate::aarch64!(@name $op).takes_target() };
+    (@emit ([] () $op:ident) $ops:tt [$low:tt $($target:tt)+]) => { false };
+    (@emit ([] () $op:ident) $ops:tt []) => { !$crate::aarch64!(@name $op).takes_target() };
     (@emit ($b:ident $labels:tt $op:ident) [$( ([$($id:ident)*] $arg:expr) )*] $binding:tt) => {{
-        let inst = const { 'request: {
+        let name = $crate::aarch64!(@name $op);
+        let input = &const { 'request: {
             let name = $crate::aarch64!(@name $op);
-            break 'request $crate::aarch64::Instruction::template(name, &mut [$(match $arg {
+            let mut operands = [$(match $arg {
                 Some(op) => op,
-                None => break 'request Err($crate::aarch64::Error::Operand),
-            }),*])
+                None => break 'request None,
+            }),*];
+            let inst = $crate::aarch64::Instruction::template(name, &mut operands);
+            Some((operands, inst))
         }};
+        let inst = match input {
+            Some((ops, inst)) => $b.template(name, ops, *inst),
+            None => Err($crate::aarch64::Error::Operand),
+        };
         $b.prepared(inst, $crate::aarch64!(@target $labels $binding))
     }};
-    (@emit ($b:ident $labels:tt $op:ident $(=> $cpu:expr)?) [$( ($deps:tt $arg:expr) )*] $binding:tt) => {'instruction: {
+    (@emit ($b:ident $labels:tt $op:ident) [$( ($deps:tt $arg:expr) )*] $binding:tt) => {'instruction: {
         let mut operands: [$crate::aarch64::Operand; _] = [$(match $arg {
             Some(op) => op,
             None => break 'instruction $b.prepared(Err($crate::aarch64::Error::Operand), None),
@@ -166,7 +173,7 @@ macro_rules! aarch64 {
         let target = $crate::aarch64!(@target $labels $binding);
         let name = $crate::aarch64!(@name $op);
         name.resolve_address(&mut operands);
-        break 'instruction $b.prepared($crate::aarch64::Instruction::assemble((name $(,$cpu)?), &operands), target)
+        $b.prepared($b.assemble(name, &operands), target)
     }};
     (@name $op:ident) => {
         const { $crate::aarch64::Mnemonic::from_name(stringify!($op))

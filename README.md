@@ -74,7 +74,7 @@ assert_eq!(layout.label_ip(done), Some(0x100c));
 assert_eq!(&bytes[4..8], &0x54000040u32.to_le_bytes()); // b.eq +8
 ```
 
-For a mnemonic and operands chosen at runtime, use `Block::emit`. If you specify a target CPU, the assembler considers only encodings known to be supported by that CPU.
+`Block::with_cpu` applies the same target to macro instructions, `emit` and `append_text`. Only encodings known to be supported qualify. Use `cpu::baseline` when you know some of the processor's features, or `cpu::exact` when the list is complete.
 
 ## Inspecting conditional effects
 

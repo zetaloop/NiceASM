@@ -3,29 +3,12 @@ use super::{
     encode, generated,
 };
 
-/// An assembly mnemonic, optionally paired with a borrowed CPU target.
-pub trait AssemblyTarget {
-    fn mnemonic(&self) -> Mnemonic;
-    fn cpu(&self) -> Option<&dyn cpu::Target>;
-}
-
-impl AssemblyTarget for Mnemonic {
-    fn mnemonic(&self) -> Mnemonic {
-        *self
-    }
-    fn cpu(&self) -> Option<&dyn cpu::Target> {
-        None
-    }
-}
-
-impl<C: cpu::Target> AssemblyTarget for (Mnemonic, &C) {
-    fn mnemonic(&self) -> Mnemonic {
-        self.0
-    }
-    fn cpu(&self) -> Option<&dyn cpu::Target> {
-        Some(self.1)
-    }
-}
+crate::macros::assembly_target!(
+    /// An assembly mnemonic, optionally paired with a borrowed CPU target.
+    AssemblyRequest,
+    Mnemonic,
+    mnemonic
+);
 
 #[derive(Clone, Copy)]
 pub(super) struct Spelling(pub u16);
@@ -75,7 +58,7 @@ impl Instruction {
     }
 
     /// Selects a base encoding for the supplied assembly mnemonic and operands.
-    pub fn assemble(mnemonic: impl AssemblyTarget, operands: &[Operand]) -> Result<Self, Error> {
+    pub fn assemble(mnemonic: impl AssemblyRequest, operands: &[Operand]) -> Result<Self, Error> {
         select(mnemonic, operands, Ok)
     }
 
@@ -87,7 +70,7 @@ impl Instruction {
 }
 
 pub fn assemble(
-    mnemonic: impl AssemblyTarget,
+    mnemonic: impl AssemblyRequest,
     operands: &[Operand],
     ip: u64,
 ) -> Result<u32, Error> {
@@ -208,7 +191,7 @@ impl<'a> Selection<'a> {
 }
 
 fn select<T>(
-    target: impl AssemblyTarget,
+    target: impl AssemblyRequest,
     operands: &[Operand],
     finish: impl Fn(Instruction) -> Result<T, Error>,
 ) -> Result<T, Error> {

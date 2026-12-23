@@ -185,8 +185,8 @@ pub(crate) trait Output {
 }
 
 macro_rules! output {
-    ($arch:ident, $comment:literal, $power:literal) => {
-        impl Output for crate::$arch::Block {
+    ($block:ty, $comment:literal, $power:literal) => {
+        impl Output for $block {
             const COMMENT: &'static str = $comment;
             const POWER_ALIGN: bool = $power;
             fn label(&mut self) -> Label {
@@ -209,11 +209,11 @@ macro_rules! output {
 }
 
 #[cfg(feature = "x86")]
-output!(x86, ";", false);
+output!(crate::x86::Block, ";", false);
 #[cfg(feature = "aarch64")]
-output!(aarch64, "//", true);
+output!(crate::aarch64::Block<'_>, "//", true);
 #[cfg(feature = "aarch32")]
-output!(aarch32, "@", true);
+output!(crate::aarch32::Block<'_>, "@", true);
 
 pub(crate) fn append<B: Output>(
     block: &mut B,
