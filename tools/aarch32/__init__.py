@@ -1423,6 +1423,9 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     ]
     lines.append("impl VReg {")
     lines.extend(f"pub const {n}:Self=Self({i});" for i, n in enumerate(vregs))
+    lines.append(
+        f"pub fn all()->impl ExactSizeIterator<Item=Self>{{(0..{len(vregs)}).map(Self)}}"
+    )
     lines.append(names.lookup(vregs, "Self(i as u8)"))
     lines.append("pub fn name(self)->&'static str {Self::NAMES.get(self.0 as usize)} }")
     lines.extend(system.generate(source, registers, rows))
@@ -1462,6 +1465,9 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         if ty == "Mnemonic":
             lines.append(f"pub(super) const MAX_NAME:usize={max(map(len, labels))};")
         lines.extend(f"pub const {n}: Self = Self({i});" for i, n in enumerate(labels))
+        lines.append(
+            f"pub fn all() -> impl ExactSizeIterator<Item=Self> {{ (0..{len(labels)}).map(Self) }}"
+        )
         spellings = (
             [n.replace("_", ".") for n in labels] if ty == "Mnemonic" else labels
         )

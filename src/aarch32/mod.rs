@@ -99,9 +99,9 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Code(u16);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Mnemonic(u16);
 
 #[derive(Clone, Copy, PartialEq, Eq)]

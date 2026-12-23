@@ -59,17 +59,21 @@ impl Register {
         Self::PC,
     ];
 
-    pub(super) fn spelling(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         [
             "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp",
             "lr", "pc",
         ][self as usize]
     }
+
+    pub fn all() -> impl ExactSizeIterator<Item = Self> {
+        Self::ALL.into_iter()
+    }
 }
 
 impl fmt::Display for Register {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.spelling())
+        f.write_str(self.name())
     }
 }
 
@@ -129,7 +133,7 @@ impl Shift {
         };
         f.write_str(["lsl ", "lsr ", "asr ", "ror "][*kind as usize])?;
         match self {
-            Self::Register(_, r) => f.write_str(r.spelling()),
+            Self::Register(_, r) => f.write_str(r.name()),
             Self::Immediate(_, n) => write!(f, "#{n}"),
             Self::Rrx => unreachable!(),
         }
@@ -256,6 +260,12 @@ impl From<BankedReg> for Operand {
 /// Scalar or vector register view in the AArch32 floating-point register bank.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VReg(pub(super) u8);
+
+impl fmt::Display for VReg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
 
 impl VReg {
     pub const fn number(self) -> u8 {

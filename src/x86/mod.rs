@@ -73,3 +73,9 @@ pub use metadata::{
     OperandSpec,
 };
 pub use state::{ComponentMask, ContextSwitch, StateAccess, StateIndex, StateResource, StateTable};
+
+impl core::fmt::Display for Register {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}

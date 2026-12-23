@@ -126,7 +126,7 @@ impl Features {
                     .supported_by(|f| features.read(f))
                     == Some(true)
             });
-            for f in Feature::all().skip(1) {
+            for f in Feature::all() {
                 if let Some(value) = read(f) {
                     let i = usize::from(f.0);
                     features.known[i / 64] |= 1 << (i % 64);

@@ -88,7 +88,7 @@ impl Formatter {
         for (i, op) in preferred.operands().enumerate() {
             output.write_str(if i == 0 { " " } else { ", " })?;
             match op {
-                Operand::Register(r) => output.write_str(r.spelling())?,
+                Operand::Register(r) => output.write_str(r.name())?,
                 Operand::Vector(r) => output.write_str(r.name())?,
                 Operand::Lane(r, n) => write!(output, "{}[{n}]", r.name())?,
                 Operand::Vectors(list) | Operand::Lanes(list, _) | Operand::Broadcast(list) => {
@@ -112,7 +112,7 @@ impl Formatter {
                     output.write_str("pc")?
                 }
                 Operand::Writeback(r) => {
-                    output.write_str(r.spelling())?;
+                    output.write_str(r.name())?;
                     output.write_str("!")?
                 }
                 Operand::Barrier(option) => output.write_str(option.name().unwrap())?,
@@ -156,7 +156,7 @@ impl Formatter {
                     for r in Register::ALL {
                         if mask & (1 << r as u8) != 0 {
                             output.write_str(sep)?;
-                            output.write_str(r.spelling())?;
+                            output.write_str(r.name())?;
                             sep = ", ";
                         }
                     }

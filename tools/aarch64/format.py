@@ -63,7 +63,7 @@ def spellings(mnemonics: list[str], registers: dict[str, list[str]]) -> list[str
         "impl Mnemonic {",
         lookup(mnemonics, "Self(i)"),
         "pub(super) fn spelling(self)->&'static str {Self::NAMES.get(usize::from(self.0))} }",
-        "impl Register { pub(super) fn spelling(self)->&'static str {",
+        "impl Register { pub fn name(self)->&'static str {",
         "let start:usize=match self.class {",
     ]
     names = []
@@ -75,6 +75,7 @@ def spellings(mnemonics: list[str], registers: dict[str, list[str]]) -> list[str
         [
             "}; Self::NAMES.get(start+usize::from(self.number)) }",
             f"const VALUES: [Self;{len(names)}]=[{values}];",
+            "pub fn all()->impl ExactSizeIterator<Item=Self>{Self::VALUES.iter().copied()}",
             lookup(names, "Self::VALUES[i as usize]"),
             "}",
         ]

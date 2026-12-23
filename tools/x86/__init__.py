@@ -244,7 +244,7 @@ impl {name} {{
         {get}
     }}
     pub fn all() -> impl ExactSizeIterator<Item = Self> {{
-        (0..{len(names)}).map(|index| Self(index as u{bits}))
+        ({int(names[0] == "INVALID")}..{len(names)}).map(|index| Self(index as u{bits}))
     }}
 }}
 impl core::fmt::Debug for {name} {{
@@ -1312,7 +1312,7 @@ def write_tables(
         ),
         identifiers("RegisterClass", classes, classes),
         identifiers("Mnemonic", mnemonics, [name.lower() for name in mnemonics]),
-        "impl Mnemonic {pub const fn takes_target(self)->bool {matches!(self,"
+        "impl Mnemonic {#[doc(hidden)] pub const fn takes_target(self)->bool {matches!(self,"
         + "|".join(f"Self::{op}" for op in sorted(targets))
         + ")}}",
         "impl Mnemonic { pub const fn condition(self) -> Option<Condition> { match self { "

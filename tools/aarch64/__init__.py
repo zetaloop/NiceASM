@@ -1161,7 +1161,7 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
     addressed.update(a.mnemonic for f in rows if f.relative for a in f.aliases)
     assert all(f.operands[-1] == "Slot::Address" for f in rows if f.relative)
     lines.append(
-        "impl Mnemonic {pub const fn takes_target(self)->bool {matches!(self,"
+        "impl Mnemonic {#[doc(hidden)] pub const fn takes_target(self)->bool {matches!(self,"
         + "|".join(f"Self::{n}" for n in sorted(addressed))
         + ")}}"
     )

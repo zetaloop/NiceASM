@@ -74,7 +74,7 @@ impl Memory {
 
     pub(super) fn write(&self, f: &mut impl fmt::Write) -> fmt::Result {
         f.write_str("[")?;
-        f.write_str(self.base.spelling())?;
+        f.write_str(self.base.name())?;
         if self.alignment != 0 {
             write!(f, ":{}", u16::from(self.alignment) * 8)?;
         }
@@ -91,7 +91,7 @@ impl Memory {
                 subtract,
             } => {
                 f.write_str(if subtract { ", -" } else { ", " })?;
-                f.write_str(index.spelling())?;
+                f.write_str(index.name())?;
                 if shift != Shift::Immediate(ShiftKind::Lsl, 0) {
                     f.write_str(", ")?;
                     shift.write(f)?;

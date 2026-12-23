@@ -189,7 +189,7 @@ fn modifier(out: &mut impl fmt::Write, kind: ModifierKind, amount: u8) -> fmt::R
 
 impl fmt::Display for Register {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(self.spelling())
+        out.write_str(self.name())
     }
 }
 
@@ -201,7 +201,7 @@ impl fmt::Display for Arrangement {
 
 impl RegOperand {
     fn write(self, out: &mut impl fmt::Write) -> fmt::Result {
-        out.write_str(self.register.spelling())?;
+        out.write_str(self.register.name())?;
         if let Some(arrangement) = self.arrangement() {
             out.write_char('.')?;
             out.write_str(arrangement.spelling())?;
