@@ -3,8 +3,7 @@ use core::fmt;
 
 use super::encoder::{Buffer, EncodeError, encode_into, encoding_requirements};
 use super::generated::{
-    MNEMONIC_OFFSETS, MODES, OPERAND_SLOTS, REG_CLASS_IDS, REG_CLASS_MASKS, SELECT_FLAGS,
-    assembly_size, candidates,
+    MNEMONIC_OFFSETS, MODES, OPERAND_SLOTS, SELECT_FLAGS, assembly_size, candidates, signature,
 };
 use super::metadata::{OperandLayout, Slot};
 use super::{
@@ -162,26 +161,24 @@ fn record_error(best: &mut Option<EncodeError>, err: EncodeError) {
 }
 
 #[cold]
-fn layout_error(codes: impl Iterator<Item = u16>, count: usize) -> AssembleError {
+fn layout_error(
+    codes: impl Iterator<Item = u16>,
+    count: usize,
+    layout: Option<&OperandLayout>,
+) -> AssembleError {
     let mut error = AssembleError::Encode(EncodeError::Bitness);
     for id in codes {
-        if usize::from(Code(id).forms()[0].count) == count {
-            return AssembleError::Operand(Error::OperandKind);
+        let forms = Code(id).forms();
+        if layout.is_some_and(|l| forms.contains(l)) {
+            return AssembleError::Encode(EncodeError::Operands);
         }
-        error = AssembleError::Operand(Error::OperandCount);
+        if usize::from(forms[0].count) == count {
+            error = AssembleError::Operand(Error::OperandKind);
+        } else if matches!(error, AssembleError::Encode(_)) {
+            error = AssembleError::Operand(Error::OperandCount);
+        }
     }
     error
-}
-
-#[inline]
-fn classes_fit(raw_id: u16, reg_bits: &[u32; OPERAND_SLOTS]) -> bool {
-    let masks = &REG_CLASS_MASKS[usize::from(REG_CLASS_IDS[raw_id as usize])];
-    (reg_bits[0] & !masks[0])
-        | (reg_bits[1] & !masks[1])
-        | (reg_bits[2] & !masks[2])
-        | (reg_bits[3] & !masks[3])
-        | (reg_bits[4] & !masks[4])
-        == 0
 }
 
 #[inline]
@@ -237,17 +234,17 @@ pub(crate) fn select(
 
     let mut template = Instruction::default();
     let mut slots = [Slot::Register; OPERAND_SLOTS];
-    let mut reg_bits = [0u32; OPERAND_SLOTS];
+    let mut key = 1;
     let mut literals = 0u8;
     let mut mem_operand: Option<Memory> = None;
     let mut branch_target: Option<u64> = None;
     let mut invalid_kind = false;
 
     for (i, &operand) in operands.iter().enumerate() {
+        key = signature(key, &operand);
         match operand {
             Operand::Register(reg) => {
                 slots[i] = Slot::Register;
-                reg_bits[i] = 1u32 << u32::from(reg.class().0);
                 if let Some(slot) = template.registers.get_mut(i) {
                     *slot = reg;
                 } else {
@@ -302,6 +299,7 @@ pub(crate) fn select(
         return Err(layout_error(
             (start..end).filter(|&id| MODES[id as usize] & mode_bit != 0),
             operands.len(),
+            None,
         ));
     }
 
@@ -339,7 +337,7 @@ pub(crate) fn select(
     // A segment selector's own width says nothing about the size of its stack slot.
     let explicit = request.size.is_some()
         || mem_operand.is_some_and(|m| m.size != 0)
-        || reg_bits[0] & !(1 << super::RegisterClass::SR.0) != 0;
+        || matches!(operands.first(), Some(Operand::Register(r)) if r.class() != super::RegisterClass::SR);
     let eligible = if explicit { mode_bit } else { mode_bit << 3 };
     let fits_size = |code| {
         request
@@ -347,7 +345,7 @@ pub(crate) fn select(
             .is_none_or(|size| assembly_size(code, bitness) == Some(size))
     };
 
-    let choices = candidates(m_idx, &slots[..operands.len()]);
+    let choices = candidates(m_idx, key);
     for &delta in choices {
         let raw_id = start + u16::from(delta);
         let flags = SELECT_FLAGS[raw_id as usize];
@@ -364,7 +362,7 @@ pub(crate) fn select(
         let code = Code(raw_id);
         layout_matched = true;
 
-        if !classes_fit(raw_id, &reg_bits) || !fits_size(code) {
+        if !fits_size(code) {
             record_error(&mut best_err, EncodeError::Operands);
             continue;
         }
@@ -433,6 +431,7 @@ pub(crate) fn select(
                 SELECT_FLAGS[id as usize] & 1 == 0 && MODES[id as usize] & eligible != 0
             }),
             operands.len(),
+            Some(&template.header.layout),
         ));
     }
     if target_rejected {
@@ -447,7 +446,6 @@ pub(crate) fn select(
             }
             let code = Code(raw_id);
             if !fits_size(code)
-                || !classes_fit(raw_id, &reg_bits)
                 || !mem_operand.is_some_and(|m| m.shape(code) == Err(Error::MemorySize))
             {
                 continue;

@@ -1,5 +1,5 @@
 from collections import defaultdict
-from itertools import accumulate, pairwise
+from itertools import accumulate, pairwise, product
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -58,44 +58,98 @@ def signatures(codes: dict[str, Definition]) -> dict[str, Shape]:
 
 
 def candidates(
-    ids: list[int], options: dict[Shape, list[int]], offsets: list[int]
+    names: list[str],
+    shapes: dict[str, Shape],
+    offsets: list[int],
+    codes: dict[str, Definition],
+    classes: dict[str, int],
+    count: int,
 ) -> str:
-    # Relative Code indices let mnemonics with the same layouts share candidate lists.
-    lists: dict[tuple[int, ...], int] = {(): 0}
-    rows = {}
-    groups = []
+    kinds = ("Memory", "Immediate", "Branch", "FarBranch")
+    tags = {kind: count + i for i, kind in enumerate(kinds)}
+    tags["Immediate2"] = tags["Immediate"]
+    bits = max(tags.values()).bit_length()
+    # The leading one distinguishes an empty request from a register of class zero.
+    assert 1 + bits * max(map(len, shapes.values())) <= 32
+    lists: dict[tuple[int, ...], int] = {}
+    groups: dict[tuple[tuple[int, int], ...], int] = {}
+    rows = []
     for start, end in pairwise(offsets):
-        forms = ids[start:end]
-        row = []
-        for accepted in options.values():
-            matches = tuple(i for i, form in enumerate(forms) if form in accepted)
-            row.append(lists.setdefault(matches, len(lists)))
-        groups.append(rows.setdefault(tuple(row), len(rows)))
+        row: dict[int, list[int]] = defaultdict(list)
+        for delta, code in enumerate(names[start:end]):
+            shape = shapes[code]
+            for form in dict.fromkeys(resolved(shape, m) for m in (False, True)):
+                digits = [
+                    sorted({classes[r] for r in op.registers})
+                    if slot == "Register"
+                    else [tags[slot]]
+                    for slot, op in zip(form, codes[code].operands, strict=True)
+                ]
+                for values in product(*digits):
+                    key = 1
+                    for value in values:
+                        key = key << bits | value
+                    row[key].append(delta)
+        # A mnemonic only needs the relative order of its matching encodings.
+        group = tuple(
+            (key, lists.setdefault(tuple(matches), len(lists)))
+            for key, matches in sorted(row.items())
+        )
+        rows.append(groups.setdefault(group, len(groups)))
 
-    codes = [i for matches in lists for i in matches]
+    positions = []
+    keys = []
+    indices = []
+    for group in groups:
+        shift = 32 - max(1, (len(group) - 1).bit_length())
+        while True:
+            for k in range(1, 1 << 16):
+                factor = k * 0x9E3779B9 & 0xFFFFFFFF
+                slots = [(key * factor & 0xFFFFFFFF) >> shift for key, _ in group]
+                if len(set(slots)) == len(group):
+                    break
+            else:
+                shift -= 1
+                continue
+            break
+        start = len(keys)
+        positions.append((start, shift, factor))
+        size = 1 << (32 - shift)
+        keys.extend([0] * size)
+        indices.extend([0] * size)
+        for slot, (key, index) in zip(slots, group, strict=True):
+            keys[start + slot] = key
+            indices[start + slot] = index
+
+    deltas = [i for matches in lists for i in matches]
     starts = list(accumulate(map(len, lists), initial=0))
-    text = [
-        "pub(super) fn candidates(mnemonic:usize, slots:&[Slot])->&'static [u8]{",
-        f"static GROUPS:[u8;{len(groups)}]={groups};",
-        f"static ROWS:[[u8;{len(options)}];{len(rows)}]=[",
-        *(f"{list(row)}," for row in rows),
-        "];",
-        f"static STARTS:[u16;{len(starts)}]={starts};",
-        f"static CODES:[u8;{len(codes)}]={codes};",
-        "let column=match slots {",
-    ]
-    for i, shape in enumerate(options):
-        pattern = ",".join(f"Slot::{s}" for s in shape)
-        text.append(f"[{pattern}]=>{i},")
-    text.append("""
-        _=>return &[],};
-        let list=ROWS[GROUPS[mnemonic] as usize][column] as usize;
-        &CODES[STARTS[list] as usize..STARTS[list+1] as usize]
-    }""")
-    return "\n".join(text)
+    return f"""
+        pub(super) const fn signature(key:u32,op:&Operand)->u32{{
+            (key<<{bits}) | match op{{
+                Operand::Register(r)=>r.class().0 as u32,
+                Operand::Memory(_)=>{tags["Memory"]},
+                Operand::Immediate(_)=>{tags["Immediate"]},
+                Operand::Branch(_)=>{tags["Branch"]},
+                Operand::FarBranch{{..}}=>{tags["FarBranch"]},
+            }}
+        }}
+        pub(super) const fn candidates(mnemonic:usize,key:u32)->&'static [u8]{{
+            static ROWS:[u16;{len(rows)}]={rows};
+            static GROUPS:[(u16,u8,u32);{len(positions)}]={positions};
+            static KEYS:[u32;{len(keys)}]={keys};
+            static LISTS:[u16;{len(indices)}]={indices};
+            static STARTS:[u16;{len(starts)}]={starts};
+            static CODES:[u8;{len(deltas)}]={deltas};
+            let (start,shift,factor)=GROUPS[ROWS[mnemonic] as usize];
+            let i=start as usize+(key.wrapping_mul(factor)>>shift) as usize;
+            if KEYS[i]!=key{{return &[];}}
+            let list=LISTS[i] as usize;
+            CODES.split_at(STARTS[list+1] as usize).0.split_at(STARTS[list] as usize).1
+        }}
+    """
 
 
-def emit(names: list[str], signatures: dict[str, Shape], offsets: list[int]) -> str:
+def emit(names: list[str], signatures: dict[str, Shape]) -> str:
     groups = {}
     ids = [groups.setdefault(signatures[n], len(groups)) for n in names]
     options = defaultdict(list)
@@ -158,7 +212,6 @@ def emit(names: list[str], signatures: dict[str, Shape], offsets: list[int]) -> 
         [
             "_=>return Err(if usize::from(OPERAND_FORMS[usize::from(sig)][0].count)==operands.len(){Error::OperandKind}else{Error::OperandCount}),",
             "}; inst.header.layout=layout; Ok(inst) }",
-            candidates(ids, options, offsets),
         ]
     )
     return "\n".join(text)

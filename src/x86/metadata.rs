@@ -352,7 +352,7 @@ impl Code {
 }
 
 impl Register {
-    pub fn class(self) -> RegisterClass {
+    pub const fn class(self) -> RegisterClass {
         generated::REGISTER_CLASSES[self.0 as usize]
     }
 

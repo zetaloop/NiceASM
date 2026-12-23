@@ -1314,7 +1314,7 @@ def write_tables(
         "pub(crate) mod memory;",
         "pub(crate) mod vex;",
         identifiers("Code", names, names),
-        layout.emit(names, signatures, mnemonic_offsets),
+        layout.emit(names, signatures),
         address_rules(encodings, variants, specs, codes),
         stack_rules(agi, encodings, variants, checks),
         leaves.table_rules(codes, checks, effects.ACCESS),
@@ -1362,9 +1362,13 @@ def write_tables(
     if len(classes) > 32:
         raise ValueError(f"RegisterClass mask overflow: {len(classes)}")
     class_ids = {name: i for i, name in enumerate(classes)}
-    reg_class_bits = {
-        reg.name: 1 << class_ids[identifier(reg.rtype)] for reg in registers
-    }
+    by_register = {reg.name: class_ids[identifier(reg.rtype)] for reg in registers}
+    text.append(
+        layout.candidates(
+            names, signatures, mnemonic_offsets, codes, by_register, len(classes)
+        )
+    )
+    reg_class_bits = {name: 1 << index for name, index in by_register.items()}
     constants: list[int] = []
     literal_forms: dict[tuple, int] = {(): 0}
     register_sets: list[frozenset[str]] = [frozenset()]
@@ -1412,8 +1416,6 @@ def write_tables(
     )
     mem_pairs: dict[tuple[int, int], int] = {(0, 0): 0}
     memory_size_rows = ["0"]
-    class_masks: dict[tuple[int, ...], int] = {(0,) * operand_slots: 0}
-    reg_class_rows = ["0"]
     for name in names[1:]:
         code = codes[name]
         value_slots = max(
@@ -1460,23 +1462,14 @@ def write_tables(
                     f"OperandSpec {{ first: {alternatives[forms]}, count: {len(forms)} }}"
                 )
         base_mem = 0
-        slot_masks = [0] * operand_slots
-        for index, operand in enumerate(code.operands):
+        for operand in code.operands:
             if operand.kind == "Memory":
                 base_mem = operand.bits // 8
             elif operand.memory is not None:
                 base_mem = operand.memory.bits // 8
-            if operand.kind == "Register":
-                mask = 0
-                for reg_name in operand.registers:
-                    mask |= reg_class_bits[reg_name]
-                slot_masks[index] = mask
         normal, broadcast = tuple_sizes.get(name, (0, 0))
         mem_pair = (base_mem or normal, broadcast)
         memory_size_rows.append(str(mem_pairs.setdefault(mem_pair, len(mem_pairs))))
-        reg_class_rows.append(
-            str(class_masks.setdefault(tuple(slot_masks), len(class_masks)))
-        )
         encoding = ("Legacy", "Vex", "Evex", "Xop")[code.opcode.space]
         mnemonic_rows.append(f"Mnemonic::{identifier(code.mnemonic)}")
         isa_rows.append(f"IsaSet::{identifier(code.isa_set)}")
@@ -1495,10 +1488,8 @@ def write_tables(
         )
         encoder_rows.append(str(encoders[name] | (literal_form << encoder_bits)))
         operand_list_rows.append(f"({sequences[operands]}, {len(operands)})")
-    if len(mem_pairs) > 256 or len(class_masks) > 256:
-        raise ValueError(
-            f"Lookup palette overflow: mem_pairs={len(mem_pairs)} class_masks={len(class_masks)}"
-        )
+    if len(mem_pairs) > 256:
+        raise ValueError(f"Memory size table overflow: {len(mem_pairs)}")
     mem_buckets: dict[tuple, set[int]] = defaultdict(set)
     mem_keys_by_code: dict[str, list[tuple]] = {}
     for name in names[1:]:
@@ -1601,12 +1592,6 @@ def write_tables(
             + "];",
             f"pub(crate) static MEMORY_SIZES: [u8; {count}] = ["
             + ", ".join(memory_size_rows)
-            + "];",
-            f"pub(crate) static REG_CLASS_MASKS: [[u32; {operand_slots}]; {len(class_masks)}] = ["
-            + ", ".join(str(list(m)) for m in class_masks)
-            + "];",
-            f"pub(crate) static REG_CLASS_IDS: [u8; {count}] = ["
-            + ", ".join(reg_class_rows)
             + "];",
             f"pub(crate) static REGISTER_SETS: [[u64; {words}]; {len(bitmaps)}] = ["
             + ",\n".join(bitmaps)
