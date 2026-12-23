@@ -762,6 +762,12 @@ impl Block {
         self.nodes.push(node);
     }
 
+    #[doc(hidden)]
+    pub fn reserve_assembly(&mut self, nodes: usize, bytes: usize) {
+        self.nodes.reserve(nodes);
+        self.bytes.reserve(bytes);
+    }
+
     /// Resets the block to empty while retaining its allocated buffers and layout settings.
     pub fn clear(&mut self) {
         self.bytes.clear();

@@ -19,6 +19,15 @@
 /// ```
 #[macro_export]
 macro_rules! x86 {
+    (@fixed align $($args:tt)*) => { false };
+    (@fixed balign $($args:tt)*) => { false };
+    (@fixed p2align $($args:tt)*) => { false };
+    (@fixed $op:ident $(($($arg:tt)*))+ $(=> $mods:expr)?) => {
+        !(false $(|| $crate::x86!(@bound $($arg)*))+)
+    };
+    (@bound @ $($target:tt)+) => { true };
+    (@bound $($size:ident)? [$base:tt + @ $($target:tt)+]) => { true };
+    (@bound $($arg:tt)*) => { false };
     (@row $b:ident $labels:tt $op:ident () $(=> $mods:expr)?) => {
         $crate::x86!(@emit $b $labels $op [] $(=> $mods)?)
     };

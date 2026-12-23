@@ -17,24 +17,6 @@
 /// ```
 #[macro_export]
 macro_rules! aarch64 {
-    (@reserve $b:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {{
-        // Consecutive position-independent words share one layout node.
-        let (nodes, words) = const {
-            let mut rows: &[bool] = &[$(
-                $({ let _ = stringify!($label); false },)*
-                $($crate::aarch64!(@row [] () $op $($args)*),)?
-            )*];
-            let (mut nodes, mut words, mut fixed) = (0, 0, false);
-            while let Some((&word, rest)) = rows.split_first() {
-                nodes += (!word || !fixed) as usize;
-                words += word as usize;
-                fixed = word;
-                rows = rest;
-            }
-            (nodes, words)
-        };
-        $b.reserve_assembly(nodes, words);
-    }};
     (@row [] () byte $($args:tt)*) => { false };
     (@row [] () align $($args:tt)*) => { false };
     (@row [] () balign $($args:tt)*) => { false };

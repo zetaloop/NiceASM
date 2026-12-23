@@ -55,10 +55,31 @@ macro_rules! __niceasm {
             $($crate::__niceasm!(@row $arch block ($names labels) $op $($args)*);)?
         )*
     }};
-    (@reserve aarch64 $b:ident; $($rows:tt)*) => {
-        $crate::aarch64!(@reserve $b; $($rows)*)
+    (@reserve aarch64 $b:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
+        $crate::__niceasm!(@runs $b; $(
+            $({ let _ = stringify!($label); false },)*
+            $($crate::aarch64!(@row [] () $op $($args)*),)?
+        )*)
+    };
+    (@reserve x86 $b:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
+        $crate::__niceasm!(@runs $b; $($($crate::x86!(@fixed $op $($args)*),)?)*)
     };
     (@reserve $arch:ident $b:ident; $($rows:tt)*) => {};
+    (@runs $b:ident; $($row:expr,)*) => {{
+        // Adjacent position-independent instructions share a layout node.
+        let (nodes, units) = const {
+            let mut rows: &[bool] = &[$($row),*];
+            let (mut nodes, mut units, mut fixed) = (0, 0, false);
+            while let Some((&next, rest)) = rows.split_first() {
+                nodes += (!next || !fixed) as usize;
+                units += next as usize;
+                fixed = next;
+                rows = rest;
+            }
+            (nodes, units)
+        };
+        $b.reserve_assembly(nodes, units);
+    }};
     (@get $labels:tt {$value:expr}) => { $value };
     (@get ($names:tt $labels:ident) $name:ident) => {
         $labels[const {
