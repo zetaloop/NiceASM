@@ -392,7 +392,7 @@ def generate(
                 add("Destination(0,R::DS)", "cr", "Dynamic")
                 add("Destination(0,R::DS)", "cw", "Dynamic")
             # AMD APM vol. 2, LWP: the active ring pointer is cached in component 62.
-            add("FromComponent(62)", "cw", "Dynamic")
+            add("FromState(S::Component(62))", "cw", "Dynamic")
         elif op in {"VMPTRLD", "VMXON", "VMCLEAR"}:
             if op == "VMCLEAR":
                 add("FromRead(0)", "cw", "Within(4096)", "Physical")
@@ -469,7 +469,7 @@ def generate(
                     if isinstance(m.source, int):
                         loc = f"FromRead({indices[m.source]})"
                     elif m.source == "Enclave":
-                        loc = "Enclave"
+                        loc = "FromState(S::Enclave)"
                     elif op == "SM2":
                         loc = f"String(R::{m.source},R::ES)"
                     else:
@@ -589,7 +589,7 @@ def generate(
             entries.append(f"Use(L::{loc},A::{a},E::{s},Space::{space})")
     arms = "".join(f"{n}=>{expr}," for expr, n in selectors.items())
     output.write_text(
-        "use crate::x86::{Access as A,ComponentMask as C,Condition,Effects,MaskLayout as M,MemorySpace as Space,Register as R,environment::When as W,memory::{Extent as E,Location as L,Predicate as P,Use}};\n"
+        "use crate::x86::{Access as A,AddressState as S,ComponentMask as C,Condition,Effects,MaskLayout as M,MemorySpace as Space,Register as R,environment::When as W,memory::{Extent as E,Location as L,Predicate as P,Use}};\n"
         f"pub(crate) static GUARDED:[(L,&[W]);{len(guarded)}]=["
         + ",".join(
             f"(L::{loc},&[{','.join('W::' + a for a in when)}])"

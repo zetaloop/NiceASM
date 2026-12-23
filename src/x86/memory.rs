@@ -12,7 +12,15 @@ pub enum MemoryAddress {
     /// Indices of the reads that can directly supply address components.
     FromReads(core::range::Range<usize>),
     /// Selected by processor state retained across instructions, rather than by a read in this summary.
-    FromState(super::StateResource),
+    FromState(AddressState),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AddressState {
+    /// Enclave control structures selected by the processor.
+    Enclave,
+    /// Number of the extended-state component supplying the address.
+    Component(u8),
 }
 
 impl MemoryAddress {
@@ -133,8 +141,7 @@ pub(crate) enum Location {
     Msr(u32, i16),
     InterruptTarget(u8),
     FromRead(u8),
-    FromComponent(u8),
-    Enclave,
+    FromState(AddressState),
     When(u8),
     TaskMap,
     FredStack(Option<u8>, i16, bool),
@@ -697,10 +704,7 @@ impl Effects<'_> {
         let flat_size = env.flat_size();
         let flat = |base, off| implicit(base, R::INVALID, off, flat_size);
         Some(match origin {
-            Location::Enclave => MemoryAddress::FromState(super::StateResource::Enclave),
-            Location::FromComponent(bit) => MemoryAddress::FromState(
-                super::StateResource::ExtendedState(ComponentMask::Fixed(1 << bit)),
-            ),
+            Location::FromState(state) => MemoryAddress::FromState(state),
             Location::FromRead(n) => {
                 let index = uses[..usize::from(n)]
                     .iter()
@@ -798,8 +802,7 @@ impl Effects<'_> {
                 | Location::Stack(_)
                 | Location::Far
                 | Location::FromRead(_)
-                | Location::FromComponent(_)
-                | Location::Enclave
+                | Location::FromState(_)
                 | Location::When(_) => {
                     unreachable!()
                 }

@@ -46,7 +46,9 @@ pub use instruction::{
     AddressTerm, Broadcast, Effects, Error, Instruction, Memory, Modifiers, Operand, RegisterInput,
     RegisterValues, Repeat, Rounding, Snapshot,
 };
-pub use memory::{ControlValue, MaskLayout, MemoryAccess, MemoryAddress, MemoryRange, MemorySpace};
+pub use memory::{
+    AddressState, ControlValue, MaskLayout, MemoryAccess, MemoryAddress, MemoryRange, MemorySpace,
+};
 pub use metadata::{
     Access, Bitness, Condition, Encoding, FlowControl, Opcode, OperandInfo, OperandKind,
     OperandSpec,

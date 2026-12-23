@@ -105,8 +105,6 @@ pub enum StateResource {
     ExtendedControl(StateIndex),
     ProtectionKeys,
     CurrentPrivilegeLevel,
-    /// Protected enclave control structures selected by the processor.
-    Enclave,
     Table(StateTable, StateIndex),
     ExtendedState(ComponentMask),
     /// Activation of the destination context; its registers are not accesses to the issuer's registers.
