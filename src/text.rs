@@ -247,7 +247,11 @@ fn parse<B: Output>(
     let mut args = Vec::new();
     let mut bytes = Vec::new();
     let mut stack = Vec::new();
+    let may_define_labels = source_text.contains(':');
     for scan in [true, false] {
+        if scan && !may_define_labels {
+            continue;
+        }
         for (line, raw) in lines.clone() {
             let mut text = raw.trim_start();
             let error = |text: &str, message| ParseError {
@@ -255,7 +259,7 @@ fn parse<B: Output>(
                 column: raw.len() - text.len() + 1,
                 message,
             };
-            while let Some((name, rest)) = definition(text) {
+            while may_define_labels && let Some((name, rest)) = definition(text) {
                 if scan {
                     if symbols.0.insert(name, block.label()).is_some() {
                         return Err(error(text, "duplicate label"));
