@@ -439,15 +439,16 @@ impl Effects<'_> {
                     elements[slot].certain |= bit;
                 }
             } else {
+                // Without index values, one output covers every possible source in its lane.
+                let sources = region << base;
+                let outputs = if read.is_none() { sources } else { output };
+                pending &= !outputs;
                 if bytes {
-                    indices.certain &= !output;
+                    indices.certain &= !outputs;
                 }
-                elements[2].possible |= region << base;
+                elements[2].possible |= sources;
                 if dual {
                     elements[1].possible = all;
-                }
-                if read.is_none() && !bytes && length == count {
-                    break;
                 }
             }
         }
