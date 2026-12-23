@@ -959,7 +959,7 @@ def rm_name(mem: Form, register: Operand) -> str:
 
 def address_rules(
     encodings: Encodings, variants: dict, specs: dict, codes: dict[str, Definition]
-) -> str:
+) -> dict[str, tuple[str, int | None, bool]]:
     kinds = {}
     addr16: set[str] = set()
     for p in encodings.patterns:
@@ -992,21 +992,10 @@ def address_rules(
                 kind = "Scalar"
             if kinds.setdefault(code, (kind, slot)) != (kind, slot):
                 raise ValueError(f"Conflicting address rules: {code}")
-    groups = defaultdict(list)
-    for code, (kind, slot) in sorted(kinds.items()):
-        addr32 = bool(codes[code].modes & 1) and code not in addr16
-        if (kind, slot, addr32) != ("Scalar", None, False):
-            groups[kind, slot, addr32].append(f"Code::{code}")
-    arms = "\n".join(
-        f"{' | '.join(group)} => (Kind::{kind},{'None' if slot is None else f'Some({slot})'},{str(addr32).lower()}),"
-        for (kind, slot, addr32), group in groups.items()
-    )
-    return (
-        "use super::address::Kind;\n"
-        "pub(crate) fn address_rule(code: Code) -> (Kind, Option<usize>, bool) { match code {\n"
-        + arms
-        + "\n_ => (Kind::Scalar, None, false) } }"
-    )
+    return {
+        code: (kind, slot, bool(codes[code].modes & 1) and code not in addr16)
+        for code, (kind, slot) in kinds.items()
+    }
 
 
 def assembly_sizes(
@@ -1315,7 +1304,7 @@ def write_tables(
         "pub(crate) mod vex;",
         identifiers("Code", names, names),
         layout.emit(names, signatures),
-        address_rules(encodings, variants, specs, codes),
+        "use super::address::Kind;",
         stack_rules(agi, encodings, variants, checks),
         leaves.table_rules(codes, checks, effects.ACCESS),
         identifiers(
@@ -1414,8 +1403,12 @@ def write_tables(
         for index, operand in enumerate(code.operands)
         if operand.kind == "Register"
     )
-    mem_pairs: dict[tuple[int, int], int] = {(0, 0): 0}
-    memory_size_rows = ["0"]
+    addresses = address_rules(encodings, variants, specs, codes)
+    scalar = ("Scalar", None, False)
+    memory_forms: dict[tuple[int, int, tuple[str, int | None, bool]], int] = {
+        (0, 0, scalar): 0
+    }
+    memory_rows = ["0"]
     for name in names[1:]:
         code = codes[name]
         value_slots = max(
@@ -1468,8 +1461,8 @@ def write_tables(
             elif operand.memory is not None:
                 base_mem = operand.memory.bits // 8
         normal, broadcast = tuple_sizes.get(name, (0, 0))
-        mem_pair = (base_mem or normal, broadcast)
-        memory_size_rows.append(str(mem_pairs.setdefault(mem_pair, len(mem_pairs))))
+        memory_form = (base_mem or normal, broadcast, addresses.get(name, scalar))
+        memory_rows.append(str(memory_forms.setdefault(memory_form, len(memory_forms))))
         encoding = ("Legacy", "Vex", "Evex", "Xop")[code.opcode.space]
         mnemonic_rows.append(f"Mnemonic::{identifier(code.mnemonic)}")
         isa_rows.append(f"IsaSet::{identifier(code.isa_set)}")
@@ -1488,8 +1481,8 @@ def write_tables(
         )
         encoder_rows.append(str(encoders[name] | (literal_form << encoder_bits)))
         operand_list_rows.append(f"({sequences[operands]}, {len(operands)})")
-    if len(mem_pairs) > 256:
-        raise ValueError(f"Memory size table overflow: {len(mem_pairs)}")
+    if len(memory_forms) > 256:
+        raise ValueError(f"Memory form table overflow: {len(memory_forms)}")
     mem_buckets: dict[tuple, set[int]] = defaultdict(set)
     mem_keys_by_code: dict[str, list[tuple]] = {}
     for name in names[1:]:
@@ -1587,11 +1580,17 @@ def write_tables(
             f"pub(crate) static FMT_FLAGS: [u8; {count}] = ["
             + ", ".join(fmt_rows)
             + "];",
-            f"pub(crate) static MEMORY_SIZE_PAIRS: [(u16, u16); {len(mem_pairs)}] = ["
-            + ", ".join(f"({a}, {b})" for a, b in mem_pairs)
+            f"pub(crate) static MEMORY_SIZE_PAIRS: [(u16, u16); {len(memory_forms)}] = ["
+            + ", ".join(f"({a}, {b})" for a, b, _ in memory_forms)
             + "];",
-            f"pub(crate) static MEMORY_SIZES: [u8; {count}] = ["
-            + ", ".join(memory_size_rows)
+            f"pub(crate) static ADDRESS_RULES: [(Kind, Option<u8>, bool); {len(memory_forms)}] = ["
+            + ", ".join(
+                f"(Kind::{kind},{'None' if slot is None else f'Some({slot})'},{str(addr32).lower()})"
+                for _, _, (kind, slot, addr32) in memory_forms
+            )
+            + "];",
+            f"pub(crate) static MEMORY_FORMS: [u8; {count}] = ["
+            + ", ".join(memory_rows)
             + "];",
             f"pub(crate) static REGISTER_SETS: [[u64; {words}]; {len(bitmaps)}] = ["
             + ",\n".join(bitmaps)

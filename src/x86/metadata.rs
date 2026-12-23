@@ -302,8 +302,13 @@ impl Code {
     }
 
     #[inline]
+    pub(super) const fn memory_form(self) -> usize {
+        generated::MEMORY_FORMS[self.0 as usize] as usize
+    }
+
+    #[inline]
     pub(crate) const fn memory_sizes(self) -> (u16, u16) {
-        generated::MEMORY_SIZE_PAIRS[generated::MEMORY_SIZES[self.0 as usize] as usize]
+        generated::MEMORY_SIZE_PAIRS[self.memory_form()]
     }
 
     #[inline]

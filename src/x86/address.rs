@@ -71,11 +71,13 @@ impl Instruction {
         }
     }
 
+    #[inline(always)]
     pub(super) fn address_form(&self, code: Bitness) -> (Kind, Bitness) {
-        let (kind, size_operand, requires_addr32) = generated::address_rule(self.code());
+        let (kind, size_operand, requires_addr32) =
+            generated::ADDRESS_RULES[self.code().memory_form()];
         let size = self
             .address_size()
-            .or_else(|| size_operand.and_then(|i| register_size(self.registers[i])))
+            .or_else(|| size_operand.and_then(|i| register_size(self.registers[usize::from(i)])))
             .or_else(|| self.register_size())
             .unwrap_or(if requires_addr32 && code == Bitness::Bits16 {
                 Bitness::Bits32
@@ -86,7 +88,7 @@ impl Instruction {
     }
 
     /// Returns the address of an explicit memory or address-generation operand.
-    #[inline]
+    #[inline(always)]
     pub fn address(&self, operand: usize, env: impl Into<Environment>) -> Option<Address> {
         if operand >= self.header.layout.count.into() || !self.memory_operand(operand) {
             return None;

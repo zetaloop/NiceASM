@@ -362,6 +362,7 @@ impl Effects<'_> {
         self.instruction.address_size().unwrap_or(self.env.code)
     }
 
+    #[inline]
     fn data(
         self,
         data: Register,
@@ -399,6 +400,7 @@ impl Effects<'_> {
         (kind, width)
     }
 
+    #[inline]
     fn index(&self, access: Access, limit: u8, lanes: u64) -> Option<RegisterAccess> {
         let i = self.instruction;
         let register = i.index;
