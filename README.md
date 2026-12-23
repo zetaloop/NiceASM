@@ -1,4 +1,4 @@
-# NiceASM
+# <img height="80" alt="NiceASM" src="https://raw.githubusercontent.com/zetaloop/NiceASM/HEAD/niceasm.svg" />
 
 NiceASM is a `no_std` Rust library for decoding, editing, assembling and relocating x86 and Arm machine code.
 
