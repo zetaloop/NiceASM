@@ -1,0 +1,21 @@
+name: Prepare NiceASM
+description: Generate instruction tables from the pinned source revisions
+outputs:
+  tag:
+    description: Release tag for the package version
+    value: ${{ steps.generate.outputs.tag }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.15"
+    - id: generate
+      shell: bash
+      run: |
+        rustup update --no-self-update stable
+        rustup component add rustfmt clippy
+        python prepare.py
+        git diff --exit-code
+        version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+        echo "tag=v$version" >> "$GITHUB_OUTPUT"

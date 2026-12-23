@@ -1,0 +1,77 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Release mode
+        type: choice
+        options: [dryrun, draft]
+        default: dryrun
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    outputs:
+      tag: ${{ steps.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        id: prepare
+      - name: Check feature selection
+        run: |
+          cargo check --locked
+          cargo check --locked --no-default-features
+          cargo check --locked --no-default-features --features aarch32
+          cargo check --locked --no-default-features --features aarch64
+      - name: Check public examples
+        run: cargo test --locked --all-features --doc
+      - name: Check library
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --locked --all-features --all-targets
+          cargo doc --locked --all-features --no-deps
+          cargo build --locked --all-features
+          rustdoc --edition=2024 --test README.md --extern niceasm=target/debug/libniceasm.rlib -L dependency=target/debug/deps
+      - name: Package generated sources
+        if: runner.os == 'Linux'
+        run: cargo package --locked --all-features --allow-dirty
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: crate
+          path: target/package/*.crate
+          if-no-files-found: error
+
+  draft:
+    needs: check
+    if: github.event_name == 'push' || inputs.mode == 'draft'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: crate
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          test "$GITHUB_REF_TYPE" != tag || test "$GITHUB_REF_NAME" = "$TAG"
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$TAG" ./*.crate --verify-tag --draft --title "$TAG"
