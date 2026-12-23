@@ -164,7 +164,7 @@ def emit(names: list[str], signatures: dict[str, Shape]) -> str:
     positions = {slots.index("Memory") for slots in options if "Memory" in slots}
     text = [
         "impl OperandLayout {",
-        "#[inline] pub(crate) fn memory_index(&self)->Option<usize>{match self.slots{",
+        "#[inline] pub(crate) const fn memory_index(&self)->Option<usize>{match self.slots{",
         *(f"[{'_,' * i}Slot::Memory,..]=>Some({i})," for i in sorted(positions)),
         "_=>None,}}",
     ]

@@ -1,12 +1,3 @@
-macro_rules! pass {
-    ($e:expr) => {
-        match $e {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        }
-    };
-}
-
 macro_rules! field {
     ($e:expr) => {
         match $e {

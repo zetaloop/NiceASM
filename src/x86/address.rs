@@ -42,25 +42,21 @@ pub struct Address {
     element: usize,
 }
 
-pub(super) fn register_size(reg: Register) -> Option<Bitness> {
-    [
-        (Register::AX, 8, Bitness::Bits16),
-        (Register::EAX, 32, Bitness::Bits32),
-        (Register::RAX, 32, Bitness::Bits64),
-    ]
-    .into_iter()
-    .find_map(|(bank, n, bits)| (bank.0..bank.0 + n).contains(&reg.0).then_some(bits))
-    .or(match reg {
+pub(super) const fn register_size(reg: Register) -> Option<Bitness> {
+    match reg {
         Register::EIP => Some(Bitness::Bits32),
         Register::RIP => Some(Bitness::Bits64),
+        r if r.0.wrapping_sub(Register::AX.0) < 8 => Some(Bitness::Bits16),
+        r if r.0.wrapping_sub(Register::EAX.0) < 32 => Some(Bitness::Bits32),
+        r if r.0.wrapping_sub(Register::RAX.0) < 32 => Some(Bitness::Bits64),
         _ => None,
-    })
+    }
 }
 
 impl Instruction {
-    pub(super) fn default_segment(&self) -> Register {
+    pub(super) const fn default_segment(&self) -> Register {
         if matches!(self.base, Register::BP | Register::EBP | Register::ESP)
-            || self.index == Register::BP
+            || matches!(self.index, Register::BP)
         {
             Register::SS
         } else {
@@ -68,8 +64,11 @@ impl Instruction {
         }
     }
 
-    pub(super) fn register_size(&self) -> Option<Bitness> {
-        register_size(self.base).or_else(|| register_size(self.index))
+    pub(super) const fn register_size(&self) -> Option<Bitness> {
+        match register_size(self.base) {
+            Some(n) => Some(n),
+            None => register_size(self.index),
+        }
     }
 
     pub(super) fn address_form(&self, code: Bitness) -> (Kind, Bitness) {

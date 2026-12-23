@@ -38,7 +38,7 @@ pub(crate) struct Fields {
 }
 
 impl Fields {
-    pub(crate) fn new(form: &Encoding) -> Self {
+    pub(crate) const fn new(form: &Encoding) -> Self {
         Self {
             r: form.group >> 3,
             b: form.group & 7,
@@ -54,32 +54,37 @@ impl Fields {
     }
 
     #[inline]
-    pub(crate) fn number(
+    pub(crate) const fn number(
         &mut self,
         r: Register,
         bank: Register,
         count: u8,
         bits: Bitness,
     ) -> Result<u8, EncodeError> {
-        let count = if bits == Bitness::Bits64 {
+        let count = if matches!(bits, Bitness::Bits64) || count < 8 {
             count
         } else {
-            count.min(8)
+            8
         };
-        if bank == Register::AL {
+        if bank.0 == Register::AL.0 {
             return self.byte_number(r, count, bits);
         }
-        number(r, bank, count).ok_or(EncodeError::Operands)
+        Ok(need!(number(r, bank, count), Operands))
     }
 
-    fn byte_number(&mut self, r: Register, count: u8, bits: Bitness) -> Result<u8, EncodeError> {
+    const fn byte_number(
+        &mut self,
+        r: Register,
+        count: u8,
+        bits: Bitness,
+    ) -> Result<u8, EncodeError> {
         if let Some(n) = number(r, Register::AH, 4) {
             self.high_byte = true;
             return Ok(4 + n);
         }
-        let n = number(r, Register::AL, count).ok_or(EncodeError::Operands)?;
-        if (4..8).contains(&n) {
-            if bits != Bitness::Bits64 {
+        let n = need!(number(r, Register::AL, count), Operands);
+        if n >= 4 && n < 8 {
+            if !matches!(bits, Bitness::Bits64) {
                 return Err(EncodeError::Operands);
             }
             self.rex_byte = true;
@@ -87,41 +92,47 @@ impl Fields {
         Ok(n)
     }
 
-    pub(crate) fn mapped(
+    pub(crate) const fn mapped(
         reg: Register,
         registers: &[Register],
         bits: Bitness,
     ) -> Result<u8, EncodeError> {
-        let count = if bits == Bitness::Bits64 {
-            registers.len()
-        } else {
-            registers.len().min(8)
-        };
-        registers[..count]
-            .iter()
-            .position(|&r| r == reg && r != Register::INVALID)
-            .map(|n| n as u8)
-            .ok_or(EncodeError::Operands)
+        let mut n = 0;
+        while n < registers.len() && (matches!(bits, Bitness::Bits64) || n < 8) {
+            if registers[n].0 == reg.0 && reg.0 != Register::INVALID.0 {
+                return Ok(n as u8);
+            }
+            n += 1;
+        }
+        Err(EncodeError::Operands)
     }
 
-    pub(crate) fn addr_number(&mut self, r: Register, bits: Bitness) -> Result<u8, EncodeError> {
+    pub(crate) const fn addr_number(
+        &mut self,
+        r: Register,
+        bits: Bitness,
+    ) -> Result<u8, EncodeError> {
         let (bank, count, size) = match register_size(r) {
             Some(Bitness::Bits16) => (Register::AX, 8, Bitness::Bits16),
             Some(Bitness::Bits32) => (
                 Register::EAX,
-                if bits == Bitness::Bits64 { 32 } else { 8 },
+                if matches!(bits, Bitness::Bits64) {
+                    32
+                } else {
+                    8
+                },
                 Bitness::Bits32,
             ),
-            Some(Bitness::Bits64) if bits == Bitness::Bits64 => {
+            Some(Bitness::Bits64) if matches!(bits, Bitness::Bits64) => {
                 (Register::RAX, 32, Bitness::Bits64)
             }
             _ => return Err(EncodeError::Operands),
         };
         self.addr_size = Some(size);
-        number(r, bank, count).ok_or(EncodeError::Operands)
+        Ok(need!(number(r, bank, count), Operands))
     }
 
-    pub(crate) fn addr_fixed(&mut self, r: Register) -> Result<(), EncodeError> {
+    pub(crate) const fn addr_fixed(&mut self, r: Register) -> Result<(), EncodeError> {
         self.addr_size = Some(match r {
             Register::AX => Bitness::Bits16,
             Register::EAX => Bitness::Bits32,
@@ -131,23 +142,23 @@ impl Fields {
         Ok(())
     }
 
-    pub(crate) fn far(&mut self, val: u64, width: u8) -> Result<(), EncodeError> {
+    pub(crate) const fn far(&mut self, val: u64, width: u8) -> Result<(), EncodeError> {
         let offset = val as u32;
         let segment = val >> 32;
-        if width == 4 && offset > u32::from(u16::MAX) {
+        if width == 4 && offset > u16::MAX as u32 {
             return Err(EncodeError::Operands);
         }
         self.imm = if width == 4 {
-            u64::from(offset) | (segment << 16)
+            (offset as u64) | (segment << 16)
         } else {
-            u64::from(offset) | (segment << 32)
+            (offset as u64) | (segment << 32)
         };
         Ok(())
     }
 }
 
 #[inline]
-pub(super) fn encode(
+pub(super) const fn encode(
     form: &Encoding,
     bits: Bitness,
     inst: &Instruction,
@@ -155,7 +166,7 @@ pub(super) fn encode(
     buf: &mut super::Buffer,
 ) -> Result<usize, EncodeError> {
     let mut f = Fields::new(form);
-    legacy::fields(form, bits, inst, &mut f)?;
+    pass!(legacy::fields(form, bits, inst, &mut f));
     let lock = inst.has_lock();
     let rep = inst.repeat_prefix();
     if inst.has_evex_modifiers()
@@ -164,7 +175,7 @@ pub(super) fn encode(
     {
         return Err(EncodeError::Modifiers);
     }
-    let memory = f.memory.then_some(inst);
+    let memory = if f.memory { Some(inst) } else { None };
     let allowed = match (form.extra >> 3) & 7 {
         1 => 0b110,
         2 if f.memory => 0b110,
@@ -172,33 +183,16 @@ pub(super) fn encode(
         4 => 0b011,
         _ => 0b111,
     };
-    let requested = match (inst.address_size(), f.addr_size) {
-        (Some(a), Some(b)) if a != b => return Err(EncodeError::Address),
-        (a, b) => a
-            .or(b)
-            .or_else(|| memory.and_then(Instruction::register_size)),
-    };
-    let size = match requested {
-        Some(s) => s,
-        None if allowed & (1 << (bits as u8)) != 0 => bits,
-        None => Bitness::Bits32,
-    };
-    if allowed & (1 << (size as u8)) == 0
-        || matches!(
-            (bits, size),
-            (Bitness::Bits64, Bitness::Bits16)
-                | (Bitness::Bits16 | Bitness::Bits32, Bitness::Bits64)
-        )
-    {
-        return Err(EncodeError::Address);
-    }
+    let size = pass!(inst.encoding_size(bits, f.memory, f.addr_size, allowed));
     let segment = if inst.has_segment_prefix() {
         let segment = inst.segment();
         let notrack = inst.notrack();
         let indirect = form.flags & Encoding::NOTRACK != 0;
-        if notrack || (indirect && segment == Register::DS) {
+        if notrack || (indirect && segment.0 == Register::DS.0) {
             // Outside 64-bit mode, 3E also overrides an implicit SS.
-            let ss = bits != Bitness::Bits64 && f.memory && inst.default_segment() == Register::SS;
+            let ss = !matches!(bits, Bitness::Bits64)
+                && f.memory
+                && inst.default_segment().0 == Register::SS.0;
             match (segment, notrack) {
                 (Register::DS, false) if !ss => None,
                 (Register::DS, true) if indirect => Some(0x3e),
@@ -206,7 +200,7 @@ pub(super) fn encode(
                 _ => return Err(EncodeError::Modifiers),
             }
         } else {
-            super::segment_byte(segment, bits, 0)?
+            pass!(super::segment_byte(segment, bits, 0))
         }
     } else {
         None
@@ -221,28 +215,39 @@ pub(super) fn encode(
     if let Some(m) = memory {
         if form.flags & Encoding::MOFFS != 0 {
             width = size.bits() / 8;
-            if m.base != Register::INVALID || m.index != Register::INVALID || m.scale_bits() != 0 {
+            if m.base.0 != Register::INVALID.0
+                || m.index.0 != Register::INVALID.0
+                || m.scale_bits() != 0
+            {
                 return Err(EncodeError::Address);
             }
             let offset = m.displacement();
             if (m.displacement_size() != 0 && m.displacement_size() != width)
-                || (width == 2 && i16::try_from(offset).is_err() && u16::try_from(offset).is_err())
-                || (width == 4 && i32::try_from(offset).is_err() && u32::try_from(offset).is_err())
+                || (width == 2 && (offset < i16::MIN as i64 || offset > u16::MAX as i64))
+                || (width == 4 && (offset < i32::MIN as i64 || offset > u32::MAX as i64))
             {
                 return Err(EncodeError::Displacement);
             }
             displacement = offset as u64;
         } else {
             if form.flags & Encoding::NO_RIP != 0
-                && bits == Bitness::Bits64
+                && matches!(bits, Bitness::Bits64)
                 && matches!(m.base, Register::RIP | Register::EIP)
             {
                 return Err(EncodeError::Address);
             }
-            let force_sib = f.mem_b && f.b & 7 == 4 && size != Bitness::Bits16;
-            let a = Address::new(bits, size, m, Register::INVALID, force_sib, 32, 1)?;
+            let force_sib = f.mem_b && f.b & 7 == 4 && !matches!(size, Bitness::Bits16);
+            let a = pass!(Address::new(
+                bits,
+                size,
+                m,
+                Register::INVALID,
+                force_sib,
+                32,
+                1
+            ));
             if f.mem_b {
-                let gpr_base = size != Bitness::Bits16
+                let gpr_base = !matches!(size, Bitness::Bits16)
                     && !matches!(m.base, Register::INVALID | Register::RIP | Register::EIP);
                 if (f.b & 7) != (a.mr & 7) || (gpr_base && (f.b >> 3) != a.b) {
                     return Err(EncodeError::Operands);
@@ -259,13 +264,13 @@ pub(super) fn encode(
             displacement = a.disp;
         }
     }
-    let prefix = legacy::SIZES[usize::from(form.size)][bits as usize];
+    let prefix = legacy::SIZES[form.size as usize][bits as usize];
     let rex = ((prefix & 2) << 2) | ((f.r >> 3 & 1) << 2) | ((x >> 3 & 1) << 1) | (b >> 3 & 1);
     let high = ((f.r >> 4) << 6) | ((x >> 4) << 5) | ((b >> 4) << 4);
     let rex_len = if high != 0 || form.flags & Encoding::REQUIRE_REX2 != 0 {
         2
     } else {
-        usize::from(rex != 0 || f.rex_byte)
+        (rex != 0 || f.rex_byte) as usize
     };
     if (rex_len != 0 && f.high_byte) || (rex_len == 2 && form.flags & Encoding::REX2 == 0) {
         return Err(EncodeError::Operands);
@@ -290,7 +295,7 @@ pub(super) fn encode(
         buf[n] = 0x66;
         n += 1;
     }
-    if size != bits {
+    if size as u8 != bits as u8 {
         buf[n] = 0x67;
         n += 1;
     }
@@ -307,7 +312,7 @@ pub(super) fn encode(
             buf[n] = 0x0f;
             n += 1;
             if opcode.map >= 2 {
-                buf[n] = [0x38, 0x3a, 0x0f][usize::from(opcode.map - 2)];
+                buf[n] = [0x38, 0x3a, 0x0f][(opcode.map - 2) as usize];
                 n += 1;
             }
         }
@@ -325,10 +330,10 @@ pub(super) fn encode(
         n += 1;
     }
     let disp_pos = n;
-    buf[n..n + 8].copy_from_slice(&displacement.to_le_bytes());
-    n += usize::from(width);
-    buf[n..n + 8].copy_from_slice(&f.imm.to_le_bytes());
-    n += usize::from(form.imm);
+    super::put(buf, n, &displacement.to_le_bytes());
+    n += width as usize;
+    super::put(buf, n, &f.imm.to_le_bytes());
+    n += form.imm as usize;
     if form.flags & Encoding::IMM2 != 0 {
         buf[n] = f.imm2;
         n += 1;
@@ -340,9 +345,13 @@ pub(super) fn encode(
     if n > 15 {
         return Err(EncodeError::TooLong);
     }
-    if relative != Register::INVALID {
-        let rel = super::displacement(relative, displacement, ip.wrapping_add(n as u64))? as u32;
-        buf[disp_pos..disp_pos + 4].copy_from_slice(&rel.to_le_bytes());
+    if relative.0 != Register::INVALID.0 {
+        let rel = pass!(super::displacement(
+            relative,
+            displacement,
+            ip.wrapping_add(n as u64)
+        )) as u32;
+        super::put(buf, disp_pos, &rel.to_le_bytes());
     }
     Ok(n)
 }

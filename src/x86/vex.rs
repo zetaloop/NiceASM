@@ -29,16 +29,16 @@ impl Form {
     pub(crate) const IMMEDIATE: u8 = 8;
 
     #[inline(always)]
-    pub(crate) fn bank(&self, slot: usize) -> Register {
-        BANKS[usize::from((self.banks >> (slot << 2)) & 7)]
+    pub(crate) const fn bank(&self, slot: usize) -> Register {
+        BANKS[((self.banks >> (slot << 2)) & 7) as usize]
     }
 
     #[inline(always)]
-    pub(crate) fn index_bank(&self) -> Register {
-        BANKS[usize::from(self.index & 7)]
+    pub(crate) const fn index_bank(&self) -> Register {
+        BANKS[(self.index & 7) as usize]
     }
 
-    pub(crate) fn distinct(&self, instruction: &Instruction) -> bool {
+    pub(crate) const fn distinct(&self, instruction: &Instruction) -> bool {
         if self.flags & Self::DISTINCT == 0 {
             return true;
         }
@@ -48,7 +48,7 @@ impl Form {
         } else {
             b
         };
-        let [a, b, c] = [a, b, c].map(Register::vector_root);
+        let (a, b, c) = (a.vector_root().0, b.vector_root().0, c.vector_root().0);
         a != b && a != c && b != c
     }
 }

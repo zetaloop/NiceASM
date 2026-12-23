@@ -1,3 +1,12 @@
+macro_rules! need {
+    ($e:expr, $err:ident) => {
+        match $e {
+            Some(v) => v,
+            None => return Err($crate::x86::EncodeError::$err),
+        }
+    };
+}
+
 mod address;
 mod assembler;
 mod block;

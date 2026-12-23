@@ -323,7 +323,7 @@ class Emitter:
                 f"pub(crate) const BANK_COUNT:usize={bank_count};",
                 f"pub(crate) static ENCODINGS:[Encoding;{len(data)}]=[{','.join(data)}];",
                 f"pub(crate) static SIZES:[[u8;3];{len(sizes)}]={[list(s) for s in sizes]};",
-                "pub(crate) fn fields(form:&Encoding,bits:Bitness,inst:&Instruction,f:&mut Fields)->Result<(),EncodeError>{",
+                "pub(crate) const fn fields(form:&Encoding,bits:Bitness,inst:&Instruction,f:&mut Fields)->Result<(),EncodeError>{",
                 "match form.shape {",
             ]
         )
@@ -347,34 +347,38 @@ class Emitter:
                     )
                     value += 1
                 elif field == "Imm":
-                    text.append(f"f.imm=inst.encoded_literal(bits,{value})?;")
+                    text.append(f"f.imm=pass!(inst.encoded_literal(bits,{value}));")
                     value += 1
                 elif field == "Imm2":
-                    text.append(f"f.imm2=inst.encoded_literal(bits,{value})? as u8;")
+                    text.append(
+                        f"f.imm2=pass!(inst.encoded_literal(bits,{value})) as u8;"
+                    )
                     value += 1
                 elif field == "Far":
-                    text.append(f"f.far(inst.values[{value}],form.imm)?;")
+                    text.append(f"pass!(f.far(inst.values[{value}],form.imm));")
                     value += 1
                 elif field == "Absolute":
                     text.append(f"f.imm=inst.values[{value}];")
                     value += 1
                 elif field == "AddrFixed":
-                    text.append(f"f.addr_fixed(inst.registers[{i}])?;")
+                    text.append(f"pass!(f.addr_fixed(inst.registers[{i}]));")
                 elif field in ("AddrR", "AddrB"):
                     dst = "r" if field == "AddrR" else "b"
-                    text.append(f"f.{dst}=f.addr_number(inst.registers[{i}],bits)?;")
+                    text.append(
+                        f"f.{dst}=pass!(f.addr_number(inst.registers[{i}],bits));"
+                    )
                 else:
                     reg = f"form.banks[{bank}]"
                     bank += 1
                     if field == "Fixed":
                         text.append(
-                            f"if inst.registers[{i}]!={reg} {{return Err(EncodeError::Operands);}}"
+                            f"if inst.registers[{i}].0!={reg}.0 {{return Err(EncodeError::Operands);}}"
                         )
                         continue
                     get = (
-                        f"f.number(inst.registers[{i}],{reg},{mask + 1},bits)?"
+                        f"f.number(inst.registers[{i}],{reg},{mask + 1},bits)"
                         if not tab
-                        else f"Fields::mapped(inst.registers[{i}],&REGISTERS_{tab},bits)?"
+                        else f"Fields::mapped(inst.registers[{i}],&REGISTERS_{tab},bits)"
                     )
                     dst = {
                         "B": "b",
@@ -384,14 +388,14 @@ class Emitter:
                         "Op": "op",
                         "OpNonZero": "op",
                     }[field]
-                    write = f"f.{dst}={get};"
+                    write = f"f.{dst}=pass!({get});"
                     if field == "OpNonZero":
                         write += "if f.op==0 {return Err(EncodeError::Operands);}"
                     text.append(
                         f"if !f.memory {{ {write} }}" if field == "Rm" else write
                     )
             text.append("},")
-        text.append('_=>unreachable!("invalid operand layout"), } Ok(()) }')
+        text.append("_=>unreachable!(), } Ok(()) }")
         body, ids = spelling_rules(spellings)
         text.append(
             "pub(crate) fn spelling(code:Code,bits:Bitness,memory:bool,rex2:bool,mr:u8,options:&crate::x86::DecoderOptions)->(u16,u8){"

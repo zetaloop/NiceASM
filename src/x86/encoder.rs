@@ -21,7 +21,7 @@ pub(crate) struct Literal {
 }
 
 impl Literal {
-    fn interpret(value: u64, width: i8) -> u64 {
+    const fn interpret(value: u64, width: i8) -> u64 {
         let shift = 64 - width.unsigned_abs();
         let low = value << shift;
         let signed = ((low as i64) >> shift) as u64;
@@ -42,11 +42,11 @@ impl Literal {
         }
     }
 
-    pub(super) fn value(&self, value: u64, bits: Bitness) -> u64 {
+    pub(super) const fn value(&self, value: u64, bits: Bitness) -> u64 {
         Self::interpret(value, self.widths[bits as usize])
     }
 
-    fn encode(&self, value: u64, bits: Bitness) -> Result<u64, EncodeError> {
+    const fn encode(&self, value: u64, bits: Bitness) -> Result<u64, EncodeError> {
         let width = self.widths[bits as usize];
         let shift = 64 - self.field;
         let field = value << shift;
@@ -68,12 +68,12 @@ impl Code {
     pub(super) const EVEX_START: usize = Self::VEX_START + vex::FORMS.len();
 
     #[inline]
-    pub(super) fn encoding_index(self) -> Option<usize> {
+    pub(super) const fn encoding_index(self) -> Option<usize> {
         ((ENCODERS[self.0 as usize] as usize) & ((1 << ENCODER_BITS) - 1)).checked_sub(1)
     }
 
     #[inline]
-    pub(super) fn literals(self) -> &'static [Literal] {
+    pub(super) const fn literals(self) -> &'static [Literal] {
         LITERALS[(ENCODERS[self.0 as usize] >> ENCODER_BITS) as usize]
     }
 
@@ -84,7 +84,42 @@ impl Code {
 
 impl Instruction {
     #[inline]
-    pub(super) fn encoded_literal(&self, bits: Bitness, index: usize) -> Result<u64, EncodeError> {
+    const fn encoding_size(
+        &self,
+        bits: Bitness,
+        memory: bool,
+        operand: Option<Bitness>,
+        allowed: u8,
+    ) -> Result<Bitness, EncodeError> {
+        let requested = match (self.address_size(), operand) {
+            (Some(a), Some(b)) if a as u8 != b as u8 => return Err(EncodeError::Address),
+            (Some(a), _) | (_, Some(a)) => Some(a),
+            _ if memory => self.register_size(),
+            _ => None,
+        };
+        let size = match requested {
+            Some(s) => s,
+            None if allowed & (1 << bits as u8) != 0 => bits,
+            None => Bitness::Bits32,
+        };
+        if allowed & (1 << size as u8) == 0
+            || matches!(
+                (bits, size),
+                (Bitness::Bits64, Bitness::Bits16)
+                    | (Bitness::Bits16 | Bitness::Bits32, Bitness::Bits64)
+            )
+        {
+            return Err(EncodeError::Address);
+        }
+        Ok(size)
+    }
+
+    #[inline]
+    pub(super) const fn encoded_literal(
+        &self,
+        bits: Bitness,
+        index: usize,
+    ) -> Result<u64, EncodeError> {
         self.code().literals()[index].encode(self.values[index], bits)
     }
 
@@ -127,9 +162,22 @@ impl fmt::Display for EncodeError {
 }
 impl core::error::Error for EncodeError {}
 
-pub(super) fn number(reg: Register, bank: Register, count: u8) -> Option<u8> {
-    let n = reg.0.checked_sub(bank.0)?;
-    (n < u16::from(count)).then_some(n as u8)
+pub(super) const fn number(reg: Register, bank: Register, count: u8) -> Option<u8> {
+    let n = reg.0.wrapping_sub(bank.0);
+    if n < count as u16 {
+        Some(n as u8)
+    } else {
+        None
+    }
+}
+
+#[inline]
+const fn put<const N: usize>(out: &mut Buffer, pos: usize, bytes: &[u8; N]) {
+    out.split_at_mut(pos)
+        .1
+        .split_at_mut(N)
+        .0
+        .copy_from_slice(bytes)
 }
 
 struct Address {
@@ -142,22 +190,25 @@ struct Address {
     relative: Register,
 }
 
-pub(super) fn disp8(value: i64, scale: i64) -> Option<i8> {
-    (value % scale == 0)
-        .then(|| i8::try_from(value / scale).ok())
-        .flatten()
+pub(super) const fn disp8(value: i64, scale: i64) -> Option<i8> {
+    let d = value / scale;
+    if value % scale == 0 && d as i8 as i64 == d {
+        Some(d as i8)
+    } else {
+        None
+    }
 }
 
-pub(super) fn address_delta(value: i64, size: Bitness) -> i64 {
+pub(super) const fn address_delta(value: i64, size: Bitness) -> i64 {
     match size {
-        Bitness::Bits16 if u16::try_from(value).is_ok() => value as i16 as i64,
-        Bitness::Bits32 if u32::try_from(value).is_ok() => value as i32 as i64,
+        Bitness::Bits16 if value as u16 as i64 == value => value as i16 as i64,
+        Bitness::Bits32 if value as u32 as i64 == value => value as i32 as i64,
         _ => value,
     }
 }
 
 impl Address {
-    fn new(
+    const fn new(
         bits: Bitness,
         size: Bitness,
         m: &Instruction,
@@ -167,13 +218,13 @@ impl Address {
         disp_scale: i64,
     ) -> Result<Self, EncodeError> {
         let none = Register::INVALID;
-        let long = bits == Bitness::Bits64;
+        let long = matches!(bits, Bitness::Bits64);
         let scale = m.scale_bits();
-        if m.index == none && (scale != 0 || vsib != none) {
+        if m.index.0 == none.0 && (scale != 0 || vsib.0 != none.0) {
             return Err(EncodeError::Address);
         }
-        let (rm, sib, b, x, absolute, need_disp, relative) = if size == Bitness::Bits16 {
-            if vsib != none || force_sib || scale != 0 {
+        let (rm, sib, b, x, absolute, need_disp, relative) = if matches!(size, Bitness::Bits16) {
+            if vsib.0 != none.0 || force_sib || scale != 0 {
                 return Err(EncodeError::Address);
             }
             use Register as R;
@@ -193,51 +244,65 @@ impl Address {
                 None,
                 0,
                 0,
-                m.base == none && m.index == none,
+                m.base.0 == none.0 && m.index.0 == none.0,
                 rm == 6,
                 none,
             )
         } else if matches!(m.base, Register::RIP | Register::EIP) {
-            if !long || register_size(m.base) != Some(size) || m.index != none || force_sib {
+            if !long
+                || !matches!(register_size(m.base), Some(b) if b as u8 == size as u8)
+                || m.index.0 != none.0
+                || force_sib
+            {
                 return Err(EncodeError::Address);
             }
             (5, None, 0, 0, true, false, m.base)
         } else {
-            let bank = if size == Bitness::Bits64 {
+            let bank = if matches!(size, Bitness::Bits64) {
                 Register::RAX
             } else {
                 Register::EAX
             };
             let count = if long { gprs } else { 8 };
-            let b = if m.base == none {
+            let b = if m.base.0 == none.0 {
                 5
             } else {
-                number(m.base, bank, count).ok_or(EncodeError::Address)?
+                need!(number(m.base, bank, count), Address)
             };
-            let x = if m.index == none {
+            let x = if m.index.0 == none.0 {
                 4
             } else {
-                let i = number(m.index, if vsib == none { bank } else { vsib }, count)
-                    .ok_or(EncodeError::Address)?;
-                if vsib == none && i == 4 {
+                let i = need!(
+                    number(m.index, if vsib.0 == none.0 { bank } else { vsib }, count),
+                    Address
+                );
+                if vsib.0 == none.0 && i == 4 {
                     return Err(EncodeError::Address);
                 }
                 i
             };
-            let sib = (m.index != none || b & 7 == 4 || (m.base == none && long) || force_sib)
-                .then_some(scale << 6 | (x & 7) << 3 | (b & 7));
+            let sib =
+                if m.index.0 != none.0 || b & 7 == 4 || (m.base.0 == none.0 && long) || force_sib {
+                    Some(scale << 6 | (x & 7) << 3 | (b & 7))
+                } else {
+                    None
+                };
             (
                 if sib.is_some() { 4 } else { b & 7 },
                 sib,
                 b >> 3,
                 x >> 3,
-                m.base == none,
+                m.base.0 == none.0,
                 b & 7 == 5,
                 none,
             )
         };
-        let full = if size == Bitness::Bits16 { 2 } else { 4 };
-        let d = if relative == none {
+        let full = if matches!(size, Bitness::Bits16) {
+            2
+        } else {
+            4
+        };
+        let d = if relative.0 == none.0 {
             address_delta(m.displacement(), size)
         } else {
             m.displacement()
@@ -252,10 +317,10 @@ impl Address {
             n if n == full => full,
             _ => return Err(EncodeError::Displacement),
         };
-        if relative == none && width == full {
+        if relative.0 == none.0 && width == full {
             let fits = match size {
-                Bitness::Bits16 => i16::try_from(d).is_ok(),
-                Bitness::Bits32 | Bitness::Bits64 => i32::try_from(d).is_ok(),
+                Bitness::Bits16 => d as i16 as i64 == d,
+                Bitness::Bits32 | Bitness::Bits64 => d as i32 as i64 == d,
             };
             if !fits {
                 return Err(EncodeError::Displacement);
@@ -285,7 +350,7 @@ impl Address {
     }
 }
 
-pub(super) fn segment_byte(
+pub(super) const fn segment_byte(
     segment: Register,
     bits: Bitness,
     hints: u8,
@@ -294,23 +359,27 @@ pub(super) fn segment_byte(
         Register::INVALID => None,
         Register::FS => Some(0x64),
         Register::GS => Some(0x65),
-        Register::CS if bits != Bitness::Bits64 || hints & 1 != 0 => Some(0x2e),
-        Register::DS if bits != Bitness::Bits64 || hints & 2 != 0 => Some(0x3e),
-        Register::ES if bits != Bitness::Bits64 => Some(0x26),
-        Register::SS if bits != Bitness::Bits64 => Some(0x36),
+        Register::CS if !matches!(bits, Bitness::Bits64) || hints & 1 != 0 => Some(0x2e),
+        Register::DS if !matches!(bits, Bitness::Bits64) || hints & 2 != 0 => Some(0x3e),
+        Register::ES if !matches!(bits, Bitness::Bits64) => Some(0x26),
+        Register::SS if !matches!(bits, Bitness::Bits64) => Some(0x36),
         _ => return Err(EncodeError::Modifiers),
     })
 }
 
-fn displacement(base: Register, target: u64, next_ip: u64) -> Result<u64, EncodeError> {
+const fn displacement(base: Register, target: u64, next_ip: u64) -> Result<u64, EncodeError> {
     Ok(match base {
-        Register::RIP => i32::try_from(target.wrapping_sub(next_ip) as i64)
-            .map_err(|_| EncodeError::Displacement)? as u32 as u64,
-        Register::EIP => u64::from(
-            u32::try_from(target)
-                .map_err(|_| EncodeError::Displacement)?
-                .wrapping_sub(next_ip as u32),
-        ),
+        Register::RIP => {
+            let d = target.wrapping_sub(next_ip);
+            if d as i32 as u64 != d {
+                return Err(EncodeError::Displacement);
+            }
+            d as u32 as u64
+        }
+        Register::EIP if target <= u32::MAX as u64 => {
+            (target as u32).wrapping_sub(next_ip as u32) as u64
+        }
+        Register::EIP => return Err(EncodeError::Displacement),
         _ => target,
     })
 }
@@ -353,26 +422,28 @@ pub(crate) fn encoding_requirements(
     super::decoder::requirements(bits, bytes, code, Default::default(), |_| true)
 }
 
-pub(crate) fn encode_into(
+pub(crate) const fn encode_into(
     bits: Bitness,
     instruction: &Instruction,
     ip: u64,
     output: &mut Buffer,
 ) -> Result<usize, EncodeError> {
     let code = instruction.code();
-    let id = code.encoding_index().ok_or(EncodeError::InvalidCode)?;
+    let id = need!(code.encoding_index(), InvalidCode);
     if !code.supports_bitness(bits) {
         return Err(EncodeError::Bitness);
     }
-    if let Some(form) = forms::ENCODINGS.get(id) {
+    if id < forms::ENCODINGS.len() {
+        let form = &forms::ENCODINGS[id];
         return legacy::encode(form, bits, instruction, ip, output);
     }
     let id = id - forms::ENCODINGS.len();
-    if let Some(form) = forms::BRANCHES.get(id) {
+    if id < forms::BRANCHES.len() {
+        let form = &forms::BRANCHES[id];
         return relative::encode(form, bits, instruction, ip, output);
     }
     let id = id - forms::BRANCHES.len();
-    let Some(form) = vex::FORMS.get(id) else {
+    if id >= vex::FORMS.len() {
         return evex::encode(
             &evex_forms::FORMS[id - vex::FORMS.len()],
             bits,
@@ -380,11 +451,12 @@ pub(crate) fn encode_into(
             ip,
             output,
         );
-    };
-    encode_vex(form, bits, instruction, ip, output)
+    }
+    encode_vex(&vex::FORMS[id], bits, instruction, ip, output)
 }
 
-fn encode_vex(
+#[inline]
+const fn encode_vex(
     form: &Form,
     bits: Bitness,
     instruction: &Instruction,
@@ -401,28 +473,13 @@ fn encode_vex(
         mut b,
         suffix,
         memory,
-    } = vex::fields(form, bits, instruction)?;
+    } = pass!(vex::fields(form, bits, instruction));
     if !form.distinct(instruction) {
         return Err(EncodeError::Operands);
     }
-    let size = instruction
-        .address_size()
-        .or_else(|| {
-            if memory {
-                instruction.register_size()
-            } else {
-                None
-            }
-        })
-        .unwrap_or(bits);
-    if matches!(
-        (bits, size),
-        (Bitness::Bits64, Bitness::Bits16) | (Bitness::Bits16 | Bitness::Bits32, Bitness::Bits64)
-    ) {
-        return Err(EncodeError::Address);
-    }
+    let size = pass!(instruction.encoding_size(bits, memory, None, 0b111));
     let address = if memory {
-        Some(Address::new(
+        Some(pass!(Address::new(
             bits,
             size,
             instruction,
@@ -430,7 +487,7 @@ fn encode_vex(
             form.flags & Form::SIB != 0,
             16,
             1,
-        )?)
+        )))
     } else {
         None
     };
@@ -440,24 +497,32 @@ fn encode_vex(
     } else {
         (0xc0 | b & 7, 0)
     };
-    let segment = segment_byte(instruction.segment(), bits, 0)?;
+    let segment = pass!(segment_byte(instruction.segment(), bits, 0));
     let pp = form.prefix | ((!n & 15) << 3);
-    let short =
-        opcode.encoding == Encoding::Vex && opcode.map == 1 && pp & 128 == 0 && b < 8 && x == 0;
-    let len = usize::from(segment.is_some())
-        + usize::from(size != bits)
+    let short = matches!(opcode.encoding, Encoding::Vex)
+        && opcode.map == 1
+        && pp & 128 == 0
+        && b < 8
+        && x == 0;
+    let len = segment.is_some() as usize
+        + (size as u8 != bits as u8) as usize
         + if short { 2 } else { 3 }
         + 1
-        + usize::from(form.flags & Form::MODRM != 0)
-        + address
-            .as_ref()
-            .map_or(0, |a| usize::from(a.sib.is_some()) + usize::from(a.width))
-        + usize::from(form.tail);
+        + (form.flags & Form::MODRM != 0) as usize
+        + match &address {
+            Some(a) => a.sib.is_some() as usize + a.width as usize,
+            None => 0,
+        }
+        + form.tail as usize;
     if len > 15 {
         return Err(EncodeError::TooLong);
     }
     let disp = if let Some(a) = &address {
-        displacement(a.relative, a.disp, ip.wrapping_add(len as u64))? as u32
+        pass!(displacement(
+            a.relative,
+            a.disp,
+            ip.wrapping_add(len as u64)
+        )) as u32
     } else {
         0
     };
@@ -466,7 +531,7 @@ fn encode_vex(
         output[n] = seg;
         n += 1;
     }
-    if bits != size {
+    if bits as u8 != size as u8 {
         output[n] = 0x67;
         n += 1;
     }
@@ -475,7 +540,7 @@ fn encode_vex(
         output[n + 1] = (!r & 8) << 4 | pp;
         n += 2;
     } else {
-        output[n] = if opcode.encoding == Encoding::Xop {
+        output[n] = if matches!(opcode.encoding, Encoding::Xop) {
             0x8f
         } else {
             0xc4
@@ -495,9 +560,9 @@ fn encode_vex(
             output[n] = sib;
             n += 1;
         }
-        output[n..n + 4].copy_from_slice(&disp.to_le_bytes());
-        n += usize::from(a.width);
+        put(output, n, &disp.to_le_bytes());
+        n += a.width as usize;
     }
-    output[n..n + 4].copy_from_slice(&suffix.to_le_bytes());
+    put(output, n, &suffix.to_le_bytes());
     Ok(len)
 }

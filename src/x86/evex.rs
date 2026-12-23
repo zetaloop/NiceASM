@@ -52,13 +52,13 @@ impl Form {
     pub(crate) const V4_APX: u16 = 1 << 13;
 
     #[inline(always)]
-    pub(crate) fn bank(&self, slot: usize) -> Register {
-        BANKS[usize::from((self.banks >> (slot << 2)) & 15)]
+    pub(crate) const fn bank(&self, slot: usize) -> Register {
+        BANKS[((self.banks >> (slot << 2)) & 15) as usize]
     }
 
     #[inline(always)]
-    pub(crate) fn index_bank(&self) -> Register {
-        BANKS[usize::from(self.index & 15)]
+    pub(crate) const fn index_bank(&self) -> Register {
+        BANKS[(self.index & 15) as usize]
     }
 
     #[inline(always)]
@@ -162,16 +162,20 @@ impl Form {
     }
 
     #[inline]
-    pub(crate) fn distinct(&self, instruction: &Instruction) -> bool {
+    pub(crate) const fn distinct(&self, instruction: &Instruction) -> bool {
         if self.flags & Self::GATHER != 0 {
             let r0 = instruction.registers[0];
-            if r0 != Register::INVALID && r0.vector_root() == instruction.index.vector_root() {
+            if r0.0 != Register::INVALID.0
+                && r0.vector_root().0 == instruction.index.vector_root().0
+            {
                 return false;
             }
         }
         if self.flags & Self::DISTINCT != 0 {
             let regs = &instruction.registers;
-            if regs[0] == regs[1] || (regs[2] != Register::INVALID && regs[0] == regs[2]) {
+            if regs[0].0 == regs[1].0
+                || (regs[2].0 != Register::INVALID.0 && regs[0].0 == regs[2].0)
+            {
                 return false;
             }
         }

@@ -34,7 +34,7 @@ impl Entry {
 }
 
 #[inline]
-pub(crate) fn repeat_allowed(kind: u8, rep: u8, lock: bool, memory: bool) -> bool {
+pub(crate) const fn repeat_allowed(kind: u8, rep: u8, lock: bool, memory: bool) -> bool {
     match kind {
         1 => true,
         2 => rep == 3,

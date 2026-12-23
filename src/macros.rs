@@ -1,3 +1,13 @@
+#[cfg(any(feature = "aarch64", feature = "x86"))]
+macro_rules! pass {
+    ($e:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        }
+    };
+}
+
 macro_rules! immediates {
     ($($kind:ty),*) => {
         $(impl From<$kind> for Operand {

@@ -553,8 +553,8 @@ impl Instruction {
     }
 
     #[inline]
-    pub(super) fn memory_operand(&self, index: usize) -> bool {
-        self.header.layout.slots[index] == Slot::Memory
+    pub(super) const fn memory_operand(&self, index: usize) -> bool {
+        matches!(self.header.layout.slots[index], Slot::Memory)
     }
 
     #[inline]
@@ -931,8 +931,8 @@ impl Instruction {
     }
 
     #[inline]
-    pub(super) fn has_memory(&self) -> bool {
-        self.header.layout.slots.contains(&Slot::Memory)
+    pub(super) const fn has_memory(&self) -> bool {
+        self.header.layout.memory_index().is_some()
     }
 
     pub(super) const fn notrack(&self) -> bool {

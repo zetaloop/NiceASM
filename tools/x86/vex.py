@@ -299,15 +299,18 @@ def encode_fields(slots: tuple[Slot, ...]) -> str:
         if role == "Memory":
             memory = "memory:true"
         elif role.startswith("Imm"):
-            suffix.append("inst.encoded_literal(bits,0)? as u32")
+            suffix.append("pass!(inst.encoded_literal(bits,0)) as u32")
         elif role == "Fixed":
             setup.append(
-                f"if inst.registers[{i}]!=form.bank({i}){{return Err(EncodeError::Operands)}}"
+                f"if inst.registers[{i}].0!=form.bank({i}).0{{return Err(EncodeError::Operands)}}"
             )
         else:
-            value = f"reg({i},{'count' if high == 'All' else 8})?"
+            count = "count" if high == "All" else 8
+            value = (
+                f"need!(number(inst.registers[{i}],form.bank({i}),{count}),Operands)"
+            )
             if role == "S":
-                suffix.append(f"u32::from({value})<<4")
+                suffix.append(f"({value} as u32)<<4")
             elif role == "Rm":
                 setup.append(f"let memory=inst.memory_operand({i});")
                 memory = "memory"
@@ -399,9 +402,8 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         )
     text.append("""
         use crate::x86::{Bitness, EncodeError, encoder::number};
-        pub(crate) fn fields(form:&Form,bits:Bitness,inst:&Instruction)->Result<Fields,EncodeError>{
-            let count=if bits==Bitness::Bits64 {16} else {8};
-            let reg=|i:usize,n|number(inst.registers[i],form.bank(i),n).ok_or(EncodeError::Operands);
+        pub(crate) const fn fields(form:&Form,bits:Bitness,inst:&Instruction)->Result<Fields,EncodeError>{
+            let count=if matches!(bits,Bitness::Bits64) {16} else {8};
             Ok(match form.shape {
     """)
     text.extend(f"{'|'.join(ids)}=>{{{body}}}," for body, ids in writers.items())
