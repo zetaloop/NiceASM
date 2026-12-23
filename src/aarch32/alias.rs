@@ -22,6 +22,16 @@ pub struct Assembly {
 }
 
 impl Assembly {
+    pub const fn with_condition(mut self, condition: Condition) -> Self {
+        self.condition = Some(condition);
+        self
+    }
+
+    pub const fn with_width(mut self, width: ThumbWidth) -> Self {
+        self.width = Some(width);
+        self
+    }
+
     /// Resolves a mnemonic and its execution condition, before any type suffix.
     pub const fn from_name(name: &str) -> Option<Self> {
         if !name.is_ascii() {
@@ -79,11 +89,7 @@ impl Assembly {
 
 impl From<Mnemonic> for Assembly {
     fn from(mnemonic: Mnemonic) -> Self {
-        Self {
-            mnemonic,
-            condition: None,
-            width: None,
-        }
+        mnemonic.assembly()
     }
 }
 
@@ -118,12 +124,20 @@ impl<M: Into<Assembly>, C: cpu::Target> AssemblyTarget for (M, &C) {
 }
 
 impl Mnemonic {
-    pub const fn with_condition(self, condition: Condition) -> Assembly {
+    const fn assembly(self) -> Assembly {
         Assembly {
             mnemonic: self,
-            condition: Some(condition),
+            condition: None,
             width: None,
         }
+    }
+
+    pub const fn with_condition(self, condition: Condition) -> Assembly {
+        self.assembly().with_condition(condition)
+    }
+
+    pub const fn with_width(self, width: ThumbWidth) -> Assembly {
+        self.assembly().with_width(width)
     }
 }
 
@@ -563,27 +577,43 @@ impl Code {
     }
 }
 
-/// Selects the shortest applicable encoding at `ip` in the supplied execution slot.
+impl Instruction {
+    /// Selects an instruction at `ip`. The address determines which branches are in range and how PC-relative offsets translate to absolute targets.
+    pub fn assemble(
+        isa: Isa,
+        slot: ItSlot,
+        mnemonic: impl AssemblyTarget,
+        operands: &[Operand],
+        ip: u32,
+    ) -> Result<Self, Error> {
+        Ok(assemble_at(isa, slot, mnemonic, operands, ip)?.0)
+    }
+}
+
+/// Selects the shortest applicable encoding at `ip`. Use [`Mnemonic::with_condition`] to specify an execution condition.
 pub fn assemble(
     isa: Isa,
     slot: ItSlot,
-    condition: Option<Condition>,
     mnemonic: impl AssemblyTarget,
     operands: &[Operand],
     ip: u32,
 ) -> Result<Encoded, Error> {
-    mnemonic.select(|mut request, filter| {
-        if let Some(c) = condition {
-            if request.condition.is_some_and(|v| v != c) {
-                return Err(Error::Condition);
-            }
-            request.condition = Some(c);
-        }
+    Ok(assemble_at(isa, slot, mnemonic, operands, ip)?.1)
+}
+
+fn assemble_at(
+    isa: Isa,
+    slot: ItSlot,
+    mnemonic: impl AssemblyTarget,
+    operands: &[Operand],
+    ip: u32,
+) -> Result<(Instruction, Encoded), Error> {
+    mnemonic.select(|request, filter| {
         select(isa, slot, request, operands, isa.pc(ip), filter, |inst| {
             if inst.bx_pc() && inst.branch_at(ip).is_none() {
                 return Err(Error::Condition);
             }
-            encode(&inst, ip)
+            Ok((inst, encode(&inst, ip)?))
         })
     })
 }
