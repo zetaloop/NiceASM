@@ -179,10 +179,10 @@ def emit(names: list[str], signatures: dict[str, Shape]) -> str:
             "}",
             f"pub(crate) static OPERAND_FORMS:[[OperandLayout;2];{len(rows)}]=[{','.join(rows)}];",
             f"pub(crate) static FORM_IDS:[u8;{len(ids)}]={ids};",
-            "pub(super) fn construct(code:Code, operands:&[Operand])->Result<Instruction,Error>{",
+            "#[inline] pub(super) fn construct(code:Code, operands:&[Operand])->Result<Instruction,Error>{",
             "let sig=FORM_IDS[usize::from(code.0)]; let mut inst=Instruction::default();",
             "inst.decoded(code,OperandLayout::EMPTY,0);",
-            "let layout=match (sig,operands) {",
+            "let layout=match operands {",
         ]
     )
     for slots, accepted in options.items():
@@ -206,7 +206,7 @@ def emit(names: list[str], signatures: dict[str, Shape]) -> str:
                 else:
                     body.append(f"inst.values[0]=*v{i};")
         text.append(
-            f"({' | '.join(map(str, accepted))},[{','.join(pattern)}])=>{{{''.join(body)}OperandLayout::{name(slots)}}},"
+            f"[{','.join(pattern)}] if matches!(sig,{' | '.join(map(str, accepted))})=>{{{''.join(body)}OperandLayout::{name(slots)}}},"
         )
     text.extend(
         [

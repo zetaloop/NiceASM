@@ -422,6 +422,7 @@ pub(crate) fn encoding_requirements(
     super::decoder::requirements(bits, bytes, code, Default::default(), |_| true)
 }
 
+#[inline]
 pub(crate) const fn encode_into(
     bits: Bitness,
     instruction: &Instruction,

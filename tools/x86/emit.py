@@ -298,7 +298,21 @@ class Emitter:
             regs += ["INVALID"] * (bank_count - len(regs))
             fields = tuple((s.field, s.mask, s.mapping) for s in operands)
             shape = shapes.setdefault(fields, len(shapes))
-            extra = self.repeats.get(code, 0) | self.addr_mode(code) << 3
+            address = self.addr_mode(code)
+            extra = self.repeats.get(code, 0) | address << 3
+            # A plain ModRM pair only needs the position of the reg field and REX.W.
+            if (
+                form.modrm
+                and len(operands) == 2
+                and roles in ({"R", "Rm"}, {"R", "B"})
+                and all(
+                    not o.mapping and o.bank != "AL" and o.mask == 31 for o in operands
+                )
+                and physical[2] in {0, 2}
+                and address == 0
+                and rex != {True}
+            ):
+                extra |= 64 if operands[0].field == "R" else 128
             flags = (
                 int(form.modrm)
                 | int(form.lock) << 1

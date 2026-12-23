@@ -165,6 +165,26 @@ pub(super) const fn encode(
     ip: u64,
     buf: &mut super::Buffer,
 ) -> Result<usize, EncodeError> {
+    if form.extra >= 64
+        && matches!(bits, Bitness::Bits64)
+        && inst.raw_flags() == 0
+        && !inst.has_memory()
+    {
+        let reg = (form.extra >> 7) as usize;
+        let rm = reg ^ 1;
+        let r = need!(number(inst.registers[reg], form.banks[reg], 32), Operands);
+        let b = need!(number(inst.registers[rm], form.banks[rm], 32), Operands);
+        let opcode = inst.code().opcode();
+        if r | b < 16 && opcode.map == 0 {
+            let prefix = legacy::SIZES[form.size as usize][bits as usize];
+            let rex = ((prefix & 2) << 2) | ((r >> 3) << 2) | (b >> 3);
+            let n = (rex != 0) as usize;
+            buf[0] = 0x40 | rex;
+            buf[n] = opcode.byte;
+            buf[n + 1] = 0xc0 | ((r & 7) << 3) | (b & 7);
+            return Ok(n + 2);
+        }
+    }
     let mut f = Fields::new(form);
     pass!(legacy::fields(form, bits, inst, &mut f));
     let lock = inst.has_lock();
