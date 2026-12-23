@@ -1,40 +1,23 @@
 # NiceASM
 
-NiceASM is a `no_std` Rust library for decoding, editing, assembling and relocating x86 and Arm instructions. It uses `alloc` for blocks and owned text.
+NiceASM is a `no_std` Rust library for decoding, editing, assembling and relocating x86 and Arm machine code.
+
+It has no external Rust dependencies. Decoding individual instructions requires no heap allocation.
 
 ## Choosing a backend
 
-| Cargo feature | Instruction sets | Rust module | Assembly macro |
-| --- | --- | --- | --- |
-| `x86` (default) | 16-, 32- and 64-bit x86 | `niceasm::x86` | `x86!` |
-| `aarch64` | A64 | `niceasm::aarch64` | `aarch64!` |
-| `aarch32` | A32 and Thumb (T32) | `niceasm::aarch32` | `aarch32!` |
+The default build supports 16-, 32- and 64-bit x86. Enable `aarch32` for A32 and Thumb, or `aarch64` for A64. You can use all three backends together, regardless of the host architecture.
 
-Features can be combined. For example, `cargo build --no-default-features --features aarch32` builds just the AArch32 backend.
-
-* `Decoder::decode()` produces an `Instruction`. Use `Instruction::new` for a specific `Code`, or `assemble` to select an encoding by mnemonic and operands. `requirements()` describes the hardware needed for an encoding. The assembler can also select for a target CPU.
-* `Decoder::decode_record()` preserves the original bytes in a `Record`. Use `edit` for changes that fit the original layout. For example, a longer branch needs an `Instruction` and a new layout.
-* `effects()` describes register, flag, memory, stack and processor state changes. The Arm backends also expose `barriers()`. Supplying known execution state and register values can narrow conditional accesses.
-* `Block` combines instructions, original records, assembly text and labels. `encode_blocks` resolves references between blocks, and `relocate_blocks` moves decoded blocks together.
-
-## Building from source
-
-Building from source requires Python, Clang, and the Rust toolchain.
-
-```sh
-python prepare.py
-cargo build
+```toml
+[dependencies]
+niceasm = { version = "0.1", features = ["aarch32", "aarch64"] }
 ```
 
-Published crates include the generated sources.
+For an Arm-only build, add `default-features = false`.
 
-To update the instruction definitions, run `python prepare.py --update`.
+## Editing in place
 
-## Examples
-
-### Edit an x86 instruction
-
-The default `x86` feature includes `decode_record()`. This example changes `mov rax, [rcx + 8]` to `mov rdx, [rcx + 8]` in the original encoding.
+`decode_record()` keeps the original bytes and field positions. This patch changes `mov rax, [rcx + 8]` to `mov rdx, [rcx + 8]`. If an edit needs a larger field or an extra prefix, `edit` returns an error and leaves the record intact.
 
 ```rust
 use niceasm::x86::{Bitness, Decoder, Register};
@@ -45,9 +28,37 @@ record.edit(|inst| inst.set_operand(0, Register::RDX.into())).unwrap();
 assert_eq!(record.bytes(), &[0x48, 0x8b, 0x51, 0x08]);
 ```
 
-### Assemble an AArch64 block
+If the replacement needs more space, use `decode()` to get an `Instruction` you can edit and encode again. When you pass an `Instruction` to `Block::push`, NiceASM can widen a branch to reach its target. Use `push_exact` when the branch must keep its original width.
 
-Enable the `aarch64` feature to use `aarch64!`. The block resolves `done` to the address of `ret` during layout.
+## Moving code
+
+`Block::from_entries` updates direct branches between instructions you move together. To insert code between them, use `map_entries` to assign each instruction a label, then place the labels as you build the block.
+
+Here `jmp` originally targets the `ret` immediately after it. Inserting a `nop` between them changes the displacement from zero to one.
+
+```rust
+use niceasm::x86::{Bitness::Bits64, Block, Decoder};
+
+let mut decoder = Decoder::new(Bits64, &[0xeb, 0x00, 0xc3], 0x1000);
+let entries = [decoder.decode_record().unwrap(), decoder.decode_record().unwrap()];
+let mut block = Block::new(Bits64);
+let map = block.map_entries(&entries);
+block.place(map.label(0)).push_mapped(&map, &entries[0]);
+niceasm::x86!(block; nop;);
+block.place(map.label(1)).push_mapped(&map, &entries[1]);
+
+let (bytes, layout) = block.encode(0x2000).unwrap();
+assert_eq!(bytes, [0xeb, 0x01, 0x90, 0xc3]);
+assert_eq!(layout.label_ip(map.label(1)), Some(0x2003));
+```
+
+The jump skips the `nop` because the second label is on `ret`. Place that label before the `nop` to execute it on this path.
+
+IP-relative data references keep their original addresses even when they point into the block being moved. Use `push_target` to redirect a reference to a label.
+
+## Assembling a block
+
+Use `@done` for a label local to one macro invocation. Here `@{done}` refers to a label created in Rust, so we can look up its address after encoding the block.
 
 ```rust
 use niceasm::aarch64;
@@ -65,26 +76,32 @@ assert_eq!(layout.label_ip(done), Some(0x100c));
 assert_eq!(&bytes[4..8], &0x54000040u32.to_le_bytes()); // b.eq +8
 ```
 
-### Decode and inspect an AArch32 instruction
+For a mnemonic and operands chosen at runtime, use `Block::emit`. If you specify a target CPU, the assembler considers only encodings known to be supported by that CPU.
 
-With `aarch32` enabled, inspect the operands of `add r0, r1, r2` and the corresponding register accesses.
+## Inspecting conditional effects
+
+For `subeq sp, sp, #16`, the stack adjustment depends on the incoming zero flag. The register callback can supply just that bit.
 
 ```rust
-use niceasm::aarch32::{Access, Decoder, Isa, Register, Storage};
+use niceasm::aarch32::{Decoder, Flag, Isa, RegisterInput};
 
-let mut decoder = Decoder::new(Isa::A32, &[0x02, 0x00, 0x81, 0xe0], 0x1000);
+let mut decoder = Decoder::new(Isa::A32, &[0x10, 0xd0, 0x4d, 0x02], 0x1000);
 let instruction = decoder.decode().unwrap();
-assert_eq!(instruction.to_string(), "add r0, r1, r2");
-let mut uses = Vec::new();
-instruction.effects().registers(|a| uses.push((a.storage, a.access)));
-assert!(uses.contains(&(Storage::Register(Register::R1), Access::Read)));
-assert!(uses.contains(&(Storage::Register(Register::R2), Access::Read)));
-assert!(uses.contains(&(Storage::Register(Register::R0), Access::Write)));
+let delta = |z| instruction.effects().with_registers(|input| match input {
+    RegisterInput::Flag(Flag::Z) => z,
+    _ => None,
+}).stack_delta();
+
+assert_eq!(delta(None), None);
+assert_eq!(delta(Some(0)), Some(0));
+assert_eq!(delta(Some(1)), Some(-16));
 ```
 
-### Assemble text into a block
+Return `None` for any register value you don't know. In this example, if `Z` is unknown, `registers()` reports the write to `sp` as conditional.
 
-Each backend provides `text::parse` and `Block::append_text`. Labels are local to one text fragment. Thumb IT state carries across fragments, so the two conditional moves below inherit their conditions from the first fragment.
+## Assembling text at runtime
+
+Each call to `append_text` has its own labels. In Thumb code, an IT block can begin in one call and continue in the next.
 
 ```rust
 use niceasm::aarch32::{text, Isa};
@@ -95,23 +112,17 @@ let (bytes, _) = block.encode(0x1000).unwrap();
 assert_eq!(bytes, [0x0c, 0xbf, 0x01, 0x20, 0x00, 0x20, 0x70, 0x47]);
 ```
 
-`ParseError` identifies the line and byte column. When placement fails later, `BlockError::location` carries a `SourceLocation` with the fragment number, line and column.
+Some errors, such as an out-of-range branch, depend on the final instruction addresses. For statements added as text, `BlockError::location` identifies the original fragment, line and byte column.
 
-### Move a branch and its target
+In Intel syntax, `[rip + 8]` refers to an address eight bytes past the end of the instruction. `[rip + . + 8]` counts from its start. Use `Formatter::with_ip(start)` for the second form when reassembly at the same address might change the instruction length.
 
-Direct branches to an imported instruction follow it to its new address. Data references keep their targets unless explicitly bound to a label.
+## Building from a Git checkout
 
-```rust
-use niceasm::x86::{Bitness::Bits64, Decoder, FarBranch, relocate};
+The crates.io package includes generated Rust sources. A Git checkout needs Python, Clang and Rust with `rustfmt` to generate them from the revisions in `sources.json`.
 
-let mut decoder = Decoder::new(Bits64, &[0xeb, 0x00, 0xc3], 0x1000);
-let jump = decoder.decode_record().unwrap();
-let ret = decoder.decode_record().unwrap();
-assert_eq!(jump.instruction().near_branch_target(), Some(0x1002));
-
-let (bytes, _) = relocate(Bits64, &[jump, ret], 0x2000, FarBranch::None).unwrap();
-let moved = Decoder::new(Bits64, &bytes, 0x2000).decode().unwrap();
-assert_eq!(moved.near_branch_target(), Some(0x2002));
+```sh
+python prepare.py
+cargo build --all-features
 ```
 
-For Intel text, `Formatter::with_ip(start)` prints an IP-relative target using `.` for the instruction start. Reassembling at the same address preserves the target even when the selected encoding changes length. `with_next_ip(end)` prints the displacement from the end of the original instruction.
+`python prepare.py --update` selects new upstream revisions and regenerates the sources.
