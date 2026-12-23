@@ -1,3 +1,5 @@
+use super::Symbol;
+use crate::format::addend;
 use crate::format::{write_decimal, write_hex};
 use alloc::string::String;
 use core::fmt;
@@ -11,22 +13,6 @@ use super::{
 pub enum SymbolKind {
     Branch,
     Address,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Symbol<'a> {
-    pub name: &'a str,
-    pub offset: i64,
-}
-
-impl<'a> Symbol<'a> {
-    pub const fn new(name: &'a str) -> Self {
-        Self { name, offset: 0 }
-    }
-
-    pub const fn with_offset(name: &'a str, offset: i64) -> Self {
-        Self { name, offset }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -156,14 +142,6 @@ impl Formatter {
 fn lower(out: &mut impl fmt::Write, text: &str) -> fmt::Result {
     for byte in text.bytes() {
         out.write_char(byte.to_ascii_lowercase().into())?;
-    }
-    Ok(())
-}
-
-fn addend(out: &mut impl fmt::Write, offset: i64) -> fmt::Result {
-    if offset != 0 {
-        out.write_char(if offset < 0 { '-' } else { '+' })?;
-        write_hex(out, offset.unsigned_abs())?;
     }
     Ok(())
 }

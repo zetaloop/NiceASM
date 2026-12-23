@@ -1,5 +1,32 @@
 use core::fmt;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Symbol<'a> {
+    pub name: &'a str,
+    pub offset: i64,
+}
+
+impl<'a> Symbol<'a> {
+    #[inline]
+    pub const fn new(name: &'a str) -> Self {
+        Self { name, offset: 0 }
+    }
+
+    #[inline]
+    pub const fn with_offset(name: &'a str, offset: i64) -> Self {
+        Self { name, offset }
+    }
+}
+
+#[cfg(any(feature = "aarch32", feature = "aarch64"))]
+pub(crate) fn addend(out: &mut impl fmt::Write, offset: i64) -> fmt::Result {
+    if offset != 0 {
+        out.write_char(if offset < 0 { '-' } else { '+' })?;
+        write_hex(out, offset.unsigned_abs())?;
+    }
+    Ok(())
+}
+
 #[inline(never)]
 pub(crate) fn write_hex(out: &mut impl fmt::Write, val: u64) -> fmt::Result {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -12,6 +39,7 @@ pub(crate) fn write_hex(out: &mut impl fmt::Write, val: u64) -> fmt::Result {
     out.write_char(HEX[(val & 15) as usize] as char)
 }
 
+#[cfg(any(feature = "x86", feature = "aarch64"))]
 #[inline]
 pub(crate) fn write_decimal(out: &mut impl fmt::Write, n: u8) -> fmt::Result {
     if n >= 100 {

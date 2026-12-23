@@ -20,8 +20,10 @@ extern crate alloc;
 
 #[cfg(any(feature = "aarch32", feature = "aarch64"))]
 mod arm;
-#[cfg(any(feature = "aarch64", feature = "x86"))]
+#[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 mod format;
+#[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
+pub use format::Symbol;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 mod label;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]

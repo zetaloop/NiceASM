@@ -20,7 +20,6 @@ mod relative;
 mod system;
 pub mod text;
 
-pub use crate::Runs;
 pub use crate::arm::barrier::{
     BarrierAccess, BarrierCondition, BarrierEffect, BarrierKind, MaintenanceScope,
 };
@@ -28,6 +27,7 @@ pub use crate::arm::state::{StateAccess, StateOperation, StateResource};
 pub use crate::arm::{
     Access, Condition, Feature, Flag, FloatImm, Imm, MemoryDirection, MemoryOrder,
 };
+pub use crate::{Runs, Symbol};
 use alias::Binding;
 pub use alias::{Assembly, AssemblyTarget, Preferred, ThumbWidth, assemble};
 pub use block::{
@@ -40,7 +40,7 @@ pub use effects::{
     A64SysReg, Effects, Environment, FlagEffects, MemoryAccess, MemoryAddress, MemoryOperation,
     MemoryRange, Mode, RegisterAccess, RegisterInput, RegisterValues, Snapshot, Storage,
 };
-pub use formatter::Formatter;
+pub use formatter::{Formatted, Formatter, SymbolKind};
 use immediate::Expansion;
 pub use it::{ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};

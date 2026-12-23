@@ -50,8 +50,8 @@ mod vector;
 
 use core::fmt;
 
-pub use crate::Runs;
 pub use crate::arm::{Condition, Feature, Flag, FloatImm, Imm};
+pub use crate::{Runs, Symbol};
 use alias::Spelling;
 pub use alias::{AssemblyRequest, Preferred, assemble};
 pub use block::{
@@ -67,7 +67,7 @@ pub use effects::{
     StateAccess, StateOperation, StateResource, Storage, TransitionEntry, TransitionTable,
     TransitionTarget, VectorLengths, VectorUnit,
 };
-pub use formatter::{Formatted, Formatter, Symbol, SymbolKind};
+pub use formatter::{Formatted, Formatter, SymbolKind};
 pub use generated::system::PstateField;
 pub use matrix::{ArraySlice, SliceDirection, Tile, TileMask, TileSlice, Zt0};
 use memory::AddressForm;

@@ -1,4 +1,6 @@
+use super::Symbol;
 use super::{Binding, Condition, Instruction, Isa, Mnemonic, Operand, Register, Slot};
+use crate::format::{addend, write_hex};
 use alloc::string::String;
 use core::fmt;
 
@@ -8,12 +10,50 @@ impl fmt::Display for Instruction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SymbolKind {
+    Branch(Isa),
+    Address,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Formatter;
+pub struct Formatter {
+    ip: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Formatted<'a> {
+    formatter: Formatter,
+    instruction: &'a Instruction,
+}
+
+impl fmt::Display for Formatted<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.formatter.write(self.instruction, out)
+    }
+}
+
+impl fmt::Debug for Formatted<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, out)
+    }
+}
 
 impl Formatter {
     pub const fn new() -> Self {
-        Self
+        Self { ip: None }
+    }
+
+    /// Renders numeric targets relative to this instruction's position in assembly source.
+    pub const fn with_ip(self, ip: u32) -> Self {
+        Self { ip: Some(ip) }
+    }
+
+    pub const fn display<'a>(&self, instruction: &'a Instruction) -> Formatted<'a> {
+        Formatted {
+            formatter: *self,
+            instruction,
+        }
     }
 
     #[inline]
@@ -24,6 +64,16 @@ impl Formatter {
     }
 
     pub fn write(&self, instruction: &Instruction, output: &mut impl fmt::Write) -> fmt::Result {
+        self.write_with(instruction, output, |_, _| None)
+    }
+
+    /// Branches pass the destination ISA. Address operands include any state bit used by `ADR PC`.
+    pub fn write_with<'a>(
+        &self,
+        instruction: &Instruction,
+        output: &mut impl fmt::Write,
+        mut symbols: impl FnMut(u32, SymbolKind) -> Option<Symbol<'a>>,
+    ) -> fmt::Result {
         let preferred = instruction.preferred();
         let unnamed = match instruction.mnemonic() {
             Mnemonic::MRS | Mnemonic::VMRS => instruction.operand(1),
@@ -149,7 +199,24 @@ impl Formatter {
                 {
                     output.write_str("[pc]")?
                 }
-                Operand::Address(a) => write!(output, "{a:#x}")?,
+                Operand::Address(address) => {
+                    let kind = if instruction.adr_pc() {
+                        SymbolKind::Address
+                    } else {
+                        instruction
+                            .branch_isa()
+                            .map_or(SymbolKind::Address, SymbolKind::Branch)
+                    };
+                    if let Some(symbol) = symbols(address, kind) {
+                        output.write_str(symbol.name)?;
+                        addend(output, symbol.offset)?;
+                    } else if let Some(ip) = self.ip {
+                        output.write_char('.')?;
+                        addend(output, i64::from(address.wrapping_sub(ip) as i32))?;
+                    } else {
+                        write_hex(output, address.into())?;
+                    }
+                }
                 Operand::List(mask) | Operand::UserList(mask) | Operand::ExceptionReturn(mask) => {
                     output.write_str("{")?;
                     let mut sep = "";

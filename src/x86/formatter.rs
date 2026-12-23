@@ -1,3 +1,4 @@
+use super::Symbol;
 use crate::format::{write_decimal, write_hex};
 use alloc::string::String;
 use core::fmt;
@@ -31,24 +32,6 @@ pub enum Syntax {
 pub enum SymbolKind {
     Branch,
     Memory,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Symbol<'a> {
-    pub name: &'a str,
-    pub offset: i64,
-}
-
-impl<'a> Symbol<'a> {
-    #[inline]
-    pub const fn new(name: &'a str) -> Self {
-        Self { name, offset: 0 }
-    }
-
-    #[inline]
-    pub const fn with_offset(name: &'a str, offset: i64) -> Self {
-        Self { name, offset }
-    }
 }
 
 #[derive(Clone, Copy)]

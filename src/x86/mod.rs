@@ -37,7 +37,7 @@ mod state;
 pub mod text;
 mod vex;
 
-pub use crate::Runs;
+pub use crate::{Runs, Symbol};
 pub use address::Address;
 pub use assembler::{AssembleError, Assembly, AssemblyTarget, assemble, assemble_with};
 #[doc(hidden)]
@@ -56,7 +56,7 @@ pub use encoder::{EncodeError, Encoded, encode, encode_into};
 pub use environment::{Environment, Mode, ShadowStacks};
 pub use far::{FarTarget, GateCode};
 pub use flags::FlagEffects;
-pub use formatter::{Formatted, Formatter, Symbol, SymbolKind, Syntax};
+pub use formatter::{Formatted, Formatter, SymbolKind, Syntax};
 pub use generated::cpu::Feature;
 pub use generated::{Code, IsaSet, Mnemonic, Register, RegisterClass};
 #[doc(hidden)]
