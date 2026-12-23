@@ -35,6 +35,7 @@ jobs:
         run: |
           cargo check --locked
           cargo check --locked --no-default-features
+          cargo check --locked --no-default-features --features x86
           cargo check --locked --no-default-features --features aarch32
           cargo check --locked --no-default-features --features aarch64
       - name: Check public examples

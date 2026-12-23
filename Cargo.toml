@@ -14,7 +14,7 @@ all-features = true
 warnings = "deny"
 
 [features]
-default = ["x86"]
+default = ["x86", "aarch32", "aarch64"]
 x86 = []
 aarch32 = []
 aarch64 = []

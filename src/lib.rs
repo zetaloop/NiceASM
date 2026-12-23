@@ -2,7 +2,7 @@
 
 //! Decode, edit, assemble and relocate x86 and Arm machine code.
 //!
-//! The `x86` feature is enabled by default. Enable `aarch32` for A32 and Thumb or `aarch64` for A64. You can combine these features on any host.
+//! All three backends are enabled by default. With `default-features = false`, select any combination of `x86`, `aarch32` (A32 and Thumb) and `aarch64` (A64) on any host.
 //!
 //! Decoding an instruction requires no heap allocation. Blocks and formatted `String` values use `alloc`.
 //!

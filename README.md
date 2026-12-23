@@ -6,14 +6,12 @@ It has no external Rust dependencies. Decoding individual instructions requires 
 
 ## Choosing a backend
 
-The default build supports 16-, 32- and 64-bit x86. Enable `aarch32` for A32 and Thumb, or `aarch64` for A64. You can use all three backends together, regardless of the host architecture.
+The default build includes `x86` (16, 32 and 64 bits), `aarch32` (A32 and Thumb) and `aarch64` (A64) on every host. To shorten build times, you can select individual backends. This example builds only the two Arm backends.
 
 ```toml
 [dependencies]
-niceasm = { version = "0.1", features = ["aarch32", "aarch64"] }
+niceasm = { version = "0.1", default-features = false, features = ["aarch32", "aarch64"] }
 ```
-
-For an Arm-only build, add `default-features = false`.
 
 ## Editing in place
 
@@ -122,7 +120,7 @@ The crates.io package includes generated Rust sources. A Git checkout needs Pyth
 
 ```sh
 python prepare.py
-cargo build --all-features
+cargo build
 ```
 
 `python prepare.py --update` selects new upstream revisions and regenerates the sources.
