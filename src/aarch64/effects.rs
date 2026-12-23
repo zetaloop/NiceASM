@@ -121,6 +121,15 @@ impl Default for Environment {
     }
 }
 
+impl From<ExceptionLevel> for Environment {
+    fn from(el: ExceptionLevel) -> Self {
+        Self {
+            el: Some(el),
+            ..Self::UNKNOWN
+        }
+    }
+}
+
 impl Environment {
     const UNKNOWN: Self = Self {
         el: None,
@@ -396,9 +405,9 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
         }
     }
 
-    /// Supplies the execution state shared by the instruction's effect queries.
-    pub fn with_env(mut self, env: Environment) -> Self {
-        self.env = env;
+    /// Pass an [`ExceptionLevel`] if only the current exception level is known.
+    pub fn with_env(mut self, env: impl Into<Environment>) -> Self {
+        self.env = env.into();
         self
     }
 
