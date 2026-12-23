@@ -310,42 +310,47 @@ pub(crate) enum VectorInput {
     BitSelect(u8),
 }
 
+// A fixed register occupies the same two payload bytes as a mask rule and its part.
+#[derive(Clone, Copy)]
+#[repr(Rust, packed)]
+pub(crate) struct Fixed(pub Register);
+
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
     Operand(u8),
     DataOperand(u8),
-    DataReg(Register),
+    DataReg(Fixed),
     TestBit(u8),
     BytePair(u8),
     Enclosing(u8),
-    Field(u16, Piece),
+    Field(u8, Piece),
     Base,
     LeaBase(u8),
     Index(u8),
     Segment(u8),
-    Masked(u8, MaskedPart),
+    Masked(u8, u8),
     Permute(Permutation),
     Vector(u8),
-    Reg(Register),
-    Upper(Register),
+    Reg(Fixed),
+    Upper(Fixed),
     Status(u8),
-    RestoreFlags(Register),
+    RestoreFlags(Fixed),
     Saved(u8),
     When(u8),
     Stack,
     StackBase,
     CallBase,
     StackOperand(u8),
-    StackReg(Register),
+    StackReg(Fixed),
     StackSegment(u8),
     Frame,
     DataSegment,
     Mask,
     Mxcsr,
     Flags,
-    Bits(Register, u8, u8),
-    Hash(Register),
-    Cipher(Register),
+    Bits(u8),
+    Hash(Fixed),
+    Cipher(Fixed),
     TlbSync,
     Far,
 }
@@ -415,7 +420,7 @@ impl Effects<'_> {
         Part::Bits(0, width).access(register, register.bit_size(self.env.code)?, access)
     }
 
-    fn field(self, index: u16, piece: Piece, base: Access) -> Option<RegisterAccess> {
+    fn field(self, index: u8, piece: Piece, base: Access) -> Option<RegisterAccess> {
         let f = &generated::effects::FIELDS[usize::from(index)];
         let i = self.instruction;
         let register = f.register(i);
@@ -798,7 +803,7 @@ impl Effects<'_> {
         (register != Register::INVALID).then(|| RegisterAccess::whole(register, access))
     }
 
-    #[inline]
+    #[inline(always)]
     fn resolve<V: super::RegisterValues>(
         &self,
         entries: &mut core::slice::Iter<'_, (Source, Access)>,
@@ -806,13 +811,94 @@ impl Effects<'_> {
         values: Option<&V>,
     ) -> Option<RegisterAccess> {
         let current = entries.clone();
-        let &(s, mut a) = entries.next()?;
+        let &(s, a) = entries.next()?;
         let i = self.instruction;
-        let mut bits = None;
         let r = match s {
             Source::Operand(n) => i.registers[usize::from(n)],
             Source::DataOperand(n) => return self.data(i.registers[usize::from(n)], a, resolved),
-            Source::DataReg(r) => return self.data(r, a, resolved),
+            Source::DataReg(Fixed(r)) => return self.data(r, a, resolved),
+            Source::Enclosing(n) => i.registers[usize::from(n)].enclosing(self.env.code),
+            Source::Reg(Fixed(r)) => r,
+            Source::Stack => self.stack_register(),
+            Source::StackBase
+            | Source::CallBase
+            | Source::StackOperand(_)
+            | Source::StackReg(_)
+            | Source::StackSegment(_) => {
+                return self.stack_input(s, a);
+            }
+            Source::Base if resolved.base_read => return None,
+            Source::Index(_) if resolved.index_read => return None,
+            Source::Base => i.base,
+            Source::Index(limit) => return self.index(a, limit, 1),
+            Source::Segment(_) | Source::DataSegment if self.env.code == Bitness::Bits64 => {
+                match i.segment() {
+                    r @ (Register::FS | Register::GS) => r,
+                    _ => return None,
+                }
+            }
+            Source::Segment(n) => i.address(usize::from(n), self.env)?.segment(),
+            Source::Masked(test, part) => {
+                let read = |q| values.and_then(|v| v.read(q));
+                let part = generated::effects::PARTS[usize::from(part)];
+                return self.masked(test, part, a, resolved, V::PROVIDED.then_some(&read));
+            }
+            Source::Permute(part) => {
+                let read = |q| values.and_then(|v| v.read(q));
+                return self.permute(part, a, &mut resolved.cached, V::PROVIDED.then_some(&read));
+            }
+            Source::Vector(row) => {
+                let read = |q| values.and_then(|v| v.read(q));
+                let input = V::PROVIDED.then_some(&read as &dyn Fn(_) -> _);
+                let cache = &mut resolved.cached;
+                let access = match generated::effects::VECTORS[usize::from(row)] {
+                    VectorInput::Shift => self.shift(cache, input),
+                    VectorInput::Convert(from, to, kind) => {
+                        self.convert(from, to, kind, cache, input)
+                    }
+                    VectorInput::Shuffle(unit, first, kind) => {
+                        self.shuffle(unit, first, kind, cache, input)
+                    }
+                    VectorInput::BitSelect(width) => self.bit_select(width, cache, input),
+                }?;
+                *entries = current;
+                return Some(access);
+            }
+            Source::DataSegment => match i.segment() {
+                Register::INVALID => Register::DS,
+                r => r,
+            },
+            Source::Far => {
+                let access = self.far_register(&mut resolved.cached)?;
+                *entries = current;
+                return Some(access);
+            }
+            Source::Status(mask) => {
+                return Some(RegisterAccess {
+                    register: self.status_register(),
+                    bits: RegisterBits::masked(
+                        1,
+                        generated::effects::MASKS[usize::from(mask)].into(),
+                    ),
+                    access: a,
+                });
+            }
+            _ => return self.derived_register(s, a, resolved, values),
+        };
+        (r != Register::INVALID).then_some(RegisterAccess::whole(r, a))
+    }
+
+    #[inline]
+    fn derived_register(
+        &self,
+        s: Source,
+        mut a: Access,
+        resolved: &mut Resolved,
+        values: Option<&impl super::RegisterValues>,
+    ) -> Option<RegisterAccess> {
+        let i = self.instruction;
+        let mut bits = None;
+        let r = match s {
             Source::TestBit(width) => {
                 let (base, index) = (i.registers[0], i.registers[1]);
                 let width = u16::from(width);
@@ -844,71 +930,17 @@ impl Effects<'_> {
                     bits: Some(RegisterBits::range(0..16)),
                 });
             }
-            Source::Enclosing(n) => i.registers[usize::from(n)].enclosing(self.env.code),
-            Source::Reg(r) => r,
-            Source::Stack => self.stack_register(),
-            Source::StackBase
-            | Source::CallBase
-            | Source::StackOperand(_)
-            | Source::StackReg(_)
-            | Source::StackSegment(_) => {
-                return self.stack_input(s, a);
-            }
-            Source::Base if resolved.base_read => return None,
-            Source::Index(_) if resolved.index_read => return None,
-            Source::Base => i.base,
             Source::LeaBase(limit) => {
                 let width = i.base.bit_size(self.env.code)?;
                 return Part::Bits(0, width.min(limit.into())).access(i.base, width, a);
             }
-            Source::Index(limit) => return self.index(a, limit, 1),
-            Source::Segment(_) | Source::DataSegment if self.env.code == Bitness::Bits64 => {
-                match i.segment() {
-                    r @ (Register::FS | Register::GS) => r,
-                    _ => return None,
-                }
-            }
-            Source::Segment(n) => i.address(usize::from(n), self.env)?.segment(),
-            Source::Masked(test, part) => {
-                let read = |q| values.and_then(|v| v.read(q));
-                return self.masked(test, part, a, resolved, V::PROVIDED.then_some(&read));
-            }
-            Source::Permute(part) => {
-                let read = |q| values.and_then(|v| v.read(q));
-                return self.permute(part, a, &mut resolved.cached, V::PROVIDED.then_some(&read));
-            }
-            Source::Vector(row) => {
-                let read = |q| values.and_then(|v| v.read(q));
-                let input = V::PROVIDED.then_some(&read as &dyn Fn(_) -> _);
-                let cache = &mut resolved.cached;
-                let access = match generated::effects::VECTORS[usize::from(row)] {
-                    VectorInput::Shift => self.shift(cache, input),
-                    VectorInput::Convert(from, to, kind) => {
-                        self.convert(from, to, kind, cache, input)
-                    }
-                    VectorInput::Shuffle(unit, first, kind) => {
-                        self.shuffle(unit, first, kind, cache, input)
-                    }
-                    VectorInput::BitSelect(width) => self.bit_select(width, cache, input),
-                }?;
-                *entries = current;
-                return Some(access);
-            }
-            Source::DataSegment => match i.segment() {
-                Register::INVALID => Register::DS,
-                r => r,
-            },
             Source::When(index) => return self.guarded_register(index, a),
-            Source::Far => {
-                let access = self.far_register(&mut resolved.cached)?;
-                *entries = current;
-                return Some(access);
-            }
-            Source::Bits(r, first, end) => {
+            Source::Bits(index) => {
+                let (r, first, end) = generated::effects::RANGES[usize::from(index)];
                 bits = Some(RegisterBits::range(first.into()..end.into()));
                 r
             }
-            Source::Cipher(r) => {
+            Source::Cipher(Fixed(r)) => {
                 if !matches!(resolved.cached, Cached::Cipher(_)) {
                     resolved.cached = Cached::Cipher(self.cipher(values));
                 }
@@ -940,7 +972,7 @@ impl Effects<'_> {
                 }
                 r
             }
-            Source::Hash(r) => {
+            Source::Hash(Fixed(r)) => {
                 if !matches!(resolved.cached, Cached::Hash(_)) {
                     resolved.cached = Cached::Hash(self.hash_input(values));
                 }
@@ -982,24 +1014,14 @@ impl Effects<'_> {
                 bits = Some(RegisterBits::range(0..1));
                 Register::AL
             }
-            Source::RestoreFlags(r) => {
+            Source::RestoreFlags(Fixed(r)) => {
                 bits = Some(RegisterBits::masked(
                     1,
                     self.flag_effects(values).written.into(),
                 )?);
                 r
             }
-            Source::Status(mask) => {
-                return Some(RegisterAccess {
-                    register: self.status_register(),
-                    bits: RegisterBits::masked(
-                        1,
-                        generated::effects::MASKS[usize::from(mask)].into(),
-                    ),
-                    access: a,
-                });
-            }
-            Source::Upper(r) => {
+            Source::Upper(Fixed(r)) => {
                 let register = r.enclosing(self.env.code);
                 return Some(RegisterAccess {
                     register,
@@ -1058,6 +1080,7 @@ impl Effects<'_> {
                     bits: Some(RegisterBits::masked(1, mask.into())?),
                 });
             }
+            _ => unreachable!(),
         };
         (r != Register::INVALID).then_some(RegisterAccess {
             register: r,
@@ -1151,7 +1174,7 @@ impl Effects<'_> {
             Source::Enclosing(n) => {
                 self.instruction.registers[usize::from(n)].enclosing(self.env.code)
             }
-            Source::Reg(r) => r,
+            Source::Reg(Fixed(r)) => r,
             Source::Stack => self.stack_register(),
             Source::Flags => {
                 return Some(RegisterAccess {
@@ -1182,7 +1205,7 @@ impl Effects<'_> {
             Source::CallBase if matches!(i.base, Register::RIP | Register::EIP) => return None,
             Source::StackBase | Source::CallBase => i.base,
             Source::StackOperand(n) => i.registers[usize::from(n)],
-            Source::StackReg(r) => r,
+            Source::StackReg(Fixed(r)) => r,
             _ => unreachable!(),
         };
         if r.enclosing(Bitness::Bits64) == Register::RSP {

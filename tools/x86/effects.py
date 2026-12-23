@@ -1633,17 +1633,23 @@ def registers(
             flat.extend(plain)
             flat.extend(("Reg", f"BND{j}", "Write") for j in range(4))
 
+    ranges: dict[tuple[str, int, int], int] = {}
+    masked_parts: dict[str, int] = {}
+
     def render(kind: str, arg: Parameter) -> str:
         match arg:
             case (reg, first, end):
-                src = f"{kind}(R::{reg},{first},{end})"
+                index = ranges.setdefault((reg, first, end), len(ranges))
+                src = f"{kind}({index})"
+            case (row, part) if kind == "Masked":
+                index = masked_parts.setdefault(part, len(masked_parts))
+                src = f"Masked({row},{index})"
             case (row, piece):
-                source = "MaskedPart" if kind == "Masked" else "Piece"
-                src = f"{kind}({row},{source}::{piece})"
+                src = f"{kind}({row},Piece::{piece})"
             case str() if kind == "Permute":
                 src = f"Permute(Permutation::{arg})"
             case str():
-                src = f"{kind}(R::{arg})"
+                src = f"{kind}(Fixed(R::{arg}))"
             case int():
                 src = f"{kind}({arg})"
             case _:
@@ -1681,7 +1687,7 @@ def registers(
         }:
             registers_by_selector[leaves.selector(d.mnemonic)].append("Code::" + name)
     output.write_text(
-        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{MaskedPart,Mapping,Extension,FieldLayout,Inputs,Permutation,Piece,SavedRegister,Span,Source::{self,*}}};\n"
+        "use crate::x86::{Access as A,Code,ComponentMask,Effects,MaskLayout as M,Mnemonic,Register as R,environment::When as W,memory::{Extent as E,Predicate as P},effects::{Fixed,MaskedPart,Mapping,Extension,FieldLayout,Inputs,Permutation,Piece,SavedRegister,Span,Source::{self,*}}};\n"
         "pub(crate) fn selector(e:Effects<'_>)->Option<R>{match e.instruction.code(){"
         "Code::SM2=>Some(crate::x86::memory::bank(R::DX,e.address_size())),"
         "Code::XSTORE if e.instruction.repeat_prefix()==0=>Option::None,"
@@ -1702,6 +1708,8 @@ def registers(
         f"pub(crate) static SAVED:[SavedRegister;{len(saved)}]=[{','.join(components)}];\n"
         f"pub(crate) fn saved(m:Mnemonic)->Option<(ComponentMask,A)>{{match m {{{save_arms}_=>None}}}}\n"
         f"static USES:[(Source,A);{len(flat)}]=[{','.join(f'({render(k, p)},A::{a})' for k, p, a in flat)}];\n"
+        f"pub(crate) static PARTS:[MaskedPart;{len(masked_parts)}]=[{','.join('MaskedPart::' + p for p in masked_parts)}];\n"
+        f"pub(crate) static RANGES:[(R,u8,u8);{len(ranges)}]=[{','.join(f'(R::{r},{a},{b})' for r, a, b in ranges)}];\n"
         f"static SPANS:[(u16,u8,bool);{len(plans)}]=[{','.join(spans)}];\n"
         f"pub(crate) fn mask_width(code:Code)->u16{{static WIDTHS:[u8;{len(mask_widths)}]={mask_widths};WIDTHS[code.0 as usize - {first_mask}].into()}}\n"
         f"static RULES:[u16;{len(ids)}]={ids};\n"
