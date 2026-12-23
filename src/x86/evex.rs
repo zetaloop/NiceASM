@@ -3,25 +3,20 @@ use super::generated::evex::{BANKS, INDEX};
 use super::instruction::{BROADCAST, DEFAULT_FLAGS, MASK, NO_FLAGS, ROUNDING, SAE, ZEROING};
 use super::{DecodeError, Instruction, Register};
 
-#[derive(Clone, Copy)]
-pub(crate) enum Field {
-    R,
-    RCheck,
-    AddrR,
-    N,
-    NNoRsp,
-    VecB,
-    VecBCheck,
-    VecRm,
-    GprB,
-    GprBNoRsp,
-    GprRm,
-    MaskB,
-    MaskRm,
-    Memory,
-    Fixed,
-    Imm,
-    ImmOne,
+pub(crate) struct Fields {
+    pub r: Option<u8>,
+    pub n: Option<u8>,
+    pub b: Option<u8>,
+    pub vector_rm: bool,
+    pub extra: Extra,
+}
+
+pub(crate) enum Extra {
+    None,
+    One,
+    Fixed(u8),
+    AddrR(u8),
+    NoRsp,
 }
 
 #[derive(Clone, Copy)]

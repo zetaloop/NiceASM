@@ -381,7 +381,7 @@ def generate(
     text = [
         "use crate::x86::{Code, Register, DecodeError, Instruction};",
         "use crate::x86::metadata::OperandLayout;",
-        "use crate::x86::evex::{Field, Form, Head, no_rsp};",
+        "use crate::x86::evex::{Extra, Fields, Form, Head, no_rsp};",
         "use crate::x86::vex::low;",
         "use crate::x86::decoder::{Decoder, handler::{Decode, Read}};",
         "type Input = (Code, u32);",
@@ -414,6 +414,10 @@ def generate(
                 continue
             ((role, bank),) = set(options.values())
             banks[slot] = bank
+            if role in {"RCheck", "VecBCheck", "MaskB"}:
+                assert bank in {"K0", "TMM0"}
+            if role in {"VecB", "GprB", "NNoRsp", "GprBNoRsp"}:
+                assert bank not in {"K0", "TMM0"}
             if slot == v.memory_slot:
                 role = {"VecB": "VecRm", "GprB": "GprRm", "MaskB": "MaskRm"}[role]
             elif role in IMM_TAILS:
@@ -530,11 +534,38 @@ def generate(
     return encoder_forms, tuple_sizes, spellings
 
 
+def encode_fields(slots: tuple[str, ...]) -> str:
+    fields = {}
+    extra = []
+    vector_rm = False
+    for i, role in enumerate(slots):
+        if role in {"Memory", "Imm"}:
+            continue
+        if role in {"Fixed", "AddrR", "ImmOne"}:
+            extra.append("One" if role == "ImmOne" else f"{role}({i})")
+            continue
+        if role in {"R", "RCheck"}:
+            field = "r"
+        elif role in {"N", "NNoRsp"}:
+            field = "n"
+        else:
+            field = "b"
+            vector_rm = role in {"VecB", "VecRm", "VecBCheck"}
+        assert field not in fields
+        fields[field] = f"Some({i})"
+    if "NNoRsp" in slots or "GprBNoRsp" in slots:
+        assert "NNoRsp" in slots and "GprBNoRsp" in slots
+        extra.append("NoRsp")
+    (rule,) = extra or ["None"]
+    inputs = ",".join(f"{k}:{fields.get(k, 'None')}" for k in "rnb")
+    return f"Fields{{{inputs},vector_rm:{str(vector_rm).lower()},extra:Extra::{rule}}}"
+
+
 def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
     bindings = []
     readers = []
     for (slots, signature, check_distinct), s in shapes.items():
-        bindings.append("&[" + ",".join(f"Field::{r}" for r in slots) + "]")
+        bindings.append(encode_fields(slots))
         registers = set(slots) - {"Memory", "Imm", "ImmOne"}
         has_rm = any(role.endswith("Rm") for role in slots)
         body = ["let memory = d.state.mod_bits() != 3;"] if has_rm else []
@@ -587,7 +618,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         )
 
     text.append(
-        f"pub(crate) static FIELDS: [&[Field]; {len(bindings)}] = [{','.join(bindings)}];"
+        f"pub(crate) static FIELDS: [Fields; {len(bindings)}] = [{','.join(bindings)}];"
     )
     text.append(
         f"pub(crate) static READERS: [Read<Input, Form>; {len(shapes)}] = ["
