@@ -1,4 +1,4 @@
-use super::super::{Condition, Flag, Operand, Register, RegisterClass, SysReg, generated};
+use super::super::{Condition, Flag, Operand, Register, RegisterClass, SysReg};
 
 /// A pre-instruction value requested by an effects query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,15 +74,8 @@ impl<V: RegisterValues> RegisterValues for &V {
 
 impl RegisterValues for () {
     #[inline]
-    fn read(&self, input: RegisterInput) -> Option<u64> {
-        matches!(
-            input,
-            RegisterInput::System {
-                register: SysReg::FPCR,
-                bit: generated::NEP
-            }
-        )
-        .then_some(0)
+    fn read(&self, _: RegisterInput) -> Option<u64> {
+        None
     }
 }
 
