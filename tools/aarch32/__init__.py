@@ -1608,7 +1608,29 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     )
     for kind in ("Arm", "Narrow", "Wide"):
         lines.append(f"Encoding::{kind}=>{{")
-        lines.extend(identify([f for f in rows if f.encoding == kind]))
+        group = [f for f in rows if f.encoding == kind]
+        if kind == "Arm":
+            # The unconditional encoding space reuses the conditional opcodes.
+            cond = 0xF000_0000
+            unconditional = []
+            conditional = []
+            for f in group:
+                if f.value & cond == cond:
+                    unconditional.append(f)
+                else:
+                    assert (cond, cond) in f.excluded or f.value & cond != f.mask & cond
+                    conditional.append(
+                        replace(
+                            f, excluded=[x for x in f.excluded if x != (cond, cond)]
+                        )
+                    )
+            lines.append("if word >> 28 == 15 {")
+            lines.extend(identify(unconditional, cond))
+            lines.append("} else {")
+            lines.extend(identify(conditional))
+            lines.append("}")
+        else:
+            lines.extend(identify(group))
         lines.append("}")
     lines.append("}}")
     output.mkdir(parents=True, exist_ok=True)

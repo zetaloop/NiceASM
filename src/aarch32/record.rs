@@ -1,4 +1,4 @@
-use super::{Code, Encoding, Error, Instruction, Isa, ItState, generated};
+use super::{Code, Encoding, Error, Instruction, Isa, ItSlot, ItState, generated};
 
 /// One instruction in instruction-fetch byte order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -217,15 +217,33 @@ impl<'a> Decoder<'a> {
     #[inline(always)]
     fn read(&mut self) -> Result<(Instruction, u32), Error> {
         let pc = self.isa.pc(self.ip());
-        let first = self.half()?;
-        let (encoding, word) = match self.isa {
-            Isa::A32 => (Encoding::Arm, first | self.half()? << 16),
-            Isa::T32 if first >= 0xe800 => (Encoding::Wide, first << 16 | self.half()?),
-            Isa::T32 => (Encoding::Narrow, first),
+        let (word, slot, code) = match self.isa {
+            Isa::A32 => {
+                let Some(bytes) = self.data[self.position..].first_chunk() else {
+                    self.position = self.data.len();
+                    return Err(Error::NoMoreBytes);
+                };
+                self.position += 4;
+                let word = u32::from_le_bytes(*bytes);
+                (
+                    word,
+                    ItSlot::Outside,
+                    generated::identify(Encoding::Arm, word),
+                )
+            }
+            Isa::T32 => {
+                let first = self.half()?;
+                let (encoding, word) = if first >= 0xe800 {
+                    (Encoding::Wide, first << 16 | self.half()?)
+                } else {
+                    (Encoding::Narrow, first)
+                };
+                let slot = self.state.slot();
+                let code = generated::identify(encoding, word);
+                self.state = self.state.after(code, word);
+                (word, slot, code)
+            }
         };
-        let slot = self.state.slot();
-        let code = generated::identify(encoding, word);
-        self.state = self.state.after(code, word);
         let code = code.ok_or(Error::UnknownInstruction)?;
         let mut inst = Instruction {
             code,
