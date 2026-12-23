@@ -87,6 +87,7 @@ impl Instruction {
     }
 
     /// Returns the address of an explicit memory or address-generation operand.
+    #[inline]
     pub fn address(&self, operand: usize, env: impl Into<Environment>) -> Option<Address> {
         if operand >= self.header.layout.count.into() || !self.memory_operand(operand) {
             return None;

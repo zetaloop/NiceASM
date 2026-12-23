@@ -1,6 +1,6 @@
 use super::{
-    Access, Address, Bitness, ComponentMask, Condition, Effects, Instruction, Register,
-    RegisterInput,
+    Access, Address, Bitness, ComponentMask, Condition, Effects, Environment, Instruction,
+    Register, RegisterInput,
     address::{Expression, register_size},
     generated,
 };
@@ -13,6 +13,18 @@ pub enum MemoryAddress {
     FromReads(core::range::Range<usize>),
     /// Selected by processor state retained across instructions, rather than by a read in this summary.
     FromState(super::StateResource),
+}
+
+impl MemoryAddress {
+    fn stack(env: Environment, offset: i64) -> Self {
+        Self::Direct(Address::implicit(
+            env,
+            env.stack,
+            bank(Register::SP, env.stack),
+            Register::SS,
+            offset,
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,6 +90,18 @@ pub enum MemoryRange {
     /// Cache line containing the indicated address. Line size is processor-specific.
     CacheLine,
     Dynamic,
+}
+
+impl MemoryRange {
+    #[inline]
+    fn operand(i: &Instruction, mask: Option<ControlValue>) -> Self {
+        let (bytes, broadcast) = i.memory_shape();
+        match mask {
+            Some(mask) if broadcast.is_none() => Self::MaskedSpan { mask, bytes },
+            None if bytes == 0 => Self::Dynamic,
+            _ => Self::Bytes(bytes),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -178,26 +202,65 @@ impl<V: super::RegisterValues> Effects<'_, V> {
     /// enumerating the contents of runtime registers.
     #[inline]
     pub fn memory(&self) -> impl Iterator<Item = MemoryAccess> {
-        let uses = generated::memory::uses(self);
-        let mut entries = uses.iter();
-        let mut far = None;
-        let mut padlock = PadLock::default();
-        core::iter::from_fn(move || {
-            loop {
-                let current = entries.clone();
-                let u = entries.next()?;
-                if let Location::Far = u.0 {
-                    let mut cursor = far;
-                    let item = self.context().far_memory(&mut cursor)?;
-                    far = cursor;
-                    entries = current;
+        Accesses {
+            effects: self,
+            uses: generated::memory::uses(self),
+            index: 0,
+            far: None,
+            padlock: PadLock::default(),
+        }
+    }
+}
+
+struct Accesses<'a, V> {
+    effects: &'a Effects<'a, V>,
+    uses: &'static [Use],
+    index: usize,
+    far: Option<FarMemory>,
+    padlock: PadLock,
+}
+
+impl<V: super::RegisterValues> Iterator for Accesses<'_, V> {
+    type Item = MemoryAccess;
+
+    // Let callers that only use the access or range omit address construction.
+    #[inline(always)]
+    fn next(&mut self) -> Option<MemoryAccess> {
+        let e = self.effects;
+        while let Some(u) = self.uses.get(self.index) {
+            self.index += 1;
+            match *u {
+                Use(Location::Operand(n), access, Extent::Operand, space) => {
+                    if let Some(address) = e.instruction.address(n.into(), e.env) {
+                        return Some(MemoryAccess {
+                            address: MemoryAddress::Direct(address),
+                            range: MemoryRange::operand(e.instruction, None),
+                            access,
+                            space,
+                        });
+                    }
+                }
+                Use(Location::Stack(off), access, Extent::Bytes(size), space) => {
+                    return Some(MemoryAccess {
+                        address: MemoryAddress::stack(e.env, off.into()),
+                        range: MemoryRange::Bytes(size),
+                        access,
+                        space,
+                    });
+                }
+                Use(Location::Far, ..) => {
+                    let item = e.context().far_memory(&mut self.far)?;
+                    self.index -= 1;
                     return Some(item);
                 }
-                if let Some(item) = self.memory_use(u, uses, &mut padlock) {
-                    return Some(item);
+                _ => {
+                    if let Some(item) = e.memory_use(u, self.uses, &mut self.padlock) {
+                        return Some(item);
+                    }
                 }
             }
-        })
+        }
+        None
     }
 }
 
@@ -512,9 +575,11 @@ impl Effects<'_> {
                     } else {
                         i64::from(start)
                     };
-                    let address =
-                        Address::implicit(env, env.stack, bank(R::SP, env.stack), R::SS, offset);
-                    break (Direct(address), Bytes((end - start).into()), action);
+                    break (
+                        MemoryAddress::stack(env, offset),
+                        Bytes((end - start).into()),
+                        action,
+                    );
                 }
                 S::Tss => {
                     let start = far.possible_tss.trailing_zeros();
@@ -760,13 +825,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
         };
         let mut address = match origin {
             Location::Operand(n) => MemoryAddress::Direct(i.address(n.into(), env)?),
-            Location::Stack(off) => MemoryAddress::Direct(Address::implicit(
-                env,
-                env.stack,
-                bank(R::SP, env.stack),
-                R::SS,
-                off.into(),
-            )),
+            Location::Stack(off) => MemoryAddress::stack(env, off.into()),
             _ => self.context().derived_address(origin, uses)?,
         };
         let conditional = |a| match a {
@@ -911,18 +970,7 @@ impl<V: super::RegisterValues> Effects<'_, V> {
             Extent::Bytes(n) => MemoryRange::Bytes(n),
             Extent::Within(n) => MemoryRange::Within(n),
             Extent::Operand | Extent::Predicated(_) | Extent::Conditional => {
-                let (size, broadcast) = i.memory_shape();
-                if let Some(mask) = mask {
-                    if broadcast.is_some() {
-                        MemoryRange::Bytes(size)
-                    } else {
-                        MemoryRange::MaskedSpan { mask, bytes: size }
-                    }
-                } else if size == 0 {
-                    MemoryRange::Dynamic
-                } else {
-                    MemoryRange::Bytes(size)
-                }
+                MemoryRange::operand(i, mask)
             }
             Extent::Elements(_, bytes, lanes, layout) => {
                 if let Some(mask) = mask {
