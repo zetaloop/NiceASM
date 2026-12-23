@@ -23,52 +23,33 @@ pub enum RegisterInput {
     System { register: SysReg, bit: u32 },
 }
 
-pub trait RegisterValues: Source {
+pub trait RegisterValues {
     fn read(&self, input: RegisterInput) -> Option<u64>;
-}
 
-pub trait Source {
-    // Specialize the default inputs and share one reader across all explicit snapshots.
+    // Specialize the default inputs and share one reader across explicit snapshots.
+    #[doc(hidden)]
     fn reader(&self) -> &(impl RegisterValues + ?Sized)
     where
-        Self: Sized;
-
-    fn snapshot(&self) -> Option<&dyn RegisterValues>;
-}
-
-impl<V: RegisterValues> Source for &V {
-    fn reader(&self) -> &(impl RegisterValues + ?Sized) {
-        V::reader(self)
-    }
-
-    fn snapshot(&self) -> Option<&dyn RegisterValues> {
-        V::snapshot(self)
-    }
-}
-
-impl Source for () {
-    fn reader(&self) -> &(impl RegisterValues + ?Sized) {
-        self
-    }
-
-    fn snapshot(&self) -> Option<&dyn RegisterValues> {
-        None
-    }
-}
-
-impl<F: Fn(RegisterInput) -> Option<u64>> Source for Snapshot<F> {
-    fn reader(&self) -> &(impl RegisterValues + ?Sized) {
+        Self: Sized,
+    {
         self as &dyn RegisterValues
     }
 
-    fn snapshot(&self) -> Option<&dyn RegisterValues> {
-        Some(self)
+    #[doc(hidden)]
+    fn has_snapshot(&self) -> bool {
+        true
     }
 }
 
 impl<V: RegisterValues> RegisterValues for &V {
     fn read(&self, input: RegisterInput) -> Option<u64> {
         V::read(self, input)
+    }
+    fn reader(&self) -> &(impl RegisterValues + ?Sized) {
+        V::reader(self)
+    }
+    fn has_snapshot(&self) -> bool {
+        V::has_snapshot(self)
     }
 }
 
@@ -77,8 +58,15 @@ impl RegisterValues for () {
     fn read(&self, _: RegisterInput) -> Option<u64> {
         None
     }
+    fn reader(&self) -> &(impl RegisterValues + ?Sized) {
+        self
+    }
+    fn has_snapshot(&self) -> bool {
+        false
+    }
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct Snapshot<F>(pub(super) F);
 

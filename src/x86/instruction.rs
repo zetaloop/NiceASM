@@ -460,43 +460,40 @@ pub enum RegisterInput {
     },
 }
 
-pub trait Source {
+pub trait RegisterValues {
+    fn read(&self, input: RegisterInput) -> Option<u64>;
+
+    #[doc(hidden)]
     const PROVIDED: bool = true;
+
+    #[doc(hidden)]
     fn selector(&self) -> Option<u64> {
         None
     }
 }
 
-pub trait RegisterValues: Source {
-    fn read(&self, input: RegisterInput) -> Option<u64>;
-}
-
-impl Source for () {
-    const PROVIDED: bool = false;
-}
-
 impl RegisterValues for () {
+    const PROVIDED: bool = false;
+
     #[inline]
     fn read(&self, _: RegisterInput) -> Option<u64> {
         None
     }
 }
 
-/// Register inputs attached to an [`Effects`] view by [`Effects::with_registers`].
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct Snapshot<F> {
     pub(super) read: F,
     pub(super) selector: Option<u64>,
 }
 
-impl<F> Source for Snapshot<F> {
+impl<F: Fn(RegisterInput) -> Option<u64>> RegisterValues for Snapshot<F> {
     #[inline]
     fn selector(&self) -> Option<u64> {
         self.selector
     }
-}
 
-impl<F: Fn(RegisterInput) -> Option<u64>> RegisterValues for Snapshot<F> {
     #[inline]
     fn read(&self, input: RegisterInput) -> Option<u64> {
         (self.read)(input)

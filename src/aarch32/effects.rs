@@ -163,6 +163,7 @@ impl RegisterValues for () {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[doc(hidden)]
 pub struct Snapshot<F>(F);
 
 impl<F: Fn(RegisterInput) -> Option<u32>> RegisterValues for Snapshot<F> {

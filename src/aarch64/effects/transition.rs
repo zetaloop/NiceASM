@@ -287,7 +287,7 @@ impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
             banks &= !USER_EL2;
             Some(false)
         };
-        if banks != 0 && self.values.snapshot().is_some() {
+        if banks != 0 && self.values.has_snapshot() {
             let read = |r| self.values.read(r);
             let target = kind.target(self.instruction.fields);
             let min_target = match target {
