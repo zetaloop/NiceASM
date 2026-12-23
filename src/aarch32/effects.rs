@@ -180,7 +180,7 @@ pub(super) enum Original {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Effects<'a, V = (), C = fn(super::Feature) -> Option<bool>> {
+pub struct Effects<'a, V = (), C: ?Sized = fn(super::Feature) -> Option<bool>> {
     instruction: &'a Instruction,
     env: Environment,
     pub(super) original: Original,
@@ -265,9 +265,9 @@ pub struct FlagEffects {
     pub conditional_write: u32,
 }
 
-impl<'a, V: RegisterValues, C> Effects<'a, V, C> {
+impl<'a, V: RegisterValues, C: ?Sized> Effects<'a, V, C> {
     /// Supplies the target's hardware capabilities independently of execution state.
-    pub fn with_cpu<'b, F: super::cpu::Target>(self, target: &'b F) -> Effects<'b, V, F>
+    pub fn with_cpu<'b, F: super::cpu::Target + ?Sized>(self, target: &'b F) -> Effects<'b, V, F>
     where
         'a: 'b,
     {
@@ -309,7 +309,7 @@ impl<'a, V: RegisterValues, C> Effects<'a, V, C> {
     }
 }
 
-impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
     fn feature(&self, f: super::Feature) -> Option<bool> {
         self.cpu.and_then(|target| target.feature(f))
     }

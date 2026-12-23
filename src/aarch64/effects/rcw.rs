@@ -78,7 +78,7 @@ impl Checks {
     }
 }
 
-impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
     fn checks(&self, rcw: Rcw) -> Checks {
         use Operation::*;
         let mut checks = Checks::default();

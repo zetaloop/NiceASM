@@ -239,7 +239,7 @@ impl Mops {
         })
     }
 
-    pub(super) fn memory<V: RegisterValues, C>(
+    pub(super) fn memory<V: RegisterValues, C: ?Sized>(
         self,
         e: &Effects<'_, V, C>,
         emit: &mut dyn FnMut(MemoryAccess),
@@ -322,7 +322,7 @@ impl Mops {
         self.controls(word, values, false).0
     }
 
-    pub(super) fn registers<V: RegisterValues, C: cpu::Target>(
+    pub(super) fn registers<V: RegisterValues, C: cpu::Target + ?Sized>(
         self,
         e: &Effects<'_, V, C>,
         emit: &mut dyn FnMut(RegisterAccess),

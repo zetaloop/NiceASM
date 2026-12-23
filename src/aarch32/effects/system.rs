@@ -23,7 +23,7 @@ pub(in crate::aarch32) struct SystemAccess {
     pub el3: El3Access,
 }
 
-impl<V: RegisterValues, C: crate::aarch32::cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: crate::aarch32::cpu::Target + ?Sized> Effects<'_, V, C> {
     fn system_levels(&self, rule: &SystemAccess) -> u8 {
         let levels = self.env.levels() & rule.levels;
         if levels & 8 == 0 || matches!(rule.el3, El3Access::Always) {

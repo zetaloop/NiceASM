@@ -3,7 +3,7 @@ use super::super::{
 };
 use super::{Data, Effects, MemoryAddress, RegisterInput, RegisterValues, Rule, Transfer};
 
-impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: super::super::cpu::Target + ?Sized> Effects<'_, V, C> {
     /// Signed byte adjustment modulo 2^32 on normal completion. A possible
     /// change of active stack bank or a variable adjustment yields `None`.
     pub fn stack_delta(&self) -> Option<i64> {

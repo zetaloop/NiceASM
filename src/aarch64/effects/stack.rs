@@ -10,7 +10,7 @@ pub(in crate::aarch64) enum Stack {
     Compute(Mnemonic, Operand, Operand),
 }
 
-impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
     /// Byte adjustment of the current stack on normal completion, excluding tag and
     /// authentication changes. Returns `None` if the stack can change or the adjustment varies.
     pub fn stack_delta(&self) -> Option<i64> {

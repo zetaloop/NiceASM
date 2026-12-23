@@ -75,7 +75,7 @@ impl Coverage {
     }
 }
 
-impl<V: RegisterValues, C: super::cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: super::cpu::Target + ?Sized> Effects<'_, V, C> {
     pub(super) fn vector_memory(&self) -> Option<impl Iterator<Item = RegisterAccess<Runs>>> {
         use VectorTransfer::*;
         let inst = self.instruction;

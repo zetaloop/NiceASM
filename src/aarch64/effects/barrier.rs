@@ -22,7 +22,7 @@ pub(in crate::aarch64) enum Action {
     Transition,
 }
 
-impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
     pub(super) fn bit(&self, register: SysReg, bit: u32) -> Option<bool> {
         self.values
             .read(RegisterInput::System { register, bit })

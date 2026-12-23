@@ -9,7 +9,7 @@ impl MemoryAccess {
     }
 }
 
-impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: super::super::cpu::Target + ?Sized> Effects<'_, V, C> {
     /// Visits direct monitor and event operations on normal completion.
     pub fn state(&self, emit: impl FnMut(StateAccess)) {
         let inst = self.instruction;

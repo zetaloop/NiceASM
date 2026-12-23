@@ -258,7 +258,7 @@ impl SysReg {
 
 /// The execution effects of a concrete instruction.
 #[derive(Debug, Clone, Copy)]
-pub struct Effects<'a, V = (), C = fn(Feature) -> Option<bool>> {
+pub struct Effects<'a, V = (), C: ?Sized = fn(Feature) -> Option<bool>> {
     instruction: &'a Instruction,
     env: Environment,
     values: V,
@@ -287,7 +287,7 @@ pub struct FlagEffects {
     pub conditional_read: u32,
 }
 
-impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
+impl<'a, V: RegisterValues, C: cpu::Target + ?Sized> Effects<'a, V, C> {
     fn feature(&self, feature: Feature) -> Option<bool> {
         self.cpu.and_then(|target| target.feature(feature))
     }
@@ -412,7 +412,7 @@ impl<'a, V: RegisterValues, C: cpu::Target> Effects<'a, V, C> {
     }
 
     /// Supplies target capabilities separately from the current execution state.
-    pub fn with_cpu<'b, F: cpu::Target>(self, target: &'b F) -> Effects<'b, V, F>
+    pub fn with_cpu<'b, F: cpu::Target + ?Sized>(self, target: &'b F) -> Effects<'b, V, F>
     where
         'a: 'b,
     {

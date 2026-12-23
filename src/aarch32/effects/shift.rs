@@ -72,7 +72,7 @@ fn view(r: VReg) -> u128 {
     u128::MAX >> (128 - r.bits())
 }
 
-impl<V: RegisterValues, C> Effects<'_, V, C> {
+impl<V: RegisterValues, C: ?Sized> Effects<'_, V, C> {
     pub(super) fn vector_shift(
         &self,
         rule: ShiftRule,

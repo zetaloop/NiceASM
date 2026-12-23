@@ -1635,7 +1635,7 @@ def emit_general(forms: list[Form]) -> list[str]:
     lines.extend(
         [
             "_=>General::default(),}}",
-            "pub(in crate::aarch64) fn coverage(id:u8, word:u32,values:&impl RegisterValues,cpu:Option<&impl crate::aarch64::cpu::Target>)->Coverage{match id{",
+            "pub(in crate::aarch64) fn coverage(id:u8, word:u32,values:&impl RegisterValues,cpu:Option<&(impl crate::aarch64::cpu::Target+?Sized)>)->Coverage{match id{",
         ]
     )
     lines.extend(f"{k}=>{expr}," for expr, k in roles.items())

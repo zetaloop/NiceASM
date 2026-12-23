@@ -82,7 +82,7 @@ fn targets(aarch32: Option<bool>, arm: u8, wide: u8) -> u8 {
     }
 }
 
-impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: super::super::cpu::Target + ?Sized> Effects<'_, V, C> {
     pub(super) fn same_stack(&self, entry: Entry) -> bool {
         let same = match self.env.mode {
             Some(Mode::Supervisor) if entry != Entry::Breakpoint => SVC,

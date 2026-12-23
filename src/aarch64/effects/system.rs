@@ -40,7 +40,7 @@ impl Instruction {
     }
 }
 
-impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
     pub(super) fn available_levels(&self, mut levels: u8) -> u8 {
         for el in [ExceptionLevel::EL2, ExceptionLevel::EL3] {
             let mask = 1 << el as u8;
@@ -564,7 +564,7 @@ impl Transfer {
     }
 }
 
-impl<V, C> Effects<'_, V, C> {
+impl<V, C: ?Sized> Effects<'_, V, C> {
     fn role(&self, id: u8) -> Option<(Argument, Access)> {
         PLANS[usize::from(id)][self.env.el.map_or(0, |el| el as usize + 1)]
     }

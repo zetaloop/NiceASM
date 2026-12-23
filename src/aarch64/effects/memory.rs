@@ -18,7 +18,7 @@ pub enum BlockSize {
 }
 
 impl BlockSize {
-    pub fn bytes(self, cpu: &impl cpu::Target) -> Option<u32> {
+    pub fn bytes(self, cpu: &(impl cpu::Target + ?Sized)) -> Option<u32> {
         let (register, shift) = match self {
             Self::Bytes(n) => return Some(n),
             Self::GmidBs => (SysReg::GMID_EL1, 0),
@@ -38,7 +38,7 @@ impl BlockSize {
 impl Coverage {
     pub(in crate::aarch64) fn tags(
         values: &impl RegisterValues,
-        cpu: Option<&impl cpu::Target>,
+        cpu: Option<&(impl cpu::Target + ?Sized)>,
         base: Register,
         source: Register,
     ) -> Self {
@@ -549,7 +549,7 @@ impl Transfer {
     }
 }
 
-impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
     pub(super) fn address_widths(&self) -> (u8, u8) {
         match self.feature(Feature::LVA3) {
             Some(true) => (57, 57),

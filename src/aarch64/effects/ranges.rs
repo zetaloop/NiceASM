@@ -350,7 +350,7 @@ impl From<RegisterAccess<Runs>> for RegisterAccess {
     }
 }
 
-impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
     /// Visits register accesses on normal completion, including implicit operands.
     /// A storage location can have several disjoint ranges in the same direction.
     pub fn registers(&self, mut emit: impl FnMut(RegisterAccess)) {

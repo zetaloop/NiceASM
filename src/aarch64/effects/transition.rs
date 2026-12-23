@@ -260,7 +260,7 @@ impl Transition {
     }
 }
 
-impl<V: RegisterValues, C: cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
     #[inline(never)]
     pub(super) fn transition(&self, kind: Transition) -> Option<Tables> {
         let unique = matches!(kind, Transition::Enter | Transition::Exit);

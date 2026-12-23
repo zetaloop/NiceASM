@@ -4,7 +4,7 @@ use crate::arm::barrier::*;
 use A64SysReg::*;
 use core::cell::OnceCell;
 
-impl<V: RegisterValues, C: super::super::cpu::Target> Effects<'_, V, C> {
+impl<V: RegisterValues, C: super::super::cpu::Target + ?Sized> Effects<'_, V, C> {
     fn a64_bit(&self, register: A64SysReg, bit: u32) -> Option<bool> {
         self.values
             .read(RegisterInput::A64 { register, bit })

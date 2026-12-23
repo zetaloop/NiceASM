@@ -53,7 +53,7 @@ impl Lanes {
         Some((mask, lengths))
     }
 
-    pub(super) fn memory<V: RegisterValues, C>(
+    pub(super) fn memory<V: RegisterValues, C: ?Sized>(
         &self,
         effects: &Effects<'_, V, C>,
         emit: &mut dyn FnMut(MemoryAccess),

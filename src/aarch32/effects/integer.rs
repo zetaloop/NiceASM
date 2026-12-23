@@ -77,7 +77,7 @@ impl Core {
     }
 }
 
-impl<V, C> Effects<'_, V, C> {
+impl<V, C: ?Sized> Effects<'_, V, C> {
     pub(super) fn reg(&self, index: usize) -> Register {
         let Some(Operand::Register(r)) = self.instruction.operand(index) else {
             unreachable!()
@@ -170,7 +170,7 @@ impl<V, C> Effects<'_, V, C> {
     }
 }
 
-impl<V: RegisterValues, C> Effects<'_, V, C> {
+impl<V: RegisterValues, C: ?Sized> Effects<'_, V, C> {
     pub(super) fn compare_branch(
         &self,
         nonzero: bool,

@@ -36,7 +36,7 @@ pub(super) struct List {
     pub bank: Option<Mode>,
 }
 
-impl<V, C> Effects<'_, V, C> {
+impl<V, C: ?Sized> Effects<'_, V, C> {
     pub(super) fn list_transfer(&self, load: bool, pair: bool) -> Option<List> {
         let inst = self.instruction;
         let (base, writeback, operand) = match inst.operand(0).unwrap() {

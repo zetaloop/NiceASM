@@ -50,7 +50,7 @@ impl Bank {
     }
 }
 
-impl<V, C> Effects<'_, V, C> {
+impl<V, C: ?Sized> Effects<'_, V, C> {
     pub(super) fn banked(&self, conditional: bool) -> impl Iterator<Item = RegisterAccess> {
         let (reg, bank, load) = match (self.instruction.operand(0), self.instruction.operand(1)) {
             (Some(Operand::Register(r)), Some(Operand::Banked(b))) => (r, b, true),

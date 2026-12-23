@@ -48,7 +48,7 @@ fn bytes(q: VReg, mask: u16, access: Access, emit: &mut impl FnMut(RegisterAcces
     }
 }
 
-impl<V: RegisterValues, C> Effects<'_, V, C> {
+impl<V: RegisterValues, C: ?Sized> Effects<'_, V, C> {
     pub(super) fn select(
         &self,
         c: Condition,
@@ -167,7 +167,7 @@ impl<V: RegisterValues, C> Effects<'_, V, C> {
     }
 }
 
-impl<V, C> Effects<'_, V, C> {
+impl<V, C: ?Sized> Effects<'_, V, C> {
     pub(super) fn exchange(
         &self,
         width: u8,
@@ -272,7 +272,7 @@ impl Inputs {
     }
 }
 
-impl<V, C> Effects<'_, V, C> {
+impl<V, C: ?Sized> Effects<'_, V, C> {
     pub(super) fn packed(
         &self,
         inputs: Inputs,
