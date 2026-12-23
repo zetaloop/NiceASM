@@ -210,14 +210,14 @@ impl Formatter {
     #[inline]
     pub fn write_with<'s, F>(
         &self,
-        inst: &Instruction,
-        out: &mut impl fmt::Write,
+        instruction: &Instruction,
+        output: &mut impl fmt::Write,
         symbols: F,
     ) -> fmt::Result
     where
         F: FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
     {
-        self.render::<true>(inst, out, symbols)
+        self.render::<true>(instruction, output, symbols)
     }
 
     fn render<'s, const SHORT: bool>(

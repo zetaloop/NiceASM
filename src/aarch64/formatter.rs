@@ -76,43 +76,43 @@ impl Formatter {
         text
     }
 
-    pub fn write(&self, instruction: &Instruction, out: &mut impl fmt::Write) -> fmt::Result {
-        self.write_with(instruction, out, |_, _| None::<Symbol<'static>>)
+    pub fn write(&self, instruction: &Instruction, output: &mut impl fmt::Write) -> fmt::Result {
+        self.write_with(instruction, output, |_, _| None::<Symbol<'static>>)
     }
 
     pub fn write_with<'a>(
         &self,
         instruction: &Instruction,
-        out: &mut impl fmt::Write,
+        output: &mut impl fmt::Write,
         mut symbols: impl FnMut(u64, SymbolKind) -> Option<Symbol<'a>>,
     ) -> fmt::Result {
         let preferred = instruction.preferred();
         let mnemonic = preferred.mnemonic();
-        out.write_str(mnemonic.spelling())?;
+        output.write_str(mnemonic.spelling())?;
         let flags = instruction.code().format_flags();
         let conditional = flags & 1 != 0;
         let mut operands = preferred.operands();
         if conditional && let Some(Operand::Condition(condition)) = operands.next() {
-            out.write_char('.')?;
-            out.write_str(Condition::NAMES[condition as usize])?;
+            output.write_char('.')?;
+            output.write_str(Condition::NAMES[condition as usize])?;
         }
         let mut first = true;
         let count = operands.len() + usize::from(conditional);
         let multiplier = flags & (1 << 10) != 0 && count == instruction.code().slots().len();
         for (i, operand) in operands.enumerate() {
-            out.write_str(if first { " " } else { ", " })?;
+            output.write_str(if first { " " } else { ", " })?;
             first = false;
             if multiplier && i + 1 == count {
-                out.write_str("mul ")?;
+                output.write_str("mul ")?;
             }
             let bracket = flags & (1 << (1 + i * 2)) != 0;
             let update = flags & (1 << (2 + i * 2)) != 0;
             let braces = i == 0 && flags & (1 << 9) != 0;
             if bracket {
-                out.write_char('[')?;
+                output.write_char('[')?;
             }
             if braces {
-                out.write_str("{ ")?;
+                output.write_str("{ ")?;
             }
             if let Operand::Address(address) = operand {
                 let kind = if instruction.branch_target().is_some() {
@@ -121,32 +121,32 @@ impl Formatter {
                     SymbolKind::Address
                 };
                 if let Some(symbol) = symbols(address, kind) {
-                    out.write_str(symbol.name)?;
-                    addend(out, symbol.offset)?;
+                    output.write_str(symbol.name)?;
+                    addend(output, symbol.offset)?;
                 } else if let Some(ip) = self.ip {
-                    out.write_char('.')?;
+                    output.write_char('.')?;
                     let base = instruction.code().relative().unwrap().base(ip);
-                    addend(out, address.wrapping_sub(base) as i64)?;
+                    addend(output, address.wrapping_sub(base) as i64)?;
                 } else {
-                    write_hex(out, address)?;
+                    write_hex(output, address)?;
                 }
             } else if let Operand::Pstate(field) = operand {
-                lower(out, field.spelling(mnemonic))?;
+                lower(output, field.spelling(mnemonic))?;
             } else if let Operand::Barrier(barrier) = operand
                 && flags & (1 << 11) != 0
             {
-                immediate(out, u64::from(barrier.bits()))?;
+                immediate(output, u64::from(barrier.bits()))?;
             } else {
-                operand.write(out)?;
+                operand.write(output)?;
             }
             if braces {
-                out.write_str(" }")?;
+                output.write_str(" }")?;
             }
             if bracket {
-                out.write_char(']')?;
+                output.write_char(']')?;
             }
             if update {
-                out.write_char('!')?;
+                output.write_char('!')?;
             }
         }
         Ok(())

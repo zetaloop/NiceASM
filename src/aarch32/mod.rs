@@ -2,6 +2,7 @@ mod alias;
 mod block;
 pub mod cpu;
 mod effects;
+mod formatter;
 mod generated;
 mod immediate;
 mod it;
@@ -23,7 +24,6 @@ pub use crate::arm::{
 };
 use alias::Binding;
 pub use alias::{Assembly, AssemblyTarget, Preferred, ThumbWidth, assemble};
-use alloc::string::String;
 pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, EntryMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,
@@ -34,6 +34,7 @@ pub use effects::{
     A64SysReg, Effects, Environment, FlagEffects, MemoryAccess, MemoryAddress, MemoryOperation,
     MemoryRange, Mode, RegisterAccess, RegisterInput, RegisterValues, Snapshot, Storage,
 };
+pub use formatter::Formatter;
 use immediate::Expansion;
 pub use it::{ItSlot, ItState};
 use memory::{AddressForm, Direction, IndexShift};
@@ -341,177 +342,6 @@ impl Instruction {
             updated.check_base(Some(value))?;
         }
         *self = updated;
-        Ok(())
-    }
-}
-
-impl fmt::Display for Instruction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Formatter::new().write(self, f)
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Formatter;
-
-impl Formatter {
-    pub const fn new() -> Self {
-        Self
-    }
-
-    #[inline]
-    pub fn format(&self, instruction: &Instruction) -> String {
-        let mut out = String::with_capacity(32);
-        self.write(instruction, &mut out).unwrap();
-        out
-    }
-
-    pub fn write(&self, instruction: &Instruction, f: &mut impl fmt::Write) -> fmt::Result {
-        let preferred = instruction.preferred();
-        let unnamed = match instruction.mnemonic() {
-            Mnemonic::MRS | Mnemonic::VMRS => instruction.operand(1),
-            Mnemonic::MSR | Mnemonic::VMSR => instruction.operand(0),
-            _ => None,
-        }
-        .is_some_and(|op| match op {
-            Operand::Psr(psr) => psr.mask == Some(0),
-            Operand::Banked(reg) => reg.name().is_none(),
-            Operand::System(reg) => reg.name().is_none(),
-            _ => false,
-        });
-        if unnamed
-            || matches!(
-                (instruction.code.slot(0), instruction.code.slot(1)),
-                (Some(Slot::Structure(..)), _) | (_, Some(Slot::Vectors { .. }))
-            ) && {
-                let list = instruction.list();
-                list.count == 0 || list.registers().is_none()
-            }
-            || preferred.invalid_bits()
-            || matches!(instruction.code.binding(), Binding::Repeated)
-                && matches!(instruction.operand(1), Some(Operand::Immediate(n)) if (n.value() as i64) < 0)
-            || matches!(instruction.code.binding(), Binding::Singles)
-                && preferred.operands().len() == 3
-        {
-            let suffix = if instruction.code.isa() == Isa::T32 {
-                ".w"
-            } else {
-                ""
-            };
-            return write!(f, ".inst{suffix} {:#010x}", instruction.fields);
-        }
-        let mnemonic = preferred.mnemonic();
-        let name = mnemonic.name();
-        let (stem, suffix) = name.split_at(name.find('.').unwrap_or(name.len()));
-        f.write_str(stem)?;
-        if mnemonic == Mnemonic::IT
-            && let Some(Operand::It(state)) = instruction.operand(0)
-        {
-            let c = state.slot().condition().unwrap();
-            let mut tail = state.advance();
-            while let Some(next) = tail.slot().condition() {
-                f.write_str(if next == c { "t" } else { "e" })?;
-                tail = tail.advance();
-            }
-            f.write_str(" ")?;
-            return f.write_str(Condition::NAMES[c as usize]);
-        }
-        if let Some(c) = instruction.condition()
-            && c != Condition::Al
-        {
-            f.write_str(Condition::NAMES[c as usize])?;
-        }
-        if preferred.wide_suffix() {
-            f.write_str(".w")?;
-        }
-        f.write_str(suffix)?;
-        if mnemonic == Mnemonic::TSB {
-            return f.write_str(" csync");
-        }
-        for (i, op) in preferred.operands().enumerate() {
-            f.write_str(if i == 0 { " " } else { ", " })?;
-            match op {
-                Operand::Register(r) => f.write_str(r.spelling())?,
-                Operand::Vector(r) => f.write_str(r.name())?,
-                Operand::Lane(r, n) => write!(f, "{}[{n}]", r.name())?,
-                Operand::Vectors(list) | Operand::Lanes(list, _) | Operand::Broadcast(list) => {
-                    f.write_str("{")?;
-                    for (i, reg) in list.registers().unwrap().enumerate() {
-                        if i != 0 {
-                            f.write_str(", ")?;
-                        }
-                        f.write_str(reg.name())?;
-                        match op {
-                            Operand::Lanes(_, index) => write!(f, "[{index}]")?,
-                            Operand::Broadcast(_) => f.write_str("[]")?,
-                            _ => {}
-                        }
-                    }
-                    f.write_str("}")?;
-                }
-                Operand::Address(_)
-                    if matches!(instruction.code.slot(1), Some(Slot::Vectors { .. })) =>
-                {
-                    f.write_str("pc")?
-                }
-                Operand::Writeback(r) => {
-                    f.write_str(r.spelling())?;
-                    f.write_str("!")?
-                }
-                Operand::Barrier(option) => f.write_str(option.name().unwrap())?,
-                Operand::Psr(psr) => psr.write(f)?,
-                Operand::Banked(reg) => f.write_str(reg.name().unwrap())?,
-                Operand::ApsrNzcv => f.write_str("apsr_nzcv")?,
-                Operand::Coprocessor(cp) => write!(f, "p{cp}")?,
-                Operand::CpRegister(cr) => write!(f, "c{cr}")?,
-                Operand::System(reg) => f.write_str(reg.name().unwrap())?,
-                Operand::Memory(m) => m.write(f)?,
-                Operand::Shift(s) => s.write(f)?,
-                Operand::BigEndian(big) => f.write_str(if big { "be" } else { "le" })?,
-                Operand::Interrupts(mask) => {
-                    for (flag, ch) in [(4, "a"), (2, "i"), (1, "f")] {
-                        if mask & flag != 0 {
-                            f.write_str(ch)?;
-                        }
-                    }
-                }
-                Operand::Immediate(v) if matches!(mnemonic, Mnemonic::LDC | Mnemonic::STC) => {
-                    write!(f, "{{{}}}", v.value())?
-                }
-                Operand::Float(v) => write!(f, "#{:?}", v.value())?,
-                Operand::Immediate(v) => write!(f, "#{}", v.value())?,
-                Operand::RotatedImmediate(_) => write!(
-                    f,
-                    "#{}, #{}",
-                    instruction.fields & 255,
-                    (instruction.fields >> 8 & 15) * 2
-                )?,
-                Operand::Address(_)
-                    if matches!(mnemonic, Mnemonic::LDC | Mnemonic::STC)
-                        && preferred.operands().len() == 4 =>
-                {
-                    f.write_str("[pc]")?
-                }
-                Operand::Address(a) => write!(f, "{a:#x}")?,
-                Operand::List(mask) | Operand::UserList(mask) | Operand::ExceptionReturn(mask) => {
-                    f.write_str("{")?;
-                    let mut sep = "";
-                    for r in Register::ALL {
-                        if mask & (1 << r as u8) != 0 {
-                            f.write_str(sep)?;
-                            f.write_str(r.spelling())?;
-                            sep = ", ";
-                        }
-                    }
-                    f.write_str(if matches!(op, Operand::List(_)) {
-                        "}"
-                    } else {
-                        "}^"
-                    })?;
-                }
-                Operand::It(_) | Operand::Bits(_) => unreachable!(),
-            }
-        }
         Ok(())
     }
 }
