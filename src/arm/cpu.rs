@@ -1,51 +1,69 @@
 use super::generated::{COMBINED, Feature, IMPLIED, OFFSETS, WORDS};
 
-#[derive(Clone, Copy, Default)]
-struct Features([u64; WORDS]);
-
-impl Features {
-    fn contains(&self, feature: Feature) -> bool {
-        let index = usize::from(feature.0);
-        self.0[index / 64] & (1 << (index % 64)) != 0
-    }
-
-    fn insert(&mut self, feature: Feature) {
-        let i = usize::from(feature.0);
-        for f in &IMPLIED[usize::from(OFFSETS[i])..usize::from(OFFSETS[i + 1])] {
-            let index = usize::from(f.0);
-            self.0[index / 64] |= 1 << (index % 64);
-        }
-    }
+/// A set of hardware capabilities shared by the Arm backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Profile {
+    present: [u64; WORDS],
+    other: Option<bool>,
 }
 
-fn declared(
-    features: &[Feature],
-    other: Option<bool>,
-) -> impl Fn(Feature) -> Option<bool> + Copy + use<> {
-    let mut set = Features::default();
-    for &feature in features {
-        set.insert(feature);
+impl Profile {
+    const fn contains(&self, feature: Feature) -> bool {
+        let i = feature.0 as usize;
+        self.present[i / 64] & (1 << (i % 64)) != 0
     }
-    loop {
-        let mut changed = false;
-        for &(required, implied) in COMBINED {
-            if !set.contains(implied) && required.iter().all(|&f| set.contains(f)) {
-                set.insert(implied);
-                changed = true;
+
+    const fn insert(&mut self, feature: Feature) {
+        let i = feature.0 as usize;
+        let mut j = OFFSETS[i] as usize;
+        while j < OFFSETS[i + 1] as usize {
+            let k = IMPLIED[j].0 as usize;
+            self.present[k / 64] |= 1 << (k % 64);
+            j += 1;
+        }
+    }
+
+    const fn declared(mut features: &[Feature], other: Option<bool>) -> Self {
+        let mut profile = Self {
+            present: [0; WORDS],
+            other,
+        };
+        while let Some((&f, rest)) = features.split_first() {
+            profile.insert(f);
+            features = rest;
+        }
+        loop {
+            let mut changed = false;
+            let mut rules = COMBINED;
+            while let Some((&(mut required, implied), rest)) = rules.split_first() {
+                rules = rest;
+                if profile.contains(implied) {
+                    continue;
+                }
+                while let Some((&f, tail)) = required.split_first()
+                    && profile.contains(f)
+                {
+                    required = tail;
+                }
+                if required.is_empty() {
+                    profile.insert(implied);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return profile;
             }
         }
-        if !changed {
-            break;
-        }
     }
-    move |f| {
-        if set.contains(f) {
+
+    pub fn feature(&self, f: Feature) -> Option<bool> {
+        if self.contains(f) {
             Some(true)
         } else {
-            other.or_else(|| {
+            self.other.or_else(|| {
                 f.excludes()
                     .iter()
-                    .any(|&other| set.contains(other))
+                    .any(|&other| self.contains(other))
                     .then_some(false)
             })
         }
@@ -53,13 +71,13 @@ fn declared(
 }
 
 /// A minimum feature set, including implied capabilities and exclusions.
-pub fn baseline(features: &[Feature]) -> impl Fn(Feature) -> Option<bool> + Copy + use<> {
-    declared(features, None)
+pub const fn baseline(features: &[Feature]) -> Profile {
+    Profile::declared(features, None)
 }
 
 /// A closed feature set. Only the supplied capabilities and their dependencies are present.
-pub fn exact(features: &[Feature]) -> impl Fn(Feature) -> Option<bool> + Copy + use<> {
-    declared(features, Some(false))
+pub const fn exact(features: &[Feature]) -> Profile {
+    Profile::declared(features, Some(false))
 }
 
 /// Target facts shared between alternative encodings and execution checks.

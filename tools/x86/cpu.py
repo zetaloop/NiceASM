@@ -312,7 +312,7 @@ def generate(
     text.append(
         f"pub(crate) fn basis(code:crate::x86::Code,bits:crate::x86::Bitness,modrm:u8)->usize{{use crate::x86::{{Bitness,Code}};match code{{{special}{arms}_=>usize::from(code.isa_set().0)}}}}"
     )
-    text.append("pub(crate) fn implied(f:Feature)->&'static [Feature]{match f{")
+    text.append("pub(crate) const fn implied(f:Feature)->&'static [Feature]{match f{")
     for values in intervals.values():
         for f, lo, hi in values:
             implied = [

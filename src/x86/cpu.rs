@@ -26,39 +26,67 @@ impl Feature {
     }
 }
 
-fn declared(
-    features: &[Feature],
-    other: Option<bool>,
-) -> impl Fn(Feature) -> Option<bool> + Copy + use<> {
-    let mut present = [0u64; WORDS];
-    for f in features
-        .iter()
-        .flat_map(|f| core::iter::once(f).chain(implied(*f)))
-    {
-        let i = usize::from(f.0);
-        present[i / 64] |= 1 << (i % 64);
+/// A CPU capability query, which may read CPUID lazily.
+pub trait Target {
+    fn feature(&self, feature: Feature) -> Option<bool>;
+}
+impl<F: Fn(Feature) -> Option<bool>> Target for F {
+    fn feature(&self, f: Feature) -> Option<bool> {
+        self(f)
     }
-    move |f| {
-        let i = usize::from(f.0);
-        if present[i / 64] & (1 << (i % 64)) != 0 {
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Profile {
+    present: [u64; WORDS],
+    other: Option<bool>,
+}
+impl Profile {
+    const fn insert(&mut self, f: Feature) {
+        let i = f.0 as usize;
+        self.present[i / 64] |= 1 << (i % 64);
+    }
+    const fn declared(mut features: &[Feature], other: Option<bool>) -> Self {
+        let mut profile = Self {
+            present: [0; WORDS],
+            other,
+        };
+        while let Some((&f, rest)) = features.split_first() {
+            profile.insert(f);
+            let mut deps = implied(f);
+            while let Some((&d, tail)) = deps.split_first() {
+                profile.insert(d);
+                deps = tail;
+            }
+            features = rest;
+        }
+        profile
+    }
+    pub const fn feature(&self, f: Feature) -> Option<bool> {
+        let i = f.0 as usize;
+        if self.present[i / 64] & (1 << (i % 64)) != 0 {
             Some(true)
         } else {
-            other
+            self.other
         }
     }
 }
-
+impl Target for Profile {
+    fn feature(&self, f: Feature) -> Option<bool> {
+        Profile::feature(self, f)
+    }
+}
 /// A minimum CPU profile. Unlisted capabilities are unknown.
-pub fn baseline(features: &[Feature]) -> impl Fn(Feature) -> Option<bool> + Copy + use<> {
-    declared(features, None)
+pub const fn baseline(features: &[Feature]) -> Profile {
+    Profile::declared(features, None)
 }
 
 /// A complete CPU profile. Unlisted capabilities are absent.
-pub fn exact(features: &[Feature]) -> impl Fn(Feature) -> Option<bool> + Copy + use<> {
-    declared(features, Some(false))
+pub const fn exact(features: &[Feature]) -> Profile {
+    Profile::declared(features, Some(false))
 }
 
-fn amd(read: &mut impl FnMut(u32, u32, Register) -> Option<u32>) -> Option<bool> {
+fn amd(read: &impl Fn(u32, u32, Register) -> Option<u32>) -> Option<bool> {
     let vendor = [
         read(0, 0, Register::EBX)?.to_le_bytes(),
         read(0, 0, Register::EDX)?.to_le_bytes(),
@@ -71,22 +99,20 @@ fn amd(read: &mut impl FnMut(u32, u32, Register) -> Option<u32>) -> Option<bool>
     }
 }
 
-fn test(f: Feature, read: &mut impl FnMut(u32, u32, Register) -> Option<u32>) -> Option<bool> {
+fn test(f: Feature, read: &impl Fn(u32, u32, Register) -> Option<u32>) -> Option<bool> {
     let c = f.cpuid()?;
     let word = read(c.leaf, c.subleaf, c.register)?;
     Some(c.values.contains(&(word & c.mask)))
 }
 
 /// Resolves hardware features using the supplied CPUID register values.
-pub fn cpuid(
-    mut read: impl FnMut(u32, u32, Register) -> Option<u32>,
-) -> impl FnMut(Feature) -> Option<bool> {
+pub fn cpuid(read: impl Fn(u32, u32, Register) -> Option<u32>) -> impl Fn(Feature) -> Option<bool> {
     move |f| match f {
         Feature::PREFETCH => {
-            if !amd(&mut read)? {
+            if !amd(&read)? {
                 return Some(false);
             }
-            let w = test(Feature::PREFETCHW, &mut read);
+            let w = test(Feature::PREFETCHW, &read);
             if w == Some(true) {
                 return w;
             }
@@ -96,14 +122,13 @@ pub fn cpuid(
                 None => None,
             }
         }
-        Feature::PREFETCH_NOP if amd(&mut read)? => Some(false),
-        Feature::SYSCALL_LEGACY => Some(amd(&mut read)? && test(Feature::SYSCALL, &mut read)?),
-        Feature::SEP_LONG if amd(&mut read)? => Some(false),
-        Feature::SEP_LONG => super::environment::and(
-            test(Feature::SEP, &mut read),
-            test(Feature::INTEL64, &mut read),
-        ),
-        _ => test(f, &mut read),
+        Feature::PREFETCH_NOP if amd(&read)? => Some(false),
+        Feature::SYSCALL_LEGACY => Some(amd(&read)? && test(Feature::SYSCALL, &read)?),
+        Feature::SEP_LONG if amd(&read)? => Some(false),
+        Feature::SEP_LONG => {
+            super::environment::and(test(Feature::SEP, &read), test(Feature::INTEL64, &read))
+        }
+        _ => test(f, &read),
     }
 }
 

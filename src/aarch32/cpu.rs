@@ -2,7 +2,7 @@
 
 use super::{Code, Feature, Instruction, Mnemonic, Record, SysReg, generated, system::Selection};
 use crate::arm::barrier::{and, or};
-pub use crate::arm::cpu::{baseline, exact};
+pub use crate::arm::cpu::{Profile, baseline, exact};
 
 #[derive(Default)]
 pub(super) struct Inputs {
@@ -22,6 +22,12 @@ pub trait Target {
     /// A hardware configuration register, as returned by the target.
     fn register(&self, _register: SysReg) -> Option<u64> {
         None
+    }
+}
+
+impl Target for Profile {
+    fn feature(&self, feature: Feature) -> Option<bool> {
+        self.feature(feature)
     }
 }
 
