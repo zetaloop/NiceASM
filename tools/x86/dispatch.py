@@ -233,7 +233,8 @@ PREFIXES = {
     0x65: ("prefix", 5),
     **dict.fromkeys((0x66, 0x67, 0xF2, 0xF3), ("prefix", 0)),
     0xF0: ("lock", 0),
-    **dict.fromkeys((0x62, 0x8F, 0xC4, 0xC5), ("vector_prefix", 0)),
+    0x62: ("vector_prefix::<true>", 0),
+    **dict.fromkeys((0x8F, 0xC4, 0xC5), ("vector_prefix::<false>", 0)),
     0xD5: ("rex2", 0),
 }
 

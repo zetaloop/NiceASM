@@ -174,17 +174,23 @@ pub(super) fn is_vector(op: u8, next: Option<&u8>, bitness: Bitness) -> bool {
     }
 }
 
-pub(crate) fn vector_prefix(
+pub(crate) fn vector_prefix<const EVEX: bool>(
     d: &mut Decoder<'_>,
     input: u32,
     inst: &mut Instruction,
 ) -> Result<(), DecodeError> {
     let op = input as u8;
     let next = d.window.get(usize::from(d.length));
-    if is_vector(op, next, d.bitness) {
-        d.extended(op, inst)
+    if !is_vector(op, next, d.bitness) {
+        return raw_opcode(d, op, (input >> 8) as u8, inst);
+    }
+    if d.state.rex != 0 || d.state.osz != 0 || d.state.rep != 0 {
+        return Err(DecodeError::InvalidInstruction);
+    }
+    if EVEX {
+        d.evex(inst)
     } else {
-        raw_opcode(d, op, (input >> 8) as u8, inst)
+        d.vex_prefix(op, inst)
     }
 }
 

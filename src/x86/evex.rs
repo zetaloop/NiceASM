@@ -1,5 +1,5 @@
 use super::decoder::State;
-use super::generated::evex::BANKS;
+use super::generated::evex::{BANKS, INDEX};
 use super::instruction::{BROADCAST, DEFAULT_FLAGS, MASK, NO_FLAGS, ROUNDING, SAE, ZEROING};
 use super::{DecodeError, Instruction, Register};
 
@@ -29,7 +29,9 @@ pub(crate) struct Head(pub u16);
 
 pub(crate) struct Form {
     pub flags: u16,
-    pub banks: u16,
+    pub banks: u8,
+    /// Immediate width in bytes, negative for sign extension.
+    pub tail: i8,
     pub index: u8,
     pub scales: u8,
     pub shape: u8,
@@ -53,12 +55,16 @@ impl Form {
 
     #[inline(always)]
     pub(crate) const fn bank(&self, slot: usize) -> Register {
-        BANKS[((self.banks >> (slot << 2)) & 15) as usize]
+        BANKS[self.banks as usize][slot]
     }
 
     #[inline(always)]
     pub(crate) const fn index_bank(&self) -> Register {
-        BANKS[(self.index & 15) as usize]
+        INDEX[self.index as usize]
+    }
+
+    pub(crate) const fn has_register(&self) -> bool {
+        self.ctrl & 64 != 0
     }
 
     #[inline(always)]
@@ -76,10 +82,34 @@ impl Form {
     }
 
     #[inline]
+    fn vector(&self, state: &State, memory: bool, b: u8, mods: u32) -> Result<u32, DecodeError> {
+        let vl = (self.ctrl >> 2) & 3;
+        let allowed = if memory {
+            self.scale(b) != 0
+        } else {
+            self.has_register()
+        };
+        if !allowed || (vl != 3 && state.vl != vl) {
+            return Err(DecodeError::InvalidInstruction);
+        }
+        Ok(mods | (u32::from(b) << BROADCAST))
+    }
+
+    #[inline]
     pub(crate) fn check(&self, state: &State, apx: bool, memory: bool) -> Result<u32, DecodeError> {
         let flags = self.flags;
-        if (flags & Self::VVVV_ZERO != 0 && state.vvvv != 0)
-            || (flags & Self::VVVV_VSIB != 0 && state.vvvv & 15 != 0)
+        if flags & Self::VVVV_ZERO != 0 && state.vvvv != 0 {
+            return Err(DecodeError::InvalidInstruction);
+        }
+        // With z, b and aaa clear, optional masks require no modifier checks.
+        if self.ctrl & 3 == 0
+            && flags & !(3 | Self::VVVV_ZERO | Self::UBIT_ONE | Self::DISTINCT) == 0
+            && state.p2 & 0x97 == 0
+            && state.ubit != 0
+        {
+            return self.vector(state, memory, 0, 0);
+        }
+        if (flags & Self::VVVV_VSIB != 0 && state.vvvv & 15 != 0)
             || ((memory || flags & Self::UBIT_ONE != 0) && state.ubit == 0)
             || (flags & Self::R_EXT_ZERO != 0 && state.reg_ext != 0)
             || (!apx && self.requires_apx(state.reg_ext >= 16, state.vvvv >= 16))
@@ -94,10 +124,9 @@ impl Form {
         let mask = state.p2 & 7;
         let ctrl = self.ctrl;
         let b1 = (ctrl >> 4) & 3;
-        let reg_ok = (ctrl >> 6) & 1 != 0;
+        let reg_ok = self.has_register();
         match ctrl & 3 {
             0 => {
-                let vl = (ctrl >> 2) & 3;
                 match flags & 7 {
                     0 if mask != 0 || z != 0 => return Err(DecodeError::InvalidInstruction),
                     1 if z != 0 => return Err(DecodeError::InvalidInstruction),
@@ -106,16 +135,8 @@ impl Form {
                     _ => {}
                 }
                 let mods = (u32::from(mask) << MASK) | (u32::from(z) << ZEROING);
-                if memory {
-                    if self.scale(b) == 0 || (vl != 3 && state.vl != vl) {
-                        return Err(DecodeError::InvalidInstruction);
-                    }
-                    Ok(mods | (u32::from(b) << BROADCAST))
-                } else if b == 0 {
-                    if !reg_ok || (vl != 3 && state.vl != vl) {
-                        return Err(DecodeError::InvalidInstruction);
-                    }
-                    Ok(mods)
+                if memory || b == 0 {
+                    self.vector(state, memory, b, mods)
                 } else {
                     match b1 {
                         1 => Ok(mods),

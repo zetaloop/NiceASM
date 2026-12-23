@@ -33,7 +33,6 @@ pub(super) const fn encode(
     let memory = inst.has_memory();
     let mut addr_size = None;
     let mut imm = 0u64;
-    let mut tail = 0u8;
     let gprs = if matches!(bits, Bitness::Bits64) {
         32
     } else {
@@ -108,11 +107,7 @@ pub(super) const fn encode(
                     return Err(EncodeError::Operands);
                 }
             }
-            Field::Imm => {
-                let literal = &inst.code().literals()[0];
-                imm = pass!(literal.encode(inst.values[0], bits));
-                tail = literal.field / 8;
-            }
+            Field::Imm => imm = pass!(inst.encoded_literal(bits, 0)),
         }
         i += 1;
     }
@@ -125,7 +120,7 @@ pub(super) const fn encode(
     let space = ctrl & 3;
     let vl = (ctrl >> 2) & 3;
     let b1 = (ctrl >> 4) & 3;
-    let reg_ok = (ctrl >> 6) & 1 != 0;
+    let reg_ok = form.has_register();
     let nd = ctrl >> 7;
 
     let raw = inst.raw_flags();
@@ -299,7 +294,7 @@ pub(super) const fn encode(
         pos += a.width as usize;
     }
     super::put(buf, pos, &imm.to_le_bytes());
-    pos += tail as usize;
+    pos += form.tail.unsigned_abs() as usize;
     if pos > 15 {
         return Err(EncodeError::TooLong);
     }

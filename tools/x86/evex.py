@@ -21,11 +21,10 @@ type Reader = tuple[tuple[str, ...], layout.Shape, bool]
 
 IMM_TAILS = {
     "UImm8": 1,
-    "SImm8": 1,
-    "SImm16": 2,
-    "SImm32": 4,
+    "SImm8": -1,
+    "SImm16": -2,
+    "SImm32": -4,
     "UImm32": 4,
-    "ImmOne": 0,
 }
 
 
@@ -385,10 +384,12 @@ def generate(
         "use crate::x86::evex::{Field, Form, Head, no_rsp};",
         "use crate::x86::vex::low;",
         "use crate::x86::decoder::{Decoder, handler::{Decode, Read}};",
+        "type Input = (Code, u32);",
         "struct Layout<const N: usize>;",
     ]
     shapes: dict[Reader, int] = {}
-    bank_pool: dict[str, int] = {"INVALID": 0}
+    bank_pool: dict[tuple[str, ...], int] = {}
+    indices = {"INVALID": 0}
     form_pool: dict[str, int] = {}
     encoder_forms: dict[str, int] = {}
     tuple_sizes: dict[str, tuple[int, int]] = {}
@@ -405,16 +406,19 @@ def generate(
         v = views[code]
         props = []
         banks = ["INVALID"] * 4
+        tail = 0
         for slot, options in enumerate(v.slots):
             if not options:
                 assert slot == v.memory_slot
                 props.append("Memory")
                 continue
             ((role, bank),) = set(options.values())
-            if bank != "INVALID":
-                banks[slot] = bank
+            banks[slot] = bank
             if slot == v.memory_slot:
                 role = {"VecB": "VecRm", "GprB": "GprRm", "MaskB": "MaskRm"}[role]
+            elif role in IMM_TAILS:
+                tail = IMM_TAILS[role]
+                role = "Imm"
             props.append(role)
 
         shape_id = shapes.setdefault(
@@ -476,13 +480,15 @@ def generate(
             if enabled:
                 flag_parts.append(f"Form::{name}")
         flags_rs = " | ".join(flag_parts) or "0"
-        bank_ids = [bank_pool.setdefault(b, len(bank_pool)) for b in banks]
-        banks_bits = sum(b << (i * 4) for i, b in enumerate(bank_ids))
-        idx_id = bank_pool.setdefault(v.index, len(bank_pool))
+        bank_id = bank_pool.setdefault(tuple(banks), len(bank_pool))
+        idx_id = indices.setdefault(v.index, len(indices))
         scales_byte = scale_code(v.sizes[0]) | (scale_code(v.sizes[1]) << 4)
+        assert bool(scales_byte) == v.has_mem
+        if v.has_mem:
+            assert v.has_reg == any(role.endswith("Rm") for role in props)
         form_str = (
-            f"Form {{ flags: {flags_rs}, banks: {banks_bits}, index: {idx_id}, "
-            f"scales: {scales_byte}, shape: {shape_id}, "
+            f"Form {{ flags: {flags_rs}, banks: {bank_id}, index: {idx_id}, "
+            f"tail: {tail}, scales: {scales_byte}, shape: {shape_id}, "
             f"prefix: {prefix}, group: {group}, ctrl: {ctrl} }}"
         )
         form_id = form_pool.setdefault(form_str, len(form_pool))
@@ -490,15 +496,18 @@ def generate(
         if v.space == 0:
             tuple_sizes[code] = (v.sizes[0] or 0, v.sizes[1] or 0)
 
-    if len(bank_pool) > 16 or len(shapes) > 256:
+    if max(len(bank_pool), len(indices), len(shapes)) > 256:
         raise ValueError(
-            f"EVEX pool overflow: banks={len(bank_pool)} shapes={len(shapes)}"
+            f"EVEX pool overflow: banks={len(bank_pool)} indices={len(indices)} shapes={len(shapes)}"
         )
-    padded_banks = list(bank_pool) + ["INVALID"] * (16 - len(bank_pool))
-    banks_rs = ",".join(f"Register::{b}" for b in padded_banks)
+    banks_rs = ",".join(
+        "[" + ",".join(f"Register::{b}" for b in row) + "]" for row in bank_pool
+    )
+    index_rs = ",".join(f"Register::{b}" for b in indices)
     text.extend(
         [
-            f"pub(crate) static BANKS: [Register; 16] = [{banks_rs}];",
+            f"pub(crate) static BANKS: [[Register; 4]; {len(bank_pool)}] = [{banks_rs}];",
+            f"pub(crate) static INDEX: [Register; {len(indices)}] = [{index_rs}];",
             f"pub(crate) static FORMS: [Form; {len(form_pool)}] = [{','.join(form_pool)}];",
         ]
     )
@@ -525,36 +534,21 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
     bindings = []
     readers = []
     for (slots, signature, check_distinct), s in shapes.items():
-        fields = ("Imm" if IMM_TAILS.get(role) else role for role in slots)
-        bindings.append("&[" + ",".join(f"Field::{r}" for r in fields) + "]")
-        tail = sum(IMM_TAILS.get(role, 0) for role in slots)
+        bindings.append("&[" + ",".join(f"Field::{r}" for r in slots) + "]")
+        registers = set(slots) - {"Memory", "Imm", "ImmOne"}
         has_rm = any(role.endswith("Rm") for role in slots)
-        has_mem = "Memory" in slots
-        body = ["let memory = d.state.mod_bits() != 3;"]
-        if has_mem or has_rm:
-            addr = f"d.read_address(instruction, i64::from(form.scale((d.state.p2 >> 4) & 1)), form.index_bank(), {tail})?;"
-            body.append(f"if memory {{ {addr} }}" if has_rm else addr)
-
-        regs = []
+        body = ["let memory = d.state.mod_bits() != 3;"] if has_rm else []
         for i, role in enumerate(slots):
-            if role == "Memory":
+            if role == "ImmOne":
+                body.append("instruction.values[0] = 1;")
                 continue
-            if role in IMM_TAILS:
-                imm_expr = {
-                    "UImm8": "u64::from(u8::from_le_bytes(d.legacy_immediate()?))",
-                    "SImm8": "i8::from_le_bytes(d.legacy_immediate()?) as i64 as u64",
-                    "SImm16": "i16::from_le_bytes(d.legacy_immediate()?) as i64 as u64",
-                    "SImm32": "i32::from_le_bytes(d.legacy_immediate()?) as i64 as u64",
-                    "UImm32": "u64::from(u32::from_le_bytes(d.legacy_immediate()?))",
-                    "ImmOne": "1",
-                }[role]
-                body.append(f"instruction.values[0] = {imm_expr};")
+            if role not in registers:
                 continue
             if role == "Fixed":
-                regs.append(f"instruction.registers[{i}] = form.bank({i});")
+                body.append(f"instruction.registers[{i}] = form.bank({i});")
                 continue
             if role == "AddrR":
-                regs.append(
+                body.append(
                     f"let bank = if d.state.easz == 2 {{ Register::EAX }} else {{ Register::RAX }};"
                     f"instruction.registers[{i}] = Register(bank.0 + u16::from(d.state.reg() | d.state.reg_ext));"
                 )
@@ -574,20 +568,21 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
                 "MaskRm": "d.state.rm()",
             }[role]
             line = f"instruction.registers[{i}] = Register(form.bank({i}).0 + u16::from({val}));"
-            regs.append(f"if !memory {{ {line} }}" if role.endswith("Rm") else line)
+            body.append(f"if !memory {{ {line} }}" if role.endswith("Rm") else line)
 
-        body.append("let mods = form.check(&d.state, d.apx(), memory)?;")
-        body.extend(regs)
-
-        operand_layout = layout.layout(signature, "memory" if has_rm else has_mem)
+        operand_layout = layout.layout(
+            signature, "memory" if has_rm else "Memory" in slots
+        )
         body.append(f"instruction.decoded(code, {operand_layout}, mods);")
         if check_distinct:
             body.append(
                 "if !form.distinct(instruction) { return Err(DecodeError::InvalidInstruction); }"
             )
+        decoder = "d" if registers - {"Fixed"} else "_"
+        form = "form" if registers - {"AddrR"} or check_distinct else "_"
         readers.append(
-            f"impl Decode<Code> for Layout<{s}> {{ type Params = Form; #[inline(always)] "
-            f"fn read(form: &Form, d: &mut Decoder<'_>, code: Code, instruction: &mut Instruction) "
+            f"impl Decode<Input> for Layout<{s}> {{ type Params = Form; #[inline(always)] "
+            f"fn read({form}: &Form, {decoder}: &mut Decoder<'_>, (code, mods): Input, instruction: &mut Instruction) "
             f"-> Result<(), DecodeError> {{ {' '.join(body)} Ok(()) }} }}"
         )
 
@@ -595,7 +590,7 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
         f"pub(crate) static FIELDS: [&[Field]; {len(bindings)}] = [{','.join(bindings)}];"
     )
     text.append(
-        f"pub(crate) static READERS: [Read<Code, Form>; {len(shapes)}] = ["
+        f"pub(crate) static READERS: [Read<Input, Form>; {len(shapes)}] = ["
         + ",".join(f"Layout::<{s}>::read" for s in shapes.values())
         + "];"
     )

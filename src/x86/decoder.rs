@@ -251,13 +251,7 @@ impl<'a> Decoder<'a> {
         self.bitness == Bitness::Bits64 && self.options.apx
     }
 
-    fn extended(&mut self, first: u8, instruction: &mut Instruction) -> Result<(), DecodeError> {
-        if self.state.rex != 0 || self.state.osz != 0 || self.state.rep != 0 {
-            return Err(DecodeError::InvalidInstruction);
-        }
-        if first == 0x62 {
-            return self.evex(instruction);
-        }
+    fn vex_prefix(&mut self, first: u8, instruction: &mut Instruction) -> Result<(), DecodeError> {
         let (space, map, pp, vl, w) = if first == 0xc5 {
             let p0 = self.byte()?;
             self.state.reg_ext = (!p0 >> 4) & 8;
@@ -329,7 +323,26 @@ impl<'a> Decoder<'a> {
             self.state.ubit = 1;
         }
         let (code, form) = head.identify(&self.state)?;
-        evex::READERS[usize::from(form.shape)](form, self, code, instruction)
+        // A truncated address or immediate takes precedence over invalid modifiers.
+        if form.scales != 0 && (memory || !form.has_register()) {
+            self.read_address(
+                instruction,
+                i64::from(form.scale((p2 >> 4) & 1)),
+                form.index_bank(),
+                form.tail.unsigned_abs(),
+            )?;
+        }
+        instruction.values[0] = match form.tail {
+            0 => 0,
+            1 => u64::from(u8::from_le_bytes(self.legacy_immediate()?)),
+            4 => u64::from(u32::from_le_bytes(self.legacy_immediate()?)),
+            -1 => i8::from_le_bytes(self.legacy_immediate()?) as u64,
+            -2 => i16::from_le_bytes(self.legacy_immediate()?) as u64,
+            -4 => i32::from_le_bytes(self.legacy_immediate()?) as u64,
+            _ => unreachable!(),
+        };
+        let mods = form.check(&self.state, apx, memory)?;
+        evex::READERS[usize::from(form.shape)](form, self, (code, mods), instruction)
     }
 
     #[inline(always)]
