@@ -174,8 +174,12 @@ struct FpPaths {
 }
 
 impl FpPaths {
-    fn active(self, vl: u32) -> Option<bool> {
-        match (self.enabled.contains(vl), self.restricted.contains(vl)) {
+    fn uniform(self) -> bool {
+        self.enabled.0 == 0 || self.restricted.0 == 0 || self.enabled == self.restricted
+    }
+
+    fn active(self, bit: u8) -> Option<bool> {
+        match (self.enabled.0 & bit != 0, self.restricted.0 & bit != 0) {
             (true, true) => None,
             (enabled, _) => Some(enabled),
         }
@@ -334,8 +338,8 @@ impl<V: RegisterValues> Effects<'_, V> {
             Some(false)
         };
         let reads = lengths
-            .groups(move |vl| {
-                let merge = match (nep, paths.active(vl)) {
+            .group_bits(move |bit| {
+                let merge = match (nep, paths.active(bit)) {
                     (Some(false), _) | (_, Some(false)) => Some(false),
                     (Some(true), enabled) => enabled,
                     _ => None,
@@ -1336,18 +1340,17 @@ impl Floating {
 }
 
 impl<V: RegisterValues> Effects<'_, V> {
-    pub(super) fn floating<F: FnMut(RegisterAccess)>(
-        &self,
-        emit: &mut F,
-        absent: u32,
-        merge: bool,
-    ) -> Option<impl Iterator<Item = RegisterAccess<Runs>> + use<V, F>> {
-        let mut op = registers::floating(self.instruction)?;
-        let mut paths = self.fp_paths()?;
+    pub(super) fn floating(&self, emit: &mut impl FnMut(RegisterAccess), absent: u32, merge: bool) {
+        let Some(mut op) = registers::floating(self.instruction) else {
+            return;
+        };
+        let Some(mut paths) = self.fp_paths() else {
+            return;
+        };
         if matches!(op.inputs, Inputs::Matrix) {
             paths.lengths.0 &= VectorLengths::above(4 * op.step - 1).0;
             if paths.lengths.0 == 0 {
-                return None;
+                return;
             }
         }
         let vl = self.env.vl_bytes;
@@ -1383,7 +1386,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 absent,
                 emit,
             );
-            return None;
+            return;
         }
         let kind = op.control.kind;
         let compare = !merge
@@ -1398,7 +1401,7 @@ impl<V: RegisterValues> Effects<'_, V> {
             Some(true)
         };
         if taken == Some(false) {
-            return None;
+            return;
         }
         let executes = mask.as_ref().is_none_or(|m| {
             vl.is_none()
@@ -1416,40 +1419,15 @@ impl<V: RegisterValues> Effects<'_, V> {
         let current = op.controls(vl.unwrap_or(MIN_PL), mask.as_ref());
         // With unknown VL only the common prefix is sampled. Longer vectors
         // all have an unknown suffix and more than one 128-bit segment.
-        let longer = if vl.is_none() && mask.is_some() {
+        let split = vl.is_none() && mask.is_some();
+        let longer = if split {
             op.controls(registers::LENGTHS[1], mask.as_ref())
         } else {
             current
         };
-        let controls = [
-            (SysReg::FPCR, Access::Read),
-            (SysReg::FPCR, Access::ConditionalRead),
-            (SysReg::FPSR, Access::ConditionalWrite),
-        ]
-        .into_iter()
-        .flat_map(move |(r, access)| {
-            lengths
-                .groups(move |n| {
-                    let c = if n == MIN_PL { current } else { longer };
-                    let c = c.effective(paths.active(n), merge, suppressed);
-                    match access {
-                        Access::Read => c.read & !absent,
-                        Access::ConditionalRead => c.conditional & !absent,
-                        _ => c.status,
-                    }
-                })
-                .flat_map(move |(lengths, bits)| {
-                    Runs::from_mask(bits.into()).map(move |bits| RegisterAccess {
-                        storage: Storage::System(r),
-                        access,
-                        bits: Some(bits),
-                        lengths,
-                    })
-                })
-        });
-        let mut inputs = [(None, Coverage::default()); 2];
         let mut write = None;
         if compare || matches!(op.inputs, Inputs::General) {
+            let mut inputs = [(None, Coverage::default()); 2];
             let mut operands = self.instruction.operands();
             if !compare && let Some(Operand::Register(dest)) = operands.next() {
                 write = dest
@@ -1471,7 +1449,45 @@ impl<V: RegisterValues> Effects<'_, V> {
                     );
                 }
             }
+            fixed(inputs, false, lengths)
+                .map(Into::into)
+                .for_each(&mut *emit);
         }
-        Some(fixed(inputs, false, lengths).chain(controls).chain(write))
+        let effective = |bit| {
+            let c = if bit == 1 { current } else { longer };
+            c.effective(paths.active(bit), merge, suppressed)
+        };
+        let common = (!split && paths.uniform()).then(|| effective(lengths.0.isolate_lowest_one()));
+        for (r, access) in [
+            (SysReg::FPCR, Access::Read),
+            (SysReg::FPCR, Access::ConditionalRead),
+            (SysReg::FPSR, Access::ConditionalWrite),
+        ] {
+            let bits = |c: Controls| match access {
+                Access::Read => c.read & !absent,
+                Access::ConditionalRead => c.conditional & !absent,
+                _ => c.status,
+            };
+            let mut send = |(lengths, bits): (VectorLengths, u32)| {
+                for bits in Runs::from_mask(bits.into()) {
+                    emit(RegisterAccess {
+                        storage: Storage::System(r),
+                        access,
+                        lengths,
+                        bits: Some(Selection::Fixed(bits)),
+                    });
+                }
+            };
+            if let Some(c) = common {
+                send((lengths, bits(c)));
+            } else {
+                lengths
+                    .group_bits(|bit| bits(effective(bit)))
+                    .for_each(send);
+            }
+        }
+        if let Some(dest) = write {
+            emit(dest);
+        }
     }
 }

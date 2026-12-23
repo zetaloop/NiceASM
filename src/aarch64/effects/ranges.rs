@@ -40,18 +40,24 @@ impl VectorLengths {
         Self(Self::ALL.0 & (u8::MAX << LENGTHS.partition_point(|&n| n <= bytes)))
     }
 
-    pub(super) fn groups<T: Eq>(
+    pub(super) fn groups<T: Eq>(self, value: impl Fn(u32) -> T) -> impl Iterator<Item = (Self, T)> {
+        self.group_bits(move |bit| value(LENGTHS[bit.trailing_zeros() as usize]))
+    }
+
+    pub(super) fn group_bits<T: Eq>(
         mut self,
-        value: impl Fn(u32) -> T,
+        value: impl Fn(u8) -> T,
     ) -> impl Iterator<Item = (Self, T)> {
         core::iter::from_fn(move || {
-            let first = self.0.trailing_zeros() as usize;
-            let v = value(*LENGTHS.get(first)?);
-            let mut matched = 1 << first;
+            if self.0 == 0 {
+                return None;
+            }
+            let mut matched = self.0.isolate_lowest_one();
+            let v = value(matched);
             let mut rest = self.0 ^ matched;
             while rest != 0 {
                 let bit = rest.isolate_lowest_one();
-                if value(LENGTHS[bit.trailing_zeros() as usize]) == v {
+                if value(bit) == v {
                     matched |= bit;
                 }
                 rest ^= bit;
@@ -510,9 +516,7 @@ impl<V: RegisterValues> Effects<'_, V> {
                 }
             }
             Extension::Float(ref merge) => {
-                if let Some(rows) = self.floating(&mut emit, absent, merge.is_some()) {
-                    rows.map(Into::into).for_each(&mut emit);
-                }
+                self.floating(&mut emit, absent, merge.is_some());
                 if let Some(rule) = merge
                     && let Some(rows) = self.scalar_float(rule)
                 {
