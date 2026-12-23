@@ -139,16 +139,22 @@ impl Input {
         use BlockErrorKind::{Encode, InstructionSet};
         let mut inst = *self.inst();
         if let Some((address, isa)) = destination {
-            let expected = inst.branch_isa();
             inst.target = address;
-            if let Some(expected) = expected {
-                let isa = isa.unwrap_or(expected);
-                if !address.is_multiple_of(isa.alignment()) {
+            if inst.adr_pc()
+                && let Some(state) = isa
+            {
+                if !address.is_multiple_of(state.alignment()) {
                     return Err(Encode(Error::Alignment));
                 }
-                if inst.adr_pc() {
-                    inst.target |= u32::from(isa == Isa::T32);
-                } else if isa != expected {
+                inst.target |= u32::from(state == Isa::T32);
+            }
+            if let Some(expected) = inst.branch_isa() {
+                let target = inst.branch_target().unwrap_or(address);
+                let isa = isa.unwrap_or(expected);
+                if !target.is_multiple_of(isa.alignment()) {
+                    return Err(Encode(Error::Alignment));
+                }
+                if isa != expected {
                     if !matches!(self, Self::Flexible(..)) || inst.mnemonic() != Mnemonic::BL {
                         return Err(InstructionSet);
                     }
@@ -791,7 +797,12 @@ impl<'a> Plan<'a> {
                         if b.is_some_and(|b| plans[b].in_it(addr)) && inst.branch_isa().is_some() {
                             return Err(error(BlockErrorKind::ItState));
                         }
-                        Some((addr, b.map(|b| plans[b].block.isa)))
+                        // Local address expressions use the instruction's target state.
+                        let isa = match target {
+                            Target::Block(b, ..) => Some(plans[b].block.isa),
+                            _ => None,
+                        };
+                        Some((addr, isa))
                     } else {
                         None
                     };
