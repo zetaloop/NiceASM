@@ -737,8 +737,7 @@ impl Instruction {
     }
 
     pub(super) fn access(&self, base: Access, merging: bool, memory: bool) -> Access {
-        let masked = self.flags & (7 << MASK) != 0;
-        if merging && masked && self.flags & (1 << ZEROING) == 0 {
+        if merging && self.has_mask() && !self.zeroing() {
             if memory && base == Access::Write {
                 Access::ConditionalWrite
             } else {
@@ -842,6 +841,23 @@ impl Instruction {
         self.flags = (self.flags & !(3 << REPEAT)) | (u32::from(prefix) << REPEAT);
     }
 
+    pub(super) const fn has_mask(&self) -> bool {
+        self.flags & (7 << MASK) != 0
+    }
+
+    pub(super) fn opmask(&self) -> Option<Register> {
+        let mask = ((self.flags >> MASK) & 7) as usize;
+        mask.checked_sub(1).map(|index| MASKS[index])
+    }
+
+    pub(super) const fn zeroing(&self) -> bool {
+        self.flags & (1 << ZEROING) != 0
+    }
+
+    pub(super) const fn suppress_exceptions(&self) -> bool {
+        self.flags & (1 << SAE) != 0
+    }
+
     #[inline]
     pub fn modifiers(&self) -> Modifiers {
         let repeat = match self.repeat_prefix() {
@@ -849,7 +865,6 @@ impl Instruction {
             2 => Repeat::Repne,
             _ => Repeat::None,
         };
-        let mask = ((self.flags >> MASK) & 7) as usize;
         let rounding = match (self.flags >> ROUNDING) & 7 {
             1 => Some(Rounding::Nearest),
             2 => Some(Rounding::Down),
@@ -868,9 +883,9 @@ impl Instruction {
             notrack: self.notrack(),
             lock: self.has_lock(),
             repeat,
-            mask: mask.checked_sub(1).map(|index| MASKS[index]),
-            zeroing: self.flags & (1 << ZEROING) != 0,
-            suppress_exceptions: self.flags & (1 << SAE) != 0,
+            mask: self.opmask(),
+            zeroing: self.zeroing(),
+            suppress_exceptions: self.suppress_exceptions(),
             rounding,
             no_flags: self.flags & (1 << NO_FLAGS) != 0,
             default_flags: ((self.flags >> DEFAULT_FLAGS) & 15) as u8,

@@ -289,6 +289,7 @@ enum Cached {
     Far(super::far::Far, u8),
     Selection(Selection),
     Tables(permute::Tables),
+    Last(Register, RegisterBits),
     Shuffle(permute::Reads),
     Bits(permute::Bits),
     Shift(shift::Reads),
@@ -332,6 +333,7 @@ pub(crate) enum Source {
     Permute(Permutation),
     Vector(u8),
     Reg(Fixed),
+    Element(u8),
     Upper(Fixed),
     Status(u8),
     RestoreFlags(Fixed),
@@ -496,6 +498,21 @@ impl Effects<'_> {
         }
     }
 
+    fn element(&self, slot: u8, active: u8) -> Option<(Register, bool)> {
+        let regs = &self.instruction.registers;
+        let slot = usize::from(slot);
+        let reg = regs[slot];
+        if regs[..slot].contains(&reg) {
+            return None;
+        }
+        let input = slot != 0
+            || regs
+                .iter()
+                .enumerate()
+                .any(|(j, &r)| active & (1 << j) != 0 && reg == r);
+        Some((reg, input))
+    }
+
     #[inline(never)]
     fn masked(
         &self,
@@ -523,17 +540,8 @@ impl Effects<'_> {
         let register = match part {
             MaskedPart::Element(row) => {
                 let (slot, active, span) = &generated::effects::ELEMENTS[usize::from(row)];
-                let slot = usize::from(*slot);
-                let reg = i.registers[slot];
-                if i.registers[..slot].contains(&reg) {
-                    return None;
-                }
-                let input = slot != 0
-                    || i.registers
-                        .iter()
-                        .enumerate()
-                        .any(|(j, &r)| active & (1 << j) != 0 && reg == r);
-                let keep = slot == 0 && !i.modifiers().zeroing;
+                let (reg, input) = self.element(*slot, *active)?;
+                let keep = *slot == 0 && !i.zeroing();
                 let count = match extent {
                     Extent::Predicated(n) | Extent::Elements(_, _, n, _) => n,
                     _ => unreachable!(),
@@ -722,7 +730,7 @@ impl Effects<'_> {
                         on |= bits;
                     }
                 }
-                let off = if slot == 0 && !i.modifiers().zeroing {
+                let off = if slot == 0 && !i.zeroing() {
                     pass | low
                 } else {
                     pass
@@ -746,7 +754,7 @@ impl Effects<'_> {
                 // BLEND takes inactive elements from its first source, moves from the old result.
                 let inactive = i.registers[usize::from(slot) - 1];
                 let merge = matches!(part, MaskedPart::Merge(_));
-                let zeroing = i.modifiers().zeroing;
+                let zeroing = i.zeroing();
                 if merge && (source == inactive || zeroing) {
                     return None;
                 }
@@ -851,6 +859,13 @@ impl Effects<'_> {
                 let read = |q| values.and_then(|v| v.read(q));
                 let input = V::PROVIDED.then_some(&read as &dyn Fn(_) -> _);
                 let cache = &mut resolved.cached;
+                if let Cached::Last(register, bits) = *cache {
+                    return Some(RegisterAccess {
+                        register,
+                        access: Access::Read,
+                        bits: Some(bits),
+                    });
+                }
                 let access = match generated::effects::VECTORS[usize::from(row)] {
                     VectorInput::Shift => self.shift(cache, input),
                     VectorInput::Convert(from, to, kind) => {
@@ -861,7 +876,9 @@ impl Effects<'_> {
                     }
                     VectorInput::BitSelect(width) => self.bit_select(width, cache, input),
                 }?;
-                *entries = current;
+                if !matches!(cache, Cached::Empty) {
+                    *entries = current;
+                }
                 return Some(access);
             }
             Source::DataSegment => match i.segment() {
@@ -1034,7 +1051,7 @@ impl Effects<'_> {
             }
             Source::Frame => [Register::BP, Register::EBP, Register::RBP][self.env.stack as usize],
             Source::Mask => {
-                let register = i.modifiers().mask?;
+                let register = i.opmask()?;
                 if a == Access::Read {
                     let width = generated::effects::mask_width(i.code());
                     bits = (width < 64).then(|| RegisterBits::range(0..width));
@@ -1042,10 +1059,18 @@ impl Effects<'_> {
                 register
             }
             Source::Mxcsr => {
-                if i.modifiers().suppress_exceptions {
+                if i.suppress_exceptions() {
                     a = Access::Read
                 }
                 Register::MXCSR
+            }
+            Source::Element(row) => {
+                let &(slot, active, _) = &generated::effects::ELEMENTS[usize::from(row)];
+                let (register, input) = self.element(slot, active)?;
+                if !input {
+                    return None;
+                }
+                register
             }
             Source::Field(row, piece) => return self.field(row, piece, a),
             Source::Saved(n) => {

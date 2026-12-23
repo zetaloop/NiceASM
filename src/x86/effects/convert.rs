@@ -95,7 +95,7 @@ impl Effects<'_> {
             _ => Extent::Predicated(count).selection(i, self.status_register(), read),
         };
         let mut roots = core::array::from_fn(|j| i.registers[j].enclosing(self.env.code));
-        if i.modifiers().zeroing || selection.selected == u64::MAX >> (64 - count) {
+        if i.zeroing() || selection.selected == u64::MAX >> (64 - count) {
             roots[0] = Register::INVALID;
         }
         let mut data = Input::packed(from, count);

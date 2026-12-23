@@ -220,7 +220,7 @@ impl Effects<'_> {
                 _ => Extent::Predicated(count as u8).selection(i, self.status_register(), read),
             };
             let mut registers = [0, control, data].map(|j| i.registers[j].enclosing(self.env.code));
-            if width == 1 || i.modifiers().zeroing {
+            if width == 1 || i.zeroing() {
                 registers[0] = Register::INVALID;
             }
             *cache = Cached::Bits(Bits {
@@ -307,46 +307,59 @@ impl Effects<'_> {
         };
         let first = usize::from(first);
         let registers = [0, first, first + 1].map(|j| i.registers[j].enclosing(self.env.code));
+        let all = u64::MAX >> (64 - count);
+        let lane = (128 / unit).min(count);
+        if selection.selected == all
+            && let Some([a, b]) = kind.all_inputs(all, lane)
+        {
+            // An input tied to the destination is reported in the destination's position.
+            let [dest, left, right] = registers;
+            let mut sources = [(left, a), (right, b)];
+            if right == dest && b != 0 || left == Register::INVALID {
+                sources.swap(0, 1);
+            }
+            let [(register, mask), (other, rest)] = sources;
+            if register == Register::INVALID {
+                return None;
+            }
+            *cache = if other != register && other != Register::INVALID && rest != 0 {
+                Cached::Last(other, RegisterBits::masked(unit.into(), rest)?)
+            } else {
+                Cached::Empty
+            };
+            return Some(RegisterAccess {
+                register,
+                access: Access::Read,
+                bits: RegisterBits::masked(unit.into(), mask),
+            });
+        }
         let mut elements = [Lanes::default(); 3];
         let step = if matches!(kind, Shuffle::Sad | Shuffle::DoubleSad) {
             2
         } else {
             1
         };
-        let all = u64::MAX >> (64 - count);
-        let lane = (128 / unit).min(count);
-        if selection.selected == all
-            && let Some(inputs) = kind.all_inputs(all, lane)
-        {
-            for (lanes, mask) in elements[1..].iter_mut().zip(inputs) {
-                *lanes = Lanes {
-                    certain: mask,
-                    possible: mask,
-                };
+        let merge = !i.zeroing();
+        for j in 0..u32::from(count) {
+            let bit = 1 << j;
+            let old = ((1 << step) - 1) << (j * step);
+            if merge && selection.selected & bit == 0 {
+                elements[0].possible |= old;
+                if selection.unknown & bit == 0 {
+                    elements[0].certain |= old;
+                }
             }
-        } else {
-            let merge = !i.modifiers().zeroing;
-            for j in 0..u32::from(count) {
-                let bit = 1 << j;
-                let old = ((1 << step) - 1) << (j * step);
-                if merge && selection.selected & bit == 0 {
-                    elements[0].possible |= old;
-                    if selection.unknown & bit == 0 {
-                        elements[0].certain |= old;
-                    }
-                }
-                if (selection.selected | selection.unknown) & bit == 0 {
-                    continue;
-                }
-                let inputs = kind.inputs(j, count.into(), lane.into(), i.values[0] as u8 as u32);
-                for (slot, source) in [1, 2].into_iter().zip(inputs) {
-                    let lanes = &mut elements[slot];
-                    lanes.possible |= source;
-                    if selection.selected & bit != 0 {
-                        lanes.certain |= source;
-                    } else if merge && registers[slot] == registers[0] {
-                        lanes.certain |= source & old;
-                    }
+            if (selection.selected | selection.unknown) & bit == 0 {
+                continue;
+            }
+            let inputs = kind.inputs(j, count.into(), lane.into(), i.values[0] as u8 as u32);
+            for (slot, source) in [1, 2].into_iter().zip(inputs) {
+                let lanes = &mut elements[slot];
+                lanes.possible |= source;
+                if selection.selected & bit != 0 {
+                    lanes.certain |= source;
+                } else if merge && registers[slot] == registers[0] {
+                    lanes.certain |= source & old;
                 }
             }
         }
@@ -384,7 +397,7 @@ impl Effects<'_> {
         let bytes = scope == Scope::Local && unit == 8;
         let doubles = scope == Scope::Local && unit == 64;
         let active = Extent::Predicated(count).selection(i, self.status_register(), read);
-        let merge = !i.modifiers().zeroing;
+        let merge = !i.zeroing();
         let all = u64::MAX >> (64 - count);
         let mut elements = [Lanes::default(); 3];
         let mut pending = active.selected | active.unknown;

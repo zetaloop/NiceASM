@@ -295,7 +295,7 @@ impl Extent {
             _ => unreachable!(),
         };
         let reg = match source {
-            Predicate::Opmask => i.modifiers().mask,
+            Predicate::Opmask => i.opmask(),
             Predicate::Operand(n) => Some(i.registers[usize::from(n)]),
             Predicate::Register(r) => Some(r),
         };

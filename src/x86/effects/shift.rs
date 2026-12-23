@@ -57,6 +57,24 @@ impl Effects<'_> {
         let unit = form.unit;
         let dest = i.registers[0];
         let data = i.registers[usize::from(form.data)];
+        let all = u64::MAX >> (64 - form.lanes);
+        if form.count == Count::Immediate && form.fill.is_none() && !i.has_mask() {
+            let amount = form.amount(i.values[0]);
+            if data == Register::INVALID || amount == unit {
+                return None;
+            }
+            let mut bits = RegisterBits::masked((unit - amount).into(), all)?;
+            bits.stride = unit.into();
+            if form.direction != Direction::Left {
+                bits.first = amount.into();
+            }
+            *cache = Cached::Empty;
+            return Some(RegisterAccess {
+                register: data,
+                access: Access::Read,
+                bits: Some(bits),
+            });
+        }
         let fill = form
             .fill
             .map_or(Register::INVALID, |n| i.registers[usize::from(n)]);
@@ -65,11 +83,7 @@ impl Effects<'_> {
             Cached::Selection(s) => *s,
             _ => Extent::Predicated(form.lanes).selection(i, self.status_register(), read),
         };
-        let merge = if i.modifiers().zeroing {
-            Register::INVALID
-        } else {
-            dest
-        };
+        let merge = if i.zeroing() { Register::INVALID } else { dest };
         let possible = active.selected | active.unknown;
         let mut pending = if data == Register::INVALID {
             0
@@ -77,7 +91,7 @@ impl Effects<'_> {
             possible
         };
         let mut old = if merge == dest {
-            (u64::MAX >> (64 - form.lanes)) & !active.selected
+            all & !active.selected
         } else {
             0
         };

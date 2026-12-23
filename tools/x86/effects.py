@@ -422,6 +422,7 @@ def registers(
     regs = {r.name: r for r in agi.regs_info}
     plans: dict[tuple[Use, ...], int] = {(): 0}
     choices: dict[str, dict[tuple, int]] = defaultdict(dict)
+    unmasked: dict[int, tuple[Use, ...]] = {}
     masks = {}
     opmasks = {}
     saved = {}
@@ -622,6 +623,7 @@ def registers(
                 move = (
                     control,
                     moves.setdefault((mapping, unit, lanes, len(args) - 1), len(moves)),
+                    lanes > 1 and mapping in {"Copy", "Expand", "Compress"},
                 )
             layout = None
             if implicit:
@@ -650,6 +652,7 @@ def registers(
                 & ({2, 3} if mode == 2 else {1, 2})
             ):
                 terms: dict[Use, None] = {}
+                active: dict[Use, Use | None] = {}
                 key = (mode, easz, int(memory), repeat)
                 if leaves.rows(r.iclass, mode):
                     choices[code][key] = 0
@@ -659,6 +662,19 @@ def registers(
                     kind: str, action: str, param: Parameter = None, terms=terms
                 ) -> None:
                     terms[kind, param, ACCESS.get(action, action)] = None
+
+                def masked(
+                    control: int,
+                    part: str,
+                    source: Use | None,
+                    conditional: bool = False,
+                    active=active,
+                ) -> None:
+                    add("Masked", "r", (control, part))
+                    active["Masked", (control, part), "Read"] = source
+                    if conditional:
+                        add("Masked", "cr", (control, part))
+                        active["Masked", (control, part), "ConditionalRead"] = None
 
                 if cfcmov:
                     assert test is not None
@@ -738,7 +754,10 @@ def registers(
                             parts.append((slot, 1 << slot, product))
                     for part in parts:
                         row = elements.setdefault(part, len(elements))
-                        add("Masked", "r", (control, f"Element({row})"))
+                        if part[2] == "None":
+                            masked(control, f"Element({row})", ("Element", row, "Read"))
+                        else:
+                            add("Masked", "r", (control, f"Element({row})"))
                     add("Enclosing", "w", 0)
 
                 if grouped:
@@ -777,24 +796,41 @@ def registers(
                             add("Masked", action, (test, "Gather"))
                         add("Enclosing", "w", 0)
                     elif move and o.name.startswith("REG"):
-                        control, row = move
+                        control, row, whole = move
                         if n == len(args) - 2:
-                            for action in ("r", "cr"):
-                                add("Masked", action, (control, f"Merge({row})"))
+                            masked(control, f"Merge({row})", None, True)
                         if n == 0:
                             add("Enclosing", "w", 0)
                         elif n == len(args) - 1:
-                            for action in ("r", "cr"):
-                                add("Masked", action, (control, f"Input({row})"))
+                            if whole:
+                                masked(
+                                    control,
+                                    f"Input({row})",
+                                    ("Operand", n, "Read"),
+                                    True,
+                                )
+                            else:
+                                for action in ("r", "cr"):
+                                    add("Masked", action, (control, f"Input({row})"))
                     elif layout and n == layout[0]:
                         assert test is not None
                         row = sources.setdefault(layout, len(sources))
-                        for action in ("r", "cr"):
-                            add("Masked", action, (test, f"Data({row})"))
+                        _, stride, unit, block = layout
+                        if (
+                            not block
+                            and stride == unit
+                            and all(
+                                widths[x][mode] == stride * lanes for x in op.registers
+                            )
+                        ):
+                            masked(test, f"Data({row})", ("Operand", n, "Read"), True)
+                        else:
+                            for action in ("r", "cr"):
+                                add("Masked", action, (test, f"Data({row})"))
                     elif o.name in {"MEM0", "AGEN"}:
                         if (op.memory or op).access != "None":
                             if test is not None:
-                                add("Masked", "r", (test, "Base"))
+                                masked(test, "Base", ("Base", None, "Read"))
                                 if attrs & {"DWORD_INDICES", "QWORD_INDICES"}:
                                     parts = ["Vector"]
                                     if layout:
@@ -807,8 +843,8 @@ def registers(
                                         for action in ("r", "cr"):
                                             add("Masked", action, (test, part))
                                 else:
-                                    add("Masked", "r", (test, "Index"))
-                                add("Masked", "r", (test, f"Segment({n})"))
+                                    masked(test, "Index", ("Index", 64, "Read"))
+                                masked(test, f"Segment({n})", ("Segment", n, "Read"))
                             else:
                                 limit = d.operands[0].bits if r.iclass == "LEA" else 64
                                 if limit < 64:
@@ -822,7 +858,10 @@ def registers(
                         terms.update(dict.fromkeys(explicit(code, n, mode, memory)))
                 if convert or rearrange:
                     source = rearrange or f"Convert({conversion(d)})"
-                    add("Vector", "r", vectors.setdefault(source, len(vectors)))
+                    vector = vectors.setdefault(source, len(vectors))
+                    add("Vector", "r", vector)
+                    if memory and len(args) == 2 and args[0].rw == "w":
+                        active["Vector", vector, "Read"] = None
                     add("Operand" if d.opcode.space == 0 else "Enclosing", "w", 0)
                 if shift:
                     op = shift[1]
@@ -1259,6 +1298,16 @@ def registers(
                             accesses.append((source, arg, "Write"))
                     expanded = accesses
                 number = plans.setdefault(tuple(expanded), len(plans))
+                if code in opmasks:
+                    # Without a writemask every element is active, including for merging forms.
+                    full = tuple(
+                        use
+                        for term in expanded
+                        if term[0] != "Mask"
+                        and (use := active.get(term, term)) is not None
+                    )
+                    if unmasked.setdefault(number, full) != full:
+                        raise ValueError(f"Conflicting unmasked register roles: {code}")
                 if choices[code].setdefault(key, number) != number:
                     raise ValueError(f"Conflicting register roles: {code} {key}")
 
@@ -1584,6 +1633,13 @@ def registers(
                 table[k] = leaves.cpuid(n, ignored, read)
             elif isinstance(n, int):
                 table[k] = aliases(codes[name], existing[n], k[0])
+                if name in opmasks:
+                    full = unmasked[choices[name][k]]
+                    table[k] = Switch(
+                        "u8::from(i.has_mask())",
+                        (((1,), table[k]),),
+                        plans.setdefault(full, len(plans)),
+                    )
     lookups = leaves.lookups(by_value, len(plans))
     count = len(plans) + len(lookups)
     ids, rules = effect_ids(names, count, resolved, axes, checks)
