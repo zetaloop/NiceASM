@@ -496,6 +496,23 @@ impl<'a> Selection<'a> {
             false,
         ))
     }
+
+    const fn unfiltered(
+        mut self,
+        out: &mut [u8; 15],
+    ) -> Result<(Instruction, usize), AssembleError> {
+        let mut buf: Buffer = [0; 32];
+        while let Some(choice) = self.next(&mut buf) {
+            pass!(self.accept(choice, &buf, out));
+        }
+        if self.best.0 == Code::INVALID.0 && self.size_rejected {
+            self.rest = self.input.choices;
+            if self.wrong_size(&mut buf).is_some() {
+                return Err(AssembleError::Operand(Error::MemorySize));
+            }
+        }
+        self.finish()
+    }
 }
 
 const fn fits_size(request: Assembly, bits: Bitness, code: Code) -> bool {
@@ -585,6 +602,28 @@ pub(crate) fn select(
         }
     }
     selection.finish()
+}
+
+type Prepared = (Result<(Instruction, usize), AssembleError>, [u8; 15]);
+pub struct Template(pub(super) [Prepared; 3]);
+
+impl Assembly {
+    #[doc(hidden)]
+    pub const fn template(self, operands: &[Operand]) -> Template {
+        let input = Request::new(self, operands, Modifiers::new(), None);
+        let modes = [Bitness::Bits16, Bitness::Bits32, Bitness::Bits64];
+        let mut plans = [(Err(AssembleError::InvalidMnemonic), [0; 15]); 3];
+        let mut i = 0;
+        while i < modes.len() {
+            let bits = modes[i];
+            plans[i].0 = match &input {
+                Ok(request) => Selection::new(request, bits).unfiltered(&mut plans[i].1),
+                Err(error) => Err(error.at(self, bits)),
+            };
+            i += 1;
+        }
+        Template(plans)
+    }
 }
 
 /// Selects and appends the shortest canonical encoding of `(mnemonic, operands)` at `ip`.

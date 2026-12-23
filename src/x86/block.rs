@@ -17,6 +17,7 @@ use super::{
 };
 
 #[doc(hidden)]
+#[derive(Clone, Copy)]
 pub enum Binding {
     Operand,
     Target(Target),
@@ -26,7 +27,7 @@ pub enum Binding {
 
 impl Binding {
     /// A numeric RIP/EIP expression in assembly denotes a displacement, not a target.
-    pub fn memory(&mut self, mut memory: super::Memory) -> Operand {
+    pub const fn memory(&mut self, mut memory: super::Memory) -> Operand {
         if matches!(memory.base, Register::RIP | Register::EIP) && matches!(self, Self::Operand) {
             *self = Self::Displacement(memory.displacement);
             memory.displacement = 0;
@@ -1241,6 +1242,26 @@ impl Block {
         self.add_filtered(mnemonic, operands, modifiers, binding, None)
     }
 
+    #[doc(hidden)]
+    pub fn prepared(
+        &mut self,
+        mnemonic: Assembly,
+        operands: &[Operand],
+        binding: Binding,
+        template: &assembler::Template,
+    ) -> &mut Self {
+        let deferred = matches!(operands, [Operand::Branch(_)]);
+        let (selected, buf) = &template.0[self.bitness as usize];
+        // A supported winner stays optimal when other candidates are excluded.
+        if !deferred
+            && self.features.active()
+            && !matches!(*selected, Ok((inst, len)) if self.supports(inst.code(), &buf[..len]))
+        {
+            return self.add_assembled(mnemonic, operands, Modifiers::new(), binding);
+        }
+        self.add_selected(*selected, buf, binding, deferred)
+    }
+
     pub(super) fn add_filtered(
         &mut self,
         mnemonic: Assembly,
@@ -1249,11 +1270,6 @@ impl Block {
         binding: Binding,
         filter: Option<fn(Code, Bitness) -> bool>,
     ) -> &mut Self {
-        let explicit_target = match binding {
-            Binding::Target(t) => Some(t),
-            _ => None,
-        };
-        let item = self.next_item();
         let mut buf = [0u8; 15];
         let deferred = matches!(operands, [Operand::Branch(_)]);
         let check = self.features.active() && !deferred;
@@ -1261,7 +1277,7 @@ impl Block {
             filter.is_none_or(|matches| matches(code, self.bitness))
                 && (!check || self.supports(code, raw))
         };
-        let (instruction, len) = match assembler::select(
+        let selected = assembler::select(
             self.bitness,
             mnemonic,
             operands,
@@ -1269,7 +1285,23 @@ impl Block {
             None,
             &mut buf,
             (check || filter.is_some()).then_some(&mut accept),
-        ) {
+        );
+        self.add_selected(selected, &buf, binding, deferred)
+    }
+
+    fn add_selected(
+        &mut self,
+        selected: Result<(Instruction, usize), AssembleError>,
+        buf: &[u8; 15],
+        binding: Binding,
+        deferred: bool,
+    ) -> &mut Self {
+        let explicit_target = match binding {
+            Binding::Target(t) => Some(t),
+            _ => None,
+        };
+        let item = self.next_item();
+        let (instruction, len) = match selected {
             Ok(res) => res,
             Err(err) => {
                 self.last_terminator_end = None;

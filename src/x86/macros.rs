@@ -34,9 +34,56 @@ macro_rules! x86 {
     (@row $b:ident $labels:tt $op:ident $(($($arg:tt)+))+ $(=> $mods:expr)?) => {
         $crate::x86!(@emit $b $labels $op [$(($($arg)+))+] $(=> $mods)?)
     };
-    (@emit $b:ident $labels:tt $op:ident [$(($($arg:tt)+))*] $(=> $mods:expr)?) => {'instruction: {
-        let op = const { $crate::x86::Assembly::from_name(stringify!($op))
-            .expect(concat!("unknown x86 mnemonic ", stringify!($op))) };
+    (@emit $b:ident $labels:tt $op:ident $args:tt => $mods:expr) => {
+        $crate::x86!(@live $b $labels $op $args => $mods)
+    };
+    (@emit $b:ident $labels:tt $op:ident [$($args:tt)*]) => {
+        $crate::x86!(@stage ($b $labels $op [$($args)*]) [] $($args)*)
+    };
+    // A target is evaluated at insertion, independently of the encoding fields.
+    (@stage $ctx:tt [] (@ $($dest:tt)+) $($rest:tt)*) => {
+        $crate::x86!(@stage $ctx [$($dest)+] $($rest)*)
+    };
+    (@stage $ctx:tt [] ($($size:ident)? [$base:ident + @ $($dest:tt)+]) $($rest:tt)*) => {
+        $crate::x86!(@stage $ctx [$($dest)+] $($rest)*)
+    };
+    (@stage $ctx:tt $target:tt ($($args:tt)*) $($rest:tt)*) => {
+        $crate::x86!(@stage $ctx $target $($args)* $($rest)*)
+    };
+    (@stage $ctx:tt $target:tt [$($args:tt)*] $($rest:tt)*) => {
+        $crate::x86!(@stage $ctx $target $($args)* $($rest)*)
+    };
+    (@stage ($($ctx:tt)*) $target:tt @ $($rest:tt)*) => { $crate::x86!(@live $($ctx)*) };
+    (@stage ($($ctx:tt)*) $target:tt {$($expr:tt)*} $($rest:tt)*) => { $crate::x86!(@live $($ctx)*) };
+    (@stage $ctx:tt $target:tt $skip:tt $($rest:tt)*) => {
+        $crate::x86!(@stage $ctx $target $($rest)*)
+    };
+    (@stage ($b:ident $labels:tt $op:ident [$(($($arg:tt)+))*]) [$($($dest:tt)+)?]) => {{
+        let (binding, data) = &const { 'plan: {
+            let op = $crate::x86!(@name $op);
+            let mut target = $crate::x86::Binding::Operand;
+            let mut operands: [$crate::x86::Operand; _] = [$(match $crate::x86!(@operand target () $($arg)+) {
+                Some(op) => op,
+                None => break 'plan (target, None),
+            }),*];
+            op.resolve_address(&mut operands);
+            (target, Some((op, operands, op.template(&operands))))
+        }};
+        let binding = *binding;
+        $(let binding = if matches!(binding, $crate::x86::Binding::Target(_)) {
+            $crate::x86::Binding::Target($crate::__niceasm!(@target x86 $labels $($dest)+))
+        } else { binding };)?
+        match data {
+            Some((op, args, template)) => $b.prepared(*op, args, binding, template),
+            None => $b.displacement_error(),
+        }
+    }};
+    (@name $op:ident) => {
+        $crate::x86::Assembly::from_name(stringify!($op))
+            .expect(concat!("unknown x86 mnemonic ", stringify!($op)))
+    };
+    (@live $b:ident $labels:tt $op:ident [$(($($arg:tt)+))*] $(=> $mods:expr)?) => {'instruction: {
+        let op = const { $crate::x86!(@name $op) };
         let mut target = $crate::x86::Binding::Operand;
         let mut operands: [$crate::x86::Operand; _] = [$(match $crate::x86!(@operand target $labels $($arg)+) {
             Some(op) => op,
@@ -47,14 +94,17 @@ macro_rules! x86 {
     }};
     (@mods) => { $crate::x86::Modifiers::default() };
     (@mods $mods:expr) => { $mods };
+    (@symbol () $($dest:tt)+) => { $crate::x86::Target::Address(0) };
+    (@symbol $labels:tt $($dest:tt)+) => { $crate::__niceasm!(@target x86 $labels $($dest)+) };
     (@operand $dst:ident $labels:tt @$name:tt $($offset:tt)*) => {{
-        $dst = $crate::x86::Binding::Target($crate::__niceasm!(@target x86 $labels $name $($offset)*));
+        $dst = $crate::x86::Binding::Target($crate::x86!(@symbol $labels $name $($offset)*));
         Some($crate::x86::Operand::Branch(0))
     }};
     (@operand $dst:ident $labels:tt $($size:ident)? [$($addr:tt)+]) => {{
-        $crate::x86!(@memory $dst $labels $($addr)+).map(|memory| {
-            $dst.memory(memory $(.with_size($crate::x86!(@bytes $size)))?)
-        })
+        match $crate::x86!(@memory $dst $labels $($addr)+) {
+            Some(memory) => Some($dst.memory(memory $(.with_size($crate::x86!(@bytes $size)))?)),
+            None => None,
+        }
     }};
     (@operand $dst:ident $labels:tt $reg:ident) => {
         Some($crate::x86::Operand::Register($crate::__niceasm!(@reg x86 $reg)))
@@ -74,7 +124,7 @@ macro_rules! x86 {
     (@bytes zmmword) => { 64 };
     (@memory $dst:ident $labels:tt $base:tt + @$name:tt $($offset:tt)*) => {{
         let base = $crate::__niceasm!(@reg x86 $base);
-        $dst = $crate::x86::Binding::Target($crate::__niceasm!(@target x86 $labels $name $($offset)*));
+        $dst = $crate::x86::Binding::Target($crate::x86!(@symbol $labels $name $($offset)*));
         Some($crate::x86::Memory::new(base, 0))
     }};
     (@memory $dst:ident $labels:tt $base:tt + $idx:tt * $scale:tt $($disp:tt)*) => {
@@ -101,19 +151,29 @@ macro_rules! x86 {
     };
     (@memory $dst:ident $labels:tt $base:tt $($disp:tt)*) => {{
         let base = $crate::__niceasm!(@reg x86 $base);
-        $crate::x86!(@disp $($disp)*).map(|d| $crate::x86::Memory::new(base, d))
+        match $crate::x86!(@disp $($disp)*) {
+            Some(d) => Some($crate::x86::Memory::new(base, d)),
+            None => None,
+        }
     }};
     (@indexed $base:expr, $idx:tt, $scale:tt, $($disp:tt)*) => {{
         let base = $base;
         let index = $crate::__niceasm!(@reg x86 $idx);
         let scale = $crate::x86!(@scale $scale);
-        $crate::x86!(@disp $($disp)*).map(|d| $crate::x86::Memory::indexed(base, index, scale, d))
+        match $crate::x86!(@disp $($disp)*) {
+            Some(d) => Some($crate::x86::Memory::indexed(base, index, scale, d)),
+            None => None,
+        }
     }};
     (@scale {$v:expr}) => { $v };
     (@scale $v:literal) => { $v };
     (@disp) => { Some(0i64) };
-    (@disp + $v:literal) => { i64::try_from({ let n: i128 = $v; n }).ok() };
-    (@disp - $v:literal) => { i64::try_from({ let n: i128 = $v; -n }).ok() };
+    (@disp + $v:literal) => { $crate::x86!(@offset $v) };
+    (@disp - $v:literal) => { $crate::x86!(@offset -$v) };
+    (@offset $v:expr) => {{
+        let n: i128 = $v;
+        if n as i64 as i128 == n { Some(n as i64) } else { None }
+    }};
     (@disp + {$v:expr}) => { i64::try_from($v).ok() };
     (@disp - {$v:expr}) => { i128::try_from($v).ok().and_then(i128::checked_neg).and_then(|n| i64::try_from(n).ok()) };
     ($block:expr; $($source:tt)*) => { $crate::__niceasm!(x86 $block; $($source)* ;) };
