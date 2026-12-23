@@ -334,6 +334,32 @@ impl<'a> Block<'a> {
         self.extend_from_slice(&entries)
     }
 
+    /// Imports branches within this slice without returning a label for every instruction.
+    pub fn push_entries(&mut self, entries: &[impl BlockEntry]) -> &mut Self {
+        let Some(bindings) = crate::label::bindings(
+            entries,
+            |e| e.entry().0,
+            |e| e.entry().1.instruction().branch_target(),
+            self,
+            Self::label,
+        ) else {
+            self.extend_from_slice(entries);
+            return self;
+        };
+        for (entry, (label, target)) in entries.iter().zip(bindings) {
+            if let Some(label) = label {
+                self.place(label);
+            }
+            let input = entry.entry().1;
+            if let Some(target) = target {
+                self.push_target(input, target);
+            } else {
+                self.push(input);
+            }
+        }
+        self
+    }
+
     /// Only direct branches between entries in this call are updated. For branches between separate groups, create one map with [`Self::map_entries`] and pass it to [`Self::push_mapped`] for each group.
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
         self.reserve_assembly(2 * entries.len(), entries.len());

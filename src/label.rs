@@ -81,6 +81,33 @@ impl Sub<i64> for Label {
     }
 }
 
+/// Strictly ordered inputs let us allocate labels only for internal destinations.
+pub(crate) fn bindings<'a, E, K: Ord, B>(
+    entries: &'a [E],
+    key: fn(&E) -> K,
+    branch: fn(&E) -> Option<K>,
+    block: &mut B,
+    label: fn(&mut B) -> Label,
+) -> Option<impl Iterator<Item = (Option<Label>, Option<Label>)> + use<'a, E, K, B>> {
+    if !entries.is_sorted_by(|a, b| key(a) < key(b)) {
+        return None;
+    }
+    let position = move |entry: &E| entries.binary_search_by_key(&branch(entry)?, &key).ok();
+    let mut labels = Vec::new();
+    for pos in entries.iter().filter_map(&position) {
+        if labels.is_empty() {
+            labels.resize(entries.len(), None);
+        }
+        labels[pos].get_or_insert_with(|| label(block));
+    }
+    Some(entries.iter().enumerate().map(move |(i, entry)| {
+        if labels.is_empty() {
+            return (None, None);
+        }
+        (labels[i], position(entry).and_then(|pos| labels[pos]))
+    }))
+}
+
 /// Maps original instruction addresses to labels. The labels stay in input order even if you place the instructions in a different order.
 pub struct EntryMap<K = u64> {
     labels: Vec<Label>,

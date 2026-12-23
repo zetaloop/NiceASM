@@ -830,40 +830,29 @@ impl Block {
         map.into_labels()
     }
 
-    /// Use this when you don't need the labels returned by [`Self::extend_from_slice`]. If the addresses are strictly increasing, only branch targets need labels.
+    /// Imports branches within this slice without returning a label for every instruction.
     pub fn push_entries(&mut self, entries: &[impl BlockEntry]) -> &mut Self {
-        if entries.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
-            let mut slot_labels: Vec<Option<Label>> = Vec::new();
-            for entry in entries {
-                if let Some(dest) = entry.entry().1.instruction().near_branch_target()
-                    && let Ok(pos) = entries.binary_search_by_key(&dest, |e| e.entry().0)
-                {
-                    if slot_labels.is_empty() {
-                        slot_labels.resize(entries.len(), None);
-                    }
-                    if slot_labels[pos].is_none() {
-                        slot_labels[pos] = Some(self.label());
-                    }
-                }
+        let Some(bindings) = crate::label::bindings(
+            entries,
+            |e| e.entry().0,
+            |e| e.entry().1.instruction().near_branch_target(),
+            self,
+            Self::label,
+        ) else {
+            self.extend_from_slice(entries);
+            return self;
+        };
+        for (entry, (label, target)) in entries.iter().zip(bindings) {
+            if let Some(label) = label {
+                self.place(label);
             }
-            for (idx, entry) in entries.iter().enumerate() {
-                let (_, input) = entry.entry();
-                if let Some(&Some(label)) = slot_labels.get(idx) {
-                    self.place(label);
-                }
-                if !slot_labels.is_empty()
-                    && let Some(dest) = input.instruction().near_branch_target()
-                    && let Ok(pos) = entries.binary_search_by_key(&dest, |e| e.entry().0)
-                {
-                    self.push_target(input, slot_labels[pos].expect("allocated target label"));
-                    continue;
-                }
+            let input = entry.entry().1;
+            if let Some(target) = target {
+                self.push_target(input, target);
+            } else {
                 self.push(input);
             }
-            return self;
         }
-
-        let _ = self.extend_from_slice(entries);
         self
     }
 
