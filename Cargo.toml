@@ -5,6 +5,8 @@ edition = "2024"
 license = "MIT AND Apache-2.0"
 repository = "https://github.com/zetaloop/NiceASM"
 description = "Decode, edit, assemble and relocate x86 and Arm machine code"
+keywords = ["assembler", "disassembler", "x86", "arm", "aarch64"]
+categories = ["no-std", "compilers", "development-tools"]
 include = ["src", "LICENSE", "README.md"]
 
 [package.metadata.docs.rs]
