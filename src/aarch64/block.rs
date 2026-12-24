@@ -6,7 +6,8 @@ pub type Label = crate::label::Label<u64>;
 pub type Target = crate::label::Target<u64>;
 
 use super::{
-    Code, Error, Instruction, Mnemonic, Operand, Record, Relative, Slot, cpu, memory::OffsetForm,
+    Code, Error, Instruction, Mnemonic, Offset, Operand, Record, Relative, Slot, cpu,
+    memory::OffsetForm,
 };
 
 crate::macros::block_inputs!(u64);
@@ -488,7 +489,20 @@ impl<'a> Block<'a> {
         target: impl Into<Target>,
     ) -> &mut Self {
         let target = target.into();
-        self.prepared(self.assemble(mnemonic, operands), Some((target, true)))
+        let inst = match *operands {
+            [dst, src, Operand::Immediate(_)] => {
+                self.assemble(mnemonic, &[dst, src, Operand::Immediate(0)])
+            }
+            [dst, src, Operand::ShiftedImmediate(imm)] => {
+                self.assemble(mnemonic, &[dst, src, imm.kind.operand(0, imm.shift.get())])
+            }
+            [reg, Operand::Memory(mut mem)] if matches!(mem.offset, Offset::Immediate(_)) => {
+                mem.offset = Offset::from(0);
+                self.assemble(mnemonic, &[reg, mem.into()])
+            }
+            _ => self.assemble(mnemonic, operands),
+        };
+        self.prepared(inst, Some((target, true)))
     }
 
     /// Appends a direct branch with a single target operand.

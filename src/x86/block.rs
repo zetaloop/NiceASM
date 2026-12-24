@@ -1198,6 +1198,7 @@ impl Block {
             mnemonic,
             operands,
             None,
+            matches!(binding, Binding::Target(_)),
             &mut buf,
             (check || filter.is_some()).then_some(&mut accept),
         );

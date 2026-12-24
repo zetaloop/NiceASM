@@ -182,6 +182,7 @@ pub(crate) fn select_into(
         mnemonic,
         operands,
         ip,
+        false,
         out,
         accept.as_mut().map(|f| f as &mut Candidate<'_>),
     )
@@ -227,6 +228,7 @@ impl Request {
         request: Assembly,
         operands: &[Operand],
         ip: Option<u64>,
+        bound: bool,
     ) -> Result<Self, InputError> {
         let m_idx = request.mnemonic.0 as usize;
         if m_idx + 1 >= MNEMONIC_OFFSETS.len()
@@ -254,7 +256,10 @@ impl Request {
                     instruction.registers[i] = r;
                     Slot::Register
                 }
-                Operand::Memory(m) if memory.is_none() => {
+                Operand::Memory(mut m) if memory.is_none() => {
+                    if bound {
+                        m.displacement = 0;
+                    }
                     memory = Some(m);
                     if let Err(e) = instruction.set_memory(m) {
                         return Err(InputError::Invalid(AssembleError::Operand(e)));
@@ -271,7 +276,7 @@ impl Request {
                     }
                 }
                 Operand::Branch(t) if literals == 0 => {
-                    instruction.values[0] = t;
+                    instruction.values[0] = if bound { 0 } else { t };
                     literals = 1;
                     Slot::Branch
                 }
@@ -573,10 +578,11 @@ pub(crate) fn select(
     request: Assembly,
     operands: &[Operand],
     ip: Option<u64>,
+    bound: bool,
     out: &mut [u8; 15],
     mut accept: Option<&mut Candidate<'_>>,
 ) -> Result<(Instruction, usize), AssembleError> {
-    let input = Request::new(request, operands, ip).map_err(|e| e.at(request, bitness))?;
+    let input = Request::new(request, operands, ip, bound).map_err(|e| e.at(request, bitness))?;
     let mut selection = Selection::new(&input, bitness);
     let mut buf = Buffer::default();
     while let Some(choice) = selection.next(&mut buf) {
@@ -609,7 +615,7 @@ pub struct Template(pub(super) [Prepared; 3]);
 impl Assembly {
     #[doc(hidden)]
     pub const fn template(self, operands: &[Operand]) -> Template {
-        let input = Request::new(self, operands, None);
+        let input = Request::new(self, operands, None, false);
         let modes = [Bitness::Bits16, Bitness::Bits32, Bitness::Bits64];
         let mut plans = [(Err(AssembleError::InvalidMnemonic), [0; 15]); 3];
         let mut i = 0;
