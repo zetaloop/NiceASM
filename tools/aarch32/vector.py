@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
 from ..arm.decode import pattern
+from ..arm.slot import Slot
 
 if TYPE_CHECKING:
     from . import Form
@@ -70,7 +71,7 @@ def source(form: Form, expr: str) -> list[tuple[int, int]]:
     return parts
 
 
-def lane(form: Form, kind: str, field: str) -> str:
+def lane(form: Form, kind: str, field: str) -> Slot:
     if "opc1::opc2" in form.decode:
         reg = wire(form, kind, field)
         bits = [(form.fields["opc1"][0], 1)]
@@ -88,7 +89,7 @@ def lane(form: Form, kind: str, field: str) -> str:
         values = dict(re.findall(r"let (m|index|i) : integer = ([^;]+);", form.decode))
         reg = "&" + str(source(form, values["m"]))
         bits = source(form, values.get("index") or values["i"])
-    return f"Slot::Lane(VReg::{kind}0,{reg},&{bits})"
+    return Slot("Lane", f"(VReg::{kind}0,{reg},&{bits})")
 
 
 def element_sizes(form: Form):
@@ -107,15 +108,15 @@ def element_sizes(form: Form):
             yield parts, str(8 << size)
 
 
-def amount(form: Form) -> str:
+def amount(form: Form) -> Slot:
     pos, width = form.fields["imm6"]
     variable = ~(form.mask >> pos) & ((1 << width) - 1)
     assert variable and variable & (variable + 1) == 0
     wire = f"&[({pos},{variable.bit_length()})]"
     if " - esize;" in form.decode:
-        return f"Slot::Imm({wire},0)"
+        return Slot("Imm", f"({wire},0)")
     assert " - UInt(" in form.decode
-    return f"Slot::Fraction({wire},{variable + 1})"
+    return Slot("Fraction", f"({wire},{variable + 1})")
 
 
 def shift_aliases(source: Path, mnemonics: list[str]) -> list[str]:

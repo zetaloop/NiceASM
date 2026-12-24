@@ -2,9 +2,10 @@ import re
 from xml.etree import ElementTree as ET
 
 from ..arm.fields import Spans, span
+from ..arm.slot import Slot
 
 
-def operand(term: str, fields: Spans, definitions: dict[str, ET.Element]) -> str:
+def operand(term: str, fields: Spans, definitions: dict[str, ET.Element]) -> Slot:
     def field(name: str) -> tuple[int, int]:
         ref = definitions[name].attrib["encodedin"]
         if not ref:
@@ -39,19 +40,19 @@ def operand(term: str, fields: Spans, definitions: dict[str, ET.Element]) -> str
     if term.startswith("{") and term.endswith("}"):
         term = term[1:-1].strip()
     if term == "ZT0":
-        return "Slot::Zt0(super::matrix::TableForm::Whole)"
+        return Slot("Zt0", "(super::matrix::TableForm::Whole)")
     if term == "ZT0[<offs>]":
         start, mask = field("<offs>")
         assert mask == 7 and "multiple of 8" in "".join(
             definitions["<offs>"].itertext()
         )
-        return f"Slot::Zt0(super::matrix::TableForm::Bytes({start}))"
+        return Slot("Zt0", f"(super::matrix::TableForm::Bytes({start}))")
     if term == "ZT0{[<offs>, MUL VL]}":
         start, mask = field("<offs>")
         assert mask == 3 and "vector length offset" in "".join(
             definitions["<offs>"].itertext()
         )
-        return f"Slot::Zt0(super::matrix::TableForm::VectorLength({start}))"
+        return Slot("Zt0", f"(super::matrix::TableForm::VectorLength({start}))")
     if array := re.fullmatch(
         r"ZA(?:\.([BHSDQ]|<T>))?\[(<Wv>),\s*(<offs(?:1)?>)(?::(<offs\d+>))?(?:\{?,\s*VGx([24])\}?)?\]",
         term,
@@ -72,7 +73,10 @@ def operand(term: str, fields: Spans, definitions: dict[str, ET.Element]) -> str
             widths = "Some(super::Arrangement::S),Some(super::Arrangement::D)"
         else:
             widths = f"Some(super::Arrangement::{element})" if element else "None"
-        return f"Slot::ArraySlice(&super::matrix::ArrayForm {{elements:&[{widths}],size_bit:{size_bit},index:{slice_index(index, first, last)},groups:{groups or 1}}})"
+        return Slot(
+            "ArraySlice",
+            f"(&super::matrix::ArrayForm {{elements:&[{widths}],size_bit:{size_bit},index:{slice_index(index, first, last)},groups:{groups or 1}}})",
+        )
     tile = re.fullmatch(
         r"(ZA0|<ZA[a-z]+>)(<HV>)?\.([BHSDQ])(?:\[(<Ws>),\s*(<offs(?:1)?>)(?::(<offs\d+>))?\])?",
         term,
@@ -83,11 +87,14 @@ def operand(term: str, fields: Spans, definitions: dict[str, ET.Element]) -> str
     assert mask == (1 << "BHSDQ".index(element)) - 1
     form = f"super::matrix::TileForm {{element:super::Arrangement::{element},start:{pos},mask:{mask}}}"
     if direction is None:
-        return f"Slot::Tile({form})"
+        return Slot("Tile", f"({form})")
     vertical, one = field(direction)
     choices = [
         (r.findtext("entry[@class='bitfield']"), r.findtext("entry[@class='symbol']"))
         for r in definitions[direction].findall(".//tbody/row")
     ]
     assert one == 1 and choices == [("0", "H"), ("1", "V")]
-    return f"Slot::TileSlice(&super::matrix::SliceForm {{tile:{form},vertical:{vertical},index:{slice_index(index, first, last)}}})"
+    return Slot(
+        "TileSlice",
+        f"(&super::matrix::SliceForm {{tile:{form},vertical:{vertical},index:{slice_index(index, first, last)}}})",
+    )

@@ -22,7 +22,7 @@ def generate(rows: list[Form]) -> list[str]:
                     value |= 1 << (2 + i * 2)
         if (
             form.operands[0:1]
-            and "Slot::TileSlice" in form.operands[0]
+            and form.operands[0].kind == "TileSlice"
             and form.template.split(maxsplit=1)[1].lstrip().startswith("{")
         ) or form.group == "mortlach_zero_zt":
             value |= 1 << 9

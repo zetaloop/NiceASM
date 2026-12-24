@@ -3,6 +3,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from ..arm.fields import Spans, constant, declarations, span
+from ..arm.slot import Slot
 
 if TYPE_CHECKING:
     from . import Form
@@ -16,7 +17,7 @@ FLAGS = r"PSTATE\.(\[[NZCV, ]+\]|[NZCV]\b)"
 
 
 def branch_test(
-    op: str, decode: str, fields: Spans, mask: int, value: int, slots: tuple[str, ...]
+    op: str, decode: str, fields: Spans, mask: int, value: int, slots: tuple[Slot, ...]
 ) -> str:
     if "ConditionHolds(" in op:
         return "input::condition(values,inst.condition().unwrap())"
@@ -63,7 +64,7 @@ def nzcv(
     fields: Spans,
     mask: int,
     word: int,
-    slots: tuple[str, ...],
+    slots: tuple[Slot, ...],
 ) -> str:
     op = re.sub(r"//[^\n]*", "", op)
     names = declarations(decode)

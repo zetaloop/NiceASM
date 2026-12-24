@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 from ..arm.decode import diagram, pattern, remaining
 from ..arm.fields import declarations, span
+from ..arm.slot import Slot
 from ..arm.system import register_fields, sync_fields
 from ..names import lookup as lookup_names
 from . import (
@@ -49,7 +50,7 @@ class Form:
     mask: int
     value: int
     relative: Relative | None
-    operands: tuple[str, ...]
+    operands: tuple[Slot, ...]
     branch: bool
     group: str
     readers: tuple[str, ...]
@@ -141,15 +142,15 @@ def operand_slots(
     symbols: list[tuple[str, Wire]],
     scales: dict[Wire, int] | None = None,
     selection: selector.Selector | None = None,
-) -> tuple[str, ...]:
+) -> tuple[Slot, ...]:
     result = []
     tokens = iter(symbols)
     for name, parts in tokens:
         match name:
             case "<label>":
-                slot = "Address"
+                slot = Slot("Address")
             case "<cond>":
-                slot = f"Condition({wire(parts)})"
+                slot = Slot("Condition", f"({wire(parts)})")
             case (
                 "<imm>"
                 | "<immr>"
@@ -166,16 +167,17 @@ def operand_slots(
                 | "<reason>"
             ):
                 if scales and parts in scales:
-                    slot = f"Scaled({wire(parts)}, {scales[parts]})"
+                    slot = Slot("Scaled", f"({wire(parts)}, {scales[parts]})")
                 else:
-                    slot = f"Immediate({wire(parts)})"
+                    slot = Slot("Immediate", f"({wire(parts)})")
             case "<R>":
                 number, field = next(tokens)
                 assert number == "<t>"
-                slot = f"BitRegister({field[0][0]}, {parts[0][0]})"
+                slot = Slot("BitRegister", f"({field[0][0]}, {parts[0][0]})")
             case _ if selection is not None and name == selection.symbol:
-                slot = (
-                    f"Selector(super::Selector::{selection.variant()}, {wire(parts)})"
+                slot = Slot(
+                    "Selector",
+                    f"(super::Selector::{selection.variant()}, {wire(parts)})",
                 )
             case _ if re.fullmatch(r"<[WX][a-z]\|W?SP>", name):
                 ((start, width),) = parts
@@ -185,7 +187,7 @@ def operand_slots(
             case _ if re.fullmatch(r"<[WX]\([st]\+1\)>", name):
                 ((start, width),) = parts
                 assert width == 5
-                slot = f"Next(RegisterClass::{name[1]}, {start})"
+                slot = Slot("Next", f"(RegisterClass::{name[1]}, {start})")
             case _ if re.fullmatch(r"<[WXBHSDQ][a-z]+\d?>", name):
                 ((start, width),) = parts
                 assert width == 5
@@ -193,14 +195,14 @@ def operand_slots(
                 continue
             case _:
                 raise ValueError(f"unknown operand {name}")
-        result.append("Slot::" + slot)
+        result.append(slot)
     return tuple(result)
 
 
 def omissions(
     mnemonic: str,
     code: str,
-    slots: tuple[str, ...],
+    slots: tuple[Slot, ...],
     defaults: list[tuple[Wire, int, str]],
 ) -> tuple[alias.Alias, ...]:
     result = []
@@ -234,7 +236,7 @@ def direct(
     symbols: list[tuple[str, Wire]],
     definitions: dict[str, ET.Element],
     selection: selector.Selector | None,
-) -> tuple[tuple[str, ...], tuple[alias.Alias, ...]]:
+) -> tuple[tuple[Slot, ...], tuple[alias.Alias, ...]]:
     slots = []
     default = None
     template = enc.find("asmtemplate")
@@ -256,7 +258,7 @@ def direct(
                 if label == "[absent]":
                     default = raw, f"Operand::Hint({hints[raw]})"
             assert all(hints)
-            slots.append(f"Slot::Hint({start}, &[{', '.join(hints)}])")
+            slots.append(Slot("Hint", f"({start}, &[{', '.join(hints)}])"))
         else:
             slots.extend(operand_slots(tables, [(name, parts)], selection=selection))
             if optional and optional[1] == name:
@@ -279,7 +281,7 @@ def direct(
         else:
             assert literal in {"CSYNC", "DSYNC"}
             operand = f"Operand::Hint(super::Hint::{literal.title()})"
-        slots.append(f"Slot::Fixed({operand})")
+        slots.append(Slot("Fixed", f"({operand})"))
     if optional:
         assert default is not None and symbols[-1][0] == optional[1]
         return tuple(slots), omissions(
@@ -477,7 +479,7 @@ def forms(
                 if entry[0] == "mortlach_zero":
                     ((symbol, ((start, width),)),) = symbols
                     assert symbol == "<mask>" and width == 8
-                    slots = (f"Slot::TileMask({start})",)
+                    slots = (Slot("TileMask", f"({start})"),)
                     target, branch = None, False
                 elif addressed:
                     body = decode + "\n" + post
@@ -559,7 +561,7 @@ def forms(
                         separate = operands(symbols[:base], selection=selection)
                     slots = (
                         *separate,
-                        f"Slot::Memory(&{form})",
+                        Slot("Memory", reference=form),
                     )
                     target, branch = None, False
                 elif entry[0] in {
@@ -567,9 +569,9 @@ def forms(
                     "syspairinstrs",
                 }:
                     slots = tuple(
-                        "Slot::SysOp"
+                        Slot("SysOp")
                         if s == "<op1>"
-                        else f"Slot::Next(RegisterClass::X, {parts[0][0]})"
+                        else Slot("Next", f"(RegisterClass::X, {parts[0][0]})")
                         if s == "<Xt2>"
                         else operands([(s, parts)])[0]
                         for s, parts in symbols
@@ -578,7 +580,7 @@ def forms(
                     constraint = "super::SysOp::unpredictable(bits)"
                     target, branch = None, False
                 elif "<pstatefield>" in definitions:
-                    slots = ("Slot::Pstate", "Slot::PstateImmediate")
+                    slots = (Slot("Pstate"), Slot("PstateImmediate"))
                     omitted = system.pstate_aliases(
                         source, root, name, fields, mask, value
                     )
@@ -600,9 +602,12 @@ def forms(
                     )
                     assert transfer is not None
                     slots = tuple(
-                        f"Slot::System {{ start: {parts[-1][0]}, write: {str(transfer[1] == 'Write').lower()} }}"
+                        Slot(
+                            "System",
+                            f" {{ start: {parts[-1][0]}, write: {str(transfer[1] == 'Write').lower()} }}",
+                        )
                         if symbol == "<systemreg>"
-                        else f"Slot::Next(RegisterClass::X, {wire_parts[0][0]})"
+                        else Slot("Next", f"(RegisterClass::X, {wire_parts[0][0]})")
                         if symbol == "<Xt+1>"
                         else operands([(symbol, wire_parts)])[0]
                         for symbol, wire_parts in symbols
@@ -636,7 +641,10 @@ def forms(
                         pos = re.fullmatch(r"UInt\((\w+)\) << (\d+)", names["pos"])
                         assert pos and fields[pos[1]] == (select, count)
                         step, infer = 1 << int(pos[2]), False
-                    slot = f"Slot::Shifted {{ wire:{wire(symbols[-2][1])}, width: {width}, select: {select}, count: {count}, step: {step}, kind:super::ImmShift::Lsl, infer: {str(infer).lower()},signed:false }}"
+                    slot = Slot(
+                        "Shifted",
+                        f" {{ wire:{wire(symbols[-2][1])}, width: {width}, select: {select}, count: {count}, step: {step}, kind:super::ImmShift::Lsl, infer: {str(infer).lower()},signed:false }}",
+                    )
                     slots = (*operands(symbols[:-2]), slot)
                     target, branch = None, False
                 elif entry[0] == "log_imm":
@@ -653,7 +661,7 @@ def forms(
                     width = 32 << ((value >> fields["sf"][0]) & 1)
                     slots = (
                         *operands(symbols[:-1]),
-                        f"Slot::Logical({logical}, {width})",
+                        Slot("Logical", f"({logical}, {width})"),
                     )
                     target, branch = None, False
                 elif entry[0] in {"minmax_imm", "compfault_imm"}:
@@ -665,9 +673,9 @@ def forms(
                     )
                     assert sign is not None, name
                     slot = (
-                        f"Slot::Signed({wire(parts)}, {sum(w for _, w in parts)})"
+                        Slot("Signed", f"({wire(parts)}, {sum(w for _, w in parts)})")
                         if sign[1].lower() == "signed"
-                        else f"Slot::Immediate({wire(parts)})"
+                        else Slot("Immediate", f"({wire(parts)})")
                     )
                     slots = (*operands(symbols[:-1]), slot)
                     target, branch = None, False
@@ -689,7 +697,7 @@ def forms(
                     assert number[1] == 5
                     reg_class = symbols[0][0][1]
                     reg = f"RegisterForm {{ class: RegisterClass::{reg_class}, register: {number[0]}, modifier: ({modifier[0]}, {(1 << modifier[1]) - 1}), amount: ({amount[0]}, {(1 << amount[1]) - 1}), extended: {str(extended).lower()} }}"
-                    slots = (*operands(symbols[:2]), f"Slot::Modified({reg})")
+                    slots = (*operands(symbols[:2]), Slot("Modified", f"({reg})"))
                     if extended:
                         sp = " || ".join(
                             f"inst.fields & {31 << start:#x} == {31 << start:#x}"
@@ -732,13 +740,18 @@ def forms(
                         )
                     ]
                     pattern_slots.append(
-                        f"Slot::Selector(super::Selector::Pattern,{wire(roles[selection.symbol])})"
+                        Slot(
+                            "Selector",
+                            f"(super::Selector::Pattern,{wire(roles[selection.symbol])})",
+                        )
                     )
                     if "<imm>" in roles:
                         imm = definitions["<imm>"].attrib["encodedin"]
                         assert declarations(decode)["imm"] == f"UInt({imm}) + 1"
                         defaults.append((roles["<imm>"], 0, "Operand::Immediate(1)"))
-                        pattern_slots.append(f"Slot::Biased({wire(roles['<imm>'])},1)")
+                        pattern_slots.append(
+                            Slot("Biased", f"({wire(roles['<imm>'])},1)")
+                        )
                     slots = tuple(pattern_slots)
                     omitted = omissions(mnemonic.attrib["value"], name, slots, defaults)
                     target, branch = None, False
@@ -834,10 +847,9 @@ def forms(
                                 )
                             vector_slots.append(slot)
                             reserved.extend(exclusions)
-                            if encoded_mask := re.fullmatch(
-                                r"Slot::VectorLogical\((\d+)\)", slot
-                            ):
-                                logical = int(encoded_mask[1])
+                            if slot.kind == "VectorLogical":
+                                assert slot.position is not None
+                                logical = slot.position
                         elif term in {"<shift>", "<fbits>"} and entry[0] in {
                             "asimdshf",
                             "asisdshf",
@@ -847,11 +859,14 @@ def forms(
                             )
                         elif term == "0.0":
                             vector_slots.append(
-                                "Slot::Fixed(Operand::Float(super::FloatImm::new(0.0)))"
+                                Slot(
+                                    "Fixed",
+                                    "(Operand::Float(super::FloatImm::new(0.0)))",
+                                )
                             )
                         elif term.isdecimal():
                             vector_slots.append(
-                                f"Slot::Fixed(Operand::Immediate({int(term)}))"
+                                Slot("Fixed", f"(Operand::Immediate({int(term)}))")
                             )
                         elif term in {"<shift>", "<rotate>"}:
                             slot, exclusions = vector.numbers(definitions[term], fields)
@@ -874,7 +889,7 @@ def forms(
                             r"(\d+) - UInt\((\w+)\)", names["fracbits"]
                         )
                         assert relation and parts == (fields[relation[2]],)
-                        slot = f"Slot::Fraction({wire(parts)}, {relation[1]})"
+                        slot = Slot("Fraction", f"({wire(parts)}, {relation[1]})")
                     else:
                         expanded = re.fullmatch(
                             r"VFPExpandImm\{\}\((\w+)\)", names["imm"]
@@ -882,7 +897,7 @@ def forms(
                         assert expanded and parts == (fields[expanded[1]],)
                         ((_, width),) = parts
                         assert width == 8
-                        slot = f"Slot::Float({wire(parts)})"
+                        slot = Slot("Float", f"({wire(parts)})")
                     slots = (*operands(symbols[:-1]), slot)
                     target, branch = None, False
                 elif "<label>" in references:
@@ -901,7 +916,9 @@ def forms(
                     )
                     if text(template).rstrip().endswith(", #0.0"):
                         slots += (
-                            "Slot::Fixed(Operand::Float(super::FloatImm::new(0.0)))",
+                            Slot(
+                                "Fixed", "(Operand::Float(super::FloatImm::new(0.0)))"
+                            ),
                         )
                     target, branch = None, False
                 variable = 0
@@ -920,9 +937,9 @@ def forms(
                 readers = tuple(f"{slot}.preferred(inst)" for slot in slots)
                 if preferred_register is not None:
                     readers = (*readers[:-1], preferred_register)
-                if "Slot::SysOp" in slots:
+                if Slot("SysOp") in slots:
                     spellings = sysop.aliases(source, name.upper(), readers)
-                elif "Slot::Pstate" in slots:
+                elif Slot("Pstate") in slots:
                     spellings = ()
                 else:
                     spellings = alias.aliases(
@@ -942,9 +959,7 @@ def forms(
                 tied = None
                 if (
                     slots
-                    and slots[0].startswith(
-                        ("Slot::Vector(", "Slot::List(", "Slot::Scalar(")
-                    )
+                    and slots[0].kind in {"Vector", "List", "Scalar"}
                     and slots[0] in slots[1:]
                 ):
                     tied = slots.index(slots[0], 1)
@@ -1157,7 +1172,7 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
         )
     addressed = {f.mnemonic for f in rows if f.relative is not None}
     addressed.update(a.mnemonic for f in rows if f.relative for a in f.aliases)
-    assert all(f.operands[-1] == "Slot::Address" for f in rows if f.relative)
+    assert all(f.operands[-1] == Slot("Address") for f in rows if f.relative)
     lines.append(
         "impl Mnemonic {#[doc(hidden)] pub const fn takes_target(self)->bool {matches!(self,"
         + "|".join(f"Self::{n}" for n in sorted(addressed))
@@ -1188,7 +1203,7 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
     )
     lines.append(f"static SLOTS: [&[Slot]; {len(layouts)}] = [")
     for slots in layouts:
-        lines.append(f"&[{', '.join(slots)}],")
+        lines.append(f"&[{', '.join(map(str, slots))}],")
     lines.append("]; SLOTS[INDEX[self.0 as usize] as usize] } }")
     lines.append(f"pub(super) static FORMS: [Form; {len(rows)}] = [")
     for f in rows:
@@ -1213,10 +1228,10 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
     ]
     lines.append(f"const INDEX: [u8; {len(rows)}] = {indices};")
     lines.append("RELATIVE.get(INDEX[self.0 as usize] as usize) } }")
-    conditions: defaultdict[str, list[str]] = defaultdict(list)
+    conditions: defaultdict[Slot, list[str]] = defaultdict(list)
     for f in rows:
         for slot in f.operands:
-            if slot.startswith("Slot::Condition("):
+            if slot.kind == "Condition":
                 conditions[slot].append(f.name)
     lines.append(
         "impl Code {pub(super) fn condition(self, inst:&Instruction)->Option<super::Condition>{let operand=match self {"
@@ -1228,7 +1243,7 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
     lines.append(
         "_=>return None,};let Operand::Condition(c)=operand else {unreachable!()};Some(c)}}"
     )
-    page_fields: defaultdict[str, list[str]] = defaultdict(list)
+    page_fields: defaultdict[Slot, list[str]] = defaultdict(list)
     for f in rows:
         if f.group == "ldst_pos" or (f.group == "addsub_imm" and f.mnemonic == "ADD"):
             page_fields[f.operands[-1]].append(f.name)
@@ -1259,7 +1274,7 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
     canonical = {}
     original = []
     for f in rows:
-        if "Slot::Pstate" in f.operands:
+        if Slot("Pstate") in f.operands:
             canonical[f.name] = "{ super::PstateField::read(word)?; word }"
         constrained, ones = f.should
         if not (f.ignored or constrained or f.logical is not None or f.unused_index):

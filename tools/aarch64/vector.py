@@ -3,6 +3,7 @@ from xml.etree import ElementTree as ET
 
 from ..arm.decode import pattern
 from ..arm.fields import Spans, constant, declarations, span
+from ..arm.slot import Slot
 from . import matrix
 
 type Wire = tuple[tuple[int, int], ...]
@@ -16,12 +17,12 @@ class Tables:
         self.forms: dict[str, int] = {}
         self.readers: dict[str, str] = {}
 
-    def register(self, cls: str, start: int, *, stack: bool = False) -> str:
+    def register(self, cls: str, start: int, *, stack: bool = False) -> Slot:
         kind = "StackRegister" if stack else "Register"
-        slot = f"Slot::{kind}(RegisterClass::{cls}, {start})"
+        slot = Slot(kind, f"(RegisterClass::{cls}, {start})", start)
         return self.direct(slot, f"{slot}.read(inst)")
 
-    def direct(self, slot: str, reader: str) -> str:
+    def direct(self, slot: Slot, reader: str) -> Slot:
         for method in ("preferred", "read"):
             self.readers[f"{slot}.{method}(inst)"] = reader
         return slot
@@ -206,7 +207,7 @@ def operand(
     fixed: int,
     bits: int,
     tables: Tables,
-) -> tuple[str, list[tuple[int, int]]]:
+) -> tuple[Slot, list[tuple[int, int]]]:
     if re.match(r"(?:\{\s*)?(?:ZA(?:0|\.|\[)|<ZA[a-z]+>|ZT0)", operand):
         return matrix.operand(operand, fields, definitions), []
     if dynamic := re.fullmatch(r"(<Pm>\.<T>)\[(<Wv>),\s*(<imm>)\]", operand):
@@ -226,7 +227,7 @@ def operand(
             bits,
             tables,
         )
-        return f"Slot::PredicateSlice(&{form},{start})", excluded
+        return Slot("PredicateSlice", f"(&{form},{start})"), excluded
     if "/" in operand:
         symbol, mode = operand.split("/")
         desc = definitions[symbol]
@@ -244,7 +245,10 @@ def operand(
         else:
             assert mode in {"M", "Z"}
         return (
-            f"Slot::Predicate {{class:RegisterClass::{cls},register:{register},mask:{mask},fixed:{base},merge:{str(mode == 'M').lower()},select:{mode_mask}}}",
+            Slot(
+                "Predicate",
+                f" {{class:RegisterClass::{cls},register:{register},mask:{mask},fixed:{base},merge:{str(mode == 'M').lower()},select:{mode_mask}}}",
+            ),
             [],
         )
     count = 0
@@ -280,9 +284,9 @@ def operand(
         operand, fields, definitions, decode, fixed, bits, tables
     )
     if count:
-        return f"Slot::List(&{form}, {count},{stride})", exclusions
+        return Slot("List", f"(&{form}, {count},{stride})"), exclusions
     return tables.direct(
-        f"Slot::Vector(&{form})", f"{form}.read(inst.fields).into()"
+        Slot("Vector", f"(&{form})"), f"{form}.read(inst.fields).into()"
     ), exclusions
 
 
@@ -521,7 +525,7 @@ def lane_methods(lanes: Lanes) -> list[str]:
     ]
 
 
-def shift(definition: ET.Element, fields: Spans, decode: str) -> str:
+def shift(definition: ET.Element, fields: Spans, decode: str) -> Slot:
     parts = tuple(
         span(s.strip(), fields)
         for s in definition.attrib["encodedin"].strip("() ").split("::")
@@ -536,7 +540,10 @@ def shift(definition: ET.Element, fields: Spans, decode: str) -> str:
     )
     forward = expr == f"UInt({source})-esize"
     assert forward or expr in (f"(esize*2)-UInt({source})", f"(2*esize)-UInt({source})")
-    return f"Slot::ElementShift {{wire:&[({start},{width})],right:{str(not forward).lower()} }}"
+    return Slot(
+        "ElementShift",
+        f" {{wire:&[({start},{width})],right:{str(not forward).lower()} }}",
+    )
 
 
 def scalar(
@@ -545,7 +552,7 @@ def scalar(
     definitions: dict[str, ET.Element],
     fields: Spans,
     tables: Tables,
-) -> tuple[str, list[tuple[int, int]]]:
+) -> tuple[Slot, list[tuple[int, int]]]:
     start, width = span(definitions[symbol].attrib["encodedin"], fields)
     assert width == 5
     if kind not in definitions:
@@ -567,10 +574,12 @@ def scalar(
             for i in range(len(entries)):
                 if i & care == bits:
                     entries[i] = f"(Some(RegisterClass::{name}),{care})"
-    return f"Slot::Scalar({start},{pos},&[{','.join(entries)}])", exclusions
+    return Slot("Scalar", f"({start},{pos},&[{','.join(entries)}])"), exclusions
 
 
-def numbers(definition: ET.Element, fields: Spans) -> tuple[str, list[tuple[int, int]]]:
+def numbers(
+    definition: ET.Element, fields: Spans
+) -> tuple[Slot, list[tuple[int, int]]]:
     start, width = span(definition.attrib["encodedin"], fields)
     values = {}
     excluded = []
@@ -584,14 +593,17 @@ def numbers(definition: ET.Element, fields: Spans) -> tuple[str, list[tuple[int,
             values[int(bits, 2)] = int(value.removeprefix("#"))
     assert sorted(values) == list(range(len(values)))
     return (
-        f"Slot::Numbers({start},{(1 << width) - 1},&{[values[i] for i in range(len(values))]})",
+        Slot(
+            "Numbers",
+            f"({start},{(1 << width) - 1},&{[values[i] for i in range(len(values))]})",
+        ),
         excluded,
     )
 
 
 def numeric(
     definition: ET.Element, fields: Spans, decode: str
-) -> tuple[str, list[tuple[int, int]]]:
+) -> tuple[Slot, list[tuple[int, int]]]:
     parts = routing(definition.attrib["encodedin"], fields, {})
     if definition.find(".//tgroup") is not None:
         labels = [
@@ -610,37 +622,42 @@ def numeric(
                     values[int(key, 2)] = (
                         f"Operand::Float(super::FloatImm::new({float(value.removeprefix('#'))}))"
                     )
-            return f"Slot::Values({start},const {{&[{','.join(values)}]}})", excluded
+            return Slot(
+                "Values", f"({start},const {{&[{','.join(values)}]}})"
+            ), excluded
         return numbers(definition, fields)
     width = sum(n for _, n in parts)
     text = " ".join("".join(definition.itertext()).split())
     if "floating-point" in text:
         assert width == 8
-        return f"Slot::Float({wire(parts)})", []
+        return Slot("Float", f"({wire(parts)})"), []
     if "signed immediate" in text and "unsigned immediate" not in text:
-        return f"Slot::Signed({wire(parts)},{width})", []
+        return Slot("Signed", f"({wire(parts)},{width})"), []
     if "DecodeBitMasks" in decode and width == 13:
         ((start, _),) = parts
-        return f"Slot::VectorLogical({start})", []
+        return Slot("VectorLogical", f"({start})", start), []
     if "shift amount" in text:
         names = declarations(decode)
         expr = names.get("shift", names.get("rot", "")).replace(" ", "")
         if names.get("esize", "").isdecimal():
             size = int(names["esize"])
             assert expr.startswith("esize-UInt(")
-            return f"Slot::Fraction({wire(parts)},{size})", []
+            return Slot("Fraction", f"({wire(parts)},{size})"), []
         forward = expr.startswith("UInt(") and expr.endswith("-esize")
         assert forward or re.fullmatch(r"\(?[28]\*esize\)?-UInt\([\w:]+\)", expr), expr
         return (
-            f"Slot::ElementShift {{wire:{wire(parts)},right:{str(not forward).lower()}}}",
+            Slot(
+                "ElementShift",
+                f" {{wire:{wire(parts)},right:{str(not forward).lower()}}}",
+            ),
             [],
         )
-    return f"Slot::Immediate({wire(parts)})", []
+    return Slot("Immediate", f"({wire(parts)})"), []
 
 
 def modified_immediate(
     template: str, definitions: dict[str, ET.Element], fields: Spans
-) -> str:
+) -> Slot:
     imm = definitions.get("<imm8>")
     if imm is None:
         imm = definitions["<imm>"]
@@ -651,12 +668,12 @@ def modified_immediate(
     if "<imm8>" not in definitions:
         facts = " ".join("".join(imm.itertext()).split())
         if "floating-point constant" in facts:
-            return f"Slot::Float({data})"
+            return Slot("Float", f"({data})")
         names = ref.strip("() ").split(" :: ")
         assert "'" + "".join(n * 8 for n in names) + "'" in facts
-        return f"Slot::ByteMask({data})"
+        return Slot("ByteMask", f"({data})")
     if "<amount>" not in definitions:
-        return f"Slot::Immediate({data})"
+        return Slot("Immediate", f"({data})")
     definition = definitions["<amount>"]
     start, count = span(definition.attrib["encodedin"], fields)
     m = re.search(r"\b(LSL|MSL) #<amount>", template)
@@ -666,10 +683,13 @@ def modified_immediate(
     step = values[1] - base
     assert values == {i: base + step * i for i in range(1 << count)}
     assert base == (step if m[1] == "MSL" else 0)
-    return f"Slot::Shifted {{wire:{data},width:8,select:{start},count:{count},step:{step},kind:super::ImmShift::{m[1].title()},infer:false,signed:false}}"
+    return Slot(
+        "Shifted",
+        f" {{wire:{data},width:8,select:{start},count:{count},step:{step},kind:super::ImmShift::{m[1].title()},infer:false,signed:false}}",
+    )
 
 
-def shifted(definitions: dict[str, ET.Element], fields: Spans) -> str:
+def shifted(definitions: dict[str, ET.Element], fields: Spans) -> Slot:
     data = routing(definitions["<imm>"].attrib["encodedin"], fields, {})
     width = sum(n for _, n in data)
     desc = "".join(definitions["<imm>"].itertext())
@@ -677,4 +697,7 @@ def shifted(definitions: dict[str, ET.Element], fields: Spans) -> str:
     ((select, count),) = routing(definitions["<shift>"].attrib["encodedin"], fields, {})
     rows = [(k, v) for k, _, _, v in choices(definitions["<shift>"], fields)]
     assert rows == [("0", "LSL #0"), ("1", "LSL #8")]
-    return f"Slot::Shifted {{wire:{wire(data)},width:{width},select:{select},count:{count},step:8,kind:super::ImmShift::Lsl,infer:true,signed:{str(signed).lower()}}}"
+    return Slot(
+        "Shifted",
+        f" {{wire:{wire(data)},width:{width},select:{select},count:{count},step:8,kind:super::ImmShift::Lsl,infer:true,signed:{str(signed).lower()}}}",
+    )

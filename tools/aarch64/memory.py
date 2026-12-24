@@ -6,6 +6,7 @@ from xml.etree import ElementTree as ET
 
 from ..arm.decode import pattern, remaining
 from ..arm.fields import Spans, constant, declarations, decode_values, span
+from ..arm.slot import Slot
 
 if TYPE_CHECKING:
     from . import Form
@@ -49,9 +50,10 @@ CLASSES = {
 }
 
 
-def read_address(slot: str, word: str) -> str:
-    assert slot.startswith("Slot::Memory(&")
-    form = slot.removeprefix("Slot::Memory(&").removesuffix(")")
+def read_address(slot: Slot, word: str) -> str:
+    assert slot.kind == "Memory"
+    form = slot.reference
+    assert form is not None
     return f"{form}.read({word})"
 
 
@@ -62,7 +64,7 @@ def transfer(
     fields: Spans,
     mask: int,
     value: int,
-    slots: tuple[str, ...],
+    slots: tuple[Slot, ...],
 ) -> tuple[str, str] | None:
     if group not in CLASSES and group != "loadlit":
         return None
@@ -75,7 +77,7 @@ def transfer(
 
     def address(alignment: str | None = None) -> str:
         slot = slots[-1]
-        if slot == "Slot::Address":
+        if slot == Slot("Address"):
             return "MemoryAddress::Literal(inst.target)"
         base = read_address(slot, "inst.fields")
         if alignment:
@@ -129,7 +131,7 @@ def transfer(
             span = f"MemoryRange::contiguous(16,{tags},1)"
         elif "selem" in names:
             item = slots[0]
-            assert item.startswith("Slot::List("), item
+            assert item.kind == "List", item
             if "rpt" in op:
                 q, n = fields["Q"]
                 assert n == 1

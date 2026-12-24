@@ -6,6 +6,7 @@ from xml.etree import ElementTree as ET
 
 from .. import names
 from ..arm.decode import diagram, node_dispatch, pattern
+from ..arm.slot import Slot
 from . import effects, structure, system, vector
 
 type Fields = dict[str, tuple[int, int]]
@@ -186,7 +187,7 @@ class Form:
     wide_suffix: bool
     address_form: str | None
     feature: str | None
-    structure: tuple[str, str] | None = None
+    structure: tuple[Slot, Slot] | None = None
 
     def wire(self, *keys: str) -> str:
         return "&" + str([self.fields[key] for key in keys])
@@ -299,29 +300,37 @@ class Form:
             return binding
         return "Direct"
 
-    def registers(self) -> list[str]:
+    def fixed_shift(self) -> str | None:
+        if fixed := re.search(r"DecodeImmShift\((\w+)::'0',", self.decode):
+            return "Asr" if self.value & (1 << self.fields[fixed[1]][0]) else "Lsl"
+        return None
+
+    def registers(self) -> list[Slot]:
         slots = []
         for k, sp in dict.fromkeys(re.findall(r"<(R\w+)>|\b(SP)\b", self.template)):
             if sp:
-                slots.append("Slot::Fixed(Register::SP)")
+                slots.append(Slot("Fixed", "(Register::SP)"))
             elif k == "Rs":
                 if "stype" in self.fields:
                     slots.append(
-                        f"Slot::Variable({self.fields['stype'][0]},{self.fields[k][0]})"
+                        Slot(
+                            "Variable",
+                            f"({self.fields['stype'][0]},{self.fields[k][0]})",
+                        )
                     )
                     continue
                 kind = re.search(r"(\w+) <Rs>", self.template)
                 assert kind
-                slots.append(f"Slot::RegShift(ShiftKind::{kind[1].title()})")
+                slots.append(Slot("RegShift", f"(ShiftKind::{kind[1].title()})"))
             else:
                 source = re.search(rf"UInt\(((?:\w+::)*{k})\)", self.decode)
                 assert source, (self.name, k)
-                slots.append(f"Slot::Reg({self.wire(*source[1].split('::'))})")
+                slots.append(Slot("Reg", f"({self.wire(*source[1].split('::'))})"))
         if "#0" in self.template:
-            slots.append("Slot::Imm(&[],0)")
+            slots.append(Slot("Imm", "(&[],0)"))
         if "sat_imm" in self.fields:
             bias = int("UInt(sat_imm)+1" in self.decode)
-            slots.insert(1, f"Slot::Saturation({self.wire('sat_imm')},{bias})")
+            slots.insert(1, Slot("Saturation", f"({self.wire('sat_imm')},{bias})"))
         if "#<width>" in self.template:
             start = re.search(r"lsbit : integer\{\} = UInt\(([\w:]+)\)", self.decode)
             assert start
@@ -330,46 +339,45 @@ class Form:
             pos, size = self.fields["widthm1" if width else "msb"]
             assert size == 5
             slots.append(
-                f"Slot::Bits{{lsb:{lsb},end:{pos},width:{str(width).lower()}}}"
+                Slot("Bits", f"{{lsb:{lsb},end:{pos},width:{str(width).lower()}}}")
             )
         if "rotate" in self.fields:
             assert "UInt(rotate::'000')" in self.decode
-            slots.append(f"Slot::Rotate({self.fields['rotate'][0]})")
+            slots.append(Slot("Rotate", f"({self.fields['rotate'][0]})"))
         if self.group == "shift16_imm":
-            slots.append(f"Slot::Shift(11,{self.wire('imm5')})")
+            slots.append(Slot("Shift", f"(11,{self.wire('imm5')})"))
         elif "DecodeImmShift(" in self.decode:
             amount = (
                 self.wire("imm5")
                 if "imm5" in self.fields
                 else self.wire("imm3", "imm2")
             )
-            if fixed := re.search(r"DecodeImmShift\((\w+)::'0',", self.decode):
-                kind = "Asr" if self.value & (1 << self.fields[fixed[1]][0]) else "Lsl"
-                slots.append(f"Slot::FixedShift(ShiftKind::{kind},{amount})")
+            if kind := self.fixed_shift():
+                slots.append(Slot("FixedShift", f"(ShiftKind::{kind},{amount})"))
             else:
                 slots.append(
-                    f"Slot::Shift({self.fields.get('stype', (4, 2))[0]},{amount})"
+                    Slot("Shift", f"({self.fields.get('stype', (4, 2))[0]},{amount})")
                 )
         return slots
 
-    def data(self) -> list[str]:
+    def data(self) -> list[Slot]:
         slots = []
         for k in ("Rd", "Rdn", "Rt", "Rn"):
             if k in self.fields:
                 pos, n = self.fields[k]
                 bits = ((1 << n) - 1) << pos
                 if not bits & (self.mask | self.should):
-                    slots.append(f"Slot::Reg({self.wire(k)})")
+                    slots.append(Slot("Reg", f"({self.wire(k)})"))
         if self.mnemonic == "ADR" or self.group == "ldlit16":
-            return [*slots, "Slot::Address"]
+            return [*slots, Slot("Address")]
         if self.group in ("adjsp16", "addpcsp16") or (
             "Rn" in self.fields
             and (self.mask >> 16) & 15 == 15
             and (self.value >> 16) & 15 == 13
         ):
-            slots.append("Slot::Fixed(Register::SP)")
+            slots.append(Slot("Fixed", "(Register::SP)"))
         if self.group in MODIFIED:
-            slots.append("Slot::Modified")
+            slots.append(Slot("Modified"))
         else:
             keys = [
                 k
@@ -377,7 +385,7 @@ class Form:
                 if k in self.fields
             ]
             shift = 2 if "::'00'" in self.decode else 0
-            slots.append(f"Slot::Imm({self.wire(*keys)},{shift})")
+            slots.append(Slot("Imm", f"({self.wire(*keys)},{shift})"))
         return slots
 
     def literal(self) -> bool:
@@ -412,8 +420,9 @@ class Form:
             add = True
         return "Direction::Add" if add else "Direction::Sub"
 
-    def address(self) -> str:
-        assert self.fields["Rn"] == (16, 4)
+    def index_shift(self) -> str | None:
+        if self.group not in TRANSFERS | CP_MEMORY | FP_MEMORY:
+            return None
         if "Rm" in self.fields:
             assert self.fields["Rm"] == (0, 4)
             if "imm5" in self.fields:
@@ -426,6 +435,12 @@ class Form:
                 shift = "Thumb"
             else:
                 shift = "Fixed(0)"
+            return shift
+        return None
+
+    def address(self) -> str:
+        assert self.fields["Rn"] == (16, 4)
+        if shift := self.index_shift():
             return f"AddressForm::Register(IndexShift::{shift},{self.direction()})"
         keys = [k for k in self.fields if k.startswith("imm")]
         shift = self.offset_shift()
@@ -449,15 +464,18 @@ class Form:
         )
         return f"u32::from(word & {mask:#x} == 0) << {pos}"
 
-    def slots(self) -> list[str]:
+    def slots(self) -> list[Slot]:
         if self.structure:
             return list(self.structure)
         if self.group in TABLE:
             assert "length : integer = UInt(len)+1" in self.decode
             return [
-                f"Slot::Vector(VReg::D0,{self.wire('D', 'Vd')})",
-                f"Slot::Vectors{{base:VReg::D0,first:{self.wire('N', 'Vn')},count:{self.wire('len')},bias:1}}",
-                f"Slot::Vector(VReg::D0,{self.wire('M', 'Vm')})",
+                Slot("Vector", f"(VReg::D0,{self.wire('D', 'Vd')})"),
+                Slot(
+                    "Vectors",
+                    f"{{base:VReg::D0,first:{self.wire('N', 'Vn')},count:{self.wire('len')},bias:1}}",
+                ),
+                Slot("Vector", f"(VReg::D0,{self.wire('M', 'Vm')})"),
             ]
         if self.group in FP_MEMORY:
             if "reglist>" in self.template:
@@ -469,15 +487,20 @@ class Form:
                 count = "&[(1,7)]" if double else self.wire("imm8")
                 base = "Updated" if "<Rn>!" in self.template else "Register"
                 return [
-                    "Slot::Address" if self.literal() else f"Slot::Base(Base::{base})",
-                    f"Slot::Vectors{{base:VReg::{kind}0,first:{start},count:{count},bias:0}}",
+                    Slot("Address")
+                    if self.literal()
+                    else Slot("Base", f"(Base::{base})"),
+                    Slot(
+                        "Vectors",
+                        f"{{base:VReg::{kind}0,first:{start},count:{count},bias:0}}",
+                    ),
                 ]
             kind = "S" if "<Sd>" in self.template else "D"
-            reg = f"Slot::Vector(VReg::{kind}0,{vector.wire(self, kind, 'd')})"
+            reg = Slot("Vector", f"(VReg::{kind}0,{vector.wire(self, kind, 'd')})")
             address = (
-                "Slot::Address"
+                Slot("Address")
                 if self.literal()
-                else f"Slot::Memory({self.address()},Writeback::None)"
+                else Slot("Memory", f"({self.address()},Writeback::None)")
             )
             return [reg, address]
         if self.group in VECTOR:
@@ -489,124 +512,136 @@ class Form:
                 )
             ):
                 if kind == "R":
-                    slots.append(f"Slot::Reg({self.wire('R' + field)})")
+                    slots.append(Slot("Reg", f"({self.wire('R' + field)})"))
                 elif indexed or lane:
                     slots.append(vector.lane(self, kind, field))
                 else:
                     wire = vector.wire(self, kind, field[0])
-                    slots.append(f"Slot::Vector(VReg::{kind}0,{wire})")
+                    slots.append(Slot("Vector", f"(VReg::{kind}0,{wire})"))
             if "<rotate>" in self.template:
-                slots.append(f"Slot::Angle({self.wire('rot')})")
+                slots.append(Slot("Angle", f"({self.wire('rot')})"))
             if self.template.endswith(("#0.0", "#0")):
-                slots.append("Slot::Constant(0)")
+                slots.append(Slot("Constant", "(0)"))
             if "position : integer{} = 8 * UInt(imm4)" in self.decode:
                 width = 4 if vector.enabled(self, "Q == '1'") else 3
-                slots.append(f"Slot::Imm(&[({self.fields['imm4'][0]},{width})],0)")
+                slots.append(Slot("Imm", f"(&[({self.fields['imm4'][0]},{width})],0)"))
             elif "imm4H" in self.fields:
-                slots.append(f"Slot::Float({self.wire('imm4H', 'imm4L')})")
+                slots.append(Slot("Float", f"({self.wire('imm4H', 'imm4L')})"))
             elif "cmode" in self.fields:
                 if self.expansion():
-                    slots.append("Slot::Modified")
+                    slots.append(Slot("Modified"))
                 else:
                     kind = {"I64": "ByteMask", "I8": "Byte", "F32": "Float"}[
                         self.mnemonic.split("_")[-1]
                     ]
-                    slots.append(f"Slot::{kind}({self.wire('i', 'imm3', 'imm4')})")
+                    slots.append(Slot(kind, f"({self.wire('i', 'imm3', 'imm4')})"))
             elif "imm6" in self.fields:
                 slots.append(vector.amount(self))
             elif "shift_amount : integer = esize;" in self.decode:
                 pos, width = self.fields["size"]
                 size = self.value >> pos & ((1 << width) - 1)
-                slots.append(f"Slot::Constant({8 << size})")
+                slots.append(Slot("Constant", f"({8 << size})"))
             elif "<fbits>" in self.template:
                 assert "size - UInt(imm4::i)" in self.decode
                 width = 32 if vector.enabled(self, "sx == '1'") else 16
-                slots.append(f"Slot::Fraction({self.wire('imm4', 'i')},{width})")
+                slots.append(Slot("Fraction", f"({self.wire('imm4', 'i')},{width})"))
             return slots
         if self.group in ("movfpsr", "fp_msr"):
             assert self.fields["reg"] == (16, 4) and self.fields["Rt"] == (12, 4)
             if self.mnemonic == "VMRS":
                 return [
-                    "Slot::FlagsOrReg",
-                    f"Slot::System({self.wire('reg')},SysReg::FP)",
+                    Slot("FlagsOrReg"),
+                    Slot("System", f"({self.wire('reg')},SysReg::FP)"),
                 ]
             return [
-                f"Slot::System({self.wire('reg')},SysReg::FP)",
-                f"Slot::Reg({self.wire('Rt')})",
+                Slot("System", f"({self.wire('reg')},SysReg::FP)"),
+                Slot("Reg", f"({self.wire('Rt')})"),
             ]
         if self.group in CP_MEMORY:
             assert self.value >> 8 & 255 == 0x5E and self.mask >> 8 & 255 == 255
             if self.address_form == "unindexed":
                 base = (
-                    "Slot::Address"
+                    Slot("Address")
                     if self.literal()
-                    else "Slot::Memory(AddressForm::Immediate(&[],0,Direction::Add),Writeback::None)"
+                    else Slot(
+                        "Memory",
+                        "(AddressForm::Immediate(&[],0,Direction::Add),Writeback::None)",
+                    )
                 )
-                return [base, f"Slot::Imm({self.wire('imm8')},0)"]
+                return [base, Slot("Imm", f"({self.wire('imm8')},0)")]
             if self.literal():
-                return ["Slot::Address"]
-            return [f"Slot::Memory({self.address()},Writeback::{self.writeback()})"]
+                return [Slot("Address")]
+            return [Slot("Memory", f"({self.address()},Writeback::{self.writeback()})")]
         if self.group in COPROCESSOR:
             pair = "Rt2" in self.fields
             regs = [
-                "Slot::FlagsOrReg"
+                Slot("FlagsOrReg")
                 if "SysRegReadCanWriteAPSR" in self.operation
-                else f"Slot::Reg({self.wire('Rt')})"
+                else Slot("Reg", f"({self.wire('Rt')})")
             ]
             if pair:
-                regs.append(f"Slot::Reg({self.wire('Rt2')})")
+                regs.append(Slot("Reg", f"({self.wire('Rt2')})"))
             assert self.fields["Rt"] == (12, 4) and self.fields["L"] == (20, 1)
-            target = f"Slot::System(CP_FIELDS[{int(pair)}],SysReg::{'PAIR' if pair else 'SINGLE'})"
+            target = Slot(
+                "System",
+                f"(CP_FIELDS[{int(pair)}],SysReg::{'PAIR' if pair else 'SINGLE'})",
+            )
             return [*regs, target] if self.value & (1 << 20) else [target, *regs]
         if "<spec_reg>" in self.template or "<banked_reg>" in self.template:
             read = self.mnemonic == "MRS"
             if "<banked_reg>" in self.template:
-                target = f"Slot::Banked({self.wire('R', 'M', 'M1')})"
+                target = Slot("Banked", f"({self.wire('R', 'M', 'M1')})")
             else:
                 mask = "None" if read else f"Some({self.fields['mask'][0]})"
-                target = f"Slot::Psr({self.fields['R'][0]},{mask})"
+                target = Slot("Psr", f"({self.fields['R'][0]},{mask})")
             if read:
-                return [f"Slot::Reg({self.wire('Rd')})", target]
+                return [Slot("Reg", f"({self.wire('Rd')})"), target]
             source = (
-                "Slot::Modified"
+                Slot("Modified")
                 if "imm12" in self.fields
-                else f"Slot::Reg({self.wire('Rn')})"
+                else Slot("Reg", f"({self.wire('Rn')})")
             )
             return [target, source]
         if self.group in MULTIPLE:
             assert self.fields["W"] == (21, 1) and self.fields["Rn"] == (16, 4)
             if "SP{!}" in self.template:
-                return ["Slot::Base(Base::Stack)", f"Slot::Imm({self.wire('mode')},0)"]
-            base = "Slot::Base(Base::Register)"
+                return [
+                    Slot("Base", "(Base::Stack)"),
+                    Slot("Imm", f"({self.wire('mode')},0)"),
+                ]
+            base = Slot("Base", "(Base::Register)")
             if self.template.endswith("^"):
                 if "<registers_with_pc>" in self.template:
                     assert self.value & 1 << 15
-                    return [base, "Slot::ExceptionReturn"]
+                    return [base, Slot("ExceptionReturn")]
                 assert self.should == 1 << 21
                 return [
-                    f"Slot::Reg({self.wire('Rn')})",
-                    f"Slot::UserList({self.wire('register_list')})",
+                    Slot("Reg", f"({self.wire('Rn')})"),
+                    Slot("UserList", f"({self.wire('register_list')})"),
                 ]
             if "<registers>" in self.template:
-                return [base, f"Slot::Registers({0xFFFF & ~self.should:#x})"]
+                return [base, Slot("Registers", f"({0xFFFF & ~self.should:#x})")]
             assert self.template.endswith("<Rn>{!}")
             return [base]
         if self.group in EXCLUSIVE | TRANSFERS:
             slots = [
-                f"Slot::Reg({self.wire(k)})"
+                Slot("Reg", f"({self.wire(k)})")
                 for k in re.findall(r"<(R\w+)>", self.template.partition("[")[0])
                 if k != "Rt2" or self.binding() != "Pair"
             ]
             if self.literal():
-                return [*slots, "Slot::Address"]
+                return [*slots, Slot("Address")]
             return [
                 *slots,
-                f"Slot::Memory({self.address()},Writeback::{self.writeback()})",
+                Slot("Memory", f"({self.address()},Writeback::{self.writeback()})"),
             ]
         if self.group == "tblbr":
             assert self.fields["Rn"] == (16, 4) and self.fields["Rm"] == (0, 4)
             return [
-                f"Slot::Memory(AddressForm::Register(IndexShift::Fixed({int('LSL #1' in self.template)}),Direction::Add),Writeback::None)"
+                Slot(
+                    "Memory",
+                    f"(AddressForm::Register(IndexShift::Fixed({int('LSL #1' in self.template)}),Direction::Add),Writeback::None)",
+                )
             ]
         if self.group in SHIFTED | REGISTERS:
             return self.registers()
@@ -616,27 +651,27 @@ class Form:
             case "barriers" | "system":
                 if "<option>" in self.template:
                     assert self.fields["option"] == (0, 4)
-                    return [f"Slot::Barrier({str(self.mnemonic == 'ISB').lower()})"]
+                    return [Slot("Barrier", f"({str(self.mnemonic == 'ISB').lower()})")]
                 return []
             case "hints" | "movsr_hint_imm" | "dcps":
                 return (
-                    [f"Slot::Imm({self.wire('option')},0)"]
+                    [Slot("Imm", f"({self.wire('option')},0)")]
                     if "<option>" in self.template
                     else []
                 )
             case "eret":
                 if "PC, LR" in self.template:
                     return [
-                        "Slot::Fixed(Register::PC)",
-                        f"Slot::Reg({self.wire('Rn')})",
-                        f"Slot::Imm({self.wire('imm8')},0)",
+                        Slot("Fixed", "(Register::PC)"),
+                        Slot("Reg", f"({self.wire('Rn')})"),
+                        Slot("Imm", f"({self.wire('imm8')},0)"),
                     ]
                 return []
             case "it16":
-                return ["Slot::It"]
+                return [Slot("It")]
             case "pushpop16":
                 extra = 15 if "P" in self.fields else 14
-                return [f"Slot::StackList({extra})"]
+                return [Slot("StackList", f"({extra})")]
             case "ldstm16":
                 assert self.fields["Rn"] == (8, 3)
                 base = (
@@ -644,7 +679,7 @@ class Form:
                     if "wback : boolean = TRUE" in self.decode
                     else "UnlessListed"
                 )
-                return [f"Slot::Base(Base::{base})", "Slot::Registers(255)"]
+                return [Slot("Base", f"(Base::{base})"), Slot("Registers", "(255)")]
             case "ldst16_sp" | "ldst16_reg" | "ldst16_imm" | "ldsth16_imm":
                 if "Rm" in self.fields:
                     offset = "AddressForm::Indexed"
@@ -654,20 +689,20 @@ class Form:
                     suffix = re.search(r"imm5::'(0+)'", self.decode)
                     offset = f"AddressForm::Scaled({len(suffix[1]) if suffix else 0})"
                 return [
-                    f"Slot::Reg({self.wire('Rt')})",
-                    f"Slot::Memory({offset},Writeback::None)",
+                    Slot("Reg", f"({self.wire('Rt')})"),
+                    Slot("Memory", f"({offset},Writeback::None)"),
                 ]
             case "setpan" | "setpan16" | "hlt16":
                 key = next(k for k in self.fields if k.startswith("imm"))
-                return [f"Slot::Imm({self.wire(key)},0)"]
+                return [Slot("Imm", f"({self.wire(key)},0)")]
             case "cps" | "cps16":
                 if "<endian_specifier>" in self.template:
-                    return [f"Slot::Endian({self.fields['E'][0]})"]
+                    return [Slot("Endian", f"({self.fields['E'][0]})")]
                 slots = []
                 if "<iflags>" in self.template:
-                    slots.append(f"Slot::Interrupts({self.fields['F'][0]})")
+                    slots.append(Slot("Interrupts", f"({self.fields['F'][0]})"))
                 if "<mode>" in self.template:
-                    slots.append(f"Slot::Imm({self.wire('mode')},0)")
+                    slots.append(Slot("Imm", f"({self.wire('mode')},0)"))
                 return slots
             case (
                 "dpint16_2l"
@@ -679,10 +714,12 @@ class Form:
             ):
                 return self.registers()
             case "b_imm" | "b" | "b16" | "bcond" | "bcond16" | "bl" | "blx" | "cbznz16":
-                slots = [f"Slot::Reg({self.wire('Rn')})"] if "Rn" in self.fields else []
-                return [*slots, "Slot::Address"]
+                slots = (
+                    [Slot("Reg", f"({self.wire('Rn')})")] if "Rn" in self.fields else []
+                )
+                return [*slots, Slot("Address")]
             case "bx16" | "bx_reg" | "blx_reg" | "bxj_reg" | "bx_jaz":
-                return [f"Slot::Reg({self.wire('Rm')})"]
+                return [Slot("Reg", f"({self.wire('Rm')})")]
             case "hints16":
                 return []
             case "bkpt16" | "except16" | "except" | "svc" | "udf":
@@ -691,7 +728,7 @@ class Form:
                     for k, (pos, _) in self.fields.items()
                     if k.startswith("imm") and not (self.should >> pos & 1)
                 ]
-                return [f"Slot::Imm({self.wire(*fields)},0)"]
+                return [Slot("Imm", f"({self.wire(*fields)},0)")]
             case _:
                 raise ValueError(self.name)
 
@@ -739,7 +776,7 @@ class Form:
             steps.append("inst.fields=inst.code.canonical(word);")
         if (sign := self.zero_sign()) != "0":
             steps.append(f"inst.fields |= {sign};")
-        if "Slot::Address" in self.slots():
+        if Slot("Address") in self.slots():
             return "".join(steps), self.relative()
         if expansion := self.expansion():
             steps.append(f"{expansion}.normalize(inst);")
@@ -1249,16 +1286,9 @@ def list_syntax(rows: list[Form]) -> list[str]:
     structures = set()
     for form in rows:
         for i, slot in enumerate(form.slots()):
-            if slot.startswith("Slot::Structure("):
+            if slot.kind == "Structure":
                 structures.add(form.mnemonic)
-            if slot.startswith(
-                (
-                    "Slot::Registers(",
-                    "Slot::StackList(",
-                    "Slot::Vectors{",
-                    "Slot::Structure(",
-                )
-            ):
+            if slot.kind in {"Registers", "StackList", "Vectors", "Structure"}:
                 positions[i].add(form.mnemonic)
     lines = ["#[doc(hidden)] #[macro_export] macro_rules! __aarch32_braces {"]
     for i, mnemonics in positions.items():
@@ -1350,7 +1380,7 @@ def layouts(rows: list[Form]) -> list[str]:
         layouts.append(f"Layout::new({offsets[shape]},{len(shape)},Alias::{f.alias()})")
     return [
         "use super::operand::{Alias,Field,Layout};",
-        f"pub(super) static SLOTS:[Slot;{len(slots)}]=[{','.join(slots)}];",
+        f"pub(super) static SLOTS:[Slot;{len(slots)}]=[{','.join(map(str, slots))}];",
         f"pub(super) static FIELDS:[Field;{len(fields)}]=["
         + ",".join(f"Field({i})" for i in fields)
         + "];",
@@ -1602,7 +1632,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
     )
     lines.append("_=>None}}")
     addresses = sorted(
-        {f.mnemonic for f in rows if f.slots()[-1:] == ["Slot::Address"]}
+        {f.mnemonic for f in rows if f.slots()[-1:] == [Slot("Address")]}
     )
     lines.append(
         "pub(super) fn takes_target(self)->bool{matches!(self,"

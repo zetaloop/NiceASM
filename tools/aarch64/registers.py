@@ -7,6 +7,7 @@ from xml.etree import ElementTree as ET
 
 from ..arm.fields import Spans, constant, declarations, decode_values, word_slices
 from ..arm.requirements import extent
+from ..arm.slot import Slot
 from ..arm.system import field_mask, register_fields
 from ..arm.trace import WIDTH_REGISTERS
 from . import float as fp
@@ -1392,7 +1393,7 @@ def selected_case(decode: str, fields: Spans, mask: int, value: int) -> str:
 
 
 def pc_access(
-    op: str, decode: str, fields: Spans, mask: int, value: int, slots: tuple[str, ...]
+    op: str, decode: str, fields: Spans, mask: int, value: int, slots: tuple[Slot, ...]
 ) -> ProgramCounter | None:
     op = re.sub(r"//[^\n]*", "", op)
     decode = re.sub(r"//[^\n]*", "", decode)
@@ -1456,7 +1457,7 @@ def general(
     fields: Spans,
     mask: int,
     word: int,
-    slots: tuple[str, ...],
+    slots: tuple[Slot, ...],
 ) -> General | None:
     op = re.sub(r"//[^\n]*", "", operation)
     decode = re.sub(r"//[^\n]*", "", decode)
@@ -1501,8 +1502,7 @@ def general(
         if delta and delta != "0":
             return f"Plus({pos},{delta})"
         stack = var in sp or any(
-            re.fullmatch(rf"Slot::StackRegister\(RegisterClass::[WX], {pos}\)", s)
-            for s in slots
+            s.kind == "StackRegister" and s.position == pos for s in slots
         )
         if mask >> pos & 31 == 31:
             n = word >> pos & 31
@@ -1598,10 +1598,10 @@ def stack(forms: list[Form]) -> Iterator[str]:
         for dest in f.general.writes:
             if not dest.startswith("Stack("):
                 continue
-            if f.operands[-1].startswith("Slot::Memory("):
+            if f.operands[-1].kind == "Memory":
                 expr = f"Stack::Writeback(const {{{f.operands[-1]}}}.read(inst))"
             else:
-                assert f.operands[0].startswith("Slot::StackRegister(")
+                assert f.operands[0].kind == "StackRegister"
                 source, value = f.operands[1:3]
                 expr = f"Stack::Compute(Mnemonic::{f.mnemonic},const {{{source}}}.read(inst),const {{{value}}}.read(inst))"
             cases.setdefault((dest, expr), []).append(f.name)

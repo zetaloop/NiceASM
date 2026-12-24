@@ -2,6 +2,7 @@ import re
 from typing import TYPE_CHECKING
 
 from ..arm.fields import word_slices
+from ..arm.slot import Slot
 
 if TYPE_CHECKING:
     from . import Form
@@ -171,9 +172,7 @@ def fp_control(f: Form) -> str:
 def scalar(f: Form) -> str:
     op = f.operation
     slots = f.slots()
-    inputs = sum(
-        1 << i for i, s in enumerate(slots) if i and s.startswith("Slot::Vector")
-    )
+    inputs = sum(1 << i for i, s in enumerate(slots) if i and s.kind == "Vector")
     if "let to_fixed :" in f.decode:
         assert "frac_bits" in f.decode and "S(d)[size-1:0]" in op
         inputs = 1
@@ -253,9 +252,9 @@ def packed_integer(f: Form) -> str:
         width = int(f.mnemonic.split("_")[-1][1:]) // 2
         return f"Packed(effects::Inputs::Narrow,{width})"
     slots = f.slots()
-    assert slots[0].startswith("Slot::Vector")
+    assert slots[0].kind == "Vector"
     width = 0
-    if slots[-1].startswith("Slot::Lane"):
+    if slots[-1].kind == "Lane":
         if "4 * index" in op or "4 * i +" in op:
             width = 32
         else:
@@ -281,7 +280,7 @@ def list_index(f: Form) -> str:
     return "effects::Index::" + mode
 
 
-def data_transfer(f: Form, slots: list[str]) -> str:
+def data_transfer(f: Form, slots: list[Slot]) -> str:
     op = " ".join(f.operation.split())
     if "Hint_Preload" in op:
         return "Address(effects::Data::Preload)"
@@ -301,7 +300,7 @@ def data_transfer(f: Form, slots: list[str]) -> str:
         exclusive = "ExclusiveMonitorsPass(" in op or "SetExclusiveMonitors(" in op
         pair = "R(t2)" in op
         assert pair == (size == 8)
-        assert sum(s.startswith("Slot::Reg(") for s in slots) == 1 + int(
+        assert sum(s.kind == "Reg" for s in slots) == 1 + int(
             exclusive and not load
         ) + int(pair and "Rt2" in f.fields)
         order = "Relaxed"
@@ -323,16 +322,16 @@ def integer(f: Form, masks: dict[tuple[int, ...], int]) -> str:
         pos, size = f.fields["op"]
         assert size == 1 and f.mask >> pos & 1
         return f"CompareBranch({str(bool(f.value >> pos & 1)).lower()})"
-    if any(s.startswith("Slot::Memory") for s in slots):
+    if any(s.kind == "Memory" for s in slots):
         return data_transfer(f, slots)
     if "BranchWritePC(" in op or "BXWritePC(" in op:
         assert len(slots) == 1
         return f"Branch{{link:{str('LR() =' in op).lower()},relative:{str('BranchWritePC(' in op).lower()}}}"
-    if "Slot::Address" in slots:
+    if Slot("Address") in slots:
         return "Adr" if "ALUWritePC(" in op else data_transfer(f, slots)
-    if any(s.startswith("Slot::System") for s in slots):
+    if any(s.kind == "System" for s in slots):
         return "Coprocessor"
-    if any(s.startswith("Slot::Psr") for s in slots):
+    if any(s.kind == "Psr" for s in slots):
         return "Status"
     if "PSTATE.IT[7:0] =" in op:
         return "It"
@@ -342,21 +341,21 @@ def integer(f: Form, masks: dict[tuple[int, ...], int]) -> str:
         return "Pan"
     if "AArch32_WriteModeByInstr(" in op:
         return "ChangeMode"
-    if not slots or not slots[0].startswith(("Slot::Reg(", "Slot::Fixed(")):
+    if not slots or slots[0].kind not in {"Reg", "Fixed"}:
         return "None"
-    if slots[-1].startswith("Slot::Bits"):
+    if slots[-1].kind == "Bits":
         return f"BitField({str('R(d)[msbit:lsbit]' in op).lower()})"
     if "if PSTATE.GE[" in op:
         return "SelectBytes"
 
-    count = sum(s.startswith(("Slot::Reg(", "Slot::Fixed(")) for s in slots)
+    count = sum(s.kind in {"Reg", "Fixed"} for s in slots)
     pair = "R(dLo)" in op
     write = 2 if pair else int("R(d)" in op)
     assert write or "PSTATE.N" in op or "PSTATE.[N,Z,C,V]" in op, f.name
     tied = (
         "Rdn" in f.fields
         or "Rdm" in f.fields
-        or slots[0] == "Slot::Fixed(Register::SP)"
+        or slots[0] == Slot("Fixed", "(Register::SP)")
         or (pair and "R(dHi)" in op.split("R(dHi) =")[0])
     )
     reads = [0xFFFFFFFF if j >= write or tied else 0 for j in range(count)]
@@ -379,7 +378,7 @@ def integer(f: Form, masks: dict[tuple[int, ...], int]) -> str:
             assert size == 1 and f.mask >> pos & 1
             reads[write + j] = 0xFFFF << (16 * (f.value >> pos & 1))
     if "tbform" in f.decode:
-        high = "Asr" in slots[-1]
+        high = f.fixed_shift() == "Asr"
         reads[1:] = [0xFFFF0000, 0xFFFF] if high else [0xFFFF, 0xFFFF0000]
     if "R(d)[31:16] = imm16" in op:
         return "Upper"
@@ -394,7 +393,7 @@ def register_rule(
         return rule
     if "CheckCryptoEnabled32()" in f.operation:
         slots = f.slots()
-        assert all(s.startswith("Slot::Vector") for s in slots)
+        assert all(s.kind == "Vector" for s in slots)
         if not re.search(r"=\s*Q\(d>>1\)", f.operation):
             assert len(slots) == 2
             source = "Low(32)" if "Q(m>>1)[31:0]" in f.operation else "Full"
@@ -442,9 +441,7 @@ def register_rule(
             return "Copy(effects::Part::Full,effects::Part::Full)"
     if arithmetic(f):
         slots = f.slots()
-        assert slots[0].startswith("Slot::Vector") and slots[1].startswith(
-            "Slot::Vector"
-        )
+        assert slots[0].kind == "Vector" and slots[1].kind == "Vector"
         accum = bool(
             re.search(r"\bD(?:in)?\(d\+r\)(?:\[[^]]+\])?(?!\s*=|\[)", f.operation)
         )
@@ -596,7 +593,7 @@ def flags(f: Form) -> str:
             assert "saturate_to : integer{} = UInt(sat_imm)+1" in f.decode
             # A signed saturation as wide as its input cannot saturate.
             shift = f.slots()[-1]
-            if "ShiftKind::Asr" in shift:
+            if shift.kind == "FixedShift" and f.fixed_shift() == "Asr":
                 return f"FlagEffects::signed_saturation({shift}.read(inst),operand::read({f.wire('sat_imm')},inst.fields)+1)"
             mask = ((1 << width) - 1) << pos
             return f"FlagEffects::saturation(inst.fields & {mask:#x} != {mask:#x})"
@@ -608,10 +605,10 @@ def flags(f: Form) -> str:
         assert "read_spsr : boolean = (R == '1')" in f.decode
         return f"if inst.fields & {1 << f.fields['R'][0]:#x}==0 {{FlagEffects::access({all_bits},0)}} else {{{none}}}"
     if "PSTATE.[N,Z,C,V] = FPSR()" in op:
-        assert f.slots()[0] == "Slot::FlagsOrReg"
+        assert f.slots()[0] == Slot("FlagsOrReg")
         return "inst.fp_status_flags()"
     if "SysRegReadCanWriteAPSR" in op:
-        assert f.slots()[0] == "Slot::FlagsOrReg"
+        assert f.slots()[0] == Slot("FlagsOrReg")
         return f"if inst.fields & 0xf000==0xf000 && !self.constrained(inst) {{FlagEffects::access(0,{nzcv})}} else {{{none}}}"
     if "AArch32_ExceptionReturn(" in op or (
         "let d : integer = 15;" in f.decode and "ALUExceptionReturn" in op
@@ -632,13 +629,9 @@ def flags(f: Form) -> str:
         return none
 
     slots = f.slots()
-    if slots and "IndexShift::" in slots[-1]:
-        kind = re.search(r"IndexShift::(\w+)", slots[-1])
-        assert kind
-        if kind[1] in ("Arm", "Rrx"):
-            return (
-                f"FlagEffects::shift(IndexShift::{kind[1]}.read(inst.fields).into(),0)"
-            )
+    if slots and slots[-1].kind == "Memory" and (kind := f.index_shift()):
+        if kind in ("Arm", "Rrx"):
+            return f"FlagEffects::shift(IndexShift::{kind}.read(inst.fields).into(),0)"
         return none
 
     read = carry if re.search(r"AddWithCarry[^;]*, PSTATE.C\)", op) else "0"
@@ -649,10 +642,10 @@ def flags(f: Form) -> str:
     elif "PSTATE.N =" in op:
         written = "FlagEffects::NZ"
         if "PSTATE.C = carry" in op:
-            if "Slot::Modified" in slots:
+            if Slot("Modified") in slots:
                 assert f.expansion()
                 written = "if self.expansion().unwrap().rotates(inst.fields) {FlagEffects::NZC}else{FlagEffects::NZ}"
-            elif shift_count(f) != "None" or slots[-1].startswith("Slot::Shift("):
+            elif shift_count(f) != "None" or slots[-1].kind == "Shift":
                 written = "FlagEffects::NZC"
     else:
         assert "PSTATE.C ignored" in f.operation or "Shift" in op
@@ -665,7 +658,7 @@ def flags(f: Form) -> str:
         assert f.fields["Rd"] == (12, 4)
         other = "else " + written if written.startswith("if ") else f"else{{{written}}}"
         written = f"if inst.fields & 0xf000==0xf000 {{{all_bits}}}{other}"
-    if read == "0" and slots[-1].startswith("Slot::Shift("):
+    if read == "0" and slots[-1].kind == "Shift":
         return f"FlagEffects::shift({slots[-1]}.read(inst),{written})"
     if read == written == "0":
         return none

@@ -3,6 +3,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from ..arm.fields import declarations, span
+from ..arm.slot import Slot
 
 if TYPE_CHECKING:
     from . import Form
@@ -85,7 +86,7 @@ def project(form: Form) -> Form:
     transfer = str(rm == 13).lower()
     address = f"AddressForm::Structure{{mask:{mask},alignments:&{options},transfer:{transfer}}}"
     slots = (
-        f"Slot::Structure(Structure::{kind},{count},{extra})",
-        f"Slot::Memory({address},Writeback::{writeback})",
+        Slot("Structure", f"(Structure::{kind},{count},{extra})"),
+        Slot("Memory", f"({address},Writeback::{writeback})"),
     )
     return replace(form, structure=slots, excluded=excluded)
