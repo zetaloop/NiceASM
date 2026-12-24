@@ -24,7 +24,7 @@ from ..arm.trace import WIDTH_REGISTERS
 from .system import System, field_variant
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
 
 
 type Encoding = tuple[Groups, tuple[tuple[int, int, str], ...]]

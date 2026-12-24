@@ -5,7 +5,7 @@ from ..arm.requirements import RESOURCE, YES, Groups, assuming, configuration
 from .vector import enabled
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
 
 
 def half(f: Form) -> bool:

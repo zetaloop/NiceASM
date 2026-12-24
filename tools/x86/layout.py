@@ -3,7 +3,7 @@ from itertools import accumulate, pairwise, product
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from . import Definition
+    from .forms import Definition
 
 type Shape = tuple[str, ...]
 

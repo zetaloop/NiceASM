@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from .encoding import select
 
 if TYPE_CHECKING:
-    from . import Definition
+    from .forms import Definition
 
 # Hardware inputs to XED's chip-mode controls, including the two independent model behaviours.
 CONTROLS = {

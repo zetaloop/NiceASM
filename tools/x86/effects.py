@@ -10,7 +10,7 @@ from . import leaves
 from .encoding import Encodings, Rule, Switch, select
 
 if TYPE_CHECKING:
-    from . import Definition, Operand
+    from .forms import Definition, Operand
 
 type Parameter = str | int | tuple[int, str] | tuple[str, int, int] | None
 type Use = tuple[str, Parameter, str]

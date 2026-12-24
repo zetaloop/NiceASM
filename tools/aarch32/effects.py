@@ -5,7 +5,7 @@ from ..arm.fields import word_slices
 from ..arm.slot import Slot
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
 
 
 def scalar_only(f: Form) -> bool:

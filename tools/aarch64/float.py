@@ -7,7 +7,7 @@ from ..arm.fields import Spans, declarations, span
 from ..arm.system import register_fields
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
 
 
 @dataclass(frozen=True)

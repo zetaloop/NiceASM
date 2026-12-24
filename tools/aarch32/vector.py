@@ -8,7 +8,7 @@ from ..arm.decode import pattern
 from ..arm.slot import Slot
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
 
 
 def wire(form: Form, kind: str, field: str) -> str:

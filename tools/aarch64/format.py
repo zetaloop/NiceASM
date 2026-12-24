@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 from ..names import lookup
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
 
 
 def generate(rows: list[Form]) -> list[str]:

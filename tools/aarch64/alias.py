@@ -11,7 +11,7 @@ from ..arm.fields import Spans, span
 from . import vector
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
 
 type Recipe = tuple[tuple[str, ...], tuple[str, ...]]
 

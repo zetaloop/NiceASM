@@ -6,7 +6,7 @@ from ..arm.fields import Spans, constant, declarations, span
 from ..arm.slot import Slot
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
 
 
 def bits(names: str) -> int:

@@ -7,7 +7,7 @@ from .effects import ACCESS, SAVE, effect_ids, mask_width, shadow_path
 from .encoding import Encodings
 
 if TYPE_CHECKING:
-    from . import Definition
+    from .forms import Definition
 
 
 def generate(

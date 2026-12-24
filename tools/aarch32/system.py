@@ -12,7 +12,7 @@ from ..arm.system import register_fields, sync_fields, value
 from . import requirements
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
 
 
 def fields(pair: bool) -> tuple[str, ...]:

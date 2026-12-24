@@ -16,7 +16,7 @@ from .memory import read_address
 from .system import FIELDS, System
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
 
 
 def choice(group: str, mnemonic: str, op: str) -> str:

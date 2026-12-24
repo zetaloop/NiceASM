@@ -6,7 +6,7 @@ from .encoding import select, spelling_rules
 from .relative import RelativeForms
 
 if TYPE_CHECKING:
-    from . import Definition
+    from .forms import Definition
 
 
 def absolute_forms(codes: dict[str, Definition]) -> list[str]:

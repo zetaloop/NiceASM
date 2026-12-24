@@ -9,7 +9,7 @@ from ..arm.fields import Spans, constant, declarations, decode_values, span
 from ..arm.slot import Slot
 
 if TYPE_CHECKING:
-    from . import Form
+    from .forms import Form
     from .system import System
 
 CLASSES = {
