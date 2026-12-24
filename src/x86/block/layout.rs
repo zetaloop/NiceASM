@@ -1,4 +1,5 @@
 use super::*;
+use crate::label::padding;
 use alloc::vec;
 use core::mem;
 use relative::BranchStep;
@@ -368,38 +369,34 @@ impl Placement<'_> {
         let (i, after_i, mut alignment) = cursor;
         let (ip, mask) = (self.ip, self.mask);
         let offsets = &self.offsets;
-        match target {
-            Target::Address(addr) => addr,
-            Target::Block(other, label, addend) if other != index => {
-                blocks[other].label_ip(label, addend)
+        target.resolve(index, core::convert::identity, |owner, lbl, addend| {
+            if owner != index {
+                return blocks[owner].label_ip(lbl, addend);
             }
-            Target::Label(lbl, addend) | Target::Block(_, lbl, addend) => {
-                let (t_node, t_inner) = self.block.labels[lbl.0 as usize].expect("checked label");
-                let t_idx = t_node as usize;
-                let base = if t_idx <= i {
-                    next_offsets[t_idx]
-                } else {
-                    let mut shift = after_i as i64 - offsets[i + 1] as i64;
-                    while shift != 0 && alignment < t_node {
-                        let k = alignment as usize;
-                        let BranchWork::Align { align, larger, .. } = works[k] else {
-                            unreachable!()
-                        };
-                        let new_s = (offsets[k] as i64 + shift) as u64;
-                        let pad =
-                            (ip.wrapping_add(new_s) & mask).wrapping_neg() & (u64::from(align) - 1);
-                        shift = (new_s + pad) as i64 - offsets[k + 1] as i64;
-                        // Both IPs now agree modulo this alignment and every smaller power of two.
-                        alignment = larger;
-                    }
-                    (offsets[t_idx] as i64 + shift) as u64
-                };
-                ip.wrapping_add(base)
-                    .wrapping_add(u64::from(t_inner))
-                    .wrapping_add_signed(addend)
-                    & mask
-            }
-        }
+            let (t_node, t_inner) = self.block.labels[lbl.0 as usize].expect("checked label");
+            let t_idx = t_node as usize;
+            let base = if t_idx <= i {
+                next_offsets[t_idx]
+            } else {
+                let mut shift = after_i as i64 - offsets[i + 1] as i64;
+                while shift != 0 && alignment < t_node {
+                    let k = alignment as usize;
+                    let BranchWork::Align { align, larger, .. } = works[k] else {
+                        unreachable!()
+                    };
+                    let new_s = (offsets[k] as i64 + shift) as u64;
+                    let pad = padding(ip.wrapping_add(new_s) & mask, align) as u64;
+                    shift = (new_s + pad) as i64 - offsets[k + 1] as i64;
+                    // Both IPs now agree modulo this alignment and every smaller power of two.
+                    alignment = larger;
+                }
+                (offsets[t_idx] as i64 + shift) as u64
+            };
+            ip.wrapping_add(base)
+                .wrapping_add(u64::from(t_inner))
+                .wrapping_add_signed(addend)
+                & mask
+        })
     }
 }
 
@@ -542,13 +539,13 @@ impl Block {
         with_spellings(&blocks, |shorter| {
             let (position, work) = self.prepare(ip, &blocks)?;
             // The initial offsets already describe the shortest permitted branch heads.
-            if let Ok(layout) = position.write(core::slice::from_ref(&position), &work, output) {
+            if let Ok(layout) = position.write(0, core::slice::from_ref(&position), &work, output) {
                 return Ok(layout);
             }
             let mut positions = [position];
             let mut passes = [work];
             settle(&mut positions, &mut passes, shorter)?;
-            positions[0].write(&positions, &passes[0], output)
+            positions[0].write(0, &positions, &passes[0], output)
         })
     }
 
@@ -582,7 +579,7 @@ impl Block {
                         larger: n as u32,
                     };
                     last_align = i as u32;
-                    cur += (ip.wrapping_add(cur) & mask).wrapping_neg() & (u64::from(*align) - 1);
+                    cur += padding(ip.wrapping_add(cur) & mask, *align) as u64;
                 }
                 Node::Memory {
                     item, target, len, ..
@@ -692,7 +689,7 @@ impl Placement<'_> {
                         unreachable!()
                     };
                     alignment = next;
-                    cur += cur_ip.wrapping_neg() & (u64::from(*align) - 1);
+                    cur += padding(cur_ip, *align) as u64;
                 }
                 Node::Memory {
                     item,
@@ -871,6 +868,7 @@ impl Placement<'_> {
 
     fn write(
         &self,
+        index: usize,
         blocks: &[Self],
         pass: &Pass,
         output: &mut Vec<u8>,
@@ -898,10 +896,10 @@ impl Placement<'_> {
         let saved_len = output.len();
         output.reserve(total_len);
 
-        let resolve = |target: Target| match target {
-            Target::Address(addr) => addr,
-            Target::Label(lbl, addend) => self.label_ip(lbl, addend),
-            Target::Block(other, lbl, addend) => blocks[other].label_ip(lbl, addend),
+        let resolve = |target: Target| {
+            target.resolve(index, core::convert::identity, |owner, l, n| {
+                blocks[owner].label_ip(l, n)
+            })
         };
 
         let emit_res: Result<(), BlockError> = (|| {
@@ -1199,7 +1197,7 @@ pub fn encode_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayo
             .map(|(i, (p, pass))| {
                 let mut output = Vec::new();
                 let layout = p
-                    .write(&positions, pass, &mut output)
+                    .write(i, &positions, pass, &mut output)
                     .map_err(|e| e.in_block(i))?;
                 Ok((output, layout))
             })

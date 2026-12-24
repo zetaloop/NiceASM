@@ -335,6 +335,13 @@ impl<'a> Block<'a> {
         label
     }
 
+    /// Returns a label bound to the current position.
+    pub fn here(&mut self) -> Label {
+        let label = self.label();
+        self.place(label);
+        label
+    }
+
     pub fn place(&mut self, label: Label) -> &mut Self {
         self.nodes.push(Node::Place(label));
         self
@@ -769,7 +776,7 @@ impl<'a> Plan<'a> {
                 }
                 Node::Data(ref r) => *size = r.len(),
                 Node::Align(n) => {
-                    *size = (ip.wrapping_neg() & (n - 1)) as usize;
+                    *size = crate::label::padding(ip.into(), n);
                     for at in (len + *size % 2..len + *size).step_by(2) {
                         if state.slot() == ItSlot::Outside {
                             break;
@@ -801,16 +808,17 @@ impl<'a> Plan<'a> {
         block: usize,
         target: Target,
     ) -> Result<(u32, Option<usize>), BlockErrorKind> {
-        let (b, label, delta) = match target {
-            Target::Address(address) => return Ok((address, None)),
-            Target::Label(l, n) => (block, l, n),
-            Target::Block(i, l, n) => (i, l, n),
-        };
-        let addr = plans
-            .get(b)
-            .and_then(|p| p.layout.label_ip(label))
-            .ok_or(BlockErrorKind::UnboundLabel(label))?;
-        Ok((addr.wrapping_add(delta as u32), Some(b)))
+        target.resolve(
+            block,
+            |ip| Ok((ip, None)),
+            |b, label, delta| {
+                let addr = plans
+                    .get(b)
+                    .and_then(|p| p.layout.label_ip(label))
+                    .ok_or(BlockErrorKind::UnboundLabel(label))?;
+                Ok((addr.wrapping_add(delta as u32), Some(b)))
+            },
+        )
     }
 
     fn in_it(&self, ip: u32) -> bool {

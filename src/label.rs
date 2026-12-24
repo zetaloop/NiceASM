@@ -30,6 +30,21 @@ pub enum Target<A = u64> {
     Address(A),
 }
 
+impl<A> Target<A> {
+    pub(crate) fn resolve<R>(
+        self,
+        local: usize,
+        address: impl FnOnce(A) -> R,
+        label: impl FnOnce(usize, Label<A>, i64) -> R,
+    ) -> R {
+        match self {
+            Self::Address(ip) => address(ip),
+            Self::Label(l, n) => label(local, l, n),
+            Self::Block(b, l, n) => label(b, l, n),
+        }
+    }
+}
+
 impl<A> From<Label<A>> for Target<A> {
     #[inline]
     fn from(label: Label<A>) -> Self {
@@ -100,6 +115,10 @@ impl<A> Sub<i64> for Label<A> {
     fn sub(self, bytes: i64) -> Target<A> {
         Target::Label(self, bytes.wrapping_neg())
     }
+}
+
+pub(crate) fn padding(ip: u64, alignment: u32) -> usize {
+    (ip.wrapping_neg() & u64::from(alignment - 1)) as usize
 }
 
 /// Strictly ordered inputs let us allocate labels only for internal destinations.

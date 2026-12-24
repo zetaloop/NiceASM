@@ -284,11 +284,6 @@ pub(crate) trait Output {
     const POWER_ALIGN: bool;
     fn label(&mut self) -> Label<Self::Ip>;
     fn place(&mut self, label: Label<Self::Ip>);
-    fn here(&mut self) -> Label<Self::Ip> {
-        let label = self.label();
-        self.place(label);
-        label
-    }
     fn bytes(&mut self, bytes: &[u8]);
     fn align(&mut self, bytes: u32);
     fn locations(&mut self) -> (usize, &mut SourceMap);

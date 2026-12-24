@@ -10,7 +10,7 @@ use super::{
 };
 pub use crate::text::ParseErrorKind;
 pub type ParseError = crate::text::ParseError<super::AssembleError>;
-use crate::text::{self, Output, Symbols, integer, number, terms, word};
+use crate::text::{self, Symbols, integer, number, terms, word};
 use alloc::vec::Vec;
 
 pub fn parse(bitness: Bitness, source: &str) -> Result<Block, ParseError> {

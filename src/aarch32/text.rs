@@ -5,7 +5,7 @@ use super::{
 };
 pub use crate::text::ParseErrorKind;
 pub type ParseError = crate::text::ParseError<super::Error>;
-use crate::text::{self, Output, integer, number, word};
+use crate::text::{self, integer, number, word};
 use alloc::vec::Vec;
 
 pub fn parse(

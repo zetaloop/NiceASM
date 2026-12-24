@@ -2,6 +2,7 @@ use alloc::{vec, vec::Vec};
 use core::{fmt, ops::Range};
 
 pub use crate::label::EntryMap;
+use crate::label::padding;
 pub type Label = crate::label::Label<u64>;
 pub type Target = crate::label::Target<u64>;
 
@@ -291,6 +292,13 @@ impl<'a> Block<'a> {
     pub fn label(&mut self) -> Label {
         let label = Label::new(self.labels);
         self.labels += 1;
+        label
+    }
+
+    /// Returns a label bound to the current position.
+    pub fn here(&mut self) -> Label {
+        let label = self.label();
+        self.place(label);
         label
     }
 
@@ -680,16 +688,13 @@ impl<'a> Block<'a> {
 }
 
 fn address(placed: &[Placed], block: usize, target: Target) -> Result<u64, BlockErrorKind> {
-    let (b, l, n) = match target {
-        Target::Address(ip) => return Ok(ip),
-        Target::Label(l, n) => (block, l, n),
-        Target::Block(b, l, n) => (b, l, n),
-    };
-    placed
-        .get(b)
-        .and_then(|(_, layout)| layout.label_ip(l))
-        .map(|a| a.wrapping_add_signed(n))
-        .ok_or(BlockErrorKind::UnboundLabel(l))
+    target.resolve(block, Ok, |b, l, n| {
+        placed
+            .get(b)
+            .and_then(|(_, layout)| layout.label_ip(l))
+            .map(|a| a.wrapping_add_signed(n))
+            .ok_or(BlockErrorKind::UnboundLabel(l))
+    })
 }
 
 impl BlockError {
@@ -706,10 +711,6 @@ fn width(wide: &[Option<Long>], i: usize) -> usize {
         .copied()
         .flatten()
         .map_or(4, |long| usize::from(long.len()))
-}
-
-fn padding(ip: u64, alignment: u32) -> usize {
-    (ip.wrapping_neg() & u64::from(alignment - 1)) as usize
 }
 
 fn settle(

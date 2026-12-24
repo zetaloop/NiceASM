@@ -596,6 +596,13 @@ impl Block {
         Label::new(id)
     }
 
+    /// Returns a label bound to the current position.
+    pub fn here(&mut self) -> Label {
+        let label = self.label();
+        self.place(label);
+        label
+    }
+
     fn current_pos(&self) -> (u32, u32) {
         match self.nodes.last() {
             Some(&Node::Fixed { len, .. }) => ((self.nodes.len() - 1) as u32, len),

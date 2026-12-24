@@ -7,7 +7,7 @@ use super::{
 };
 pub use crate::text::ParseErrorKind;
 pub type ParseError = crate::text::ParseError<super::Error>;
-use crate::text::{self, Output, Symbols, integer, number, word};
+use crate::text::{self, Symbols, integer, number, word};
 use alloc::vec::Vec;
 
 pub fn parse(source: &str) -> Result<Block<'static>, ParseError> {
