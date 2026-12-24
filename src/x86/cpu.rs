@@ -113,36 +113,51 @@ fn amd(read: &impl Fn(u32, u32, Register) -> Option<u32>) -> Option<bool> {
     }
 }
 
-fn test(f: Feature, read: &impl Fn(u32, u32, Register) -> Option<u32>) -> Option<bool> {
-    let c = f.cpuid()?;
-    let word = read(c.leaf, c.subleaf, c.register)?;
-    Some(c.values.contains(&(word & c.mask)))
-}
-
 /// Resolves hardware features using the supplied CPUID register values.
 pub fn cpuid(read: impl Fn(u32, u32, Register) -> Option<u32>) -> impl Target {
-    features(move |f| match f {
-        Feature::PREFETCH => {
-            if !amd(&read)? {
-                return Some(false);
-            }
-            let w = test(Feature::PREFETCHW, &read);
-            if w == Some(true) {
-                return w;
-            }
-            match read(0x8000_0001, 0, Register::EDX) {
-                Some(bits) if bits & ((1 << 29) | (1 << 31)) != 0 => Some(true),
-                Some(_) => w,
-                None => None,
+    // Out-of-range CPUID requests can return the highest basic leaf's data.
+    let query = move |leaf: u32, subleaf, register| {
+        if leaf != 0 {
+            let base = leaf & 0xffff_0000;
+            if read(base, 0, Register::EAX).is_some_and(|max| leaf > max)
+                || subleaf != 0
+                    && matches!(leaf, 7 | 0x1d | 0x24)
+                    && read(leaf, 0, Register::EAX).is_some_and(|max| subleaf > max)
+            {
+                return Some(0);
             }
         }
-        Feature::PREFETCH_NOP if amd(&read)? => Some(false),
-        Feature::SYSCALL_LEGACY => Some(amd(&read)? && test(Feature::SYSCALL, &read)?),
-        Feature::SEP_LONG if amd(&read)? => Some(false),
-        Feature::SEP_LONG => {
-            super::environment::and(test(Feature::SEP, &read), test(Feature::INTEL64, &read))
+        read(leaf, subleaf, register)
+    };
+    features(move |f| {
+        let test = |f: Feature| {
+            let c = f.cpuid()?;
+            let word = query(c.leaf, c.subleaf, c.register)?;
+            Some(c.values.contains(&(word & c.mask)))
+        };
+        match f {
+            Feature::PREFETCH => {
+                if !amd(&query)? {
+                    return Some(false);
+                }
+                let w = test(Feature::PREFETCHW);
+                if w == Some(true) {
+                    return w;
+                }
+                match query(0x8000_0001, 0, Register::EDX) {
+                    Some(bits) if bits & ((1 << 29) | (1 << 31)) != 0 => Some(true),
+                    Some(_) => w,
+                    None => None,
+                }
+            }
+            Feature::PREFETCH_NOP if amd(&query)? => Some(false),
+            Feature::SYSCALL_LEGACY => Some(amd(&query)? && test(Feature::SYSCALL)?),
+            Feature::SEP_LONG if amd(&query)? => Some(false),
+            Feature::SEP_LONG => {
+                super::environment::and(test(Feature::SEP), test(Feature::INTEL64))
+            }
+            _ => test(f),
         }
-        _ => test(f, &read),
     })
 }
 
