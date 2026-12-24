@@ -37,7 +37,7 @@ class Definition:
     modes: int
     flow: str
     default_modes: int = 0
-    undocumented: bool = True
+    noncanonical: bool = True
     fmt_flags: int = 0
     plain_modes: int = 0
 
@@ -109,6 +109,10 @@ def domain_matches(bits: Any, allowed: dict[str, tuple[int, ...]]) -> bool:
     return True
 
 
+# KNL replaces these forms, which remain available by explicit Code.
+REPLACED = {"PREFETCH_RESERVED_0F0Dr2"}
+
+
 def load(source: Path, output: Path) -> Any:
     generator = importlib.import_module("generator")
     map_info = importlib.import_module("map_info_rdr")
@@ -158,6 +162,9 @@ def load(source: Path, output: Path) -> Any:
     lines = [line for line in lines if generator.no_comments(line).strip()]
     while lines:
         lines = generator.read_input(agi, lines)
+    for info in agi.generator_list:
+        for name in REPLACED:
+            info.parser_output.deleted_unames.pop(name, None)
     generator.remove_instructions(agi)
     for info in agi.generator_list:
         generator.rewrite_state_operands(agi, agi.common.state_bits, info.parser_output)
@@ -676,8 +683,9 @@ def definitions(
                 )[2]
                 for m in {idx["MODE"] for idx, _ in ctxs}
             }
-        undoc = (
-            "UNDOCUMENTED" in (record.attributes or ())
+        noncanonical = (
+            record.uname in REPLACED
+            or "UNDOCUMENTED" in (record.attributes or ())
             or (mnemonic == "NOP" and opcode.map == 1 and opcode.byte == 0x18)
             or (
                 mnemonic == "PREFETCHW"
@@ -737,7 +745,7 @@ def definitions(
                 1 << mode,
                 flow,
                 def_mode,
-                undoc,
+                noncanonical,
                 fmt_flags,
                 (1 << mode)
                 if def_mode or not indices.get("OSZ") or indices.get("REXW")
@@ -752,7 +760,7 @@ def definitions(
                         prev,
                         operands=current.operands,
                         default_modes=current.default_modes,
-                        undocumented=current.undocumented,
+                        noncanonical=current.noncanonical,
                         fmt_flags=current.fmt_flags,
                         plain_modes=current.plain_modes,
                     )
@@ -761,7 +769,7 @@ def definitions(
                     raise ValueError(f"Conflicting instruction definitions: {view}")
                 prev.operands = join_operands(prev.operands, current.operands)
                 prev.default_modes |= current.default_modes
-                prev.undocumented &= current.undocumented
+                prev.noncanonical &= current.noncanonical
                 prev.fmt_flags |= current.fmt_flags
                 prev.plain_modes |= current.plain_modes
             if rm_slot is not None:
@@ -824,7 +832,7 @@ def definitions(
                 left,
                 operands=tuple(args),
                 default_modes=left.default_modes | right.default_modes,
-                undocumented=left.undocumented and right.undocumented,
+                noncanonical=left.noncanonical and right.noncanonical,
                 fmt_flags=left.fmt_flags | right.fmt_flags,
                 plain_modes=left.plain_modes | right.plain_modes,
             )
@@ -837,7 +845,7 @@ def definitions(
             )
             groups[family].modes |= member.modes
             groups[family].default_modes |= member.default_modes
-            groups[family].undocumented &= member.undocumented
+            groups[family].noncanonical &= member.noncanonical
             groups[family].fmt_flags |= member.fmt_flags
             groups[family].plain_modes |= member.plain_modes
 

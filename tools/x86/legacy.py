@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import dispatch, layout
-from .cpu import OPTIONS, controls, option, recognition
+from .cpu import OPTIONS, PREFETCH_MODES, controls, option, recognition
 from .emit import Emitter
 from .encoding import Encodings, Target, alternatives, modrm_kinds, pattern_calls
 
@@ -198,7 +198,10 @@ def generate(
                 if repeat_kinds.setdefault(code, kind) != kind:
                     raise ValueError(f"Conflicting repeat kind on {code}")
     emitter = Emitter(
-        banks, repeat_kinds, enc.repeated, {k: option(v) for k, v in OPTIONS.items()}
+        banks,
+        repeat_kinds,
+        enc.repeated,
+        {k: option(v, "options") for k, v in OPTIONS.items()},
     )
     lockable = {
         code
@@ -412,28 +415,54 @@ def generate(
         "Address32": "u8::from(d.state.easz==2)",
         "B": "(d.state.base_ext >> 3) & 1",
         "B4": "d.state.base_ext >> 4",
-        **{names[k]: f"u8::from(d.options.{option(v)})" for k, v in options.items()},
+        **{names[k]: f"u8::from({option(v, 'd.options')})" for k, v in options.items()},
     }
     domains = {k: tuple(range(n)) for k, n in axes.items()}
     domains["Repeat"] = (0, 2, 3)
     maps = {p.map_info.map_id: p.map_info for p in patterns}
     kinds = [modrm_kinds(enc, maps[i]) for i in range(len(maps))]
     targets, banks_by_reader = operand_targets(refs, signatures)
+    # AMD APM Table A-7 aliases reserved memory encodings to /0.
+    for rules in pages[1, 0x0D].values():
+        rows = [(idx, dict(tests)) for idx, tests in rules]
+        reserved = tuple(
+            sorted(
+                {
+                    reg
+                    for _, d in rows
+                    if "PrefetchAliases" in d
+                    for reg in d.get("Reg", ())
+                }
+            )
+        )
+        for idx, d in rows:
+            if d.get("Reg") == (0,):
+                d.update(Reg=reserved, PrefetchAliases=(1,))
+                rules.add((idx, tuple(sorted(d.items()))))
     recognition(text, pages, targets, domains)
-    # AMD APM Table A-7: /2 and /4..7 alias /0, while /1 and /3 both prefetch for write.
-    domains["PrefetchAliases"] = (0, 1)
-    expr["PrefetchAliases"] = "u8::from(d.options.prefetch_aliases)"
+    # Hardware flags are independent; the decoder selects one interpretation.
+    domains["Prefetch"] = tuple(range(len(PREFETCH_MODES)))
+    expr["Prefetch"] = (
+        "match d.options.prefetch {"
+        + "".join(
+            f"crate::x86::PrefetchMode::{name}=>{i}u8,"
+            for i, name in enumerate(PREFETCH_MODES)
+        )
+        + "}"
+    )
     for rules in pages[1, 0x0D].values():
         for row in tuple(rules):
             idx, tests = row
-            conditions = dict(tests)
-            reg = conditions.get("Reg")
-            if reg == (0,):
-                conditions.update(Reg=(2, 4, 5, 6, 7), PrefetchAliases=(1,))
-                rules.add((idx, tuple(sorted(conditions.items()))))
-            elif reg not in {(1,), (3,)}:
-                rules.remove(row)
-                rules.add((idx, (*tests, ("PrefetchAliases", (0,)))))
+            d = dict(tests)
+            aliases = d.pop("PrefetchAliases", (0, 1))
+            wt1 = d.pop("PrefetchWt1", (0, 1))
+            d["Prefetch"] = tuple(
+                i
+                for i, (a, w) in enumerate(PREFETCH_MODES.values())
+                if a in aliases and w in wt1
+            )
+            rules.remove(row)
+            rules.add((idx, tuple(sorted(d.items()))))
     shapes = dispatch.emit(text, pages, targets, kinds, domains, expr)
     emit_readers(text, shapes, banks_by_reader)
     numbers = emitter.emit(text)

@@ -291,7 +291,7 @@ class Emitter:
                         "rex2 as u8",
                         "(mr>>3)&7",
                         "mr&7",
-                        *(f"options.{self.options[k]} as u8" for k in used_opts),
+                        *(f"{self.options[k]} as u8" for k in used_opts),
                     ),
                 )
                 if not shared:

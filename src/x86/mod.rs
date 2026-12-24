@@ -55,7 +55,7 @@ pub use block::{
 pub use cpu::Requirements;
 pub use decoder::{
     Cet, ConstantOffsets, DecodeError, Decoder, DecoderOptions, EditError, EncodingField,
-    FieldKind, Record,
+    FieldKind, PrefetchMode, Record,
 };
 pub use effects::{RegisterAccess, RegisterBits};
 #[cfg(feature = "alloc")]

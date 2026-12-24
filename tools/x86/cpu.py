@@ -19,6 +19,8 @@ CONTROLS = {
     "CET": ("cet_ss", "CET"),
     "CET_IBT": ("cet_ibt", "CET_IBT"),
     "CLDEMOTE": ("cldemote", "CLDEMOTE"),
+    "PREFETCH": ("prefetch_aliases", "PREFETCH"),
+    "PREFETCHWT1": ("prefetch_wt1", "PREFETCHWT1"),
     "PREFETCHIT": ("prefetchit", "ICACHE_PREFETCH"),
     "PREFETCHRST": ("prefetchrst", "MOVRS"),
     "WBNOINVD": ("wbnoinvd", "WBNOINVD"),
@@ -35,8 +37,25 @@ OPTIONS = {k: opt for k, (opt, _) in CONTROLS.items()}
 IBT = ("ENDBR32", "ENDBR64")
 
 
-def option(name: str) -> str:
-    return {"cet_ss": "cet.shadow_stack()", "cet_ibt": "cet.ibt()"}.get(name, name)
+PREFETCH_MODES = {
+    "Reserved": (False, False),
+    "PrefetchWt1": (False, True),
+    "Aliases": (True, False),
+}
+
+
+def option(name: str, obj: str) -> str:
+    match name:
+        case "cet_ss":
+            return f"{obj}.cet.shadow_stack()"
+        case "cet_ibt":
+            return f"{obj}.cet.ibt()"
+        case "prefetch_aliases":
+            return f"({obj}.prefetch == crate::x86::PrefetchMode::Aliases)"
+        case "prefetch_wt1":
+            return f"({obj}.prefetch == crate::x86::PrefetchMode::PrefetchWt1)"
+        case _:
+            return f"{obj}.{name}"
 
 
 def controls(patterns: list):
@@ -51,11 +70,19 @@ def controls(patterns: list):
         )
 
     ibt = {key(p) for p in patterns if p.ii.iclass in IBT}
+    wt1 = {key(p) for p in patterns if p.ii.iclass == "PREFETCHWT1"}
     for p in patterns:
         pred = p.constraints
         if "CET" in pred and key(p) in ibt:
             pred = dict(pred)
             pred["CET_IBT"] = pred.pop("CET")
+        if p.map_info.map_id == 1 and int(p.opcode, 0) == 0x0D:
+            if p.ii.iclass == "PREFETCHWT1":
+                pred = dict(pred, PREFETCHWT1=(1,))
+            elif p.ii.iclass in {"PREFETCH_RESERVED", "NOP"}:
+                pred = dict(pred, PREFETCH=(0,))
+                if key(p) in wt1:
+                    pred["PREFETCHWT1"] = (0,)
         yield p, pred
 
 
@@ -260,6 +287,11 @@ def generate(
             text.append(f"{test}=>o.cet=crate::x86::Cet::new(v,o.cet.ibt()),")
         elif k == "CET_IBT":
             text.append(f"{test}=>o.cet=crate::x86::Cet::new(o.cet.shadow_stack(),v),")
+        elif k in {"PREFETCH", "PREFETCHWT1"}:
+            mode = "Aliases" if k == "PREFETCH" else "PrefetchWt1"
+            text.append(
+                f"{test}=>{{if v{{o.prefetch=crate::x86::PrefetchMode::{mode}}}else if o.prefetch==crate::x86::PrefetchMode::{mode}{{o.prefetch=crate::x86::PrefetchMode::Reserved}}}},"
+            )
         else:
             text.append(f"{test}=>o.{name}=v,")
     text.append('_=>unreachable!("invalid decode control"),}}')
@@ -267,11 +299,20 @@ def generate(
         "pub(crate) fn configure_target(o:&mut crate::x86::DecoderOptions,cpu:&(impl crate::x86::cpu::Target+?Sized)){"
     )
     for key, (_, feature) in CONTROLS.items():
+        if key in {"PREFETCH", "PREFETCHWT1"}:
+            continue
         query = f"cpu.feature(Feature::{feature})"
         if key == "PREFETCHIT":
             query = "crate::x86::IsaSet::ICACHE_PREFETCH.supported_by(cpu)"
         text.append(f"if let Some(v)={query}{{configure(Feature::{feature},o,v);}}")
-    text.append("}")
+    text.append(
+        "o.prefetch=match (cpu.feature(Feature::PREFETCH),cpu.feature(Feature::PREFETCHWT1)){"
+    )
+    for mode, (aliases, wt1) in PREFETCH_MODES.items():
+        text.append(
+            f"(Some({str(aliases).lower()}),Some({str(wt1).lower()}))=>crate::x86::PrefetchMode::{mode},"
+        )
+    text.append("_=>o.prefetch,};}")
     # XED groups the escaped near Jcc, MOV CR/DR, FS/GS stack and two-operand IMUL with I86.
     escaped = sorted(
         c

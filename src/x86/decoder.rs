@@ -96,6 +96,14 @@ impl Cet {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PrefetchMode {
+    Reserved,
+    PrefetchWt1,
+    /// Reserved 0F 0D memory forms alias PREFETCH; register forms are invalid (AMD APM Table A-7).
+    Aliases,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DecoderOptions {
     pub pause: bool,
     pub lzcnt: bool,
@@ -103,8 +111,7 @@ pub struct DecoderOptions {
     pub mpx: bool,
     pub cet: Cet,
     pub cldemote: bool,
-    /// Reserved 0F 0D memory forms alias PREFETCH; register forms are invalid (AMD APM Table A-7).
-    pub prefetch_aliases: bool,
+    pub prefetch: PrefetchMode,
     pub prefetchit: bool,
     pub prefetchrst: bool,
     pub wbnoinvd: bool,
@@ -135,7 +142,7 @@ impl Default for DecoderOptions {
             mpx: true,
             cet: Cet::Both,
             cldemote: true,
-            prefetch_aliases: false,
+            prefetch: PrefetchMode::PrefetchWt1,
             prefetchit: true,
             prefetchrst: true,
             wbnoinvd: true,

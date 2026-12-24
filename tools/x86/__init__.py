@@ -202,12 +202,12 @@ def write_tables(
         *sorted({code.mnemonic for code in codes.values()} - {"INVALID"}),
     ]
     mnemonic_ids = {name: index for index, name in enumerate(mnemonics)}
-    documented_mnemonics = {
-        code.mnemonic for code in codes.values() if not code.undocumented
+    canonical_mnemonics = {
+        code.mnemonic for code in codes.values() if not code.noncanonical
     }
 
     def skip_code(code: Definition) -> bool:
-        return code.undocumented and code.mnemonic in documented_mnemonics
+        return code.noncanonical and code.mnemonic in canonical_mnemonics
 
     def code_tier(code: Definition) -> int:
         return (0, 1, 3, 2)[code.opcode.space]
