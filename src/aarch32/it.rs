@@ -53,6 +53,7 @@ impl ItState {
     }
 
     // After the initial condition, each slot contributes its polarity bit.
+    #[cfg(feature = "alloc")]
     pub(super) fn recover(slots: impl Iterator<Item = ItSlot>) -> Option<Self> {
         let mut bits = 0;
         for (i, slot) in slots.take(4).enumerate() {

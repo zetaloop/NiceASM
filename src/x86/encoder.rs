@@ -1,3 +1,4 @@
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -432,6 +433,7 @@ pub fn encode(bits: Bitness, instruction: &Instruction, ip: u64) -> Result<Encod
 
 /// Appends the encoding at `ip` and returns its length. An error leaves `output` unchanged.
 #[inline]
+#[cfg(feature = "alloc")]
 pub fn encode_into(
     bits: Bitness,
     instruction: &Instruction,

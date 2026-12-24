@@ -160,7 +160,7 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
         if f.group == "ldst_pos" or (f.group == "addsub_imm" and f.mnemonic == "ADD"):
             page_fields[f.operands[-1]].append(f.name)
     lines.append(
-        "impl Code { pub(super) fn page_field(self)->Option<(u8,u8,u32)>{ match self {"
+        '#[cfg(feature="alloc")] impl Code { pub(super) fn page_field(self)->Option<(u8,u8,u32)>{ match self {'
     )
     lines.extend(
         " | ".join(f"Self::{name}" for name in names)
@@ -173,7 +173,7 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
         if f.expansion:
             expansions[f.expansion].append(f.name)
     lines.append(
-        "impl Code {pub(super) fn expansion(self, word:u32)->Option<super::block::Long>{use super::block::Long;Some(match self {"
+        '#[cfg(feature="alloc")] impl Code {pub(super) fn expansion(self, word:u32)->Option<super::block::Long>{use super::block::Long;Some(match self {'
     )
     lines.extend(
         " | ".join(f"Self::{name}" for name in codes) + f"=>{expr},"

@@ -18,7 +18,9 @@ def absolute_forms(codes: dict[str, Definition]) -> list[str]:
         for i, op in enumerate(code.operands)
         if op.kind == "Memory"
     }
-    lines = ["impl Code { pub(super) fn moffs(self)->Option<Code>{match self {"]
+    lines = [
+        '#[cfg(feature="alloc")] impl Code { pub(super) fn moffs(self)->Option<Code>{match self {'
+    ]
     for name, code in codes.items():
         for i, op in enumerate(code.operands):
             if op.memory and (wide := moffs.get((code.mnemonic, i, op.memory.bits))):

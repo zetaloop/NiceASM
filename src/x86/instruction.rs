@@ -609,6 +609,7 @@ impl Instruction {
     }
 
     #[inline]
+    #[cfg(feature = "alloc")]
     pub(super) fn branch(code: Code) -> Self {
         Self {
             header: Header {

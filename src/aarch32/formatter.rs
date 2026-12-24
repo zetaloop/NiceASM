@@ -1,6 +1,7 @@
 use super::Symbol;
 use super::{Binding, Condition, Instruction, Isa, Mnemonic, Operand, Register, Slot};
 use crate::format::{addend, write_hex};
+#[cfg(feature = "alloc")]
 use alloc::string::String;
 use core::fmt;
 
@@ -57,6 +58,7 @@ impl Formatter {
     }
 
     #[inline]
+    #[cfg(feature = "alloc")]
     pub fn format(&self, instruction: &Instruction) -> String {
         let mut out = String::with_capacity(32);
         self.write(instruction, &mut out).unwrap();

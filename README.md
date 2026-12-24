@@ -6,12 +6,14 @@ It has no external Rust dependencies. You can decode, edit, assemble and encode 
 
 ## Choosing a backend
 
-The default build includes `x86` (16, 32 and 64 bits), `aarch32` (A32 and Thumb) and `aarch64` (A64) on every host. To shorten build times, you can select individual backends. This example builds only the two Arm backends.
+The default build includes `x86` (16, 32 and 64 bits), `aarch32` (A32 and Thumb) and `aarch64` (A64) on every host. To shorten build times, you can select individual backends. This example builds both Arm backends for a target without a global allocator.
 
 ```toml
 [dependencies]
 niceasm = { version = "0.1", default-features = false, features = ["aarch32", "aarch64"] }
 ```
+
+The `alloc` feature enables blocks, relocation, assembly macros, text parsing and formatting into a new `String`. It is on by default. `Formatter::write` works with any `core::fmt::Write` even without `alloc`.
 
 ## Editing in place
 

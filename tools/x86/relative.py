@@ -172,15 +172,15 @@ class RelativeForms:
 
         text.extend(
             [
-                "use crate::x86::encoder::relative::{Branch,BranchStep,Head,Reach};",
+                'use crate::x86::encoder::relative::{Branch,Head,Reach}; #[cfg(feature="alloc")] use crate::x86::encoder::relative::BranchStep;',
                 f"pub(crate) const HEAD_BYTES:usize={width};",
-                f"pub(crate) type HeadMask=u{next(n for n in (8, 16, 32, 64, 128) if mask_bits <= n)};",
+                f'#[cfg(feature="alloc")] pub(crate) type HeadMask=u{next(n for n in (8, 16, 32, 64, 128) if mask_bits <= n)};',
                 f"pub(crate) static BRANCHES:[Branch;{len(rows)}]=[{','.join(rows)}];",
                 f"pub(crate) static HEADS:[Head;{len(heads)}]=[{','.join(heads)}];",
-                f"pub(crate) static JCC_SHORT:[Code;16]=[{jcc_short}];",
-                "pub(crate) const JMP_NEAR:[Code;3]=[Code::JMP_RELBR16,Code::JMP_RELBR32,Code::JMP_RELBRD];",
-                "pub(crate) const CALL_NEAR:[Code;3]=[Code::CALL_NEAR_RELBR16,Code::CALL_NEAR_RELBR32,Code::CALL_NEAR_RELBRD];",
-                f"pub(crate) fn branch_step(code:Code,bits:Bitness)->BranchStep{{match code{{{''.join(step_arms)}}}}}",
+                f'#[cfg(feature="alloc")] pub(crate) static JCC_SHORT:[Code;16]=[{jcc_short}];',
+                '#[cfg(feature="alloc")] pub(crate) const JMP_NEAR:[Code;3]=[Code::JMP_RELBR16,Code::JMP_RELBR32,Code::JMP_RELBRD];',
+                '#[cfg(feature="alloc")] pub(crate) const CALL_NEAR:[Code;3]=[Code::CALL_NEAR_RELBR16,Code::CALL_NEAR_RELBR32,Code::CALL_NEAR_RELBRD];',
+                f'#[cfg(feature="alloc")] pub(crate) fn branch_step(code:Code,bits:Bitness)->BranchStep{{match code{{{"".join(step_arms)}}}}}',
             ]
         )
         return numbers

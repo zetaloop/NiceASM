@@ -147,14 +147,17 @@ pub fn cpuid(read: impl Fn(u32, u32, Register) -> Option<u32>) -> impl Target {
 }
 
 #[derive(Clone, Copy, Default)]
+#[cfg(feature = "alloc")]
 pub(crate) struct Captured {
     known: [u64; WORDS],
     present: [u64; WORDS],
     check: Option<EncodingCheck>,
 }
 
+#[cfg(feature = "alloc")]
 type EncodingCheck = fn(&Captured, Bitness, Code, &[u8]) -> bool;
 
+#[cfg(feature = "alloc")]
 impl Captured {
     pub fn capture(target: &impl super::AssemblyTarget) -> Self {
         let mut result = Self::default();

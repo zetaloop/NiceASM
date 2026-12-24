@@ -4,7 +4,7 @@
 //!
 //! All three backends are enabled by default. With `default-features = false`, select any combination of `x86`, `aarch32` (A32 and Thumb) and `aarch64` (A64) on any host.
 //!
-//! Single-instruction decoding, editing, assembly from typed operands and encoding require no heap allocation. Blocks, assembly from text and formatted `String` values use `alloc`.
+//! Single-instruction decoding, editing, assembly from typed operands and encoding require no heap allocation. Blocks, assembly from text and formatted `String` values require the default `alloc` feature.
 //!
 //! ## Editing and relocating instructions
 //!
@@ -16,6 +16,7 @@
 //!
 //! `requirements()` describes which CPUs support an encoding. An instruction can still require a higher privilege level than the current one. Use `effects()` with the known execution state to find out which registers and memory locations the instruction may access.
 
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
 #[cfg(any(feature = "aarch32", feature = "aarch64"))]
@@ -24,7 +25,10 @@ mod arm;
 mod format;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 pub use format::Symbol;
-#[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
+#[cfg(all(
+    feature = "alloc",
+    any(feature = "aarch32", feature = "aarch64", feature = "x86")
+))]
 mod label;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 #[macro_use]
@@ -32,10 +36,16 @@ mod macros;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 mod names;
 mod runs;
-#[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
+#[cfg(all(
+    feature = "alloc",
+    any(feature = "aarch32", feature = "aarch64", feature = "x86")
+))]
 mod text;
 pub use runs::Runs;
-#[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
+#[cfg(all(
+    feature = "alloc",
+    any(feature = "aarch32", feature = "aarch64", feature = "x86")
+))]
 pub use text::SourceLocation;
 
 #[cfg(feature = "aarch32")]

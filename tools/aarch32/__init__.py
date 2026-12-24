@@ -53,7 +53,9 @@ def list_syntax(rows: list[Form]) -> list[str]:
                 structures.add(form.mnemonic)
             if slot.kind in {"Registers", "StackList", "Vectors", "Structure"}:
                 positions[i].add(form.mnemonic)
-    lines = ["#[doc(hidden)] #[macro_export] macro_rules! __aarch32_braces {"]
+    lines = [
+        '#[cfg(feature="alloc")] #[doc(hidden)] #[macro_export] macro_rules! __aarch32_braces {'
+    ]
     for i, mnemonics in positions.items():
         stems = {name.split("_")[0] for name in mnemonics}
         conditions = [
@@ -70,7 +72,7 @@ def list_syntax(rows: list[Form]) -> list[str]:
         "($pos:tt $op:tt $request:expr, $args:tt)=>{$crate::aarch32!(@value $request, $pos $args)};}"
     )
     lines.append(
-        "#[doc(hidden)] impl Mnemonic {pub const fn list_at(self,index:usize)->bool {matches!((self,index),"
+        '#[cfg(feature="alloc")] #[doc(hidden)] impl Mnemonic {pub const fn list_at(self,index:usize)->bool {matches!((self,index),'
     )
     lines.append(
         "|".join(
@@ -80,7 +82,7 @@ def list_syntax(rows: list[Form]) -> list[str]:
     )
     lines.append(")}}")
     lines.append(
-        "impl Mnemonic {pub(super) const fn structure(self)->bool {matches!(self,"
+        '#[cfg(feature="alloc")] impl Mnemonic {pub(super) const fn structure(self)->bool {matches!(self,'
         + "|".join("Self::" + key for key in sorted(structures))
         + ")}}"
     )
@@ -398,7 +400,7 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         {f.mnemonic for f in rows if f.slots()[-1:] == [Slot("Address")]}
     )
     lines.append(
-        "pub(super) fn takes_target(self)->bool{matches!(self,"
+        '#[cfg(feature="alloc")] pub(super) fn takes_target(self)->bool{matches!(self,'
         + "|".join(f"Self::{key}" for key in addresses)
         + ")}"
     )

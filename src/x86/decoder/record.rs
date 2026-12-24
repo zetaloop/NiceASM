@@ -69,6 +69,7 @@ pub struct Record {
 pub(crate) enum AddressKind {
     Relative(u8),
     Absolute,
+    #[cfg(feature = "alloc")]
     SignExtended,
 }
 
@@ -77,6 +78,7 @@ impl AddressKind {
         match self {
             Self::Relative(_) => true,
             Self::Absolute => target <= u64::MAX >> (64 - 8 * width),
+            #[cfg(feature = "alloc")]
             Self::SignExtended => target as i32 as u64 == target,
         }
     }

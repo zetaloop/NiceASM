@@ -370,6 +370,64 @@ pub enum Operand {
 }
 
 impl Operand {
+    /// Combines register ranges and individual members into one assembly list.
+    pub const fn register_list(parts: &[(Self, Option<Self>)]) -> Option<Self> {
+        let mut mask = 0u16;
+        let mut vectors = None::<RegList>;
+        let mut i = 0;
+        while i < parts.len() {
+            let (start, end) = parts[i];
+            let end = match end {
+                Some(r) => r,
+                None => start,
+            };
+            match (start, end) {
+                (Self::Register(a), Self::Register(b)) if vectors.is_none() => {
+                    if a as u8 > b as u8 {
+                        return None;
+                    }
+                    let bits = (u16::MAX << a as u8) & (u16::MAX >> (15 - b as u8));
+                    if mask & bits != 0 {
+                        return None;
+                    }
+                    mask |= bits;
+                }
+                (Self::Vector(a), Self::Vector(b)) if mask == 0 && a.bits() == b.bits() => {
+                    if a.number() > b.number() {
+                        return None;
+                    }
+                    let length = b.number() - a.number() + 1;
+                    let mut list = match vectors {
+                        Some(list) => list,
+                        None => RegList::new(a, 0),
+                    };
+                    if list.first.bits() != a.bits() || a.number() < list.first.number() {
+                        return None;
+                    }
+                    let delta = a.number() - list.first.number();
+                    if list.count == 1 {
+                        list.stride = delta;
+                    }
+                    if list.stride == 0
+                        || delta != list.count * list.stride
+                        || length > 1 && list.stride != 1
+                    {
+                        return None;
+                    }
+                    list.count += length;
+                    vectors = Some(list);
+                }
+                _ => return None,
+            }
+            i += 1;
+        }
+        match vectors {
+            Some(list) => Some(Self::Vectors(list)),
+            None if mask != 0 => Some(Self::List(mask)),
+            None => None,
+        }
+    }
+
     pub const fn from_name(name: &str) -> Option<Self> {
         if let Some(register) = Register::from_name(name) {
             return Some(Self::Register(register));

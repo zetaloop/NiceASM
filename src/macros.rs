@@ -43,6 +43,7 @@ macro_rules! assembly_target {
 }
 pub(crate) use assembly_target;
 
+#[cfg(feature = "alloc")]
 macro_rules! block_inputs {
     ($ip:ty) => {
         /// An instruction supplied to a block, optionally in a fixed original encoding.
@@ -115,11 +116,13 @@ macro_rules! block_inputs {
         }
     };
 }
+#[cfg(feature = "alloc")]
 pub(crate) use block_inputs;
 
 // Collect the local names before emitting any instructions so forward references and
 // trailing labels work without one recursive macro expansion per instruction.
 #[doc(hidden)]
+#[cfg(feature = "alloc")]
 #[macro_export]
 macro_rules! __niceasm {
     ($arch:ident $block:expr; $(

@@ -34,10 +34,12 @@ jobs:
       - name: Check feature selection
         run: |
           cargo check --locked
+          for backends in x86 aarch32 aarch64 x86,aarch32 x86,aarch64 aarch32,aarch64 x86,aarch32,aarch64; do
+            cargo check --locked --no-default-features --features "$backends"
+            cargo check --locked --no-default-features --features "$backends,alloc"
+          done
           cargo check --locked --no-default-features
-          cargo check --locked --no-default-features --features x86
-          cargo check --locked --no-default-features --features aarch32
-          cargo check --locked --no-default-features --features aarch64
+          cargo check --locked --no-default-features --features alloc
       - name: Check public examples
         run: cargo test --locked --all-features --doc
       - name: Check library

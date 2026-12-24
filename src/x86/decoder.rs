@@ -8,7 +8,9 @@ pub(crate) mod legacy;
 mod operands;
 mod record;
 
-pub(crate) use record::{AddressField, AddressKind, requirements};
+pub(crate) use record::requirements;
+#[cfg(feature = "alloc")]
+pub(crate) use record::{AddressField, AddressKind};
 pub use record::{EditError, EncodingField, FieldKind, Record};
 
 #[derive(Clone, Default)]

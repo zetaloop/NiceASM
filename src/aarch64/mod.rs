@@ -2,7 +2,7 @@
 //!
 //! [`Instruction::operand`] and [`Instruction::set_operand`] use positions in the base encoding. For example, `cmp x0, x1` is encoded as `subs xzr, x0, x1`. Operand zero is `xzr` on the instruction and `x0` on the alias returned by [`Instruction::preferred`].
 //!
-//! [`encode`] recomputes PC-relative fields at the new instruction address. For `ADRP` the target is a page address. Use [`Block::push_lo12`] to refer to the same label in the `ADD` or memory instruction that supplies the offset within that page.
+//! [`encode`] recomputes PC-relative fields at the new instruction address. For `ADRP` the target is a page address. Use `Block::push_lo12` to refer to the same label in the `ADD` or memory instruction that supplies the offset within that page.
 
 macro_rules! field {
     ($e:expr) => {
@@ -30,12 +30,14 @@ macro_rules! locate {
 }
 
 mod alias;
+#[cfg(feature = "alloc")]
 mod block;
 pub mod cpu;
 mod effects;
 mod formatter;
 mod generated;
 mod immediate;
+#[cfg(feature = "alloc")]
 mod macros;
 mod matrix;
 mod memory;
@@ -45,6 +47,7 @@ mod register;
 mod relative;
 mod selector;
 mod system;
+#[cfg(feature = "alloc")]
 pub mod text;
 mod vector;
 
@@ -55,6 +58,7 @@ pub use crate::{Runs, Symbol};
 crate::format::mnemonic_display!();
 use alias::Spelling;
 pub use alias::{AssemblyRequest, Preferred, assemble};
+#[cfg(feature = "alloc")]
 pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, EntryMap, Label,
     Target, encode_blocks, relocate, relocate_blocks, relocate_into,

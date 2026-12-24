@@ -5,6 +5,7 @@
 //! [`Instruction::operand`] uses the operand order of the base encoding. Use [`Instruction::preferred`] for the mnemonic and operands shown in assembly.
 
 mod alias;
+#[cfg(feature = "alloc")]
 mod block;
 pub mod cpu;
 mod effects;
@@ -12,12 +13,14 @@ mod formatter;
 mod generated;
 mod immediate;
 mod it;
+#[cfg(feature = "alloc")]
 mod macros;
 mod memory;
 mod operand;
 mod record;
 mod relative;
 mod system;
+#[cfg(feature = "alloc")]
 pub mod text;
 
 pub use crate::arm::barrier::{
@@ -31,6 +34,7 @@ pub use crate::{Runs, Symbol};
 crate::format::mnemonic_display!();
 use alias::Binding;
 pub use alias::{Assembly, AssemblyTarget, Preferred, ThumbWidth, assemble};
+#[cfg(feature = "alloc")]
 pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, EntryMap, EntryState,
     Label, Target, encode_blocks, relocate, relocate_blocks, relocate_into,

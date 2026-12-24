@@ -1,9 +1,12 @@
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
 use crate::x86::{Bitness, Code, EncodeError, Instruction, Register, generated::legacy};
+#[cfg(feature = "alloc")]
 use legacy::HeadMask;
 
 #[derive(Clone, Copy)]
+#[cfg(feature = "alloc")]
 pub(crate) enum BranchStep {
     Widen(Code),
     ShortLoop,
@@ -57,6 +60,7 @@ pub(crate) struct Plan {
     address: bool,
     head: &'static Head,
     reach: Reach,
+    #[cfg(feature = "alloc")]
     bit: HeadMask,
     delta: u64,
 }
@@ -93,6 +97,7 @@ impl Plan {
         self.len() as usize
     }
 
+    #[cfg(feature = "alloc")]
     pub(crate) fn write(&self, opcode: u8, out: &mut Vec<u8>) {
         let mut buf = super::Buffer::default();
         let n = self.write_into(opcode, &mut buf);
@@ -179,6 +184,7 @@ struct Spellings {
     repeat: u8,
     segment: Register,
     bits: Bitness,
+    #[cfg(feature = "alloc")]
     index: usize,
 }
 
@@ -200,6 +206,7 @@ const fn spellings(
         repeat,
         segment: inst.segment(),
         bits,
+        #[cfg(feature = "alloc")]
         index: 0,
     })
 }
@@ -209,8 +216,12 @@ impl Spellings {
     const fn next(&mut self) -> Result<Option<Plan>, EncodeError> {
         while let Some((head, rest)) = self.heads.split_first() {
             self.heads = rest;
-            let i = self.index;
-            self.index += 1;
+            #[cfg(feature = "alloc")]
+            let bit = {
+                let bit = 1 << self.index;
+                self.index += 1;
+                bit
+            };
             if head.contexts & self.context == 0 {
                 continue;
             }
@@ -226,7 +237,8 @@ impl Spellings {
                 address: self.address,
                 head,
                 reach,
-                bit: 1 << i,
+                #[cfg(feature = "alloc")]
+                bit,
                 delta: 0,
             }));
         }
@@ -234,6 +246,7 @@ impl Spellings {
     }
 }
 
+#[cfg(feature = "alloc")]
 pub(crate) fn choices(
     form: &Branch,
     bits: Bitness,
@@ -262,6 +275,7 @@ pub(crate) fn choices(
 }
 
 /// None means that a reachable spelling was rejected by the target.
+#[cfg(feature = "alloc")]
 pub(crate) fn plan_for(
     form: &Branch,
     bits: Bitness,

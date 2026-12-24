@@ -503,6 +503,7 @@ impl<'a> Selection<'a> {
         ))
     }
 
+    #[cfg(feature = "alloc")]
     const fn unfiltered(
         mut self,
         out: &mut [u8; 15],
@@ -609,9 +610,12 @@ pub(crate) fn select(
     selection.finish()
 }
 
+#[cfg(feature = "alloc")]
 type Prepared = (Result<(Instruction, usize), AssembleError>, [u8; 15]);
+#[cfg(feature = "alloc")]
 pub struct Template(pub(super) [Prepared; 3]);
 
+#[cfg(feature = "alloc")]
 impl Assembly {
     #[doc(hidden)]
     pub const fn template(self, operands: &[Operand]) -> Template {

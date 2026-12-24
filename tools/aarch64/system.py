@@ -105,7 +105,7 @@ def pstate(rows: list[dict]) -> list[str]:
         "impl PstateField { pub const fn name(self)->&'static str {match self {",
         *(f'Self::{v}=>"{name}",' for v, name, *_ in fields),
         "}}",
-        "pub(crate) fn from_spelling(s:&str,op:Mnemonic)->Option<Self>{[",
+        '#[cfg(feature="alloc")] pub(crate) fn from_spelling(s:&str,op:Mnemonic)->Option<Self>{[',
         *(f"Self::{v}," for v, *_ in fields),
         "].into_iter().find(|f| f.spelling(op).eq_ignore_ascii_case(s))}",
         "pub const fn register(self)->SysReg {match self {",

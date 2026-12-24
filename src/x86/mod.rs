@@ -1,6 +1,6 @@
 //! 16-, 32- and 64-bit x86. [`Bitness`] selects the code size.
 //!
-//! A [`Code`] selects an encoding. To let the assembler choose among encodings, pass a mnemonic to [`assemble`] or [`Block::emit`].
+//! A [`Code`] selects an encoding. To let the assembler choose among encodings, pass a mnemonic to [`assemble`].
 //!
 //! [`Formatter::with_ip`] measures IP-relative addresses from the start of the instruction. [`Formatter::with_next_ip`] measures them from the end. If reassembly changes the instruction length at the same address, only the first form preserves the target.
 //!
@@ -17,6 +17,7 @@ macro_rules! need {
 
 mod address;
 mod assembler;
+#[cfg(feature = "alloc")]
 mod block;
 pub mod cpu;
 mod decoder;
@@ -29,11 +30,13 @@ mod flags;
 mod formatter;
 mod generated;
 mod instruction;
+#[cfg(feature = "alloc")]
 mod macros;
 mod memory;
 mod metadata;
 mod stack;
 mod state;
+#[cfg(feature = "alloc")]
 pub mod text;
 mod vex;
 
@@ -42,7 +45,9 @@ crate::format::mnemonic_display!();
 pub use address::Address;
 pub use assembler::{AssembleError, Assembly, AssemblyTarget, assemble};
 #[doc(hidden)]
+#[cfg(feature = "alloc")]
 pub use block::Binding;
+#[cfg(feature = "alloc")]
 pub use block::{
     Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, EntryMap, FarBranch,
     Label, Target, encode_blocks, relocate, relocate_blocks, relocate_into,
@@ -53,7 +58,9 @@ pub use decoder::{
     Record,
 };
 pub use effects::{RegisterAccess, RegisterBits};
-pub use encoder::{EncodeError, Encoded, encode, encode_into};
+#[cfg(feature = "alloc")]
+pub use encoder::encode_into;
+pub use encoder::{EncodeError, Encoded, encode};
 pub use environment::{Environment, Mode, ShadowStacks};
 pub use far::{FarTarget, GateCode};
 pub use flags::FlagEffects;
