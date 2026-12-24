@@ -19,6 +19,9 @@
 /// ```
 #[macro_export]
 macro_rules! x86 {
+    (@reserve $b:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
+        $crate::__niceasm!(@runs $b; $($($crate::x86!(@fixed $op $($args)*),)?)*)
+    };
     (@fixed align $($args:tt)*) => { false };
     (@fixed balign $($args:tt)*) => { false };
     (@fixed p2align $($args:tt)*) => { false };
@@ -191,5 +194,26 @@ macro_rules! x86 {
     }};
     (@disp + {$v:expr}) => { i64::try_from($v).ok() };
     (@disp - {$v:expr}) => { i128::try_from($v).ok().and_then(i128::checked_neg).and_then(|n| i64::try_from(n).ok()) };
-    ($block:expr; $($source:tt)*) => { $crate::__niceasm!(x86 $block; $($source)* ;) };
+    (@parse $block:expr; $(
+        $(@ $($local:ident)? $({$external:expr})? :)*
+        $(
+            $(.)? $op:ident
+            $(
+                $($name:ident)? $($value:literal)? $({$($input:tt)*})? $([$($addr:tt)*])?
+                $(@$target:tt $(+ $add:literal)? $(- $sub:literal)?)?
+            ),+
+            $(=> $config:expr)?
+        )? ;
+    )*) => {
+        $crate::__niceasm!(@lines x86 $block; [$($($(stringify!($local),)?)*)*]
+        $(
+            $(@($($local)? $({$external})?))*
+            $([$op
+                $(( $($name)? $($value)? $({$($input)*})? $([$($addr)*])?
+                    $(@$target $(+ $add)? $(- $sub)?)? ))+
+                $(=> $config)?
+            ])?;
+        )*)
+    };
+    ($block:expr; $($source:tt)*) => { $crate::x86!(@parse $block; $($source)* ;) };
 }

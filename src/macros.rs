@@ -125,32 +125,6 @@ pub(crate) use block_inputs;
 #[cfg(feature = "alloc")]
 #[macro_export]
 macro_rules! __niceasm {
-    ($arch:ident $block:expr; $(
-        $(@ $($local:ident)? $({$external:expr})? :)*
-        $(
-            $(.)? $op:ident $(.$suffix:tt)*
-            $(
-                $(
-                    $(:$rel:ident:)? $($name:ident $(.$arr:tt)? $(/ $pred:ident)? $($shift:ident)?)?
-                    $(# $explicit:tt)? $($value:literal)? $($({$($input:tt)*})?)^+ $([$($addr:tt)*])?
-                    $(@$target:tt $(+ $add:literal)? $(- $sub:literal)?)?
-                )!+
-            ),+
-            $(=> $config:expr)?
-        )? ;
-    )*) => {
-        $crate::__niceasm!(@lines $arch $block; [$($($(stringify!($local),)?)*)*]
-        $(
-            $(@($($local)? $({$external})?))*
-            $([$op $(.$suffix)*
-                $(( $(
-                    $(:$rel:)? $($name $(.$arr)? $(/ $pred)? $($shift)?)? $(# $explicit)? $($value)? $($({$($input)*})?)^+ $([$($addr)*])?
-                    $(@$target $(+ $add)? $(- $sub)?)?
-                )!+ ))+
-                $(=> $config)?
-            ])?;
-        )*)
-    };
     (@lines $arch:ident $block:expr; $names:tt $(
         $(@($label:tt))* $([$op:ident $($args:tt)*])?;
     )*) => {{
@@ -158,7 +132,7 @@ macro_rules! __niceasm {
             use ::core::borrow::BorrowMut as _;
             ($block).borrow_mut()
         };
-        $crate::__niceasm!(@reserve $arch block; $($(@ $label)* $([$op $($args)*])?;)*);
+        $crate::$arch!(@reserve block; $($(@ $label)* $([$op $($args)*])?;)*);
         let labels = $names.map(|_: &str| block.label());
         let _ = &labels;
         $(
@@ -166,16 +140,6 @@ macro_rules! __niceasm {
             $($crate::__niceasm!(@row $arch block ($names labels) $op $($args)*);)?
         )*
     }};
-    (@reserve aarch64 $b:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
-        $crate::__niceasm!(@runs $b; $(
-            $({ let _ = stringify!($label); false },)*
-            $($crate::aarch64!(@row [] () $op $($args)*),)?
-        )*)
-    };
-    (@reserve x86 $b:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
-        $crate::__niceasm!(@runs $b; $($($crate::x86!(@fixed $op $($args)*),)?)*)
-    };
-    (@reserve $arch:ident $b:ident; $($rows:tt)*) => {};
     (@runs $b:ident; $($row:expr,)*) => {{
         // Adjacent position-independent instructions share a layout node.
         let (nodes, units) = const {

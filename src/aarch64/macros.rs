@@ -17,6 +17,12 @@
 /// ```
 #[macro_export]
 macro_rules! aarch64 {
+    (@reserve $b:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
+        $crate::__niceasm!(@runs $b; $(
+            $({ let _ = stringify!($label); false },)*
+            $($crate::aarch64!(@row [] () $op $($args)*),)?
+        )*)
+    };
     (@row [] () byte $($args:tt)*) => { false };
     (@row [] () align $($args:tt)*) => { false };
     (@row [] () balign $($args:tt)*) => { false };
@@ -218,5 +224,29 @@ macro_rules! aarch64 {
             }
         }
     };
-    ($block:expr; $($source:tt)*) => { $crate::__niceasm!(aarch64 $block; $($source)* ;) };
+    (@parse $block:expr; $(
+        $(@ $($local:ident)? $({$external:expr})? :)*
+        $(
+            $(.)? $op:ident $(.$cond:ident)?
+            $(
+                $(
+                    $(:$rel:ident:)? $($name:ident $(.$arr:tt)? $(/ $pred:ident)?)?
+                    $(# $explicit:tt)? $($value:literal)? $({$($input:tt)*})? $([$($addr:tt)*])?
+                    $(@$target:tt $(+ $add:literal)? $(- $sub:literal)?)?
+                )!+
+            ),+
+        )? ;
+    )*) => {
+        $crate::__niceasm!(@lines aarch64 $block; [$($($(stringify!($local),)?)*)*]
+        $(
+            $(@($($local)? $({$external})?))*
+            $([$op $(.$cond)?
+                $(( $(
+                    $(:$rel:)? $($name $(.$arr)? $(/ $pred)?)? $(# $explicit)? $($value)? $({$($input)*})? $([$($addr)*])?
+                    $(@$target $(+ $add)? $(- $sub)?)?
+                )!+ ))+
+            ])?;
+        )*)
+    };
+    ($block:expr; $($source:tt)*) => { $crate::aarch64!(@parse $block; $($source)* ;) };
 }

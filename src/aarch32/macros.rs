@@ -99,6 +99,7 @@ impl Assembly {
 /// ```
 #[macro_export]
 macro_rules! aarch32 {
+    (@reserve $b:ident; $($rows:tt)*) => {};
     (@row $b:ident $labels:tt $op:ident ($arg:ident)) => {{
         let (op, arg) = const { $crate::aarch32::Assembly::single(stringify!($op),stringify!($arg))
             .expect(concat!("invalid instruction or operand: ",stringify!($op $arg))) };
@@ -247,5 +248,29 @@ macro_rules! aarch32 {
     (@operand $n:ident) => {Some(const {$crate::aarch32::Operand::from_name(stringify!($n)).expect(concat!("unknown operand ",stringify!($n)))})};
     (@operand # $v:block) => {i128::try_from($v).ok().filter(|n| (i64::MIN as i128..=u64::MAX as i128).contains(n)).map(|n| $crate::aarch32::Operand::from(n as u64))};
     (@operand $(#)? $n:literal) => { Some($crate::aarch32::Operand::from($n)) };
-    ($block:expr; $($source:tt)*) => { $crate::__niceasm!(aarch32 $block; $($source)* ;) };
+    (@parse $block:expr; $(
+        $(@ $($local:ident)? $({$external:expr})? :)*
+        $(
+            $(.)? $op:ident $(.$suffix:tt)*
+            $(
+                $(
+                    $($name:ident $($shift:ident)?)?
+                    $(# $explicit:tt)? $($value:literal)? $($({$($input:tt)*})?)^+ $([$($addr:tt)*])?
+                    $(@$target:tt $(+ $add:literal)? $(- $sub:literal)?)?
+                )!+
+            ),+
+        )? ;
+    )*) => {
+        $crate::__niceasm!(@lines aarch32 $block; [$($($(stringify!($local),)?)*)*]
+        $(
+            $(@($($local)? $({$external})?))*
+            $([$op $(.$suffix)*
+                $(( $(
+                    $($name $($shift)?)? $(# $explicit)? $($value)? $($({$($input)*})?)^+ $([$($addr)*])?
+                    $(@$target $(+ $add)? $(- $sub)?)?
+                )!+ ))+
+            ])?;
+        )*)
+    };
+    ($block:expr; $($source:tt)*) => { $crate::aarch32!(@parse $block; $($source)* ;) };
 }
