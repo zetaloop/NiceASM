@@ -12,9 +12,7 @@ use super::encoder::{
 };
 use super::generated::legacy::{self, HeadMask};
 use super::instruction::MEMORY_SLOT;
-use super::{
-    Bitness, Code, Condition, FlowControl, Instruction, Modifiers, Operand, Record, Register,
-};
+use super::{Bitness, Code, Condition, FlowControl, Instruction, Operand, Record, Register};
 
 #[doc(hidden)]
 #[derive(Clone, Copy)]
@@ -934,23 +932,7 @@ impl Block {
     /// Selects an encoding for the supplied operands. [`Self::encode`] reports any selection or layout error.
     #[inline]
     pub fn emit(&mut self, mnemonic: impl Into<Assembly>, operands: &[Operand]) -> &mut Self {
-        self.add_assembled(
-            mnemonic.into(),
-            operands,
-            Modifiers::default(),
-            Binding::Operand,
-        )
-    }
-
-    /// Like [`Self::emit`], with explicit modifiers such as `LOCK` or a vector mask.
-    #[inline]
-    pub fn emit_with(
-        &mut self,
-        mnemonic: impl Into<Assembly>,
-        operands: &[Operand],
-        modifiers: Modifiers,
-    ) -> &mut Self {
-        self.add_assembled(mnemonic.into(), operands, modifiers, Binding::Operand)
+        self.add_assembled(mnemonic.into(), operands, Binding::Operand)
     }
 
     /// Include the branch or IP-relative memory operand in `operands`. During layout, `target` replaces its destination address.
@@ -961,29 +943,7 @@ impl Block {
         operands: &[Operand],
         target: impl Into<Target>,
     ) -> &mut Self {
-        self.add_assembled(
-            mnemonic.into(),
-            operands,
-            Modifiers::default(),
-            Binding::Target(target.into()),
-        )
-    }
-
-    /// Like [`Self::emit_target`], with explicit instruction modifiers.
-    #[inline]
-    pub fn emit_with_target(
-        &mut self,
-        mnemonic: impl Into<Assembly>,
-        operands: &[Operand],
-        modifiers: Modifiers,
-        target: impl Into<Target>,
-    ) -> &mut Self {
-        self.add_assembled(
-            mnemonic.into(),
-            operands,
-            modifiers,
-            Binding::Target(target.into()),
-        )
+        self.add_assembled(mnemonic.into(), operands, Binding::Target(target.into()))
     }
 
     /// Starts with the shortest form of a direct branch or call. The final displacement may require a longer form.
@@ -991,16 +951,6 @@ impl Block {
     pub fn branch(
         &mut self,
         mnemonic: impl Into<Assembly>,
-        target: impl Into<Target>,
-    ) -> &mut Self {
-        self.branch_with(mnemonic, Modifiers::default(), target)
-    }
-
-    /// Like [`Self::branch`], with explicit instruction modifiers.
-    pub fn branch_with(
-        &mut self,
-        mnemonic: impl Into<Assembly>,
-        modifiers: Modifiers,
         target: impl Into<Target>,
     ) -> &mut Self {
         let target = target.into();
@@ -1011,7 +961,6 @@ impl Block {
         self.add_assembled(
             mnemonic.into(),
             &[Operand::Branch(probe_addr)],
-            modifiers,
             Binding::Target(target),
         )
     }
@@ -1164,16 +1113,15 @@ impl Block {
         &mut self,
         mnemonic: Assembly,
         operands: &[Operand],
-        modifiers: Modifiers,
         binding: Binding,
     ) -> &mut Self {
-        self.add_filtered(mnemonic, operands, modifiers, binding, None)
+        self.add_filtered(mnemonic, operands, binding, None)
     }
 
     #[doc(hidden)]
     pub fn prepared(
         &mut self,
-        mnemonic: Assembly,
+        mnemonic: &Assembly,
         operands: &[Operand],
         binding: Binding,
         template: &assembler::Template,
@@ -1185,7 +1133,7 @@ impl Block {
             && self.features.active()
             && !matches!(*selected, Ok((inst, len)) if self.supports(inst.code(), &buf[..len]))
         {
-            return self.add_assembled(mnemonic, operands, Modifiers::new(), binding);
+            return self.add_assembled(*mnemonic, operands, binding);
         }
         self.add_selected(*selected, buf, binding, deferred)
     }
@@ -1194,7 +1142,6 @@ impl Block {
         &mut self,
         mnemonic: Assembly,
         operands: &[Operand],
-        modifiers: Modifiers,
         binding: Binding,
         filter: Option<fn(Code, Bitness) -> bool>,
     ) -> &mut Self {
@@ -1209,7 +1156,6 @@ impl Block {
             self.bitness,
             mnemonic,
             operands,
-            modifiers,
             None,
             &mut buf,
             (check || filter.is_some()).then_some(&mut accept),

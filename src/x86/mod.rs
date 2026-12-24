@@ -40,7 +40,7 @@ mod vex;
 pub use crate::{Runs, Symbol};
 crate::format::mnemonic_display!();
 pub use address::Address;
-pub use assembler::{AssembleError, Assembly, AssemblyTarget, assemble, assemble_with};
+pub use assembler::{AssembleError, Assembly, AssemblyTarget, assemble};
 #[doc(hidden)]
 pub use block::Binding;
 pub use block::{

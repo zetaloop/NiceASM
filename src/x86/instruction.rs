@@ -644,22 +644,25 @@ impl Instruction {
         mnemonic: impl Into<Assembly>,
         operands: &[Operand],
     ) -> Result<Self, AssembleError> {
-        Self::assemble_with(target, mnemonic, operands, Modifiers::default())
+        assembler::select_into(target, mnemonic.into(), operands, None, &mut [0; 15])
+            .map(|(i, _)| i)
     }
 
-    /// Selects a canonical encoding form matching the mnemonic, operands, modifiers and target.
-    #[inline]
-    pub fn assemble_with(
+    /// Selects a form that can reach the requested addresses from `ip`.
+    pub fn assemble_at(
         target: impl AssemblyTarget,
         mnemonic: impl Into<Assembly>,
         operands: &[Operand],
-        modifiers: Modifiers,
+        ip: u64,
     ) -> Result<Self, AssembleError> {
-        let mut buf = [0u8; 15];
-        assembler::select_into(target, mnemonic.into(), operands, modifiers, None, &mut buf)
-            .map(|(inst, _)| inst)
+        assembler::select_into(target, mnemonic.into(), operands, Some(ip), &mut [0; 15])
+            .map(|(i, _)| i)
     }
 
+    /// Recovers the mnemonic, stack width and modifiers for reassembly.
+    pub fn assembly(&self, bits: Bitness) -> Assembly {
+        self.code().assembly(bits).with_modifiers(self.modifiers())
+    }
     pub const fn code(&self) -> Code {
         self.header.code
     }

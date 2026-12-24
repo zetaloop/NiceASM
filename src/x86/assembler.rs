@@ -11,11 +11,12 @@ use super::{
 
 const _: () = assert!(OPERAND_SLOTS == 5);
 
-/// A mnemonic with an optional stack operand width for encoding selection.
+/// A mnemonic with its instruction modifiers and optional stack operand width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Assembly {
     pub mnemonic: Mnemonic,
     pub size: Option<Bitness>,
+    pub modifiers: Modifiers,
 }
 
 impl Assembly {
@@ -34,6 +35,7 @@ impl Assembly {
             return Some(Self {
                 mnemonic,
                 size: None,
+                modifiers: Modifiers::new(),
             });
         }
         let size = match name.as_bytes().last() {
@@ -54,16 +56,35 @@ impl From<Mnemonic> for Assembly {
         Self {
             mnemonic,
             size: None,
+            modifiers: Modifiers::new(),
         }
     }
 }
 
+impl Assembly {
+    pub const fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+    pub const fn with_size(mut self, size: Bitness) -> Self {
+        self.size = Some(size);
+        self
+    }
+}
 impl Mnemonic {
+    pub const fn with_modifiers(self, modifiers: Modifiers) -> Assembly {
+        Assembly {
+            mnemonic: self,
+            size: None,
+            modifiers,
+        }
+    }
     /// Selects the stack operand width independently of the immediate or displacement width.
     pub const fn with_size(self, size: Bitness) -> Assembly {
         Assembly {
             mnemonic: self,
             size: Some(size),
+            modifiers: Modifiers::new(),
         }
     }
 }
@@ -74,6 +95,7 @@ impl Code {
         Assembly {
             mnemonic: self.mnemonic(),
             size: assembly_size(self, bits),
+            modifiers: Modifiers::new(),
         }
     }
 }
@@ -146,7 +168,6 @@ pub(crate) fn select_into(
     target: impl AssemblyTarget,
     mnemonic: Assembly,
     operands: &[Operand],
-    modifiers: Modifiers,
     ip: Option<u64>,
     out: &mut [u8; 15],
 ) -> Result<(Instruction, usize), AssembleError> {
@@ -160,7 +181,6 @@ pub(crate) fn select_into(
         bits,
         mnemonic,
         operands,
-        modifiers,
         ip,
         out,
         accept.as_mut().map(|f| f as &mut Candidate<'_>),
@@ -206,7 +226,6 @@ impl Request {
     const fn new(
         request: Assembly,
         operands: &[Operand],
-        modifiers: Modifiers,
         ip: Option<u64>,
     ) -> Result<Self, InputError> {
         let m_idx = request.mnemonic.0 as usize;
@@ -272,7 +291,7 @@ impl Request {
         if invalid {
             return Err(InputError::Layout(instruction.header.layout));
         }
-        if let Err(e) = instruction.apply_modifiers(modifiers, memory.is_some()) {
+        if let Err(e) = instruction.apply_modifiers(request.modifiers, memory.is_some()) {
             return Err(InputError::Invalid(AssembleError::Operand(e)));
         }
         let ip = match ip {
@@ -553,13 +572,11 @@ pub(crate) fn select(
     bitness: Bitness,
     request: Assembly,
     operands: &[Operand],
-    modifiers: Modifiers,
     ip: Option<u64>,
     out: &mut [u8; 15],
     mut accept: Option<&mut Candidate<'_>>,
 ) -> Result<(Instruction, usize), AssembleError> {
-    let input =
-        Request::new(request, operands, modifiers, ip).map_err(|e| e.at(request, bitness))?;
+    let input = Request::new(request, operands, ip).map_err(|e| e.at(request, bitness))?;
     let mut selection = Selection::new(&input, bitness);
     let mut buf = Buffer::default();
     while let Some(choice) = selection.next(&mut buf) {
@@ -592,7 +609,7 @@ pub struct Template(pub(super) [Prepared; 3]);
 impl Assembly {
     #[doc(hidden)]
     pub const fn template(self, operands: &[Operand]) -> Template {
-        let input = Request::new(self, operands, Modifiers::new(), None);
+        let input = Request::new(self, operands, None);
         let modes = [Bitness::Bits16, Bitness::Bits32, Bitness::Bits64];
         let mut plans = [(Err(AssembleError::InvalidMnemonic), [0; 15]); 3];
         let mut i = 0;
@@ -616,25 +633,7 @@ pub fn assemble(
     operands: &[Operand],
     ip: u64,
 ) -> Result<Encoded, AssembleError> {
-    assemble_with(target, mnemonic, operands, Modifiers::default(), ip)
-}
-
-/// Selects the shortest canonical encoding with the requested modifiers at `ip`.
-pub fn assemble_with(
-    target: impl AssemblyTarget,
-    mnemonic: impl Into<Assembly>,
-    operands: &[Operand],
-    modifiers: Modifiers,
-    ip: u64,
-) -> Result<Encoded, AssembleError> {
     let mut buf = [0u8; 15];
-    let (_, len) = select_into(
-        target,
-        mnemonic.into(),
-        operands,
-        modifiers,
-        Some(ip),
-        &mut buf,
-    )?;
+    let (_, len) = select_into(target, mnemonic.into(), operands, Some(ip), &mut buf)?;
     Ok(Encoded::from_bytes(&buf[..len]))
 }

@@ -67,14 +67,14 @@ macro_rules! x86 {
                 None => break 'plan (target, None),
             }),*];
             op.resolve_address(&mut operands);
-            (target, Some((op, operands, op.template(&operands))))
+            (target, Some((operands, op.template(&operands))))
         }};
         let binding = *binding;
         $(let binding = if matches!(binding, $crate::x86::Binding::Target(_)) {
             $crate::x86::Binding::Target($crate::__niceasm!(@target x86 $labels $($dest)+))
         } else { binding };)?
         match data {
-            Some((op, args, template)) => $b.prepared(*op, args, binding, template),
+            Some((args, template)) => $b.prepared(&const { $crate::x86!(@name $op) }, args, binding, template),
             None => $b.displacement_error(),
         }
     }};
@@ -90,10 +90,8 @@ macro_rules! x86 {
             None => break 'instruction $b.displacement_error(),
         }),*];
         op.resolve_address(&mut operands);
-        break 'instruction $b.add_assembled(op, &operands, $crate::x86!(@mods $($mods)?), target)
+        break 'instruction $b.add_assembled(op $(.with_modifiers($mods))?, &operands, target)
     }};
-    (@mods) => { $crate::x86::Modifiers::default() };
-    (@mods $mods:expr) => { $mods };
     (@symbol () $($dest:tt)+) => { $crate::x86::Target::Address(0) };
     (@symbol $labels:tt $($dest:tt)+) => { $crate::__niceasm!(@target x86 $labels $($dest)+) };
     (@operand $dst:ident $labels:tt @$name:tt $($offset:tt)*) => {{

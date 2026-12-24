@@ -239,7 +239,7 @@ fn instruction<'a>(
     } else {
         None
     };
-    b.add_filtered(request, ops, mods, binding, filter);
+    b.add_filtered(request.with_modifiers(mods), ops, binding, filter);
     if let Some(Node::Error { .. }) = b.nodes.last() {
         return Err("cannot encode operands in this mode");
     }
