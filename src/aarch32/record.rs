@@ -196,6 +196,10 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    pub const fn isa(&self) -> Isa {
+        self.isa
+    }
+
     pub const fn position(&self) -> usize {
         self.position
     }

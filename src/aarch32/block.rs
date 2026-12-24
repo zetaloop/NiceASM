@@ -197,6 +197,28 @@ enum Node {
     Error(BlockErrorKind, Option<Target>),
 }
 
+/// Pass an [`Isa`] to start outside an IT block, or an [`ItState`] to resume Thumb code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntryState {
+    A32,
+    T32(ItState),
+}
+
+impl From<Isa> for EntryState {
+    fn from(isa: Isa) -> Self {
+        match isa {
+            Isa::A32 => Self::A32,
+            Isa::T32 => Self::T32(ItState::default()),
+        }
+    }
+}
+
+impl From<ItState> for EntryState {
+    fn from(state: ItState) -> Self {
+        Self::T32(state)
+    }
+}
+
 type Select = fn(&mut Block<'_>, &dyn cpu::Target, Assembly, &[Operand], Option<Target>);
 
 /// One instruction stream. Interworking transfers can reference other blocks.
@@ -215,12 +237,16 @@ pub struct Block<'a> {
 }
 
 impl<'a> Block<'a> {
-    pub fn new(isa: Isa) -> Self {
+    pub fn new(entry: impl Into<EntryState>) -> Self {
+        let (isa, state) = match entry.into() {
+            EntryState::A32 => (Isa::A32, ItState::default()),
+            EntryState::T32(state) => (Isa::T32, state),
+        };
         Self {
             cpu: None,
             isa,
-            entry: ItState::default(),
-            state: ItState::default(),
+            entry: state,
+            state,
             aligned_in_it: false,
             alternatives: Vec::new(),
             nodes: Vec::new(),
@@ -231,14 +257,14 @@ impl<'a> Block<'a> {
     }
 
     /// Creates an instruction stream whose assembly requests use `cpu` as their hardware target.
-    pub fn with_cpu(isa: Isa, cpu: &'a (dyn cpu::Target + Sync)) -> Self {
+    pub fn with_cpu(entry: impl Into<EntryState>, cpu: &'a (dyn cpu::Target + Sync)) -> Self {
         Self {
             cpu: Some((cpu, |block, cpu, request, ops, target| {
                 alias::filtered(Some(cpu), |filter| {
                     block.select(request, ops, target, filter);
                 });
             })),
-            ..Self::new(isa)
+            ..Self::new(entry)
         }
     }
 
@@ -246,13 +272,13 @@ impl<'a> Block<'a> {
         (self.nodes.len(), &mut self.sources)
     }
 
-    /// Starts a Thumb fragment with the supplied entry ITSTATE.
-    pub fn thumb(state: ItState) -> Self {
-        Self {
-            entry: state,
-            state,
-            ..Self::new(Isa::T32)
-        }
+    pub const fn isa(&self) -> Isa {
+        self.isa
+    }
+
+    /// The IT state used to select the next instruction. Alignment can insert NOPs during layout, so use [`BlockLayout::exit_it_state`] when continuing at the final address.
+    pub const fn it_state(&self) -> ItState {
+        self.state
     }
 
     pub fn clear(&mut self) {
@@ -621,7 +647,7 @@ impl<'a> Block<'a> {
             return Self::new(Isa::A32);
         }
         if let Some(record) = first.record() {
-            return Self::thumb(record.it_state());
+            return Self::new(record.it_state());
         }
         let mut block = Self::new(Isa::T32);
         if first.instruction().slot == ItSlot::Outside {
@@ -630,14 +656,14 @@ impl<'a> Block<'a> {
         if let Some(state) =
             ItState::recover(entries.iter().map(|e| e.entry().1.instruction().slot))
         {
-            return Self::thumb(state);
+            return Self::new(state);
         }
         block.error(BlockErrorKind::ItState, None);
         block
     }
 
     /// Infers the initial IT state from the first record or from the remaining IT slots.
-    /// If a sequence of `Instruction` values starts and ends inside an IT block, the remaining slots may be unknown. In that case, pass the initial state to [`Self::thumb`] and append the instructions with [`Self::extend_from_slice`].
+    /// If the sequence starts and ends inside an IT block, the instructions alone may leave some slots unknown. Pass the initial [`ItState`] to [`Self::new`] and append the instructions with [`Self::extend_from_slice`].
     pub fn from_entries(entries: &[impl BlockEntry]) -> (Self, Vec<Label>) {
         let mut block = Self::start(entries);
         let labels = block.extend_from_slice(entries);

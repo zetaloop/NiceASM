@@ -32,8 +32,8 @@ crate::format::mnemonic_display!();
 use alias::Binding;
 pub use alias::{Assembly, AssemblyTarget, Preferred, ThumbWidth, assemble};
 pub use block::{
-    Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, EntryMap, Label,
-    Target, encode_blocks, relocate, relocate_blocks, relocate_into,
+    Block, BlockEntry, BlockError, BlockErrorKind, BlockInput, BlockLayout, EntryMap, EntryState,
+    Label, Target, encode_blocks, relocate, relocate_blocks, relocate_into,
 };
 use core::fmt;
 pub use cpu::Requirements;

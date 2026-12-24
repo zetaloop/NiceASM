@@ -7,8 +7,11 @@ pub use crate::text::ParseError;
 use crate::text::{self, Output, integer, number, word};
 use alloc::vec::Vec;
 
-pub fn parse(isa: Isa, source: &str) -> Result<Block<'static>, ParseError> {
-    let mut block = Block::new(isa);
+pub fn parse(
+    entry: impl Into<super::EntryState>,
+    source: &str,
+) -> Result<Block<'static>, ParseError> {
+    let mut block = Block::new(entry);
     block.append_text(source)?;
     Ok(block)
 }
