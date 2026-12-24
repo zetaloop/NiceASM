@@ -280,8 +280,11 @@ impl<'a> Block<'a> {
         Ok(self)
     }
 
-    pub(super) fn assembly_error(&self) -> bool {
-        matches!(self.nodes.last(), Some(Node::Error(..)))
+    pub(super) fn assembly_error(&self) -> Option<Error> {
+        match self.nodes.last() {
+            Some(Node::Error(BlockErrorKind::Encode(e), _)) => Some(*e),
+            _ => None,
+        }
     }
 
     pub fn label(&mut self) -> Label {

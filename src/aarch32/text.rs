@@ -3,7 +3,8 @@ use super::{
     Assembly, Block, FloatImm, Isa, Memory, Mnemonic, Offset, Operand, Psr, Register, Shift,
     ShiftKind, VReg,
 };
-pub use crate::text::ParseError;
+pub use crate::text::ParseErrorKind;
+pub type ParseError = crate::text::ParseError<super::Error>;
 use crate::text::{self, Output, integer, number, word};
 use alloc::vec::Vec;
 
@@ -18,10 +19,10 @@ pub fn parse(
 
 pub(super) fn append(block: &mut Block, isa: Isa, source: &str) -> Result<(), ParseError> {
     let mut ops = Vec::new();
-    text::append(block, source, |block, symbols, name, mut args| {
+    text::append(block, source, |block, symbols, name, mut args, at| {
         if name.starts_with('.') {
             let [value] = args else {
-                return Err("expected one instruction word");
+                return Err("expected one instruction word".into());
             };
             let raw = integer(value)
                 .and_then(|n| u32::try_from(n).ok())
@@ -34,12 +35,12 @@ pub(super) fn append(block: &mut Block, isa: Isa, source: &str) -> Result<(), Pa
             } else if isa == Isa::T32 && name.eq_ignore_ascii_case(".inst.n") {
                 Encoding::thumb(raw)
             } else {
-                return Err("unknown directive");
+                return Err("unknown directive".into());
             };
             if encoding != Encoding::Arm
                 && (encoding == Encoding::Wide) != name.eq_ignore_ascii_case(".inst.w")
             {
-                return Err("incorrect Thumb width");
+                return Err("incorrect Thumb width".into());
             }
             block.raw(encoding, raw);
             return Ok(());
@@ -61,6 +62,7 @@ pub(super) fn append(block: &mut Block, isa: Isa, source: &str) -> Result<(), Pa
             }
             while let Some((&arg, rest)) = args.split_first() {
                 args = rest;
+                *at = arg;
                 let operand = if arg.starts_with('[') {
                     let post = if rest.first().is_some_and(|s| !s.starts_with('{')) {
                         args = &[];
@@ -117,10 +119,11 @@ pub(super) fn append(block: &mut Block, isa: Isa, source: &str) -> Result<(), Pa
                     target = Some(symbols.target(arg, || block.here())?);
                     Operand::Address(0)
                 } else {
-                    return Err("invalid operand");
+                    return Err("invalid operand".into());
                 };
                 ops.push(operand);
             }
+            *at = name;
             request.resolve_address(&mut ops).ok_or("invalid address")?;
             if let Some(label) = target {
                 block.emit_target(request, &ops, label);
@@ -128,8 +131,8 @@ pub(super) fn append(block: &mut Block, isa: Isa, source: &str) -> Result<(), Pa
                 block.emit(request, &ops);
             }
         }
-        if block.assembly_error() {
-            return Err("cannot encode operands in this mode");
+        if let Some(error) = block.assembly_error() {
+            return Err(ParseErrorKind::Assembly(error));
         }
         Ok(())
     })

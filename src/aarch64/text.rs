@@ -5,7 +5,8 @@ use super::{
     PstateField, RegList, RegOperand, Register, SliceDirection, SysOp, SysReg, Target, Tile,
     TileMask, VectorCount, Zt0, generated,
 };
-pub use crate::text::ParseError;
+pub use crate::text::ParseErrorKind;
+pub type ParseError = crate::text::ParseError<super::Error>;
 use crate::text::{self, Output, Symbols, integer, number, word};
 use alloc::vec::Vec;
 
@@ -17,10 +18,10 @@ pub fn parse(source: &str) -> Result<Block<'static>, ParseError> {
 
 pub(super) fn append(block: &mut Block, source: &str) -> Result<(), ParseError> {
     let mut operands = Vec::new();
-    text::append(block, source, |block, labels, name, args| {
+    text::append(block, source, |block, labels, name, args, at| {
         if name.eq_ignore_ascii_case(".inst") {
             let [value] = args else {
-                return Err("expected one instruction word");
+                return Err("expected one instruction word".into());
             };
             let raw = integer(value)
                 .and_then(|n| u32::try_from(n).ok())
@@ -29,17 +30,18 @@ pub(super) fn append(block: &mut Block, source: &str) -> Result<(), ParseError> 
             return Ok(());
         }
         operands.clear();
-        instruction(block, labels, name, args, &mut operands)
+        instruction(block, labels, name, args, &mut operands, at)
     })
 }
 
-fn instruction(
+fn instruction<'a>(
     block: &mut Block,
     labels: &Symbols,
-    name: &str,
-    mut args: &[&str],
+    name: &'a str,
+    mut args: &[&'a str],
     ops: &mut Vec<Operand>,
-) -> text::Result<()> {
+    at: &mut &'a str,
+) -> Result<(), ParseErrorKind<super::Error>> {
     let op = if let Some((base, suffix)) = name.split_once('.') {
         let op = Mnemonic::from_name(base).ok_or("unknown instruction")?;
         ops.push(
@@ -56,6 +58,7 @@ fn instruction(
     let mut punctuation = u16::from(name.contains('.'));
     while let Some((&arg, rest)) = args.split_first() {
         args = rest;
+        *at = arg;
         let (kind, amount) = word(arg);
         if kind.eq_ignore_ascii_case("mul") && !amount.is_empty() && rest.is_empty() {
             ops.push(Operand::Immediate(
@@ -78,7 +81,7 @@ fn instruction(
         {
             let shift = ops.len() * 2;
             if shift >= 8 {
-                return Err("unexpected writeback");
+                return Err("unexpected writeback".into());
             }
             let value = if let Some(r) = r.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
                 punctuation |= 2 << shift;
@@ -103,12 +106,12 @@ fn instruction(
             let offset = parts.next();
             let modifier = parts.next();
             if parts.next().is_some() {
-                return Err("too many address terms");
+                return Err("too many address terms".into());
             }
             let mem = if let Some(s) = offset {
                 let off = if let Some(label) = lo12(s) {
                     if pre || modifier.is_some() {
-                        return Err("invalid page offset");
+                        return Err("invalid page offset".into());
                     }
                     low = Some(label);
                     Offset::from(0)
@@ -129,7 +132,7 @@ fn instruction(
             mem.into()
         } else if let Some(label) = lo12(arg) {
             if op != Mnemonic::ADD || !rest.is_empty() {
-                return Err("invalid page offset");
+                return Err("invalid page offset".into());
             }
             low = Some(label);
             Operand::Immediate(0)
@@ -137,7 +140,7 @@ fn instruction(
             && arg.starts_with('#')
         {
             let [crn, crm, op2, tail @ ..] = args else {
-                return Err("incomplete system operation");
+                return Err("incomplete system operation".into());
             };
             args = tail;
             let cr = |s: &str| {
@@ -160,7 +163,7 @@ fn instruction(
             let body = body.trim();
             if tail.is_empty() && (body.eq_ignore_ascii_case("zt0") || body.contains('[')) {
                 if !ops.is_empty() {
-                    return Err("unexpected group");
+                    return Err("unexpected group".into());
                 }
                 punctuation |= 1 << 9;
                 slice(body)?
@@ -191,14 +194,13 @@ fn instruction(
         };
         ops.push(operand);
     }
+    *at = name;
     op.resolve_address(ops);
-    let inst = block
-        .assemble(op, ops)
-        .map_err(|_| "cannot encode operands")?;
+    let inst = block.assemble(op, ops).map_err(ParseErrorKind::Assembly)?;
     let flags = inst.code().format_flags();
     let multiplier = flags & 1 << 10 != 0 && ops.len() == inst.code().slots().len();
     if flags & 0x3ff != punctuation & 0x3ff || multiplier != (punctuation & 1 << 10 != 0) {
-        return Err("invalid condition, grouping or writeback");
+        return Err("invalid condition, grouping or writeback".into());
     }
     if let Some(expr) = low {
         let t = if let Some(n) = number(expr) {
@@ -212,8 +214,8 @@ fn instruction(
     } else {
         block.push(inst);
     }
-    if block.assembly_error() {
-        return Err("cannot encode operands");
+    if let Some(error) = block.assembly_error() {
+        return Err(ParseErrorKind::Assembly(error));
     }
     Ok(())
 }

@@ -3,11 +3,23 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseError {
+pub struct ParseError<E> {
     pub line: usize,
-    /// One-based byte column of the statement or label.
+    /// One-based byte column of the statement, operand or label.
     pub column: usize,
-    pub message: &'static str,
+    pub kind: ParseErrorKind<E>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseErrorKind<E> {
+    Syntax(&'static str),
+    Assembly(E),
+}
+
+impl<E> From<&'static str> for ParseErrorKind<E> {
+    fn from(message: &'static str) -> Self {
+        Self::Syntax(message)
+    }
 }
 
 /// One-based location of an assembly statement supplied to a block.
@@ -48,13 +60,24 @@ impl SourceMap {
     }
 }
 
-impl fmt::Display for ParseError {
+impl<E: fmt::Display> fmt::Display for ParseError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}:{}: {}", self.line, self.column, self.message)
+        write!(f, "line {}:{}: ", self.line, self.column)?;
+        match &self.kind {
+            ParseErrorKind::Syntax(msg) => f.write_str(msg),
+            ParseErrorKind::Assembly(e) => fmt::Display::fmt(e, f),
+        }
     }
 }
 
-impl core::error::Error for ParseError {}
+impl<E: core::error::Error + 'static> core::error::Error for ParseError<E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match &self.kind {
+            ParseErrorKind::Assembly(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 pub(crate) type Result<T> = core::result::Result<T, &'static str>;
 
@@ -217,16 +240,22 @@ output!(crate::aarch64::Block<'_>, u64, "//", true);
 #[cfg(feature = "aarch32")]
 output!(crate::aarch32::Block<'_>, u32, "@", true);
 
-pub(crate) fn append<B: Output>(
+pub(crate) fn append<'a, B: Output, E>(
     block: &mut B,
-    source_text: &str,
-    mut instruction: impl FnMut(&mut B, &Symbols<'_, B::Ip>, &str, &[&str]) -> Result<()>,
-) -> core::result::Result<(), ParseError> {
+    source_text: &'a str,
+    mut instruction: impl FnMut(
+        &mut B,
+        &Symbols<'_, B::Ip>,
+        &'a str,
+        &[&'a str],
+        &mut &'a str,
+    ) -> core::result::Result<(), ParseErrorKind<E>>,
+) -> core::result::Result<(), ParseError<E>> {
     let (_, locations) = block.locations();
     locations.fragment = locations.fragment.checked_add(1).ok_or(ParseError {
         line: 1,
         column: 1,
-        message: "too many sources",
+        kind: ParseErrorKind::Syntax("too many sources"),
     })?;
     let checkpoint = locations.entries.len();
     let result = parse(block, source_text, &mut instruction);
@@ -236,11 +265,17 @@ pub(crate) fn append<B: Output>(
     result
 }
 
-fn parse<B: Output>(
+fn parse<'a, B: Output, E>(
     block: &mut B,
-    source_text: &str,
-    instruction: &mut impl FnMut(&mut B, &Symbols<'_, B::Ip>, &str, &[&str]) -> Result<()>,
-) -> core::result::Result<(), ParseError> {
+    source_text: &'a str,
+    instruction: &mut impl FnMut(
+        &mut B,
+        &Symbols<'_, B::Ip>,
+        &'a str,
+        &[&'a str],
+        &mut &'a str,
+    ) -> core::result::Result<(), ParseErrorKind<E>>,
+) -> core::result::Result<(), ParseError<E>> {
     let mut symbols = Symbols::default();
     let lines = source_text.lines().enumerate().map(|(i, raw)| {
         let line = raw.split_once(B::COMMENT).map_or(raw, |(before, _)| before);
@@ -258,8 +293,8 @@ fn parse<B: Output>(
             let mut text = raw.trim_start();
             let error = |text: &str, message| ParseError {
                 line,
-                column: raw.len() - text.len() + 1,
-                message,
+                column: text.as_ptr() as usize - raw.as_ptr() as usize + 1,
+                kind: ParseErrorKind::Syntax(message),
             };
             while may_define_labels && let Some((name, rest)) = definition(text) {
                 if scan {
@@ -287,7 +322,7 @@ fn parse<B: Output>(
                     bytes.push(
                         integer(arg)
                             .and_then(|v| u8::try_from(v).ok())
-                            .ok_or_else(|| fail("invalid byte"))?,
+                            .ok_or_else(|| error(arg, "invalid byte"))?,
                     );
                 }
                 block.bytes(&bytes);
@@ -304,7 +339,12 @@ fn parse<B: Output>(
                     .ok_or_else(|| fail("invalid alignment"))?;
                 block.align(value);
             } else {
-                instruction(block, &symbols, name, &args).map_err(fail)?;
+                let mut at = name;
+                instruction(block, &symbols, name, &args, &mut at).map_err(|kind| ParseError {
+                    line,
+                    column: at.as_ptr() as usize - raw.as_ptr() as usize + 1,
+                    kind,
+                })?;
             }
             let (end, locations) = block.locations();
             let location = SourceLocation {

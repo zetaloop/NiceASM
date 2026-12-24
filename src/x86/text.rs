@@ -8,7 +8,8 @@ use super::{
     formatter::FMT_MOFFS,
     generated::{FMT_FLAGS, implicit_osz},
 };
-pub use crate::text::ParseError;
+pub use crate::text::ParseErrorKind;
+pub type ParseError = crate::text::ParseError<super::AssembleError>;
 use crate::text::{self, Output, Symbols, integer, number, terms, word};
 use alloc::vec::Vec;
 
@@ -20,9 +21,9 @@ pub fn parse(bitness: Bitness, source: &str) -> Result<Block, ParseError> {
 
 pub(super) fn append(block: &mut Block, source: &str) -> Result<(), ParseError> {
     let mut ops = Vec::new();
-    text::append(block, source, |b, labels, op, args| {
+    text::append(block, source, |b, labels, op, args, at| {
         ops.clear();
-        instruction(b, labels, op, args, &mut ops)
+        instruction(b, labels, op, args, &mut ops, at)
     })
 }
 
@@ -32,7 +33,8 @@ fn instruction<'a>(
     mut name: &'a str,
     args: &[&'a str],
     ops: &mut Vec<Operand>,
-) -> text::Result<()> {
+    at: &mut &'a str,
+) -> Result<(), ParseErrorKind<super::AssembleError>> {
     let mut mods = Modifiers::new();
     let mut binding = Binding::Operand;
     let mut size = None;
@@ -93,7 +95,7 @@ fn instruction<'a>(
                 });
                 Mnemonic::JMP.into()
             }
-            _ => return Err("unknown instruction"),
+            _ => return Err("unknown instruction".into()),
         }
     };
     if word(first).0.eq_ignore_ascii_case("far") {
@@ -112,19 +114,20 @@ fn instruction<'a>(
                     "sf" => 4,
                     "zf" => 2,
                     "cf" => 1,
-                    _ => return Err("unknown flag"),
+                    _ => return Err("unknown flag".into()),
                 };
             }
         }
         first = rest.trim_start();
     }
     if first.is_empty() && args.len() > 1 {
-        return Err("missing operand");
+        return Err("missing operand".into());
     }
     for a in core::iter::once(first)
         .filter(|a| !a.is_empty())
         .chain(args.iter().skip(1).copied())
     {
+        *at = a;
         let (plain, mut decorators) = a.split_at(a.find('{').unwrap_or(a.len()));
         let plain = plain.trim_end();
         if !plain.is_empty() {
@@ -133,7 +136,7 @@ fn instruction<'a>(
                 mem.address_size = mods.address_size.take();
                 if mods.segment != Register::INVALID {
                     if mem.segment != Register::INVALID {
-                        return Err("duplicate segment");
+                        return Err("duplicate segment".into());
                     }
                     mem.segment = core::mem::take(&mut mods.segment);
                 }
@@ -156,7 +159,7 @@ fn instruction<'a>(
                 binding = Binding::Target(labels.target(plain, || b.here())?);
                 Operand::Branch(0)
             } else {
-                return Err("invalid operand");
+                return Err("invalid operand".into());
             };
             ops.push(operand);
         }
@@ -200,15 +203,16 @@ fn instruction<'a>(
                 {
                     mods.mask = Some(k)
                 }
-                _ => return Err("invalid operand modifier"),
+                _ => return Err("invalid operand modifier".into()),
             }
             decorators = rest.trim_start();
         }
     }
+    *at = name;
     request.resolve_address(ops);
     let filter: Option<fn(Code, Bitness) -> bool> = if let Some(width) = size {
         if request.size.is_some() || absolute {
-            return Err("conflicting width");
+            return Err("conflicting width".into());
         }
         if request.mnemonic.accepts_size(width) {
             request.size = Some(width);
@@ -222,7 +226,7 @@ fn instruction<'a>(
         {
             Some(implicit_osz)
         } else {
-            return Err("invalid operand width");
+            return Err("invalid operand width".into());
         }
     } else if absolute {
         Some(|code, _| code == Code::MOV_GPR64_IMM64 || FMT_FLAGS[code.0 as usize] & FMT_MOFFS != 0)
@@ -240,8 +244,12 @@ fn instruction<'a>(
         None
     };
     b.add_filtered(request.with_modifiers(mods), ops, binding, filter);
-    if let Some(Node::Error { .. }) = b.nodes.last() {
-        return Err("cannot encode operands in this mode");
+    if let Some(Node::Error { kind, .. }) = b.nodes.last() {
+        return Err(match *kind {
+            super::BlockErrorKind::Assemble(e) => ParseErrorKind::Assembly(e),
+            super::BlockErrorKind::Encode(e) => ParseErrorKind::Assembly(e.into()),
+            _ => unreachable!(),
+        });
     }
     Ok(())
 }
