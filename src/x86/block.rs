@@ -4,7 +4,7 @@ use core::{fmt, iter::StepBy, mem, ops::Range};
 pub use crate::label::{EntryMap, Label, Target};
 
 use super::assembler::{self, AssembleError, Assembly, AssemblyTarget};
-use super::cpu::Features;
+use super::cpu::Captured;
 use super::decoder::AddressField;
 use super::encoder::{
     self, EncodeError,
@@ -625,7 +625,7 @@ impl Widths<'_> {
 #[derive(Clone)]
 pub struct Block {
     bitness: Bitness,
-    features: Features,
+    features: Captured,
     pub far_branch: FarBranch,
     /// Uses 32-bit label and continuation offsets for a 16-bit block even when its base is below 64 KiB.
     pub wide_ip: bool,
@@ -640,7 +640,7 @@ pub struct Block {
 
 impl Block {
     pub fn new(bitness: Bitness) -> Self {
-        Self::with_features(bitness, Features::default())
+        Self::with_features(bitness, Captured::default())
     }
 
     /// Captures the CPU capabilities once for instruction selection and layout.
@@ -649,10 +649,10 @@ impl Block {
     }
 
     fn for_target(target: impl AssemblyTarget) -> Self {
-        Self::with_features(target.bitness(), Features::capture(&target))
+        Self::with_features(target.bitness(), Captured::capture(&target))
     }
 
-    fn with_features(bitness: Bitness, features: Features) -> Self {
+    fn with_features(bitness: Bitness, features: Captured) -> Self {
         Self {
             bitness,
             features,
@@ -2232,7 +2232,7 @@ pub fn relocate_blocks<E: BlockEntry>(
     far_branch: FarBranch,
 ) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
     let bitness = target.bitness();
-    let features = Features::capture(&target);
+    let features = Captured::capture(&target);
     let mut map = EntryMap::with_capacity(blocks.iter().map(|(list, _)| list.len()).sum());
     let mut built = Vec::with_capacity(blocks.len());
     for (i, &(list, _)) in blocks.iter().enumerate() {

@@ -258,7 +258,7 @@ impl SysReg {
 
 /// The execution effects of a concrete instruction.
 #[derive(Debug, Clone, Copy)]
-pub struct Effects<'a, V = (), C: ?Sized = fn(Feature) -> Option<bool>> {
+pub struct Effects<'a, V = (), C: ?Sized = cpu::Profile> {
     instruction: &'a Instruction,
     env: Environment,
     values: V,
@@ -422,6 +422,14 @@ impl<'a, V: RegisterValues, C: cpu::Target + ?Sized> Effects<'a, V, C> {
             values: self.values,
             cpu: Some(target),
         }
+    }
+
+    /// Borrows the register values from before the instruction executes.
+    pub fn with_snapshot<'b, R: RegisterValues + ?Sized>(
+        self,
+        values: &'b R,
+    ) -> Effects<'a, Snapshot<impl Fn(RegisterInput) -> Option<u64> + Copy + 'b>, C> {
+        self.with_registers(move |input| values.read(input))
     }
 
     /// `read` supplies register values from before the instruction executes. Return `None` for an unknown value.

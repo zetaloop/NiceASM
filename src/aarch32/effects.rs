@@ -181,7 +181,7 @@ pub(super) enum Original {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Effects<'a, V = (), C: ?Sized = fn(super::Feature) -> Option<bool>> {
+pub struct Effects<'a, V = (), C: ?Sized = cpu::Profile> {
     instruction: &'a Instruction,
     env: Environment,
     pub(super) original: Original,
@@ -284,6 +284,14 @@ impl<'a, V: RegisterValues, C: ?Sized> Effects<'a, V, C> {
     pub fn with_env(mut self, env: impl Into<Environment>) -> Self {
         self.env = env.into().effective();
         self
+    }
+
+    /// Borrows the register values from before the instruction executes.
+    pub fn with_snapshot<'b, R: RegisterValues + ?Sized>(
+        self,
+        values: &'b R,
+    ) -> Effects<'a, Snapshot<impl Fn(RegisterInput) -> Option<u32> + Copy + 'b>, C> {
+        self.with_registers(move |input| values.read(input))
     }
 
     pub fn with_registers<F: Fn(RegisterInput) -> Option<u32>>(

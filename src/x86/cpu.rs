@@ -30,9 +30,23 @@ impl Feature {
 pub trait Target {
     fn feature(&self, feature: Feature) -> Option<bool>;
 }
-impl<F: Fn(Feature) -> Option<bool>> Target for F {
+#[derive(Clone, Copy, Debug)]
+pub struct Features<F>(F);
+
+/// Uses the supplied answers directly, including unknown features.
+pub const fn features<F: Fn(Feature) -> Option<bool>>(read: F) -> Features<F> {
+    Features(read)
+}
+
+impl<T: Target + ?Sized> Target for &T {
     fn feature(&self, f: Feature) -> Option<bool> {
-        self(f)
+        T::feature(*self, f)
+    }
+}
+
+impl<F: Fn(Feature) -> Option<bool>> Target for Features<F> {
+    fn feature(&self, f: Feature) -> Option<bool> {
+        (self.0)(f)
     }
 }
 
@@ -106,8 +120,8 @@ fn test(f: Feature, read: &impl Fn(u32, u32, Register) -> Option<u32>) -> Option
 }
 
 /// Resolves hardware features using the supplied CPUID register values.
-pub fn cpuid(read: impl Fn(u32, u32, Register) -> Option<u32>) -> impl Fn(Feature) -> Option<bool> {
-    move |f| match f {
+pub fn cpuid(read: impl Fn(u32, u32, Register) -> Option<u32>) -> impl Target {
+    features(move |f| match f {
         Feature::PREFETCH => {
             if !amd(&read)? {
                 return Some(false);
@@ -129,37 +143,37 @@ pub fn cpuid(read: impl Fn(u32, u32, Register) -> Option<u32>) -> impl Fn(Featur
             super::environment::and(test(Feature::SEP, &read), test(Feature::INTEL64, &read))
         }
         _ => test(f, &read),
-    }
+    })
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Features {
+pub(crate) struct Captured {
     known: [u64; WORDS],
     present: [u64; WORDS],
     check: Option<EncodingCheck>,
 }
 
-type EncodingCheck = fn(&Features, Bitness, Code, &[u8]) -> bool;
+type EncodingCheck = fn(&Captured, Bitness, Code, &[u8]) -> bool;
 
-impl Features {
+impl Captured {
     pub fn capture(target: &impl super::AssemblyTarget) -> Self {
-        let mut features = Self::default();
+        let mut result = Self::default();
         if let Some(read) = target.cpu() {
             // Taking the function address here keeps CPU tables out of unconstrained consumers.
-            features.check = Some(|features, bits, code, raw| {
+            result.check = Some(|captured, bits, code, raw| {
                 super::encoder::encoding_requirements(bits, code, raw)
-                    .supported_by(&|f| features.read(f))
+                    .supported_by(&features(|f| captured.read(f)))
                     == Some(true)
             });
             for f in Feature::all() {
                 if let Some(value) = read.feature(f) {
                     let i = usize::from(f.0);
-                    features.known[i / 64] |= 1 << (i % 64);
-                    features.present[i / 64] |= u64::from(value) << (i % 64);
+                    result.known[i / 64] |= 1 << (i % 64);
+                    result.present[i / 64] |= u64::from(value) << (i % 64);
                 }
             }
         }
-        features
+        result
     }
 
     pub fn active(&self) -> bool {

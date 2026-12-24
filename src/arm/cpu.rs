@@ -88,9 +88,19 @@ pub struct Resources<T, F>(pub(crate) T, pub(crate) F);
 #[derive(Clone, Copy)]
 pub struct Registers<T, F>(pub(crate) T, pub(crate) F);
 
+#[derive(Clone, Copy, Debug)]
+pub struct Features<F>(pub(crate) F);
+
+/// Uses the supplied answers directly, including unknown features.
+pub const fn features<F: Fn(Feature) -> Option<bool>>(read: F) -> Features<F> {
+    Features(read)
+}
+
 macro_rules! target {
     () => {
-        pub use $crate::arm::cpu::{Profile, Registers, Resources, baseline, exact};
+        pub use $crate::arm::cpu::{
+            Features, Profile, Registers, Resources, baseline, exact, features,
+        };
 
         /// Hardware capabilities, independent of the current execution context.
         pub trait Target {
@@ -113,9 +123,20 @@ macro_rules! target {
             }
         }
 
-        impl<F: Fn(Feature) -> Option<bool>> Target for F {
+        impl<T: Target + ?Sized> Target for &T {
+            fn feature(&self, f: Feature) -> Option<bool> {
+                T::feature(*self, f)
+            }
+            fn register(&self, r: SysReg) -> Option<u64> {
+                T::register(*self, r)
+            }
+            fn resource(&self, c: Code, r: SysReg) -> Option<bool> {
+                T::resource(*self, c, r)
+            }
+        }
+        impl<F: Fn(Feature) -> Option<bool>> Target for Features<F> {
             fn feature(&self, feature: Feature) -> Option<bool> {
-                self(feature)
+                (self.0)(feature)
             }
         }
 

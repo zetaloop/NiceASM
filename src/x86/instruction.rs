@@ -511,6 +511,14 @@ impl<'a, V> Effects<'a, V> {
         }
     }
 
+    /// Borrows the register values from before the instruction executes.
+    pub fn with_snapshot<'b, R: RegisterValues + ?Sized>(
+        self,
+        values: &'b R,
+    ) -> Effects<'a, Snapshot<impl Fn(RegisterInput) -> Option<u64> + Copy + 'b>> {
+        self.with_registers(move |input| values.read(input))
+    }
+
     /// Supplies known pre-instruction values. Unknown inputs retain their possible effects.
     #[inline]
     pub fn with_registers<F: Fn(RegisterInput) -> Option<u64>>(
