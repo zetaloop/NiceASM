@@ -113,6 +113,12 @@ impl Record {
     }
 
     pub fn encode(&self, ip: u32) -> Result<Encoded, Error> {
+        if ip != self.ip && self.inst.bx_pc() {
+            let target = self.inst.branch_at(ip).ok_or(Error::Alignment)?;
+            if self.branch_target() != Some(target) {
+                return Err(Error::Displacement);
+            }
+        }
         if ip == self.ip || self.inst.code.relative().is_none() {
             return Ok(self.raw);
         }

@@ -1,7 +1,9 @@
 use alloc::{vec, vec::Vec};
 use core::{fmt, ops::Range};
 
-pub use crate::label::{EntryMap, Label, Target};
+pub use crate::label::EntryMap;
+pub type Label = crate::label::Label<u64>;
+pub type Target = crate::label::Target<u64>;
 
 use super::{
     Code, Error, Instruction, Mnemonic, Operand, Record, Relative, Slot, cpu, memory::OffsetForm,
@@ -283,7 +285,7 @@ impl<'a> Block<'a> {
     }
 
     pub fn label(&mut self) -> Label {
-        let label = Label(self.labels);
+        let label = Label::new(self.labels);
         self.labels += 1;
         label
     }

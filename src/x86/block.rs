@@ -1,7 +1,9 @@
 use alloc::{vec, vec::Vec};
 use core::{fmt, iter::StepBy, mem, ops::Range};
 
-pub use crate::label::{EntryMap, Label, Target};
+pub use crate::label::EntryMap;
+pub type Label = crate::label::Label<u64>;
+pub type Target = crate::label::Target<u64>;
 
 use super::assembler::{self, AssembleError, Assembly, AssemblyTarget};
 use super::cpu::Captured;
@@ -804,7 +806,7 @@ impl Block {
             let base_lbl = self.labels.len();
             self.labels.resize(base_lbl + entries.len(), None);
             let labels: Vec<Label> = (base_lbl..base_lbl + entries.len())
-                .map(|id| Label(id as u32))
+                .map(|id| Label::new(id as u32))
                 .collect();
             for (entry, &label) in entries.iter().zip(&labels) {
                 let (_, input) = entry.entry();
@@ -869,7 +871,7 @@ impl Block {
     pub fn label(&mut self) -> Label {
         let id = self.labels.len() as u32;
         self.labels.push(None);
-        Label(id)
+        Label::new(id)
     }
 
     fn current_pos(&self) -> (u32, u32) {

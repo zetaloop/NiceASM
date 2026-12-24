@@ -99,14 +99,14 @@ fn definition(s: &str) -> Option<(&str, &str)> {
 }
 
 #[derive(Default)]
-pub(crate) struct Symbols<'a>(BTreeMap<&'a str, Label>);
+pub(crate) struct Symbols<'a, A = u64>(BTreeMap<&'a str, Label<A>>);
 
-impl Symbols<'_> {
-    pub(crate) fn named(&self, name: &str) -> Result<Label> {
+impl<A: Copy> Symbols<'_, A> {
+    pub(crate) fn named(&self, name: &str) -> Result<Label<A>> {
         self.0.get(name).copied().ok_or("unknown label")
     }
 
-    pub(crate) fn target(&self, expr: &str, here: impl FnOnce() -> Label) -> Result<Target> {
+    pub(crate) fn target(&self, expr: &str, here: impl FnOnce() -> Label<A>) -> Result<Target<A>> {
         let expr = expr.strip_prefix('@').unwrap_or(expr);
         let (name, offset) = expr.split_at(expr.find(['+', '-']).unwrap_or(expr.len()));
         let name = name.trim_end();
@@ -170,11 +170,12 @@ fn arguments<'a>(s: &'a str, args: &mut Vec<&'a str>, stack: &mut Vec<u8>) -> Re
 }
 
 pub(crate) trait Output {
+    type Ip: Copy + Default;
     const COMMENT: &'static str;
     const POWER_ALIGN: bool;
-    fn label(&mut self) -> Label;
-    fn place(&mut self, label: Label);
-    fn here(&mut self) -> Label {
+    fn label(&mut self) -> Label<Self::Ip>;
+    fn place(&mut self, label: Label<Self::Ip>);
+    fn here(&mut self) -> Label<Self::Ip> {
         let label = self.label();
         self.place(label);
         label
@@ -185,14 +186,15 @@ pub(crate) trait Output {
 }
 
 macro_rules! output {
-    ($block:ty, $comment:literal, $power:literal) => {
+    ($block:ty, $ip:ty, $comment:literal, $power:literal) => {
         impl Output for $block {
+            type Ip = $ip;
             const COMMENT: &'static str = $comment;
             const POWER_ALIGN: bool = $power;
-            fn label(&mut self) -> Label {
+            fn label(&mut self) -> Label<Self::Ip> {
                 self.label()
             }
-            fn place(&mut self, l: Label) {
+            fn place(&mut self, l: Label<Self::Ip>) {
                 self.place(l);
             }
             fn bytes(&mut self, bytes: &[u8]) {
@@ -209,16 +211,16 @@ macro_rules! output {
 }
 
 #[cfg(feature = "x86")]
-output!(crate::x86::Block, ";", false);
+output!(crate::x86::Block, u64, ";", false);
 #[cfg(feature = "aarch64")]
-output!(crate::aarch64::Block<'_>, "//", true);
+output!(crate::aarch64::Block<'_>, u64, "//", true);
 #[cfg(feature = "aarch32")]
-output!(crate::aarch32::Block<'_>, "@", true);
+output!(crate::aarch32::Block<'_>, u32, "@", true);
 
 pub(crate) fn append<B: Output>(
     block: &mut B,
     source_text: &str,
-    mut instruction: impl FnMut(&mut B, &Symbols, &str, &[&str]) -> Result<()>,
+    mut instruction: impl FnMut(&mut B, &Symbols<'_, B::Ip>, &str, &[&str]) -> Result<()>,
 ) -> core::result::Result<(), ParseError> {
     let (_, locations) = block.locations();
     locations.fragment = locations.fragment.checked_add(1).ok_or(ParseError {
@@ -237,7 +239,7 @@ pub(crate) fn append<B: Output>(
 fn parse<B: Output>(
     block: &mut B,
     source_text: &str,
-    instruction: &mut impl FnMut(&mut B, &Symbols, &str, &[&str]) -> Result<()>,
+    instruction: &mut impl FnMut(&mut B, &Symbols<'_, B::Ip>, &str, &[&str]) -> Result<()>,
 ) -> core::result::Result<(), ParseError> {
     let mut symbols = Symbols::default();
     let lines = source_text.lines().enumerate().map(|(i, raw)| {

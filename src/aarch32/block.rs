@@ -5,10 +5,11 @@ use super::{
     Assembly, Code, Condition, Encoded, Error, Instruction, Isa, ItSlot, ItState, Mnemonic,
     Operand, Record, alias, cpu, encode,
 };
-pub use crate::label::{Label, Target};
+pub type Label = crate::label::Label<u32>;
+pub type Target = crate::label::Target<u32>;
 
 /// The same source byte address can have both an Arm and a Thumb entry.
-pub type EntryMap = crate::label::EntryMap<(Isa, u32)>;
+pub type EntryMap = crate::label::EntryMap<(Isa, u32), u32>;
 
 crate::macros::block_inputs!(u32);
 
@@ -332,7 +333,7 @@ impl<'a> Block<'a> {
     }
 
     pub fn label(&mut self) -> Label {
-        let label = Label(self.labels);
+        let label = Label::new(self.labels);
         self.labels += 1;
         label
     }
@@ -399,7 +400,7 @@ impl<'a> Block<'a> {
                 .record()
                 .filter(|r| r.instruction().bx_pc())
                 .and_then(Record::branch_target)
-                .map(|ip| Target::Address(ip.into()))
+                .map(Target::Address)
         });
         self.append(item, target)
     }
@@ -544,13 +545,13 @@ impl<'a> Block<'a> {
                 if matches.next().is_some() {
                     return self.error(
                         BlockErrorKind::AmbiguousTarget(isa, addr),
-                        Some(Target::Address(addr.into())),
+                        Some(Target::Address(addr)),
                     );
                 }
                 return self.push_target(input, target);
             }
             if inst.bx_pc() {
-                return self.push_target(input, Target::Address(addr.into()));
+                return self.push_target(input, Target::Address(addr));
             }
         }
         self.push(input)
@@ -613,7 +614,7 @@ impl<'a> Block<'a> {
             let inst = input.instruction();
             let target = target.map(Target::from).or_else(|| {
                 if inst.bx_pc() {
-                    inst.branch_at(ip).map(|a| Target::Address(a.into()))
+                    inst.branch_at(ip).map(Target::Address)
                 } else {
                     None
                 }
@@ -797,14 +798,7 @@ impl<'a> Plan<'a> {
         target: Target,
     ) -> Result<(u32, Option<usize>), BlockErrorKind> {
         let (b, label, delta) = match target {
-            Target::Address(address) => {
-                return Ok((
-                    address
-                        .try_into()
-                        .map_err(|_| BlockErrorKind::Encode(Error::Displacement))?,
-                    None,
-                ));
-            }
+            Target::Address(address) => return Ok((address, None)),
             Target::Label(l, n) => (block, l, n),
             Target::Block(i, l, n) => (i, l, n),
         };
