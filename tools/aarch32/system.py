@@ -258,7 +258,7 @@ def generate(source: Path, registers: Path, forms: list[Form]) -> list[str]:
         lines.append(f"pub const {name.upper().replace('-', '_')}:Self=Self({index});")
     lines.append(names.lookup(list(ids), "Self(i)"))
     lines.append(
-        "pub fn name(self)->Option<&'static str>{(self.0<Self::FP).then(|| Self::NAMES.get(self.0 as usize))}}"
+        "pub fn name(self)->Option<&'static str>{(self.0<Self::FP).then(|| Self::spelling_at(self.0 as usize))}}"
     )
     lines.append(f"pub(super) const FP_ACCESS:[u16;2]={valid};")
     lines.extend(sync_fields(descriptions, aarch32=True))

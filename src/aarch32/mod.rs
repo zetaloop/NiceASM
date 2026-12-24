@@ -28,6 +28,7 @@ pub use crate::arm::{
     Access, Condition, Feature, Flag, FloatImm, Imm, MemoryDirection, MemoryOrder,
 };
 pub use crate::{Runs, Symbol};
+crate::format::mnemonic_display!();
 use alias::Binding;
 pub use alias::{Assembly, AssemblyTarget, Preferred, ThumbWidth, assemble};
 pub use block::{

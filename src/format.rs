@@ -50,3 +50,14 @@ pub(crate) fn write_decimal(out: &mut impl fmt::Write, n: u8) -> fmt::Result {
     }
     out.write_char((b'0' + n % 10).into())
 }
+
+macro_rules! mnemonic_display {
+    () => {
+        impl core::fmt::Display for Mnemonic {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str(self.name())
+            }
+        }
+    };
+}
+pub(crate) use mnemonic_display;

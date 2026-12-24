@@ -74,7 +74,7 @@ impl Formatter {
     ) -> fmt::Result {
         let preferred = instruction.preferred();
         let mnemonic = preferred.mnemonic();
-        output.write_str(mnemonic.spelling())?;
+        output.write_str(mnemonic.name())?;
         let flags = instruction.code().format_flags();
         let conditional = flags & 1 != 0;
         let mut operands = preferred.operands();

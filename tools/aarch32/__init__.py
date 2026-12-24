@@ -1427,7 +1427,9 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         f"pub fn all()->impl ExactSizeIterator<Item=Self>{{(0..{len(vregs)}).map(Self)}}"
     )
     lines.append(names.lookup(vregs, "Self(i as u8)"))
-    lines.append("pub fn name(self)->&'static str {Self::NAMES.get(self.0 as usize)} }")
+    lines.append(
+        "pub const fn name(self)->&'static str {Self::spelling_at(self.0 as usize)} }"
+    )
     lines.extend(system.generate(source, registers, rows))
     wires = []
     for pair in (False, True):
@@ -1471,9 +1473,9 @@ def generate(source: Path, registers: Path, output: Path) -> None:
         spellings = (
             [n.replace("_", ".") for n in labels] if ty == "Mnemonic" else labels
         )
-        lines.append(names.lookup(spellings, "Self(i)"))
+        lines.append(names.lookup(spellings, "Self(i)", uppercase=ty == "Code"))
         lines.append(
-            "pub fn name(self)->&'static str {Self::NAMES.get(self.0 as usize)} }"
+            "pub const fn name(self)->&'static str {Self::spelling_at(self.0 as usize)} }"
         )
     flags = [effects.flags(f) for f in rows]
     constraints = [f.execution_constraint() or "false" for f in rows]

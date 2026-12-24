@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 from ..arm.decode import diagram, pattern, remaining
 from ..arm.fields import declarations, span
 from ..arm.system import register_fields, sync_fields
+from ..names import lookup as lookup_names
 from . import (
     alias,
     effects,
@@ -1150,13 +1151,10 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
         lines.append(
             f"pub fn all() -> impl ExactSizeIterator<Item=Self> {{ (0..{len(items)}).map(Self) }}"
         )
-        lines.append("pub const fn name(self) -> &'static str {")
+        lines.append(lookup_names(items, "Self(i)", uppercase=kind == "Code"))
         lines.append(
-            f"static NAMES: [&str; {len(items)}] = ["
-            + ",".join(f'"{n}"' for n in items)
-            + "];"
+            "pub const fn name(self)->&'static str { Self::spelling_at(self.0 as usize) } }"
         )
-        lines.append("NAMES[self.0 as usize] } }")
     addressed = {f.mnemonic for f in rows if f.relative is not None}
     addressed.update(a.mnemonic for f in rows if f.relative for a in f.aliases)
     assert all(f.operands[-1] == "Slot::Address" for f in rows if f.relative)
@@ -1179,7 +1177,7 @@ def generate(source: Path, register_source: Path, output: Path) -> None:
             group.append("WSP" if cls == "W" else "SP")
         register_names[cls] = group
     lines.append("}")
-    lines.extend(formatter.spellings(names, register_names))
+    lines.extend(formatter.spellings(register_names))
     layouts = {
         slots: i for i, slots in enumerate(dict.fromkeys(f.operands for f in rows))
     }

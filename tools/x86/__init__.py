@@ -1,5 +1,4 @@
 import importlib
-import json
 import sys
 import tempfile
 from collections import defaultdict
@@ -8,7 +7,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from ..names import lookup
+from ..names import lookup, storage
 from . import (
     cpu,
     effects,
@@ -217,31 +216,20 @@ def identifiers(name: str, names: list[str], displays: list[str]) -> str:
         f"pub const {identifier(value)}: Self = Self({index});"
         for index, value in enumerate(names)
     )
-    if name in {"Mnemonic", "Register"}:
-        storage = lookup(displays, "Self(i)", 1)
-        get = "Self::NAMES.get(self.0 as usize)"
-    else:
-        joined = "".join(displays)
-        offset_bits = 16 if len(joined.encode()) < (1 << 16) else 32
-        offsets = [0]
-        for value in displays:
-            offsets.append(offsets[-1] + len(value.encode()))
-        storage = ""
-        get = f"""
-        const TEXT: &str = {json.dumps(joined)};
-        static OFFSETS: [u{offset_bits}; {len(offsets)}] = {offsets};
-        let index = self.0 as usize;
-        &TEXT[OFFSETS[index] as usize..OFFSETS[index + 1] as usize]
-    """
+    table = (
+        lookup(displays, "Self(i)", 1, uppercase=name == "Code")
+        if name in {"Code", "Mnemonic", "Register"}
+        else storage(displays)
+    )
     return f"""
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct {name}(pub(crate) u{bits});
 impl {name} {{
     {constants}
-    {storage}
+    {table}
     #[inline]
-    pub fn name(self) -> &'static str {{
-        {get}
+    pub const fn name(self) -> &'static str {{
+        Self::spelling_at(self.0 as usize)
     }}
     pub fn all() -> impl ExactSizeIterator<Item = Self> {{
         ({int(names[0] == "INVALID")}..{len(names)}).map(|index| Self(index as u{bits}))

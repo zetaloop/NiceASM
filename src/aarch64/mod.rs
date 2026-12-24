@@ -52,6 +52,7 @@ use core::fmt;
 
 pub use crate::arm::{Condition, Feature, Flag, FloatImm, Imm};
 pub use crate::{Runs, Symbol};
+crate::format::mnemonic_display!();
 use alias::Spelling;
 pub use alias::{AssemblyRequest, Preferred, assemble};
 pub use block::{

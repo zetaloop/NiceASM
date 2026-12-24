@@ -33,22 +33,34 @@ def index(names: list[str], start: int) -> tuple[int, list[int], list[int]]:
     raise ValueError("Cannot place assembly names in the lookup table")
 
 
-def lookup(names: list[str], value: str, start: int = 0) -> str:
-    names = [name.lower() for name in names]
+def storage(names: list[str]) -> str:
     offsets = [0]
     for name in names:
-        offsets.append(offsets[-1] + len(name))
-    assert len(set(names)) == len(names) and offsets[-1] <= 0xFFFF
+        offsets.append(offsets[-1] + len(name.encode()))
+    bits = 16 if offsets[-1] <= 0xFFFF else 32
+    return f"""
+    #[inline]
+    const fn spelling_at(i: usize) -> &'static str {{
+        const TEXT: &str = {json.dumps("".join(names))};
+        static OFFSETS: [u{bits}; {len(offsets)}] = {offsets};
+        TEXT.split_at(OFFSETS[i+1] as usize).0.split_at(OFFSETS[i] as usize).1
+    }}
+    """
+
+
+def lookup(
+    names: list[str], value: str, start: int = 0, *, uppercase: bool = False
+) -> str:
+    names = [name.lower() for name in names]
+    assert len(set(names)) == len(names)
     base, slots, factors = index(names, start)
     return f"""
-    const NAMES:crate::names::Names=crate::names::Names{{
-        text:{json.dumps("".join(names))},offsets:&{offsets},
-    }};
-    /// Looks up an assembly spelling, ignoring ASCII case.
+    {storage([n.upper() for n in names] if uppercase else names)}
+    /// Looks up a name, ignoring ASCII case.
     pub const fn from_name(name:&str)->Option<Self>{{
-        match Self::NAMES.find(name,&{slots},&{factors},{base},{max(map(len, names))}) {{
-            Some(i)=>Some({value}),
-            None=>None,
+        match crate::names::candidate(name,&{slots},&{factors},{base},{max(map(len, names))}) {{
+            Some(i) if name.eq_ignore_ascii_case(Self::spelling_at(i as usize))=>Some({value}),
+            _=>None,
         }}
     }}
     """

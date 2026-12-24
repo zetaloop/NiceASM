@@ -58,12 +58,9 @@ def generate(rows: list[Form]) -> list[str]:
     return [*lines, "_=>self.name(),}}}"]
 
 
-def spellings(mnemonics: list[str], registers: dict[str, list[str]]) -> list[str]:
+def spellings(registers: dict[str, list[str]]) -> list[str]:
     lines = [
-        "impl Mnemonic {",
-        lookup(mnemonics, "Self(i)"),
-        "pub(super) fn spelling(self)->&'static str {Self::NAMES.get(usize::from(self.0))} }",
-        "impl Register { pub fn name(self)->&'static str {",
+        "impl Register { pub const fn name(self)->&'static str {",
         "let start:usize=match self.class {",
     ]
     names = []
@@ -73,7 +70,7 @@ def spellings(mnemonics: list[str], registers: dict[str, list[str]]) -> list[str
     values = ",".join(f"Self::{n}" for n in names)
     lines.extend(
         [
-            "}; Self::NAMES.get(start+usize::from(self.number)) }",
+            "}; Self::spelling_at(start+self.number as usize) }",
             f"const VALUES: [Self;{len(names)}]=[{values}];",
             "pub fn all()->impl ExactSizeIterator<Item=Self>{Self::VALUES.iter().copied()}",
             lookup(names, "Self::VALUES[i as usize]"),
