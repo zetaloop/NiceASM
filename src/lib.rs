@@ -2,9 +2,7 @@
 
 //! Decode, edit, assemble and relocate x86 and Arm machine code.
 //!
-//! All three backends are enabled by default. With `default-features = false`, select any combination of `x86`, `aarch32` (A32 and Thumb) and `aarch64` (A64) on any host.
-//!
-//! Single-instruction decoding, editing, assembly from typed operands and encoding require no heap allocation. Blocks, assembly from text and formatted `String` values require the default `alloc` feature.
+//! The `x86`, `aarch32` (A32 and Thumb) and `aarch64` backends work independently of the host. Only blocks, relocation, assembly macros, text parsing and owned buffers require `alloc`.
 //!
 //! ## Editing and relocating instructions
 //!

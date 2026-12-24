@@ -256,7 +256,6 @@ impl SysReg {
     }
 }
 
-/// The execution effects of a concrete instruction.
 #[derive(Debug, Clone, Copy)]
 pub struct Effects<'a, V = (), C: ?Sized = cpu::Profile> {
     instruction: &'a Instruction,
@@ -424,7 +423,6 @@ impl<'a, V: RegisterValues, C: cpu::Target + ?Sized> Effects<'a, V, C> {
         }
     }
 
-    /// Borrows the register values from before the instruction executes.
     pub fn with_snapshot<'b, R: RegisterValues + ?Sized>(
         self,
         values: &'b R,

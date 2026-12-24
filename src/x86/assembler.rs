@@ -11,7 +11,6 @@ use super::{
 
 const _: () = assert!(OPERAND_SLOTS == 5);
 
-/// A mnemonic with its instruction modifiers and optional stack operand width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Assembly {
     pub mnemonic: Mnemonic,

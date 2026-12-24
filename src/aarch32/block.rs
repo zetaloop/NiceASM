@@ -253,7 +253,6 @@ impl<'a> Block<'a> {
         }
     }
 
-    /// Creates an instruction stream whose assembly requests use `cpu` as their hardware target.
     pub fn with_cpu(entry: impl Into<EntryState>, cpu: &'a (dyn cpu::Target + Sync)) -> Self {
         Self {
             cpu: Some((cpu, |block, cpu, request, ops, target| {
@@ -414,7 +413,7 @@ impl<'a> Block<'a> {
     pub fn push(&mut self, input: impl BlockInput) -> &mut Self {
         self.add(input, None)
     }
-    /// Binds a byte address. A code label supplies the destination ISA for BL and ADR PC.
+    /// A block-qualified label supplies the destination ISA for `BL` and `ADR PC`.
     pub fn push_target(&mut self, input: impl BlockInput, target: impl Into<Target>) -> &mut Self {
         self.add(input, Some(target.into()))
     }
@@ -591,7 +590,7 @@ impl<'a> Block<'a> {
         }
     }
 
-    /// Imports branches within this slice without returning a label for every instruction.
+    /// Rebinds direct branches within this slice. Use [`Self::extend_from_slice`] to get the entry labels.
     pub fn push_entries(&mut self, entries: &[impl BlockEntry]) -> &mut Self {
         let isa = self.isa;
         let Some(bindings) = crate::label::bindings(
@@ -619,7 +618,7 @@ impl<'a> Block<'a> {
         self
     }
 
-    /// Only direct branches between entries in this call are updated. For branches between separate groups, create one map with [`Self::map_entries`] and pass it to [`Self::push_mapped`] for each group.
+    /// Returns labels in input order. To rebind branches across separate calls, share one [`Self::map_entries`] result with [`Self::push_mapped`].
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
         if let Some(find) = crate::label::ordered(entries, |e| e.entry().0) {
             self.nodes.reserve(2 * entries.len());
@@ -641,7 +640,7 @@ impl<'a> Block<'a> {
         map.into_labels()
     }
 
-    /// Collects the entries before calling [`Self::extend_from_slice`], so forward branches can refer to later entries in the same iterator.
+    /// Collects the entire iterator so branches can refer to later entries.
     pub fn extend_entries<E: BlockEntry>(
         &mut self,
         entries: impl IntoIterator<Item = E>,

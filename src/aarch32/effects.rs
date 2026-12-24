@@ -286,7 +286,6 @@ impl<'a, V: RegisterValues, C: ?Sized> Effects<'a, V, C> {
         self
     }
 
-    /// Borrows the register values from before the instruction executes.
     pub fn with_snapshot<'b, R: RegisterValues + ?Sized>(
         self,
         values: &'b R,

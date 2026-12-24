@@ -427,7 +427,7 @@ pub(crate) struct Header {
     pub layout: OperandLayout,
 }
 
-/// `Display` uses 64-bit Intel syntax. For 16- or 32-bit code, use [`Formatter::intel`](super::Formatter::intel) with the decoder's [`bitness`](super::Decoder::bitness) so operand size overrides appear where needed. For AT&T syntax, use [`Formatter::att`](super::Formatter::att).
+/// `Display` assumes 64-bit Intel syntax. For operand size overrides in 16- or 32-bit code, use [`Formatter::intel`](super::Formatter::intel) with the decoder's [`bitness`](super::Decoder::bitness).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Instruction {
     pub(super) values: [u64; VALUE_SLOTS],
@@ -518,7 +518,6 @@ impl<'a, V> Effects<'a, V> {
         }
     }
 
-    /// Borrows the register values from before the instruction executes.
     pub fn with_snapshot<'b, R: RegisterValues + ?Sized>(
         self,
         values: &'b R,
@@ -620,13 +619,11 @@ impl Instruction {
         }
     }
 
-    /// Constructs a fixed encoding form from its explicit operands.
     #[inline]
     pub fn new(code: Code, operands: &[Operand]) -> Result<Self, Error> {
         super::generated::construct(code, operands)
     }
 
-    /// Constructs a fixed encoding form with its operands and modifiers.
     #[inline]
     pub fn with_modifiers(
         code: Code,
@@ -638,7 +635,7 @@ impl Instruction {
         Ok(inst)
     }
 
-    /// Selects a canonical encoding form matching the mnemonic, operands and target.
+    /// Branch distance is unknown here. Use [`Self::assemble_at`] to select a form for a specific address.
     #[inline]
     pub fn assemble(
         target: impl AssemblyTarget,
@@ -722,7 +719,6 @@ impl Instruction {
         Some(self.get_operand(index, self.slot(index)?))
     }
 
-    /// The register at this explicit operand position, if any.
     #[inline]
     pub fn register(&self, index: usize) -> Option<Register> {
         (self.slot(index)? == Slot::Register).then(|| self.registers[index])
@@ -768,7 +764,6 @@ impl Instruction {
         }
     }
 
-    /// Replaces all operands together, including those that share encoding fields.
     pub fn set_operands(&mut self, operands: &[Operand]) -> Result<(), Error> {
         *self = Self::with_modifiers(self.code(), operands, self.modifiers())?;
         Ok(())

@@ -1,19 +1,19 @@
 # <img height="80" alt="NiceASM" src="https://raw.githubusercontent.com/zetaloop/NiceASM/HEAD/niceasm.svg" />
 
-NiceASM is a `no_std` Rust library for decoding, editing, assembling and relocating x86 and Arm machine code.
-
-It has no external Rust dependencies. You can decode, edit, assemble and encode individual instructions without heap allocation.
+NiceASM is a `no_std` Rust library for decoding, editing, assembling and relocating x86 and Arm machine code. It has no external Rust dependencies.
 
 ## Choosing a backend
 
-The default build includes `x86` (16, 32 and 64 bits), `aarch32` (A32 and Thumb) and `aarch64` (A64) on every host. To shorten build times, you can select individual backends. This example builds both Arm backends for a target without a global allocator.
+All three backends work on any host. The default build includes `x86` (16, 32 and 64 bits), `aarch32` (A32 and Thumb), `aarch64` and `alloc`.
+
+To use just the Arm backends without a global allocator, select their features individually.
 
 ```toml
 [dependencies]
 niceasm = { version = "0.1", default-features = false, features = ["aarch32", "aarch64"] }
 ```
 
-The `alloc` feature enables blocks, relocation, assembly macros, text parsing and formatting into a new `String`. It is on by default. `Formatter::write` works with any `core::fmt::Write` even without `alloc`.
+Blocks, relocation, assembly macros and text parsing require `alloc`. For allocation-free formatting, `Formatter::write` accepts any `core::fmt::Write`.
 
 ## Editing in place
 
@@ -39,8 +39,8 @@ Here `jmp` originally targets the `ret` immediately after it. Inserting a `nop` 
 ```rust
 use niceasm::x86::{Bitness::Bits64, Block, Decoder};
 
-let mut decoder = Decoder::new(Bits64, &[0xeb, 0x00, 0xc3], 0x1000);
-let entries = [decoder.decode_record().unwrap(), decoder.decode_record().unwrap()];
+let decoder = Decoder::new(Bits64, &[0xeb, 0x00, 0xc3], 0x1000);
+let entries = decoder.records().collect::<Result<Vec<_>, _>>().unwrap();
 let mut block = Block::new(Bits64);
 let map = block.map_entries(&entries);
 block.place(map.label(0)).push_mapped(&map, &entries[0]);
@@ -97,7 +97,7 @@ assert_eq!(delta(Some(0)), Some(0));
 assert_eq!(delta(Some(1)), Some(-16));
 ```
 
-Return `None` for any register value you don't know. In this example, if `Z` is unknown, `registers()` reports the write to `sp` as conditional.
+When `Z` is unknown, `registers()` reports a conditional write to `sp`.
 
 ## Assembling text at runtime
 

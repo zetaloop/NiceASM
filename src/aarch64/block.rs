@@ -205,7 +205,6 @@ impl<'a> Block<'a> {
         Self::default()
     }
 
-    /// Creates a block whose assembly requests use `cpu` as their hardware target.
     pub fn with_cpu(cpu: &'a (dyn cpu::Target + Sync)) -> Self {
         Self {
             cpu: Some((cpu, |cpu, mnemonic, operands| {
@@ -339,7 +338,7 @@ impl<'a> Block<'a> {
         (block, labels)
     }
 
-    /// Collects the entries before calling [`Self::extend_from_slice`], so forward branches can refer to later entries in the same iterator.
+    /// Collects the entire iterator so branches can refer to later entries.
     pub fn extend_entries<E: BlockEntry>(
         &mut self,
         entries: impl IntoIterator<Item = E>,
@@ -348,7 +347,7 @@ impl<'a> Block<'a> {
         self.extend_from_slice(&entries)
     }
 
-    /// Imports branches within this slice without returning a label for every instruction.
+    /// Rebinds direct branches within this slice. Use [`Self::extend_from_slice`] to get the entry labels.
     pub fn push_entries(&mut self, entries: &[impl BlockEntry]) -> &mut Self {
         let Some(bindings) = crate::label::bindings(
             entries,
@@ -374,7 +373,7 @@ impl<'a> Block<'a> {
         self
     }
 
-    /// Only direct branches between entries in this call are updated. For branches between separate groups, create one map with [`Self::map_entries`] and pass it to [`Self::push_mapped`] for each group.
+    /// Returns labels in input order. To rebind branches across separate calls, share one [`Self::map_entries`] result with [`Self::push_mapped`].
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
         self.reserve_assembly(2 * entries.len(), entries.len());
         if let Some(find) = crate::label::ordered(entries, |e| e.entry().0) {
@@ -486,7 +485,7 @@ impl<'a> Block<'a> {
         }
     }
 
-    /// Selects an encoding from the operands. [`Self::encode`] reports any selection or layout error.
+    /// Selection and layout errors are reported by [`Self::encode`].
     pub fn emit(&mut self, mnemonic: Mnemonic, operands: &[Operand]) -> &mut Self {
         self.prepared(self.assemble(mnemonic, operands), None)
     }
@@ -840,7 +839,7 @@ pub fn relocate(
     Block::from_entries(entries).0.encode(ip)
 }
 
-/// Appends relocated instructions to `output`, leaving its original contents intact on error.
+/// On error, `output` retains its original contents.
 pub fn relocate_into(
     entries: &[impl BlockEntry],
     ip: u64,

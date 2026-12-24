@@ -391,7 +391,6 @@ pub(super) fn branch_form(code: Code) -> Option<&'static relative::Branch> {
     forms::BRANCHES.get(id.checked_sub(forms::ENCODINGS.len())?)
 }
 
-/// A single x86 instruction in encoding order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Encoded {
     bytes: [u8; 15],
@@ -423,7 +422,6 @@ impl AsRef<[u8]> for Encoded {
     }
 }
 
-/// Encodes one instruction at `ip`.
 #[inline]
 pub fn encode(bits: Bitness, instruction: &Instruction, ip: u64) -> Result<Encoded, EncodeError> {
     let mut buf = Buffer::default();

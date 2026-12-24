@@ -526,14 +526,13 @@ impl Block {
         }
     }
 
-    /// Encodes the block at `ip`, returning the byte buffer and its [`BlockLayout`].
     pub fn encode(&self, ip: u64) -> Result<(Vec<u8>, BlockLayout), BlockError> {
         let mut out = Vec::with_capacity(self.bytes.len() + self.nodes.len() * 6);
         let layout = self.encode_into(ip, &mut out)?;
         Ok((out, layout))
     }
 
-    /// Appends the encoded block at `ip` to `output`. An error leaves `output` unchanged.
+    /// On error, `output` retains its original contents.
     pub fn encode_into(&self, ip: u64, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
         let blocks = [(self, ip)];
         with_spellings(&blocks, |shorter| {

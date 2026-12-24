@@ -345,7 +345,7 @@ impl Instruction {
         self.code.fields().iter().map(|s| s.read(self))
     }
 
-    /// Replaces all operands together, including those that share encoding fields.
+    /// Changes operands that share encoding fields in a single operation.
     pub fn set_operands(&mut self, operands: &[Operand]) -> Result<(), Error> {
         *self = Self::new(self.code, self.slot, self.condition(), operands)?;
         Ok(())

@@ -240,7 +240,7 @@ impl Instruction {
         self.code.slots().iter().map(|s| s.read(self))
     }
 
-    /// Replaces all operands together, including those that share encoding fields.
+    /// Changes operands that share encoding fields in a single operation.
     pub fn set_operands(&mut self, operands: &[Operand]) -> Result<(), Error> {
         *self = Self::new(self.code, operands)?;
         Ok(())
@@ -350,7 +350,6 @@ impl<'a> Decoder<'a> {
 }
 
 impl Decoder<'_> {
-    /// Iterates over the remaining instructions with their original addresses and encodings.
     pub fn records(mut self) -> impl core::iter::FusedIterator<Item = Result<Record, Error>> {
         core::iter::from_fn(move || (self.position < self.data.len()).then(|| self.decode_record()))
             .fuse()

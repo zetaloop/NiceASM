@@ -80,11 +80,9 @@ pub const fn exact(features: &[Feature]) -> Profile {
     Profile::declared(features, Some(false))
 }
 
-/// A target with a system register inventory.
 #[derive(Clone, Copy)]
 pub struct Resources<T, F>(pub(crate) T, pub(crate) F);
 
-/// A target with a hardware configuration register reader.
 #[derive(Clone, Copy)]
 pub struct Registers<T, F>(pub(crate) T, pub(crate) F);
 
@@ -111,7 +109,6 @@ macro_rules! target {
                 None
             }
 
-            /// A hardware configuration register, as returned by the target.
             fn register(&self, _register: SysReg) -> Option<u64> {
                 None
             }

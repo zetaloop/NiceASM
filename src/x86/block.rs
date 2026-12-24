@@ -234,7 +234,6 @@ impl core::error::Error for BlockError {}
 
 crate::macros::block_inputs!(u64);
 
-/// Resolved layout metadata produced when encoding a [`Block`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockLayout {
     pub(crate) base_ip: u64,
@@ -502,8 +501,6 @@ impl Block {
     }
 
     /// Builds a [`Block`] from `(ip, Instruction)` pairs or [`Record`] values, binding direct branches to unambiguous entry addresses.
-    ///
-    /// Returns the constructed block and one entry [`Label`] per input instruction.
     pub fn from_entries(
         target: impl AssemblyTarget,
         entries: &[impl BlockEntry],
@@ -513,7 +510,7 @@ impl Block {
         (block, labels)
     }
 
-    /// Collects the entries before calling [`Self::extend_from_slice`], so forward branches can refer to later entries in the same iterator.
+    /// Collects the entire iterator so branches can refer to later entries.
     pub fn extend_entries<E: BlockEntry>(
         &mut self,
         entries: impl IntoIterator<Item = E>,
@@ -522,7 +519,7 @@ impl Block {
         self.extend_from_slice(&list)
     }
 
-    /// Only direct branches between entries in this call are updated. For branches between separate groups, create one map with [`Self::map_entries`] and pass it to [`Self::push_mapped`] for each group.
+    /// Returns labels in input order. To rebind branches across separate calls, share one [`Self::map_entries`] result with [`Self::push_mapped`].
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
         if let Some(find) = crate::label::ordered(entries, |e| e.entry().0) {
             let base_lbl = self.labels.len();
@@ -552,7 +549,7 @@ impl Block {
         map.into_labels()
     }
 
-    /// Imports branches within this slice without returning a label for every instruction.
+    /// Rebinds direct branches within this slice. Use [`Self::extend_from_slice`] to get the entry labels.
     pub fn push_entries(&mut self, entries: &[impl BlockEntry]) -> &mut Self {
         let Some(bindings) = crate::label::bindings(
             entries,
@@ -661,7 +658,7 @@ impl Block {
         self.add_instruction(instruction, Some(target.into()), true)
     }
 
-    /// Selects an encoding for the supplied operands. [`Self::encode`] reports any selection or layout error.
+    /// Selection and layout errors are reported by [`Self::encode`].
     #[inline]
     pub fn emit(&mut self, mnemonic: impl Into<Assembly>, operands: &[Operand]) -> &mut Self {
         self.add_assembled(mnemonic.into(), operands, Binding::Operand)
@@ -698,7 +695,6 @@ impl Block {
         )
     }
 
-    /// Appends a symbolic unconditional jump starting from the shortest form.
     pub fn jmp(&mut self, target: impl Into<Target>) -> &mut Self {
         let item = self.next_item();
         self.add_branch(
@@ -711,7 +707,6 @@ impl Block {
         self
     }
 
-    /// Appends a symbolic conditional jump starting from the shortest form.
     pub fn jcc(&mut self, condition: Condition, target: impl Into<Target>) -> &mut Self {
         let item = self.next_item();
         self.last_terminator_end = None;
@@ -724,7 +719,6 @@ impl Block {
         self
     }
 
-    /// Appends a direct near call.
     pub fn call(&mut self, target: impl Into<Target>) -> &mut Self {
         self.push_target(
             Instruction::branch(legacy::CALL_NEAR[self.bitness as usize]),
@@ -732,7 +726,6 @@ impl Block {
         )
     }
 
-    /// Appends verbatim bytes into the block.
     pub fn bytes(&mut self, data: &[u8]) -> &mut Self {
         let _ = self.next_item();
         if !data.is_empty() {
@@ -1128,7 +1121,6 @@ pub fn relocate(
     block.encode(new_ip)
 }
 
-/// Relocates entries to `new_ip`, appending into `output`.
 pub fn relocate_into(
     target: impl AssemblyTarget,
     instructions: &[impl BlockEntry],
