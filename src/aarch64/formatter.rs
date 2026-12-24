@@ -107,7 +107,13 @@ impl Formatter {
                     SymbolKind::Address
                 };
                 if let Some(symbol) = symbols(address, kind) {
-                    output.write_str(symbol.name)?;
+                    symbol.write_name(output, |n| {
+                        Register::from_name(n).is_some()
+                            || super::ModifierKind::from_name(n).is_some()
+                            || n.contains('.')
+                            || n.eq_ignore_ascii_case("zt0")
+                            || n.eq_ignore_ascii_case("msl")
+                    })?;
                     addend(output, symbol.offset)?;
                 } else if let Some(ip) = self.ip {
                     output.write_char('.')?;

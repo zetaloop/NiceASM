@@ -128,10 +128,16 @@ fn instruction<'a>(
         .chain(args.iter().skip(1).copied())
     {
         *at = a;
-        let (plain, mut decorators) = a.split_at(a.find('{').unwrap_or(a.len()));
+        let (plain, mut decorators) = a.split_at(text::delimiter(a, b'{').unwrap_or(a.len()));
         let plain = plain.trim_end();
         if !plain.is_empty() {
-            let operand = if plain.contains('[') {
+            let operand = if plain.starts_with('"')
+                && request.mnemonic.takes_target()
+                && matches!(binding, Binding::Operand)
+            {
+                binding = Binding::Target(labels.target(plain, || b.here())?);
+                Operand::Branch(0)
+            } else if plain.contains('[') {
                 let mut mem = memory(plain, labels, &mut binding)?;
                 mem.address_size = mods.address_size.take();
                 if mods.segment != Register::INVALID {
@@ -325,7 +331,9 @@ fn memory(s: &str, labels: &Symbols, binding: &mut Binding) -> text::Result<Memo
         if neg || part.is_empty() {
             return Err("invalid address term");
         }
-        if let Some((a, c)) = part.split_once('*') {
+        if !part.starts_with('"')
+            && let Some((a, c)) = part.split_once('*')
+        {
             let (a, c) = (a.trim(), c.trim());
             let (reg, scale) = Register::from_name(a)
                 .map(|r| (r, c))
@@ -371,7 +379,7 @@ fn memory(s: &str, labels: &Symbols, binding: &mut Binding) -> text::Result<Memo
         *binding = if name == "." {
             Binding::FromStart(offset)
         } else {
-            Binding::Target(labels.named(name)? + offset)
+            Binding::Target(labels.named(name)?.ok_or("unknown label")? + offset)
         };
     } else if mem.base == Register::INVALID && mem.index == Register::INVALID && delta >= 0 {
         mem.displacement = u64::try_from(delta).map_err(|_| "address overflow")? as i64;

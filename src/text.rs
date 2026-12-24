@@ -1,5 +1,5 @@
 use crate::label::{Label, Target};
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{borrow::Cow, collections::BTreeMap, string::String, vec::Vec};
 use core::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,34 +109,105 @@ pub(crate) fn word(text: &str) -> (&str, &str) {
     (first, rest.trim_start())
 }
 
-fn identifier(s: &str) -> bool {
-    !s.is_empty()
-        && !s.as_bytes()[0].is_ascii_digit()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$'))
+// Only punctuation outside a quoted name belongs to the surrounding instruction.
+fn outside(s: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
+    let mut quoted = false;
+    let mut escaped = false;
+    s.bytes().enumerate().filter(move |&(_, b)| {
+        if escaped {
+            escaped = false;
+            return false;
+        }
+        if quoted && b == b'\\' {
+            escaped = true;
+            return false;
+        }
+        if b == b'"' {
+            quoted = !quoted;
+            return false;
+        }
+        !quoted
+    })
+}
+
+pub(crate) fn delimiter(s: &str, byte: u8) -> Option<usize> {
+    let first = s.find(char::from(byte))?;
+    if s[..first].contains('"') {
+        outside(s).find(|&(_, b)| b == byte).map(|(i, _)| i)
+    } else {
+        Some(first)
+    }
+}
+
+fn symbol(s: &str) -> Result<Cow<'_, str>> {
+    if !s.starts_with('"') {
+        return Ok(Cow::Borrowed(s));
+    }
+    let body = s[1..].strip_suffix('"').ok_or("unclosed symbol")?;
+    crate::Symbol::new(body).ok_or("invalid symbol")?;
+    if !body.contains(['"', '\\']) {
+        return Ok(Cow::Borrowed(body));
+    }
+    let mut name = String::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        name.push(match c {
+            '"' => return Err("unexpected quote"),
+            '\\' => chars
+                .next()
+                .filter(|c| matches!(c, '"' | '\\'))
+                .ok_or("invalid escape")?,
+            _ => c,
+        });
+    }
+    Ok(Cow::Owned(name))
 }
 
 fn definition(s: &str) -> Option<(&str, &str)> {
-    let (name, rest) = s.split_once(':')?;
-    (identifier(name) && name != ".").then(|| (name, rest.trim_start()))
+    let pos = delimiter(s, b':')?;
+    let name = &s[..pos];
+    (name.starts_with('"') || crate::format::identifier(name))
+        .then(|| (name, s[pos + 1..].trim_start()))
+}
+
+fn term_end(s: &str) -> usize {
+    if s.starts_with('"') {
+        outside(s)
+            .find(|&(_, b)| matches!(b, b'+' | b'-'))
+            .map_or(s.len(), |(i, _)| i)
+    } else {
+        s.find(['+', '-']).unwrap_or(s.len())
+    }
 }
 
 #[derive(Default)]
-pub(crate) struct Symbols<'a, A = u64>(BTreeMap<&'a str, Label<A>>);
+pub(crate) struct Symbols<'a, A = u64>(BTreeMap<Cow<'a, str>, Label<A>>);
 
 impl<A: Copy> Symbols<'_, A> {
-    pub(crate) fn named(&self, name: &str) -> Result<Label<A>> {
-        self.0.get(name).copied().ok_or("unknown label")
+    pub(crate) fn named(&self, name: &str) -> Result<Option<Label<A>>> {
+        Ok(self.0.get(symbol(name)?.as_ref()).copied())
     }
 
     pub(crate) fn target(&self, expr: &str, here: impl FnOnce() -> Label<A>) -> Result<Target<A>> {
+        self.resolve(expr, here)?.ok_or("unknown label")
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        expr: &str,
+        here: impl FnOnce() -> Label<A>,
+    ) -> Result<Option<Target<A>>> {
         let expr = expr.strip_prefix('@').unwrap_or(expr);
-        let (name, offset) = expr.split_at(expr.find(['+', '-']).unwrap_or(expr.len()));
+        let (name, offset) = expr.split_at(term_end(expr));
         let name = name.trim_end();
         let label = if name == "." {
             here()
+        } else if let Some(label) = self.named(name)? {
+            label
+        } else if name.starts_with('"') {
+            return Err("unknown label");
         } else {
-            self.named(name)?
+            return Ok(None);
         };
         let mut delta = 0i128;
         for (negative, term) in terms(offset) {
@@ -145,7 +216,9 @@ impl<A: Copy> Symbols<'_, A> {
                 .checked_add(if negative { -n } else { n })
                 .ok_or("label offset overflow")?;
         }
-        Ok(label + i64::try_from(delta).map_err(|_| "label offset overflow")?)
+        Ok(Some(
+            label + i64::try_from(delta).map_err(|_| "label offset overflow")?,
+        ))
     }
 }
 
@@ -155,7 +228,7 @@ pub(crate) fn terms(mut text: &str) -> impl Iterator<Item = (bool, &str)> {
         if matches!(sign, b'+' | b'-') {
             text = text[1..].trim_start();
         }
-        let (term, rest) = text.split_at(text.find(['+', '-']).unwrap_or(text.len()));
+        let (term, rest) = text.split_at(term_end(text));
         text = rest;
         Some((sign == b'-', term.trim_end()))
     })
@@ -166,8 +239,21 @@ fn arguments<'a>(s: &'a str, args: &mut Vec<&'a str>, stack: &mut Vec<u8>) -> Re
     if s.is_empty() {
         return Ok(());
     }
+    if s.contains('"') {
+        split_arguments(s, args, stack, outside(s))
+    } else {
+        split_arguments(s, args, stack, s.bytes().enumerate())
+    }
+}
+
+fn split_arguments<'a>(
+    s: &'a str,
+    args: &mut Vec<&'a str>,
+    stack: &mut Vec<u8>,
+    bytes: impl Iterator<Item = (usize, u8)>,
+) -> Result<()> {
     let mut start = 0;
-    for (at, byte) in s.bytes().enumerate() {
+    for (at, byte) in bytes {
         match byte {
             b'[' => stack.push(b']'),
             b'{' => stack.push(b'}'),
@@ -278,7 +364,13 @@ fn parse<'a, B: Output, E>(
 ) -> core::result::Result<(), ParseError<E>> {
     let mut symbols = Symbols::default();
     let lines = source_text.lines().enumerate().map(|(i, raw)| {
-        let line = raw.split_once(B::COMMENT).map_or(raw, |(before, _)| before);
+        let line = if raw.contains('"') {
+            outside(raw)
+                .find(|&(i, b)| b == B::COMMENT.as_bytes()[0] && raw[i..].starts_with(B::COMMENT))
+                .map_or(raw, |(i, _)| &raw[..i])
+        } else {
+            raw.split_once(B::COMMENT).map_or(raw, |(before, _)| before)
+        };
         (i + 1, line.trim_end())
     });
     let mut args = Vec::new();
@@ -297,12 +389,13 @@ fn parse<'a, B: Output, E>(
                 kind: ParseErrorKind::Syntax(message),
             };
             while may_define_labels && let Some((name, rest)) = definition(text) {
+                let name = symbol(name).map_err(|e| error(text, e))?;
                 if scan {
                     if symbols.0.insert(name, block.label()).is_some() {
                         return Err(error(text, "duplicate label"));
                     }
                 } else {
-                    block.place(symbols.0[name]);
+                    block.place(symbols.0[name.as_ref()]);
                 }
                 text = rest;
             }

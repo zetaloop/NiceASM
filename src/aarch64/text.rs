@@ -59,6 +59,14 @@ fn instruction<'a>(
     while let Some((&arg, rest)) = args.split_first() {
         args = rest;
         *at = arg;
+        if op.takes_target()
+            && rest.is_empty()
+            && let Some(label) = labels.resolve(arg, || block.here())?
+        {
+            target = Some(label);
+            ops.push(Operand::Address(0));
+            continue;
+        }
         let (kind, amount) = word(arg);
         if kind.eq_ignore_ascii_case("mul") && !amount.is_empty() && rest.is_empty() {
             ops.push(Operand::Immediate(
@@ -101,14 +109,17 @@ fn instruction<'a>(
                 .strip_prefix('[')
                 .and_then(|s| s.strip_suffix(']'))
                 .ok_or("invalid memory operand")?;
-            let mut parts = body.split(',').map(str::trim);
+            let mut parts = body.splitn(2, ',').map(str::trim);
             let base = register(parts.next().unwrap()).ok_or("invalid base")?;
             let offset = parts.next();
-            let modifier = parts.next();
-            if parts.next().is_some() {
-                return Err("too many address terms".into());
-            }
             let mem = if let Some(s) = offset {
+                let (s, modifier) = match text::delimiter(s, b',') {
+                    Some(i) if s[i + 1..].contains(',') => {
+                        return Err("too many address terms".into());
+                    }
+                    Some(i) => (s[..i].trim_end(), Some(s[i + 1..].trim_start())),
+                    None => (s, None),
+                };
                 let off = if let Some(label) = lo12(s) {
                     if pre || modifier.is_some() {
                         return Err("invalid page offset".into());

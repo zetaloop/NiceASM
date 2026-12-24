@@ -208,7 +208,10 @@ impl Formatter {
                             .map_or(SymbolKind::Address, SymbolKind::Branch)
                     };
                     if let Some(symbol) = symbols(address, kind) {
-                        output.write_str(symbol.name)?;
+                        symbol.write_name(output, |n| {
+                            Operand::from_name(n).is_some()
+                                || super::ShiftKind::from_name(n).is_some()
+                        })?;
                         addend(output, symbol.offset)?;
                     } else if let Some(ip) = self.ip {
                         output.write_char('.')?;

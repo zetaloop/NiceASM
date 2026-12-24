@@ -2,19 +2,53 @@ use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Symbol<'a> {
-    pub name: &'a str,
+    name: &'a str,
     pub offset: i64,
 }
 
 impl<'a> Symbol<'a> {
     #[inline]
-    pub const fn new(name: &'a str) -> Self {
-        Self { name, offset: 0 }
+    pub const fn new(name: &'a str) -> Option<Self> {
+        Self::with_offset(name, 0)
     }
 
     #[inline]
-    pub const fn with_offset(name: &'a str, offset: i64) -> Self {
-        Self { name, offset }
+    pub const fn with_offset(name: &'a str, offset: i64) -> Option<Self> {
+        if name.is_empty() {
+            return None;
+        }
+        let mut bytes = name.as_bytes();
+        while let Some((&byte, rest)) = bytes.split_first() {
+            if matches!(byte, 0 | b'\r' | b'\n') {
+                return None;
+            }
+            bytes = rest;
+        }
+        Some(Self { name, offset })
+    }
+
+    pub const fn name(&self) -> &'a str {
+        self.name
+    }
+
+    pub(crate) fn write_name(
+        &self,
+        out: &mut impl fmt::Write,
+        reserved: impl FnOnce(&str) -> bool,
+    ) -> fmt::Result {
+        if identifier(self.name) && !reserved(self.name) {
+            return out.write_str(self.name);
+        }
+        out.write_char('"')?;
+        let mut tail = self.name;
+        while let Some(i) = tail.find(['"', '\\']) {
+            out.write_str(&tail[..i])?;
+            out.write_char('\\')?;
+            out.write_str(&tail[i..i + 1])?;
+            tail = &tail[i + 1..];
+        }
+        out.write_str(tail)?;
+        out.write_char('"')
     }
 }
 
@@ -61,3 +95,11 @@ macro_rules! mnemonic_display {
     };
 }
 pub(crate) use mnemonic_display;
+
+pub(crate) fn identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && !s.as_bytes()[0].is_ascii_digit()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$'))
+}

@@ -63,7 +63,16 @@ pub(super) fn append(block: &mut Block, isa: Isa, source: &str) -> Result<(), Pa
             while let Some((&arg, rest)) = args.split_first() {
                 args = rest;
                 *at = arg;
-                let operand = if arg.starts_with('[') {
+                let operand = if m.takes_target()
+                    && target.is_none()
+                    && args.is_empty()
+                    && !arg.starts_with(['[', '{', '#'])
+                    && !(m == Mnemonic::BLX && Register::from_name(arg).is_some())
+                    && let Some(label) = symbols.resolve(arg, || block.here())?
+                {
+                    target = Some(label);
+                    Operand::Address(0)
+                } else if arg.starts_with('[') {
                     let post = if rest.first().is_some_and(|s| !s.starts_with('{')) {
                         args = &[];
                         rest

@@ -112,13 +112,19 @@ fn write_name<const SHORT: bool>(out: &mut impl fmt::Write, name: &str) -> fmt::
 }
 
 fn write_sym(out: &mut impl fmt::Write, sym: Symbol<'_>, spaced: bool) -> fmt::Result {
-    out.write_str(sym.name)?;
-    if sym.offset > 0 {
+    sym.write_name(out, |name| {
+        Register::from_name(name).is_some() || name.eq_ignore_ascii_case("far")
+    })?;
+    write_offset(out, sym.offset, spaced)
+}
+
+fn write_offset(out: &mut impl fmt::Write, offset: i64, spaced: bool) -> fmt::Result {
+    if offset > 0 {
         out.write_str(if spaced { " + " } else { "+" })?;
-        write_hex(out, sym.offset as u64)?;
-    } else if sym.offset < 0 {
+        write_hex(out, offset as u64)?;
+    } else if offset < 0 {
         out.write_str(if spaced { " - " } else { "-" })?;
-        write_hex(out, sym.offset.unsigned_abs())?;
+        write_hex(out, offset.unsigned_abs())?;
     }
     Ok(())
 }
@@ -859,12 +865,10 @@ impl Formatter {
                 offset as i64
             }
         };
-        let symbol = match (symbols(target, SymbolKind::Memory), self.position) {
-            (Some(sym), _) => Some(sym),
-            (None, Position::Absolute) => return write_hex(out, target),
-            (None, Position::Start(ip)) => Some(Symbol::with_offset(".", delta(ip))),
-            (None, Position::End(_)) => None,
-        };
+        let symbol = symbols(target, SymbolKind::Memory);
+        if symbol.is_none() && matches!(self.position, Position::Absolute) {
+            return write_hex(out, target);
+        }
         let intel = self.syntax == Syntax::Intel;
         if intel {
             write_name::<SHORT>(out, mem.base.name())?;
@@ -874,6 +878,12 @@ impl Formatter {
                 out.write_str(" + ")?;
             }
             write_sym(out, sym, intel)?;
+        } else if let Position::Start(ip) = self.position {
+            if intel {
+                out.write_str(" + ")?;
+            }
+            out.write_char('.')?;
+            write_offset(out, delta(ip), intel)?;
         } else if let Position::End(next) = self.position {
             let disp = delta(next);
             if disp != 0 {
