@@ -197,10 +197,12 @@ enum Node {
     Error(BlockErrorKind, Option<Target>),
 }
 
+type Select = fn(&mut Block<'_>, &dyn cpu::Target, Assembly, &[Operand], Option<Target>);
+
 /// One instruction stream. Interworking transfers can reference other blocks.
 #[derive(Clone)]
 pub struct Block<'a> {
-    cpu: Option<&'a (dyn cpu::Target + Sync)>,
+    cpu: Option<(&'a (dyn cpu::Target + Sync), Select)>,
     isa: Isa,
     entry: ItState,
     state: ItState,
@@ -231,7 +233,11 @@ impl<'a> Block<'a> {
     /// Creates an instruction stream whose assembly requests use `cpu` as their hardware target.
     pub fn with_cpu(isa: Isa, cpu: &'a (dyn cpu::Target + Sync)) -> Self {
         Self {
-            cpu: Some(cpu),
+            cpu: Some((cpu, |block, cpu, request, ops, target| {
+                alias::filtered(Some(cpu), |filter| {
+                    block.select(request, ops, target, filter);
+                });
+            })),
             ..Self::new(isa)
         }
     }
@@ -400,8 +406,12 @@ impl<'a> Block<'a> {
         ops: &[Operand],
         target: Option<Target>,
     ) -> &mut Self {
-        let cpu = self.cpu.map(|cpu| cpu as &dyn cpu::Target);
-        alias::filtered(cpu, |filter| self.select(request, ops, target, filter))
+        if let Some((cpu, select)) = self.cpu {
+            select(self, cpu, request, ops, target);
+            self
+        } else {
+            self.select(request, ops, target, None)
+        }
     }
 
     fn select(
