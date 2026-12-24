@@ -300,6 +300,7 @@ fn encode_word(instruction: &Instruction, word: u32, ip: u64) -> Result<u32, Err
     rule.encode(word, ip, instruction.target)
 }
 
+#[derive(Clone)]
 pub struct Decoder<'a> {
     data: &'a [u8],
     start: u64,
@@ -345,3 +346,5 @@ impl Iterator for Decoder<'_> {
         (self.position < self.data.len()).then(|| self.decode())
     }
 }
+
+impl core::iter::FusedIterator for Decoder<'_> {}

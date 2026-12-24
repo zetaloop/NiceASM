@@ -11,7 +11,7 @@ mod record;
 pub(crate) use record::{AddressField, requirements};
 pub use record::{EditError, EncodingField, FieldKind, Record};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct State {
     pub bitness: u8,
     pub easz: u8,
@@ -119,6 +119,7 @@ pub struct ConstantOffsets {
     pub immediate2: Range<u8>,
 }
 
+#[derive(Clone)]
 pub struct Decoder<'a> {
     primary_map: &'static [legacy::Entry; 256],
     data: &'a [u8],
@@ -146,6 +147,10 @@ impl<'a> Decoder<'a> {
             offsets: ConstantOffsets::default(),
             options: DecoderOptions::default(),
         }
+    }
+
+    pub const fn bitness(&self) -> Bitness {
+        self.bitness
     }
 
     pub const fn position(&self) -> usize {

@@ -421,6 +421,7 @@ pub(crate) struct Header {
     pub layout: OperandLayout,
 }
 
+/// `Display` uses 64-bit Intel syntax. For 16- or 32-bit code, use [`Formatter::intel`](super::Formatter::intel) with the decoder's [`bitness`](super::Decoder::bitness) so operand size overrides appear where needed. For AT&T syntax, use [`Formatter::att`](super::Formatter::att).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Instruction {
     pub(super) values: [u64; VALUE_SLOTS],

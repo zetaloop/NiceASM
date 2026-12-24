@@ -170,6 +170,7 @@ impl Record {
     }
 }
 
+#[derive(Clone)]
 pub struct Decoder<'a> {
     isa: Isa,
     data: &'a [u8],
@@ -290,3 +291,5 @@ impl Iterator for Decoder<'_> {
         (self.position < self.data.len()).then(|| self.decode())
     }
 }
+
+impl core::iter::FusedIterator for Decoder<'_> {}
