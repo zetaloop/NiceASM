@@ -1,3 +1,4 @@
+use crate::x86::CodeMode;
 use core::{fmt, hint, iter::FusedIterator, mem::MaybeUninit, ops::Range};
 
 use super::generated::{evex, vex};
@@ -129,30 +130,35 @@ pub struct Decoder<'a> {
     window: &'a [u8],
     length: u8,
     start_ip: u64,
-    bitness: Bitness,
+    mode: CodeMode,
     pub(super) state: State,
     offsets: ConstantOffsets,
     pub options: DecoderOptions,
 }
 
 impl<'a> Decoder<'a> {
-    pub fn new(bitness: Bitness, data: &'a [u8], ip: u64) -> Self {
+    pub fn new(mode: impl Into<CodeMode>, data: &'a [u8], ip: u64) -> Self {
+        let mode = mode.into();
         Self {
-            primary_map: super::generated::legacy::PRIMARY[bitness as usize],
+            primary_map: super::generated::legacy::PRIMARY[mode.bitness() as usize],
             data,
             position: 0,
             window: &[],
             length: 0,
             start_ip: ip,
-            bitness,
+            mode,
             state: State::default(),
             offsets: ConstantOffsets::default(),
             options: DecoderOptions::default(),
         }
     }
 
+    pub const fn mode(&self) -> CodeMode {
+        self.mode
+    }
+
     pub const fn bitness(&self) -> Bitness {
-        self.bitness
+        self.mode.bitness()
     }
 
     pub const fn position(&self) -> usize {
@@ -161,15 +167,7 @@ impl<'a> Decoder<'a> {
 
     /// Code-segment offset of the next instruction.
     pub const fn ip(&self) -> u64 {
-        self.ip_at(self.position)
-    }
-
-    const fn ip_at(&self, position: usize) -> u64 {
-        let ip = self.start_ip.wrapping_add(position as u64);
-        match self.bitness {
-            Bitness::Bits64 => ip,
-            Bitness::Bits16 | Bitness::Bits32 => ip as u32 as u64,
-        }
+        self.start_ip.wrapping_add(self.position as u64) & self.mode.ip_mask()
     }
 
     pub const fn constant_offsets(&self) -> &ConstantOffsets {
@@ -210,8 +208,8 @@ impl<'a> Decoder<'a> {
         self.length = 0;
         self.offsets = ConstantOffsets::default();
         self.state = State {
-            bitness: self.bitness as u8,
-            easz: self.bitness as u8 + 1,
+            bitness: self.bitness() as u8,
+            easz: self.bitness() as u8 + 1,
             ..State::default()
         };
         Instruction::default()
@@ -255,7 +253,7 @@ impl<'a> Decoder<'a> {
 
     #[inline]
     pub(crate) fn apx(&self) -> bool {
-        self.bitness == Bitness::Bits64 && self.options.apx
+        self.bitness() == Bitness::Bits64 && self.options.apx
     }
 
     fn vex_prefix(&mut self, first: u8, instruction: &mut Instruction) -> Result<(), DecodeError> {
@@ -266,7 +264,7 @@ impl<'a> Decoder<'a> {
             (1, 1, p0 & 3, (p0 >> 2) & 1, 0)
         } else {
             let [p0, p1] = self.read()?;
-            let long = self.bitness == Bitness::Bits64;
+            let long = self.bitness() == Bitness::Bits64;
             self.state.reg_ext = (!p0 >> 4) & 8;
             self.state.index_ext = (!p0 >> 3) & 8;
             self.state.base_ext = if long { (!p0 >> 2) & 8 } else { 0 };
@@ -295,7 +293,7 @@ impl<'a> Decoder<'a> {
             return Err(self.truncated());
         };
         self.length += 3;
-        let long = self.bitness == Bitness::Bits64;
+        let long = self.bitness() == Bitness::Bits64;
         let apx = self.apx();
         if p2 & 0x87 == 0x80 || (!long && p2 & 8 == 0) {
             return Err(DecodeError::InvalidInstruction);
@@ -371,7 +369,8 @@ impl<'a> Decoder<'a> {
     }
 
     pub(super) fn next_ip(&self) -> u64 {
-        self.ip_at(self.position + usize::from(self.length))
+        // The transfer itself selects the target width, even across a stream wrap.
+        self.ip().wrapping_add(u64::from(self.length))
     }
 }
 

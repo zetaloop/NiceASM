@@ -59,7 +59,7 @@ impl Record {
             } else {
                 i.segment()
             };
-            crate::x86::encoder::segment_byte(segment, self.bitness, 3).map_err(EditError::Encode)
+            crate::x86::encoder::segment_byte(segment, self.bitness(), 3).map_err(EditError::Encode)
         };
         let new = prefix(&wanted)?;
         loop {
@@ -87,7 +87,7 @@ impl Record {
             // ES and SS are inert in 64-bit mode, including on instructions with branch hints.
             bytes[at] = match new {
                 Some(b) => b,
-                None if self.bitness == super::Bitness::Bits64 => 0x26 | (value & 0x10),
+                None if self.bitness() == super::Bitness::Bits64 => 0x26 | (value & 0x10),
                 None => return Err(EditError::Layout),
             };
             result = self.reinterpret(&bytes)?;
@@ -96,8 +96,8 @@ impl Record {
             for (k, _) in wanted.code().literals().iter().enumerate() {
                 if wanted.values[k] != result.instruction.values[k]
                     && result.instruction.code() == wanted.code()
-                    && let Ok(expected) = wanted.encoded_literal(self.bitness, k)
-                    && result.instruction.encoded_literal(self.bitness, k) == Ok(expected)
+                    && let Ok(expected) = wanted.encoded_literal(self.bitness(), k)
+                    && result.instruction.encoded_literal(self.bitness(), k) == Ok(expected)
                 {
                     wanted.values[k] = result.instruction.values[k];
                 }
@@ -150,7 +150,7 @@ impl Record {
                 Displacement => {
                     let v = address_delta(
                         inst.values[MEMORY_SLOT] as i64,
-                        inst.address_size().unwrap_or(self.bitness),
+                        inst.address_size().unwrap_or(self.bitness()),
                     );
                     inst.values[MEMORY_SLOT] = v as u64;
                     if width == 1 {
@@ -168,7 +168,7 @@ impl Record {
                         continue;
                     };
                     let v = inst
-                        .encoded_literal(self.bitness, k)
+                        .encoded_literal(self.bitness(), k)
                         .map_err(EditError::Encode)?;
                     if literal.field < 8 {
                         let mask = (1u8 << literal.field) - 1;
@@ -219,8 +219,8 @@ impl Record {
             }
         }
         let mut buf = Buffer::default();
-        let len = encode_raw(self.bitness, &inst, 0, &mut buf).map_err(EditError::Encode)?;
-        let mut d = Decoder::new(self.bitness, &buf[..len], 0);
+        let len = encode_raw(self.bitness(), &inst, 0, &mut buf).map_err(EditError::Encode)?;
+        let mut d = Decoder::new(self.mode, &buf[..len], 0);
         d.options = self.options;
         let canonical = d.decode_record().map_err(EditError::Decode)?;
         if d.position() != len || canonical.instruction.code() != inst.code() {
@@ -293,7 +293,7 @@ impl Record {
             let wide = rex == Some(0xd5);
             let (mut choices, ignored) = legacy::spelling(
                 inst.code(),
-                self.bitness,
+                self.bitness(),
                 m.is_some(),
                 wide,
                 mr.unwrap_or(0),
@@ -384,7 +384,7 @@ impl Record {
                         _ => return Err(EditError::Layout),
                     };
                     let (free, ignored) =
-                        vex::ignored_bits(inst.code(), self.bitness as u8, u8::from(m.is_some()));
+                        vex::ignored_bits(inst.code(), self.bitness() as u8, u8::from(m.is_some()));
                     ignore_mr = ignored;
                     if raw[0] == 0xc5 {
                         image.bits[dst + 1] = (p0 & 0x80) | (p1 & 0x7f);
@@ -402,12 +402,15 @@ impl Record {
                     };
                     image.bits[dst + 1..dst + 4].copy_from_slice(&[*p0, *p1, *p2]);
                     image.used[dst + 1] = 0x97 | (if b { 0x28 } else { 0 }) | (u8::from(x) << 6);
-                    let (free, ignored) =
-                        evex::ignored_bits(inst.code(), self.bitness as u8, u8::from(m.is_some()));
+                    let (free, ignored) = evex::ignored_bits(
+                        inst.code(),
+                        self.bitness() as u8,
+                        u8::from(m.is_some()),
+                    );
                     image.used[dst + 2] = !free;
                     if m.is_some()
                         && !x
-                        && self.bitness == super::Bitness::Bits64
+                        && self.bitness() == super::Bitness::Bits64
                         && self.options.apx
                     {
                         // In an APX memory form U is the high index bit.

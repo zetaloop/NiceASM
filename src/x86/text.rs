@@ -13,8 +13,8 @@ pub type ParseError = crate::text::ParseError<super::AssembleError>;
 use crate::text::{self, Symbols, integer, number, terms, word};
 use alloc::vec::Vec;
 
-pub fn parse(bitness: Bitness, source: &str) -> Result<Block, ParseError> {
-    let mut block = Block::new(bitness);
+pub fn parse(mode: impl Into<super::CodeMode>, source: &str) -> Result<Block, ParseError> {
+    let mut block = Block::new(mode);
     block.append_text(source)?;
     Ok(block)
 }

@@ -6,7 +6,8 @@ use super::generated::{
 };
 use super::metadata::{OperandLayout, Slot};
 use super::{
-    Bitness, Broadcast, Code, Error, Instruction, Memory, Mnemonic, Modifiers, Operand, cpu,
+    Bitness, Broadcast, Code, CodeMode, Error, Instruction, Memory, Mnemonic, Modifiers, Operand,
+    cpu,
 };
 
 const _: () = assert!(OPERAND_SLOTS == 5);
@@ -100,11 +101,30 @@ impl Code {
 }
 
 crate::macros::assembly_target!(
-    /// The code width, optionally paired with a borrowed CPU target.
+    /// A code mode or bitness, optionally paired with a borrowed CPU target.
     AssemblyTarget,
-    Bitness,
-    bitness
+    CodeMode,
+    mode
 );
+
+impl AssemblyTarget for Bitness {
+    type Cpu = cpu::Profile;
+    fn mode(&self) -> CodeMode {
+        (*self).into()
+    }
+    fn cpu(&self) -> Option<&Self::Cpu> {
+        None
+    }
+}
+impl<C: cpu::Target + ?Sized> AssemblyTarget for (Bitness, &C) {
+    type Cpu = C;
+    fn mode(&self) -> CodeMode {
+        self.0.into()
+    }
+    fn cpu(&self) -> Option<&C> {
+        Some(self.1)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssembleError {
@@ -170,7 +190,7 @@ pub(crate) fn select_into(
     ip: Option<u64>,
     out: &mut [u8; 15],
 ) -> Result<(Instruction, usize), AssembleError> {
-    let bits = target.bitness();
+    let bits = target.mode().bitness();
     let mut accept = target.cpu().map(|read| {
         move |code: Code, raw: &[u8]| {
             encoding_requirements(bits, code, raw).supported_by(read) == Some(true)

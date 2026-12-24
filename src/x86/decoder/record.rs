@@ -1,3 +1,4 @@
+use crate::x86::CodeMode;
 use core::{fmt, ops::Range};
 
 use super::{Bitness, DecodeError, Decoder, DecoderOptions, Instruction, legacy};
@@ -58,7 +59,7 @@ impl core::error::Error for EditError {}
 pub struct Record {
     instruction: Instruction,
     ip: u64,
-    bitness: Bitness,
+    mode: CodeMode,
     options: DecoderOptions,
     bytes: [u8; 15],
     len: u8,
@@ -167,7 +168,7 @@ impl Decoder<'_> {
         Ok(Record {
             instruction,
             ip,
-            bitness: self.bitness,
+            mode: self.mode,
             options: self.options,
             bytes,
             len: self.length,
@@ -178,7 +179,7 @@ impl Decoder<'_> {
     fn field_starts(&self, bytes: &[u8]) -> [Option<FieldKind>; 15] {
         use FieldKind::*;
         let mut fields = [None; 15];
-        let head = Head::read(bytes, self.bitness, self.apx());
+        let head = Head::read(bytes, self.bitness(), self.apx());
         fields[..head.prefixes].fill(Some(Prefix));
         fields[head.prefixes] = head.lead;
         fields[head.opcode] = Some(Opcode);
@@ -337,8 +338,12 @@ impl Record {
         self.ip
     }
 
+    pub const fn mode(&self) -> CodeMode {
+        self.mode
+    }
+
     pub const fn bitness(&self) -> Bitness {
-        self.bitness
+        self.mode.bitness()
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -358,7 +363,7 @@ impl Record {
         let inst = &self.instruction;
         let (target, ip_bits) = if let Some(target) = inst.near_branch_target() {
             let bits = branch_form(inst.code()).map(|form| {
-                let [normal, overridden] = form.target_widths(self.bitness);
+                let [normal, overridden] = form.target_widths(self.bitness());
                 if normal != overridden
                     && self
                         .encoding()
@@ -397,7 +402,7 @@ impl Record {
     /// CPU requirements of these bytes at the recorded code width, including opcode aliases.
     pub fn requirements(&self) -> Requirements {
         requirements(
-            self.bitness,
+            self.bitness(),
             self.bytes(),
             self.instruction.code(),
             self.options,
@@ -405,7 +410,7 @@ impl Record {
                 if options == self.options {
                     return true;
                 }
-                let mut decoder = Decoder::new(self.bitness, self.bytes(), self.ip);
+                let mut decoder = Decoder::new(self.mode, self.bytes(), self.ip);
                 decoder.options = options;
                 decoder.decode() == Ok(self.instruction) && decoder.position() == self.bytes().len()
             },
@@ -455,7 +460,7 @@ impl Record {
     }
 
     fn reinterpret(&self, bytes: &[u8; 15]) -> Result<Self, EditError> {
-        let mut decoder = Decoder::new(self.bitness, &bytes[..usize::from(self.len)], self.ip);
+        let mut decoder = Decoder::new(self.mode, &bytes[..usize::from(self.len)], self.ip);
         decoder.options = self.options;
         let result = decoder.decode_record().map_err(EditError::Decode)?;
         if result.len != self.len || result.fields != self.fields {

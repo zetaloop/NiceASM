@@ -53,7 +53,7 @@ fn raw_opcode(
     context: u8,
     inst: &mut Instruction,
 ) -> Result<(), DecodeError> {
-    raw(d.bitness as usize, op).run(d, op, context, inst)
+    raw(d.bitness() as usize, op).run(d, op, context, inst)
 }
 
 pub(crate) fn invalid(_: &mut Decoder<'_>, _: u32, _: &mut Instruction) -> Result<(), DecodeError> {
@@ -70,7 +70,7 @@ pub(crate) fn prefix(
     match op {
         0x66 => d.state.osz = 1,
         0x67 => {
-            d.state.easz = if d.bitness == Bitness::Bits32 { 1 } else { 2 };
+            d.state.easz = if d.bitness() == Bitness::Bits32 { 1 } else { 2 };
             inst.set_address_size_bits(d.state.easz);
         }
         0xf2 | 0xf3 => {
@@ -93,18 +93,18 @@ pub(crate) fn prefix(
             return Ok(());
         }
         _ => {
-            if d.bitness != Bitness::Bits64 || matches!(segment, 4 | 5) {
+            if d.bitness() != Bitness::Bits64 || matches!(segment, 4 | 5) {
                 inst.set_segment_index(segment);
             }
             if segment == 2
-                && (d.bitness != Bitness::Bits64 || !matches!(inst.segment_index(), 4 | 5))
+                && (d.bitness() != Bitness::Bits64 || !matches!(inst.segment_index(), 4 | 5))
             {
                 d.state.hint = 2;
             } else if segment == 1 {
-                if d.bitness != Bitness::Bits64 || d.state.hint != 2 {
+                if d.bitness() != Bitness::Bits64 || d.state.hint != 2 {
                     d.state.hint = 1;
                 }
-            } else if d.bitness != Bitness::Bits64 || matches!(segment, 4 | 5) {
+            } else if d.bitness() != Bitness::Bits64 || matches!(segment, 4 | 5) {
                 d.state.hint = 0;
             }
         }
@@ -140,7 +140,7 @@ pub(crate) fn escape(
     let (entry, op) = match escape_map(op) {
         map @ (2 | 3) => {
             let op = d.byte()?;
-            (extended(d.bitness as usize, map, op), op)
+            (extended(d.bitness() as usize, map, op), op)
         }
         4 => {
             d.read_modrm(1)?;
@@ -148,9 +148,9 @@ pub(crate) fn escape(
                 d.read_address(inst, 1, Register::INVALID, 1)?;
             }
             let op = d.byte()?;
-            (extended(d.bitness as usize, 4, op), op)
+            (extended(d.bitness() as usize, 4, op), op)
         }
-        _ => (SECONDARY[d.bitness as usize][usize::from(op)], op),
+        _ => (SECONDARY[d.bitness() as usize][usize::from(op)], op),
     };
     entry.run(d, op, context, inst)
 }
@@ -181,7 +181,7 @@ pub(crate) fn vector_prefix<const EVEX: bool>(
 ) -> Result<(), DecodeError> {
     let op = input as u8;
     let next = d.window.get(usize::from(d.length));
-    if !is_vector(op, next, d.bitness) {
+    if !is_vector(op, next, d.bitness()) {
         return raw_opcode(d, op, (input >> 8) as u8, inst);
     }
     if d.state.rex != 0 || d.state.osz != 0 || d.state.rep != 0 {
@@ -236,7 +236,7 @@ pub(crate) fn rex2(
     if p >> 7 == 0 {
         raw_opcode(d, op, context, inst)
     } else {
-        SECONDARY[d.bitness as usize][usize::from(op)].run(d, op, context, inst)
+        SECONDARY[d.bitness() as usize][usize::from(op)].run(d, op, context, inst)
     }
 }
 
@@ -249,7 +249,7 @@ impl Decoder<'_> {
     #[inline(always)]
     fn primary_prefixed(&mut self, inst: &mut Instruction, osz: u8) -> Result<(), DecodeError> {
         let op = self.byte()?;
-        if self.bitness == Bitness::Bits64 && op & 0xf0 == 0x40 {
+        if self.bitness() == Bitness::Bits64 && op & 0xf0 == 0x40 {
             return rex(self, (u32::from(osz) << 8) | u32::from(op), inst);
         }
         self.primary_map[usize::from(op)].run(self, op, osz, inst)

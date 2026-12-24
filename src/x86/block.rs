@@ -1,3 +1,4 @@
+use crate::x86::CodeMode;
 mod layout;
 pub use layout::encode_blocks;
 
@@ -94,7 +95,7 @@ fn write_nops(
     mut count: usize,
     out: &mut Vec<u8>,
 ) -> Result<(), BlockError> {
-    let bitness = block.bitness;
+    let bitness = block.bitness();
     let table = if bitness == Bitness::Bits16 {
         &NOPS_16[..]
     } else {
@@ -345,11 +346,9 @@ struct BranchRule {
 /// An instruction sequence builder with symbolic labels, branch relaxation, and alignment.
 #[derive(Clone)]
 pub struct Block {
-    bitness: Bitness,
+    mode: CodeMode,
     features: Captured,
     pub far_branch: FarBranch,
-    /// Uses 32-bit label and continuation offsets for a 16-bit block even when its base is below 64 KiB.
-    pub wide_ip: bool,
     pub(crate) bytes: Vec<u8>,
     pub(crate) nodes: Vec<Node>,
     pub(crate) labels: Vec<Option<(u32, u32)>>,
@@ -360,25 +359,24 @@ pub struct Block {
 }
 
 impl Block {
-    pub fn new(bitness: Bitness) -> Self {
-        Self::with_features(bitness, Captured::default())
+    pub fn new(mode: impl Into<CodeMode>) -> Self {
+        Self::with_features(mode.into(), Captured::default())
     }
 
     /// Captures the CPU capabilities once for instruction selection and layout.
-    pub fn with_cpu(bitness: Bitness, cpu: &(impl super::cpu::Target + ?Sized)) -> Self {
-        Self::for_target((bitness, cpu))
+    pub fn with_cpu(mode: impl Into<CodeMode>, cpu: &(impl super::cpu::Target + ?Sized)) -> Self {
+        Self::for_target((mode.into(), cpu))
     }
 
     fn for_target(target: impl AssemblyTarget) -> Self {
-        Self::with_features(target.bitness(), Captured::capture(&target))
+        Self::with_features(target.mode(), Captured::capture(&target))
     }
 
-    fn with_features(bitness: Bitness, features: Captured) -> Self {
+    fn with_features(mode: CodeMode, features: Captured) -> Self {
         Self {
-            bitness,
+            mode,
             features,
             far_branch: FarBranch::None,
-            wide_ip: false,
             bytes: Vec::new(),
             nodes: Vec::new(),
             labels: Vec::new(),
@@ -390,13 +388,13 @@ impl Block {
     }
 
     fn supports(&self, code: Code, bytes: &[u8]) -> bool {
-        self.features.supports(self.bitness, code, bytes)
+        self.features.supports(self.bitness(), code, bytes)
     }
 
     fn branch_rule(&self, code: Code, inst: &Instruction) -> Result<BranchRule, EncodeError> {
         let (heads, first) = relative::choices(
             encoder::branch_form(code).expect("branch form"),
-            self.bitness,
+            self.bitness(),
             code,
             inst,
             self.features.active().then_some(|plan: relative::Plan| {
@@ -576,8 +574,12 @@ impl Block {
     }
 
     #[inline]
+    pub const fn mode(&self) -> CodeMode {
+        self.mode
+    }
+
     pub const fn bitness(&self) -> Bitness {
-        self.bitness
+        self.mode.bitness()
     }
 
     #[inline]
@@ -721,7 +723,7 @@ impl Block {
 
     pub fn call(&mut self, target: impl Into<Target>) -> &mut Self {
         self.push_target(
-            Instruction::branch(legacy::CALL_NEAR[self.bitness as usize]),
+            Instruction::branch(legacy::CALL_NEAR[self.bitness() as usize]),
             target,
         )
     }
@@ -790,10 +792,10 @@ impl Block {
         let item = self.next_item();
         let field = record.address_field().or_else(|| {
             target?;
-            let (kind, _) = record.instruction().absolute_field(self.bitness)?;
+            let (kind, _) = record.instruction().absolute_field(self.bitness())?;
             Some((0, record.displacement_field(kind)))
         });
-        let error = if record.bitness() != self.bitness {
+        let error = if record.bitness() != self.bitness() {
             EncodeError::Bitness
         } else if field.is_none() && target.is_some() {
             EncodeError::Operands
@@ -857,7 +859,7 @@ impl Block {
         template: &assembler::Template,
     ) -> &mut Self {
         let deferred = matches!(operands, [Operand::Branch(_)]);
-        let (selected, buf) = &template.0[self.bitness as usize];
+        let (selected, buf) = &template.0[self.bitness() as usize];
         // A supported winner stays optimal when other candidates are excluded.
         if !deferred
             && self.features.active()
@@ -879,11 +881,11 @@ impl Block {
         let deferred = matches!(operands, [Operand::Branch(_)]);
         let check = self.features.active() && !deferred;
         let mut accept = |code, raw: &[u8]| {
-            filter.is_none_or(|matches| matches(code, self.bitness))
+            filter.is_none_or(|matches| matches(code, self.bitness()))
                 && (!check || self.supports(code, raw))
         };
         let selected = assembler::select(
-            self.bitness,
+            self.bitness(),
             mnemonic,
             operands,
             None,
@@ -942,7 +944,7 @@ impl Block {
 
         if let Some(dest) = instruction.ip_relative_memory_address().or_else(|| {
             explicit_target?;
-            instruction.absolute_field(self.bitness).map(|_| 0)
+            instruction.absolute_field(self.bitness()).map(|_| 0)
         }) {
             if let Binding::Displacement(disp) | Binding::FromStart(disp) = binding {
                 // At IP zero the end is known once the encoding has been selected.
@@ -1005,7 +1007,7 @@ impl Block {
                 let mut probe = instruction;
                 probe.values[0] = 0;
                 let mut buf = encoder::Buffer::default();
-                match encoder::encode_raw(self.bitness, &probe, 0, &mut buf) {
+                match encoder::encode_raw(self.bitness(), &probe, 0, &mut buf) {
                     Ok(len) => self.nodes.push(Node::AbsBranch {
                         item,
                         inst: instruction,
@@ -1023,13 +1025,13 @@ impl Block {
         }
         if let Some(dest) = instruction.ip_relative_memory_address().or_else(|| {
             explicit_target?;
-            instruction.absolute_field(self.bitness).map(|_| 0)
+            instruction.absolute_field(self.bitness()).map(|_| 0)
         }) {
             let target = explicit_target.unwrap_or(Target::Address(dest));
             let mut probe = instruction;
             probe.values[MEMORY_SLOT] = 0;
             let mut buf = encoder::Buffer::default();
-            match encoder::encode_raw(self.bitness, &probe, 0, &mut buf) {
+            match encoder::encode_raw(self.bitness(), &probe, 0, &mut buf) {
                 Ok(len) => self.nodes.push(Node::Memory {
                     exact,
                     item,
@@ -1059,7 +1061,7 @@ impl Block {
 
     fn encode_fixed(&mut self, item: u32, instruction: Instruction) -> &mut Self {
         let start = self.bytes.len() as u32;
-        match encoder::encode_into(self.bitness, &instruction, 0, &mut self.bytes) {
+        match encoder::encode_into(self.bitness(), &instruction, 0, &mut self.bytes) {
             Ok(len) => self.append_fixed(start, len as u32),
             Err(e) => self.nodes.push(Node::Error {
                 item,
@@ -1080,12 +1082,12 @@ pub fn relocate_blocks<E: BlockEntry>(
     blocks: &[(&[E], u64)],
     far_branch: FarBranch,
 ) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
-    let bitness = target.bitness();
+    let mode = target.mode();
     let features = Captured::capture(&target);
     let mut map = EntryMap::with_capacity(blocks.iter().map(|(list, _)| list.len()).sum());
     let mut built = Vec::with_capacity(blocks.len());
     for (i, &(list, _)) in blocks.iter().enumerate() {
-        let mut block = Block::with_features(bitness, features);
+        let mut block = Block::with_features(mode, features);
         block.far_branch = far_branch;
         block.labels.reserve(list.len());
         map.extend(list.iter().map(|e| (e.entry().0, block.label())), |label| {

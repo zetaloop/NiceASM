@@ -407,7 +407,7 @@ impl Block {
         site: BranchSite<'_>,
         pool: &mut Vec<Target>,
     ) -> Option<FarKind> {
-        if self.bitness != Bitness::Bits64
+        if self.bitness() != Bitness::Bits64
             || self.far_branch == FarBranch::None
             || site.inst.address_size() == Some(Bitness::Bits32)
         {
@@ -464,7 +464,7 @@ impl Block {
         let (head, tail) = match widths.previous {
             BranchWork::Sequence { head, tail, .. } => (head, tail),
             _ => {
-                let near = near_rule(legacy::JMP_NEAR[self.bitness as usize])?;
+                let near = near_rule(legacy::JMP_NEAR[self.bitness() as usize])?;
                 (
                     self.branch_rule(head_inst.code(), &head_inst)
                         .map_err(|e| site.err(e))?,
@@ -473,7 +473,7 @@ impl Block {
             }
         };
         let short_len = widths
-            .plan(self.bitness, head, &head_inst, cur_ip, |n| {
+            .plan(self.bitness(), head, &head_inst, cur_ip, |n| {
                 cur_ip.wrapping_add(u64::from(n + test.distance(tail.len()))) & mask
             })
             .map_err(error)?;
@@ -491,7 +491,7 @@ impl Block {
         loop {
             let code = rule.code;
             let jump = test.jump(code, site.inst);
-            match widths.plan(self.bitness, rule, &jump, near_ip, |n| {
+            match widths.plan(self.bitness(), rule, &jump, near_ip, |n| {
                 target_at(prefix + u64::from(n))
             }) {
                 Ok(len) => return Ok(seq(LongJump::Near(rule, len))),
@@ -499,7 +499,7 @@ impl Block {
                     kind @ (BlockErrorKind::Encode(EncodeError::Displacement)
                     | BlockErrorKind::Assemble(AssembleError::UnsupportedTarget)),
                 ) => {
-                    if let BranchStep::Widen(wider) = legacy::branch_step(code, self.bitness) {
+                    if let BranchStep::Widen(wider) = legacy::branch_step(code, self.bitness()) {
                         rule = near_rule(wider)?;
                         continue;
                     }
@@ -553,11 +553,8 @@ impl Block {
         ip: u64,
         blocks: &[(&Block, u64)],
     ) -> Result<(Placement<'_>, Pass), BlockError> {
-        let mask = match self.bitness {
-            Bitness::Bits16 if !self.wide_ip && ip <= 0xffff => 0xffff,
-            Bitness::Bits16 | Bitness::Bits32 => 0xffff_ffff,
-            Bitness::Bits64 => u64::MAX,
-        };
+        let mask = self.mode.ip_mask();
+        let ip = ip & mask;
         let n = self.nodes.len();
         let mut last_align = n as u32;
         let mut works = vec![BranchWork::None; n];
@@ -699,7 +696,7 @@ impl Placement<'_> {
                 } => {
                     if works[i] == BranchWork::None
                         && let Some((AddressKind::SignExtended, width)) =
-                            inst.absolute_field(block.bitness)
+                            inst.absolute_field(block.bitness())
                         && let Some(code) = inst.code().moffs()
                     {
                         let dest = self.estimate_target(
@@ -713,7 +710,7 @@ impl Placement<'_> {
                         if !AddressKind::SignExtended.fits(dest, width) {
                             let mut wider = inst.widened(code);
                             wider.values[MEMORY_SLOT] = dest;
-                            if let Ok(encoded) = encoder::encode(block.bitness, &wider, cur_ip) {
+                            if let Ok(encoded) = encoder::encode(block.bitness(), &wider, cur_ip) {
                                 if !block.supports(code, encoded.bytes()) {
                                     return Err(unsupported(*item, Some(*target)));
                                 }
@@ -776,7 +773,7 @@ impl Placement<'_> {
                         }
                         BranchWork::Direct { mut rule, .. } => loop {
                             let code = rule.code;
-                            match widths.plan(block.bitness, rule, inst, cur_ip, |len| {
+                            match widths.plan(block.bitness(), rule, inst, cur_ip, |len| {
                                 target_at(u64::from(len))
                             }) {
                                 Ok(len) => break BranchWork::Direct { rule, len },
@@ -805,7 +802,7 @@ impl Placement<'_> {
                                     | BlockErrorKind::Assemble(
                                         AssembleError::UnsupportedTarget,
                                     )),
-                                ) if !*exact => match legacy::branch_step(code, block.bitness) {
+                                ) if !*exact => match legacy::branch_step(code, block.bitness()) {
                                     BranchStep::Widen(wider) => {
                                         rule = block
                                             .branch_rule(wider, inst)
@@ -945,7 +942,7 @@ impl Placement<'_> {
                             _ => (*inst, *len),
                         };
                         let address = resolve(*target);
-                        if let Some((kind, width)) = patched.absolute_field(block.bitness)
+                        if let Some((kind, width)) = patched.absolute_field(block.bitness())
                             && !kind.fits(address, width)
                         {
                             return Err(BlockError::new(
@@ -955,10 +952,11 @@ impl Placement<'_> {
                             ));
                         }
                         patched.values[MEMORY_SLOT] = address;
-                        let written = encoder::encode_into(block.bitness, &patched, cur_ip, output)
-                            .map_err(|e| {
-                                BlockError::new(*item, Some(*target), BlockErrorKind::Encode(e))
-                            })?;
+                        let written =
+                            encoder::encode_into(block.bitness(), &patched, cur_ip, output)
+                                .map_err(|e| {
+                                    BlockError::new(*item, Some(*target), BlockErrorKind::Encode(e))
+                                })?;
                         debug_assert_eq!(written, usize::from(len));
                     }
                     Node::AbsBranch {
@@ -969,10 +967,11 @@ impl Placement<'_> {
                     } => {
                         let mut patched = *inst;
                         patched.values[0] = resolve(*target);
-                        let written = encoder::encode_into(block.bitness, &patched, cur_ip, output)
-                            .map_err(|e| {
-                                BlockError::new(*item, Some(*target), BlockErrorKind::Encode(e))
-                            })?;
+                        let written =
+                            encoder::encode_into(block.bitness(), &patched, cur_ip, output)
+                                .map_err(|e| {
+                                    BlockError::new(*item, Some(*target), BlockErrorKind::Encode(e))
+                                })?;
                         debug_assert_eq!(written, usize::from(*len));
                     }
                     Node::Branch {
@@ -987,7 +986,7 @@ impl Placement<'_> {
                         match works[i] {
                             BranchWork::Direct { rule, len, .. } => {
                                 let p = rule
-                                    .plan(block.bitness, inst, cur_ip, |n| {
+                                    .plan(block.bitness(), inst, cur_ip, |n| {
                                         (n == len).then_some(dest)
                                     })
                                     .map_err(|kind| BlockError::new(*item, Some(*target), kind))?;
@@ -1008,7 +1007,7 @@ impl Placement<'_> {
                                     .wrapping_add(u64::from(short_len + test.distance(tail.len())))
                                     & mask;
                                 head_rule
-                                    .plan(block.bitness, &head, cur_ip, |n| {
+                                    .plan(block.bitness(), &head, cur_ip, |n| {
                                         (n == short_len).then_some(dst)
                                     })
                                     .map_err(|kind| BlockError::new(*item, Some(*target), kind))?
@@ -1023,7 +1022,7 @@ impl Placement<'_> {
                                 match tail {
                                     LongJump::Near(rule, len) => {
                                         let jump = test.jump(rule.code, inst);
-                                        rule.plan(block.bitness, &jump, near_ip, |n| {
+                                        rule.plan(block.bitness(), &jump, near_ip, |n| {
                                             (n == len).then_some(dest)
                                         })
                                         .map_err(|kind| {
@@ -1066,7 +1065,7 @@ impl Placement<'_> {
                 let code = if skip_len == 2 {
                     Code::JMP_RELBRB
                 } else {
-                    legacy::JMP_NEAR[block.bitness as usize]
+                    legacy::JMP_NEAR[block.bitness() as usize]
                 };
                 if !block.supports(code, &output[skip_at..]) {
                     return Err(unsupported(block.items, None));

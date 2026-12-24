@@ -1,4 +1,4 @@
-//! 16-, 32- and 64-bit x86. [`Bitness`] selects the code size.
+//! 16-, 32- and 64-bit x86. Stream positions wrap at the code width unless [`CodeMode::Bits16Wide`] selects 32-bit offsets for 16-bit code.
 //!
 //! A [`Code`] selects an encoding. To let the assembler choose among encodings, pass a mnemonic to [`assemble`].
 //!
@@ -77,7 +77,7 @@ pub use memory::{
     AddressState, ControlValue, MaskLayout, MemoryAccess, MemoryAddress, MemoryRange, MemorySpace,
 };
 pub use metadata::{
-    Access, Bitness, Condition, Encoding, FlowControl, Opcode, OperandInfo, OperandKind,
+    Access, Bitness, CodeMode, Condition, Encoding, FlowControl, Opcode, OperandInfo, OperandKind,
     OperandSpec,
 };
 pub use state::{ComponentMask, ContextSwitch, StateAccess, StateIndex, StateResource, StateTable};

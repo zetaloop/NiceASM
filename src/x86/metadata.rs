@@ -14,6 +14,43 @@ impl Bitness {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CodeMode {
+    Bits16,
+    /// 16-bit code with 32-bit instruction offsets.
+    Bits16Wide,
+    Bits32,
+    Bits64,
+}
+
+impl From<Bitness> for CodeMode {
+    fn from(bits: Bitness) -> Self {
+        match bits {
+            Bitness::Bits16 => Self::Bits16,
+            Bitness::Bits32 => Self::Bits32,
+            Bitness::Bits64 => Self::Bits64,
+        }
+    }
+}
+
+impl CodeMode {
+    pub const fn bitness(self) -> Bitness {
+        match self {
+            Self::Bits16 | Self::Bits16Wide => Bitness::Bits16,
+            Self::Bits32 => Bitness::Bits32,
+            Self::Bits64 => Bitness::Bits64,
+        }
+    }
+
+    pub(super) const fn ip_mask(self) -> u64 {
+        match self {
+            Self::Bits16 => u16::MAX as u64,
+            Self::Bits16Wide | Self::Bits32 => u32::MAX as u64,
+            Self::Bits64 => u64::MAX,
+        }
+    }
+}
+
 /// The 4-bit x86 architectural condition code (`0..=15`).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
