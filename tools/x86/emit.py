@@ -98,6 +98,7 @@ class Emitter:
     def add(
         self,
         p: Any,
+        pred: dict,
         form: Any,
         mode: int,
         osz: int,
@@ -112,7 +113,6 @@ class Emitter:
         # REX2.M0 selects the primary or 0F map without an escape byte.
         if rex == 2 and p.map_info.map_id > 1:
             return
-        pred = p.constraints
         if pred.keys() - self.constraints:
             raise ValueError(f"Unmodelled constraint on {form.code}: {pred.keys()}")
         if "SRM" in pred and 0 not in pred["SRM"]:

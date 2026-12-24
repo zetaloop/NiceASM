@@ -70,12 +70,38 @@ impl fmt::Display for DecodeError {
 impl core::error::Error for DecodeError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Cet {
+    None,
+    ShadowStack,
+    Ibt,
+    Both,
+}
+
+impl Cet {
+    pub const fn shadow_stack(self) -> bool {
+        matches!(self, Self::ShadowStack | Self::Both)
+    }
+    pub const fn ibt(self) -> bool {
+        matches!(self, Self::Ibt | Self::Both)
+    }
+
+    pub(super) const fn new(shadow_stack: bool, ibt: bool) -> Self {
+        match (shadow_stack, ibt) {
+            (false, false) => Self::None,
+            (true, false) => Self::ShadowStack,
+            (false, true) => Self::Ibt,
+            (true, true) => Self::Both,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DecoderOptions {
     pub pause: bool,
     pub lzcnt: bool,
     pub tzcnt: bool,
     pub mpx: bool,
-    pub cet: bool,
+    pub cet: Cet,
     pub cldemote: bool,
     /// Reserved 0F 0D memory forms alias PREFETCH; register forms are invalid (AMD APM Table A-7).
     pub prefetch_aliases: bool,
@@ -92,6 +118,14 @@ pub struct DecoderOptions {
     pub short_ud0: bool,
 }
 
+impl DecoderOptions {
+    /// Unknown capabilities leave the corresponding options unchanged.
+    pub fn with_cpu(mut self, cpu: &(impl super::cpu::Target + ?Sized)) -> Self {
+        super::generated::cpu::configure_target(&mut self, cpu);
+        self
+    }
+}
+
 impl Default for DecoderOptions {
     fn default() -> Self {
         Self {
@@ -99,7 +133,7 @@ impl Default for DecoderOptions {
             lzcnt: true,
             tzcnt: true,
             mpx: true,
-            cet: true,
+            cet: Cet::Both,
             cldemote: true,
             prefetch_aliases: false,
             prefetchit: true,

@@ -16,7 +16,8 @@ CONTROLS = {
     "LZCNT": ("lzcnt", "LZCNT"),
     "TZCNT": ("tzcnt", "BMI1"),
     "MPXMODE": ("mpx", "MPX"),
-    "CET": ("cet", "CET"),
+    "CET": ("cet_ss", "CET"),
+    "CET_IBT": ("cet_ibt", "CET_IBT"),
     "CLDEMOTE": ("cldemote", "CLDEMOTE"),
     "PREFETCHIT": ("prefetchit", "ICACHE_PREFETCH"),
     "PREFETCHRST": ("prefetchrst", "MOVRS"),
@@ -34,6 +35,30 @@ OPTIONS = {k: opt for k, (opt, _) in CONTROLS.items()}
 IBT = ("ENDBR32", "ENDBR64")
 
 
+def option(name: str) -> str:
+    return {"cet_ss": "cet.shadow_stack()", "cet_ibt": "cet.ibt()"}.get(name, name)
+
+
+def controls(patterns: list):
+    # NOP and the instruction it aliases must consult the same feature.
+    def key(p):
+        return (
+            p.map_info.map_id,
+            p.opcode,
+            tuple(
+                tuple(sorted(p.constraints.get(k, ()))) for k in ("MOD", "REG", "RM")
+            ),
+        )
+
+    ibt = {key(p) for p in patterns if p.ii.iclass in IBT}
+    for p in patterns:
+        pred = p.constraints
+        if "CET" in pred and key(p) in ibt:
+            pred = dict(pred)
+            pred["CET_IBT"] = pred.pop("CET")
+        yield p, pred
+
+
 def recognition(text: list[str], pages: dict, specs: list, domains: dict) -> None:
     features = {name.title().replace("_", ""): f for name, f in CONTROLS.values()}
     domains = {**domains, "Rex": range(3)}
@@ -48,23 +73,16 @@ def recognition(text: list[str], pages: dict, specs: list, domains: dict) -> Non
     widest = 0
     for lanes in pages.values():
         rows = defaultdict(list)
-        ibt = set()
         for lane, rules in lanes.items():
             for idx, tests in rules:
                 code = specs[idx - 1].params.code
                 d = dict(tests)
                 rows[code].append((lane, idx, d))
-                if code in IBT:
-                    ibt.update(
-                        product(*(d.get(k, domains[k]) for k in ("Mod", "Reg", "Rm")))
-                    )
         for code, rs in rows.items():
             keys = set().union(*(d.keys() for _, _, d in rs))
             switches = sorted(keys & features.keys())
             if not switches:
                 continue
-            if "Cet" in switches:
-                keys.update(("Mod", "Reg", "Rm"))
             fields = sorted(keys - features.keys())
             grid = defaultdict(dict)
             for lane, idx, d in rs:
@@ -77,10 +95,6 @@ def recognition(text: list[str], pages: dict, specs: list, domains: dict) -> Non
                 if len(set(choices.values())) != 1:
                     raise ValueError(f"CPU selection changes the fields of {code}")
                 selectors = [features[k] for k in switches]
-                if "CET" in selectors:
-                    known = dict(zip(fields, point[1:], strict=True))
-                    if tuple(known[k] for k in ("Mod", "Reg", "Rm")) in ibt:
-                        selectors[selectors.index("CET")] = "CET_IBT"
                 axes = [
                     j
                     for j in range(len(switches))
@@ -239,11 +253,25 @@ def generate(
         "pub(crate) fn configure(f:Feature,o:&mut crate::x86::DecoderOptions,v:bool){match f{"
     )
     for k, (name, feature) in CONTROLS.items():
-        test = f"Feature::{feature}" + ("|Feature::CET_IBT" if k == "CET" else "")
+        test = f"Feature::{feature}"
         if k == "PREFETCHIT":
             test += "|Feature::PREFETCHI"
-        text.append(f"{test}=>o.{name}=v,")
+        if k == "CET":
+            text.append(f"{test}=>o.cet=crate::x86::Cet::new(v,o.cet.ibt()),")
+        elif k == "CET_IBT":
+            text.append(f"{test}=>o.cet=crate::x86::Cet::new(o.cet.shadow_stack(),v),")
+        else:
+            text.append(f"{test}=>o.{name}=v,")
     text.append('_=>unreachable!("invalid decode control"),}}')
+    text.append(
+        "pub(crate) fn configure_target(o:&mut crate::x86::DecoderOptions,cpu:&(impl crate::x86::cpu::Target+?Sized)){"
+    )
+    for key, (_, feature) in CONTROLS.items():
+        query = f"cpu.feature(Feature::{feature})"
+        if key == "PREFETCHIT":
+            query = "crate::x86::IsaSet::ICACHE_PREFETCH.supported_by(cpu)"
+        text.append(f"if let Some(v)={query}{{configure(Feature::{feature},o,v);}}")
+    text.append("}")
     # XED groups the escaped near Jcc, MOV CR/DR, FS/GS stack and two-operand IMUL with I86.
     escaped = sorted(
         c

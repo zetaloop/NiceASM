@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import dispatch, layout
-from .cpu import OPTIONS, recognition
+from .cpu import OPTIONS, controls, option, recognition
 from .emit import Emitter
 from .encoding import Encodings, Target, alternatives, modrm_kinds, pattern_calls
 
@@ -197,7 +197,9 @@ def generate(
             for code in set(variants[p.ii.inum].values()):
                 if repeat_kinds.setdefault(code, kind) != kind:
                     raise ValueError(f"Conflicting repeat kind on {code}")
-    emitter = Emitter(banks, repeat_kinds, enc.repeated, OPTIONS)
+    emitter = Emitter(
+        banks, repeat_kinds, enc.repeated, {k: option(v) for k, v in OPTIONS.items()}
+    )
     lockable = {
         code
         for p in enc.patterns
@@ -221,8 +223,9 @@ def generate(
     }
     refs = {}
     pages = defaultdict(lambda: defaultdict(set))
+    controlled = list(controls(patterns))
     options = {
-        k: v for k, v in OPTIONS.items() if any(k in p.constraints for p in patterns)
+        k: v for k, v in OPTIONS.items() if any(k in pred for _, pred in controlled)
     }
     names = {
         "MOD": "Mod",
@@ -337,8 +340,7 @@ def generate(
             for seg in range(7)
         )
 
-    for p in patterns:
-        pred = p.constraints
+    for p, pred in controlled:
         op = int(p.opcode, 0)
         if op & 7 not in pred.get("SRM", range(8)):
             continue
@@ -373,7 +375,7 @@ def generate(
                 by_form = defaultdict(list)
                 for rex in rexes:
                     form = project(p.ii, mode, osz, w, asz, rex, p.map_info.opcpos < 0)
-                    emitter.add(p, form, mode, osz, w, easz, asz, rex)
+                    emitter.add(p, pred, form, mode, osz, w, easz, asz, rex)
                     by_form[refs.setdefault(form, len(refs) + 1)].append(rex)
                 for idx, available in by_form.items():
                     tests = dict(rest, Address32=(int(easz == 2),))
@@ -410,7 +412,7 @@ def generate(
         "Address32": "u8::from(d.state.easz==2)",
         "B": "(d.state.base_ext >> 3) & 1",
         "B4": "d.state.base_ext >> 4",
-        **{names[k]: f"u8::from(d.options.{v})" for k, v in options.items()},
+        **{names[k]: f"u8::from(d.options.{option(v)})" for k, v in options.items()},
     }
     domains = {k: tuple(range(n)) for k, n in axes.items()}
     domains["Repeat"] = (0, 2, 3)
