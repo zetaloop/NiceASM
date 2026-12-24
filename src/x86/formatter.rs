@@ -732,6 +732,20 @@ impl Formatter {
         symbols: &mut impl FnMut(u64, SymbolKind) -> Option<Symbol<'s>>,
     ) -> fmt::Result {
         let eff_asz = mem.address_size.unwrap_or(self.bitness);
+        let raw = mem.displacement as u64;
+        let addr = match eff_asz {
+            Bitness::Bits16 => raw & 0xffff,
+            Bitness::Bits32 => raw & 0xffff_ffff,
+            Bitness::Bits64 => raw,
+        };
+        let absolute = if mem.base == Register::INVALID
+            && mem.segment == Register::INVALID
+            && (mem.index == Register::INVALID || eff_asz != Bitness::Bits16)
+        {
+            symbols(addr, SymbolKind::Memory)
+        } else {
+            None
+        };
         match self.syntax {
             Syntax::Intel => {
                 if fmt_flags & FMT_NO_PTR == 0
@@ -747,15 +761,7 @@ impl Formatter {
                 if matches!(mem.base, Register::RIP | Register::EIP) {
                     self.write_ip_relative::<SHORT>(mem, out, symbols)?;
                 } else if mem.base == Register::INVALID && mem.index == Register::INVALID {
-                    let raw = mem.displacement as u64;
-                    let addr = match eff_asz {
-                        Bitness::Bits16 => raw & 0xffff,
-                        Bitness::Bits32 => raw & 0xffff_ffff,
-                        Bitness::Bits64 => raw,
-                    };
-                    if mem.segment == Register::INVALID
-                        && let Some(sym) = symbols(addr, SymbolKind::Memory)
-                    {
+                    if let Some(sym) = absolute {
                         write_sym(out, sym, true)?;
                     } else if eff_asz == Bitness::Bits64 && !is_moffs64 && mem.displacement < 0 {
                         out.write_char('-')?;
@@ -782,7 +788,10 @@ impl Formatter {
                             _ => {}
                         }
                     }
-                    if mem.displacement < 0 {
+                    if let Some(sym) = absolute {
+                        out.write_str(" + ")?;
+                        write_sym(out, sym, true)?;
+                    } else if mem.displacement < 0 {
                         out.write_str(" - ")?;
                         write_hex(out, mem.displacement.unsigned_abs())?;
                     } else if mem.displacement > 0 {
@@ -801,15 +810,7 @@ impl Formatter {
                 if matches!(mem.base, Register::RIP | Register::EIP) {
                     self.write_ip_relative::<SHORT>(mem, out, symbols)
                 } else if mem.base == Register::INVALID && mem.index == Register::INVALID {
-                    let raw = mem.displacement as u64;
-                    let addr = match eff_asz {
-                        Bitness::Bits16 => raw & 0xffff,
-                        Bitness::Bits32 => raw & 0xffff_ffff,
-                        Bitness::Bits64 => raw,
-                    };
-                    if mem.segment == Register::INVALID
-                        && let Some(sym) = symbols(addr, SymbolKind::Memory)
-                    {
+                    if let Some(sym) = absolute {
                         write_sym(out, sym, false)
                     } else if eff_asz == Bitness::Bits64 && !is_moffs64 && mem.displacement < 0 {
                         out.write_char('-')?;
@@ -818,7 +819,9 @@ impl Formatter {
                         write_hex(out, addr)
                     }
                 } else {
-                    if mem.displacement < 0 {
+                    if let Some(sym) = absolute {
+                        write_sym(out, sym, false)?;
+                    } else if mem.displacement < 0 {
                         out.write_char('-')?;
                         write_hex(out, mem.displacement.unsigned_abs())?;
                     } else if mem.displacement > 0 {

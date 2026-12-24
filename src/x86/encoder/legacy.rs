@@ -22,6 +22,10 @@ impl Encoding {
     const IMM2: u8 = 32;
     const NO_RIP: u8 = 64;
     const NOTRACK: u8 = 128;
+
+    pub(crate) const fn moffs(&self) -> bool {
+        self.flags & Self::MOFFS != 0
+    }
 }
 
 pub(crate) struct Fields {
@@ -233,7 +237,7 @@ pub(super) const fn encode(
     let mut width = 0;
     let mut relative = Register::INVALID;
     if let Some(m) = memory {
-        if form.flags & Encoding::MOFFS != 0 {
+        if form.moffs() {
             width = size.bits() / 8;
             if m.base.0 != Register::INVALID.0
                 || m.index.0 != Register::INVALID.0

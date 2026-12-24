@@ -27,6 +27,8 @@ macro_rules! x86 {
     };
     (@bound @ $($target:tt)+) => { true };
     (@bound $($size:ident)? [$base:tt + @ $($target:tt)+]) => { true };
+    (@bound $($size:ident)? [@$($target:tt)+]) => { true };
+    (@bound $($size:ident)? [$idx:tt * $scale:tt + @$($target:tt)+]) => { true };
     (@bound $($arg:tt)*) => { false };
     (@row $b:ident $labels:tt $op:ident () $(=> $mods:expr)?) => {
         $crate::x86!(@emit $b $labels $op [] $(=> $mods)?)
@@ -42,6 +44,12 @@ macro_rules! x86 {
     };
     // A target is evaluated at insertion, independently of the encoding fields.
     (@stage $ctx:tt [] (@ $($dest:tt)+) $($rest:tt)*) => {
+        $crate::x86!(@stage $ctx [$($dest)+] $($rest)*)
+    };
+    (@stage $ctx:tt [] ($($size:ident)? [@ $($dest:tt)+]) $($rest:tt)*) => {
+        $crate::x86!(@stage $ctx [$($dest)+] $($rest)*)
+    };
+    (@stage $ctx:tt [] ($($size:ident)? [$idx:ident * $scale:literal + @ $($dest:tt)+]) $($rest:tt)*) => {
         $crate::x86!(@stage $ctx [$($dest)+] $($rest)*)
     };
     (@stage $ctx:tt [] ($($size:ident)? [$base:ident + @ $($dest:tt)+]) $($rest:tt)*) => {
@@ -120,6 +128,15 @@ macro_rules! x86 {
     (@bytes xmmword) => { 16 };
     (@bytes ymmword) => { 32 };
     (@bytes zmmword) => { 64 };
+    (@memory $dst:ident $labels:tt @$name:tt $($offset:tt)*) => {{
+        $dst = $crate::x86::Binding::Target($crate::x86!(@symbol $labels $name $($offset)*));
+        Some($crate::x86::Memory::absolute(0))
+    }};
+    (@memory $dst:ident $labels:tt $idx:tt * $scale:tt + @$name:tt $($offset:tt)*) => {{
+        let memory = $crate::x86!(@indexed $crate::x86::Register::INVALID, $idx, $scale,);
+        $dst = $crate::x86::Binding::Target($crate::x86!(@symbol $labels $name $($offset)*));
+        memory
+    }};
     (@memory $dst:ident $labels:tt $base:tt + @$name:tt $($offset:tt)*) => {{
         let base = $crate::__niceasm!(@reg x86 $base);
         $dst = $crate::x86::Binding::Target($crate::x86!(@symbol $labels $name $($offset)*));

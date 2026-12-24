@@ -7,7 +7,7 @@ pub type Target = crate::label::Target<u64>;
 
 use super::assembler::{self, AssembleError, Assembly, AssemblyTarget};
 use super::cpu::Captured;
-use super::decoder::AddressField;
+use super::decoder::{AddressField, AddressKind};
 use super::encoder::{
     self, EncodeError,
     relative::{self, BranchStep},
@@ -23,6 +23,37 @@ pub enum Binding {
     Target(Target),
     Displacement(i64),
     FromStart(i64),
+}
+
+impl Instruction {
+    fn absolute_field(&self, bits: Bitness) -> Option<(AddressKind, u8)> {
+        if self.base != Register::INVALID || !self.has_memory() {
+            return None;
+        }
+        let size = self.address_form(bits).1;
+        if size == Bitness::Bits16 && self.index != Register::INVALID {
+            return None;
+        }
+        if size == Bitness::Bits64
+            && !self
+                .code()
+                .encoding_index()
+                .and_then(|id| legacy::ENCODINGS.get(id))
+                .is_some_and(|form| form.moffs())
+        {
+            Some((AddressKind::SignExtended, 4))
+        } else {
+            Some((AddressKind::Absolute, size.bits() / 8))
+        }
+    }
+
+    fn widened(&self, code: Code) -> Self {
+        let mut inst = *self;
+        inst.header.code = code;
+        inst.set_memory(inst.memory_fields().with_displacement_size(0))
+            .expect("valid memory");
+        inst
+    }
 }
 
 impl Binding {
@@ -268,7 +299,8 @@ pub(crate) enum Node {
         align: u32,
         item: u32,
     },
-    RipMem {
+    Memory {
+        exact: bool,
         item: u32,
         inst: Instruction,
         target: Target,
@@ -483,6 +515,7 @@ impl LongJump {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BranchWork {
     None,
+    Memory(Code, u8),
     Align {
         align: u32,
         next: u32,
@@ -526,7 +559,7 @@ impl BranchRule {
 impl BranchWork {
     fn len(self) -> u64 {
         match self {
-            Self::Direct { len, .. } => len.into(),
+            Self::Direct { len, .. } | Self::Memory(_, len) => len.into(),
             Self::Sequence {
                 test,
                 short_len,
@@ -912,7 +945,8 @@ impl Block {
         self.add_input(input, None)
     }
 
-    /// Appends an instruction or record with an explicit direct branch or IP-relative memory target.
+    /// Binds a direct branch, IP-relative address or absolute memory offset to `target`.
+    /// A move between memory and the accumulator can widen to a 64-bit offset. A record keeps its original field width.
     pub fn push_target(&mut self, input: impl BlockInput, target: impl Into<Target>) -> &mut Self {
         self.add_input(input, Some(target.into()))
     }
@@ -937,7 +971,8 @@ impl Block {
         self.add_assembled(mnemonic.into(), operands, Binding::Operand)
     }
 
-    /// Include the branch or IP-relative memory operand in `operands`. During layout, `target` replaces its destination address.
+    /// Include the branch or memory operand in `operands`. Layout replaces its address with `target`.
+    /// For an indexed address without a base register, `target` locates the start of the table.
     #[inline]
     pub fn emit_target(
         &mut self,
@@ -1064,7 +1099,11 @@ impl Block {
 
     fn add_record(&mut self, record: &Record, target: Option<Target>) -> &mut Self {
         let item = self.next_item();
-        let field = record.address_field();
+        let field = record.address_field().or_else(|| {
+            target?;
+            let (kind, _) = record.instruction().absolute_field(self.bitness)?;
+            Some((0, record.displacement_field(kind)))
+        });
         let error = if record.bitness() != self.bitness {
             EncodeError::Bitness
         } else if field.is_none() && target.is_some() {
@@ -1211,7 +1250,10 @@ impl Block {
             return self.finish_instruction(&instruction);
         }
 
-        if let Some(dest) = instruction.ip_relative_memory_address() {
+        if let Some(dest) = instruction.ip_relative_memory_address().or_else(|| {
+            explicit_target?;
+            instruction.absolute_field(self.bitness).map(|_| 0)
+        }) {
             if let Binding::Displacement(disp) | Binding::FromStart(disp) = binding {
                 // At IP zero the end is known once the encoding has been selected.
                 let origin = if matches!(binding, Binding::FromStart(_)) {
@@ -1232,7 +1274,8 @@ impl Block {
                 return self.encode_fixed(item, fixed);
             }
             let target = explicit_target.unwrap_or(Target::Address(dest));
-            self.nodes.push(Node::RipMem {
+            self.nodes.push(Node::Memory {
+                exact: instruction.displacement_size() != 0,
                 item,
                 inst: instruction,
                 target,
@@ -1288,13 +1331,17 @@ impl Block {
             }
             return self.finish_instruction(&instruction);
         }
-        if let Some(dest) = instruction.ip_relative_memory_address() {
+        if let Some(dest) = instruction.ip_relative_memory_address().or_else(|| {
+            explicit_target?;
+            instruction.absolute_field(self.bitness).map(|_| 0)
+        }) {
             let target = explicit_target.unwrap_or(Target::Address(dest));
             let mut probe = instruction;
             probe.values[MEMORY_SLOT] = 0;
             let mut buf = encoder::Buffer::default();
             match encoder::encode_raw(self.bitness, &probe, 0, &mut buf) {
-                Ok(len) => self.nodes.push(Node::RipMem {
+                Ok(len) => self.nodes.push(Node::Memory {
+                    exact,
                     item,
                     inst: instruction,
                     target,
@@ -1364,7 +1411,7 @@ impl Block {
         self.nodes
             .iter()
             .filter_map(|node| match node {
-                Node::RipMem { target, .. }
+                Node::Memory { target, .. }
                 | Node::AbsBranch { target, .. }
                 | Node::Branch { target, .. } => Some(*target),
                 _ => None,
@@ -1599,7 +1646,7 @@ impl Block {
                     last_align = i as u32;
                     cur += (ip.wrapping_add(cur) & mask).wrapping_neg() & (u64::from(*align) - 1);
                 }
-                Node::RipMem {
+                Node::Memory {
                     item, target, len, ..
                 }
                 | Node::AbsBranch {
@@ -1709,7 +1756,44 @@ impl Placement<'_> {
                     alignment = next;
                     cur += cur_ip.wrapping_neg() & (u64::from(*align) - 1);
                 }
-                Node::RipMem { len, .. } | Node::AbsBranch { len, .. } => {
+                Node::Memory {
+                    item,
+                    inst,
+                    len,
+                    target,
+                    exact: false,
+                } => {
+                    if works[i] == BranchWork::None
+                        && let Some((AddressKind::SignExtended, width)) =
+                            inst.absolute_field(block.bitness)
+                        && let Some(code) = inst.code().moffs()
+                    {
+                        let dest = self.estimate_target(
+                            (i, cur + u64::from(*len), alignment),
+                            works,
+                            *target,
+                            next_offsets,
+                            blocks,
+                        );
+                        if !AddressKind::SignExtended.fits(dest, width) {
+                            let mut wider = inst.widened(code);
+                            wider.values[MEMORY_SLOT] = dest;
+                            if let Ok(encoded) = encoder::encode(block.bitness, &wider, cur_ip) {
+                                if !block.supports(code, encoded.bytes()) {
+                                    return Err(unsupported(*item, Some(*target)));
+                                }
+                                works[i] = BranchWork::Memory(code, encoded.byte_len() as u8);
+                                changed = true;
+                            }
+                        }
+                    }
+                    cur += if let BranchWork::Memory(_, width) = works[i] {
+                        width
+                    } else {
+                        *len
+                    } as u64;
+                }
+                Node::Memory { len, .. } | Node::AbsBranch { len, .. } => {
                     cur += u64::from(*len);
                 }
                 Node::Branch {
@@ -1833,7 +1917,9 @@ impl Placement<'_> {
                             &mut widths,
                         )?,
                         BranchWork::Far(_) => prev,
-                        BranchWork::None | BranchWork::Align { .. } => unreachable!(),
+                        BranchWork::Memory(..) | BranchWork::None | BranchWork::Align { .. } => {
+                            unreachable!()
+                        }
                     };
                     if next != prev {
                         works[i] = next;
@@ -1915,19 +2001,33 @@ impl Placement<'_> {
                         let pad = (offsets[i + 1] - offsets[i]) as usize;
                         write_nops(block, *item, pad, output)?;
                     }
-                    Node::RipMem {
+                    Node::Memory {
                         item,
                         inst,
                         target,
                         len,
+                        ..
                     } => {
-                        let mut patched = *inst;
-                        patched.values[MEMORY_SLOT] = resolve(*target);
+                        let (mut patched, len) = match works[i] {
+                            BranchWork::Memory(code, n) => (inst.widened(code), n),
+                            _ => (*inst, *len),
+                        };
+                        let address = resolve(*target);
+                        if let Some((kind, width)) = patched.absolute_field(block.bitness)
+                            && !kind.fits(address, width)
+                        {
+                            return Err(BlockError::new(
+                                *item,
+                                Some(*target),
+                                BlockErrorKind::Encode(EncodeError::Displacement),
+                            ));
+                        }
+                        patched.values[MEMORY_SLOT] = address;
                         let written = encoder::encode_into(block.bitness, &patched, cur_ip, output)
                             .map_err(|e| {
                                 BlockError::new(*item, Some(*target), BlockErrorKind::Encode(e))
                             })?;
-                        debug_assert_eq!(written, usize::from(*len));
+                        debug_assert_eq!(written, usize::from(len));
                     }
                     Node::AbsBranch {
                         item,
@@ -2007,7 +2107,9 @@ impl Placement<'_> {
                             BranchWork::Far(far) => {
                                 far.write(site, block, cur_ip, dest, pool_ip, output)?;
                             }
-                            BranchWork::None | BranchWork::Align { .. } => unreachable!(),
+                            BranchWork::Memory(..)
+                            | BranchWork::None
+                            | BranchWork::Align { .. } => unreachable!(),
                         }
                     }
                     Node::Error { .. } => unreachable!(),

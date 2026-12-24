@@ -138,7 +138,7 @@ fn instruction<'a>(
                 binding = Binding::Target(labels.target(plain, || b.here())?);
                 Operand::Branch(0)
             } else if plain.contains('[') {
-                let mut mem = memory(plain, labels, &mut binding)?;
+                let mut mem = memory(plain, labels, &mut binding, || b.here())?;
                 mem.address_size = mods.address_size.take();
                 if mods.segment != Register::INVALID {
                     if mem.segment != Register::INVALID {
@@ -283,7 +283,12 @@ fn segment(name: &str) -> Option<Register> {
     Register::from_name(name).filter(|r| r.class() == RegisterClass::SR)
 }
 
-fn memory(s: &str, labels: &Symbols, binding: &mut Binding) -> text::Result<Memory> {
+fn memory(
+    s: &str,
+    labels: &Symbols,
+    binding: &mut Binding,
+    here: impl FnOnce() -> super::Label,
+) -> text::Result<Memory> {
     let (pre, addr) = s
         .strip_suffix(']')
         .and_then(|s| s.split_once('['))
@@ -370,13 +375,15 @@ fn memory(s: &str, labels: &Symbols, binding: &mut Binding) -> text::Result<Memo
         return Err("unexpected index in IP-relative address");
     }
     if let Some(name) = symbol {
-        if !matches!(mem.base, Register::RIP | Register::EIP)
+        if !matches!(mem.base, Register::RIP | Register::EIP | Register::INVALID)
             || !matches!(binding, Binding::Operand)
         {
-            return Err("expected an IP-relative address");
+            return Err("expected an absolute or IP-relative address");
         }
         let offset = i64::try_from(delta).map_err(|_| "label offset overflow")?;
-        *binding = if name == "." {
+        *binding = if name == "." && mem.base == Register::INVALID {
+            Binding::Target(here() + offset)
+        } else if name == "." {
             Binding::FromStart(offset)
         } else {
             Binding::Target(labels.named(name)?.ok_or("unknown label")? + offset)

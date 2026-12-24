@@ -11,6 +11,7 @@ from ..names import lookup, storage
 from . import (
     cpu,
     effects,
+    emit,
     evex,
     layout,
     leaves,
@@ -1359,6 +1360,7 @@ def write_tables(
     opcode_rows = [
         "Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }"
     ]
+    text.extend(emit.absolute_forms(codes))
     sizes = assembly_sizes(encodings, variants, codes)
     size_groups = defaultdict(list)
     sized_names = defaultdict(set)

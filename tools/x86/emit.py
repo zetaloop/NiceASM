@@ -1,9 +1,32 @@
 from collections import defaultdict
 from itertools import product
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .encoding import select, spelling_rules
 from .relative import RelativeForms
+
+if TYPE_CHECKING:
+    from . import Definition
+
+
+def absolute_forms(codes: dict[str, Definition]) -> list[str]:
+    # A direct offset uses the accumulator selected by the transfer width.
+    moffs = {
+        (code.mnemonic, i, op.bits): name
+        for name, code in codes.items()
+        if code.fmt_flags & 8
+        for i, op in enumerate(code.operands)
+        if op.kind == "Memory"
+    }
+    lines = ["impl Code { pub(super) fn moffs(self)->Option<Code>{match self {"]
+    for name, code in codes.items():
+        for i, op in enumerate(code.operands):
+            if op.memory and (wide := moffs.get((code.mnemonic, i, op.memory.bits))):
+                fixed = codes[wide].operands[1 - i].registers
+                if fixed and fixed <= code.operands[1 - i].registers:
+                    lines.append(f"Self::{name}=>Some(Self::{wide}),")
+    lines.append("_=>None}}}")
+    return lines
 
 
 class Operand(NamedTuple):

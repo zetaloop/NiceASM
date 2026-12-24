@@ -65,20 +65,37 @@ pub struct Record {
     fields: [Option<FieldKind>; 15],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressKind {
+    Relative(u8),
+    Absolute,
+    SignExtended,
+}
+
+impl AddressKind {
+    pub(crate) fn fits(self, target: u64, width: u8) -> bool {
+        match self {
+            Self::Relative(_) => true,
+            Self::Absolute => target <= u64::MAX >> (64 - 8 * width),
+            Self::SignExtended => target as i32 as u64 == target,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct AddressField {
     offset: u8,
     width: u8,
-    ip_bits: Option<u8>,
+    kind: AddressKind,
 }
 
 impl AddressField {
     pub(crate) fn write(&self, bytes: &mut [u8], ip: u64, target: u64) -> Result<(), EncodeError> {
-        let value = if let Some(bits) = self.ip_bits {
+        let value = if let AddressKind::Relative(bits) = self.kind {
             Reach::new(bytes.len() as u8, self.width, bits)
                 .delta(ip, target)
                 .ok_or(EncodeError::Displacement)?
-        } else if target <= u64::MAX >> (64 - 8 * self.width) {
+        } else if self.kind.fits(target, self.width) {
             target
         } else {
             return Err(EncodeError::Displacement);
@@ -358,17 +375,21 @@ impl Record {
                 Some(if inst.base == Register::EIP { 32 } else { 64 }),
             )
         };
+        Some((
+            target,
+            self.displacement_field(ip_bits.map_or(AddressKind::Absolute, AddressKind::Relative)),
+        ))
+    }
+
+    pub(crate) fn displacement_field(&self, kind: AddressKind) -> AddressField {
         let r = self
             .range(FieldKind::Displacement)
             .expect("recorded address field");
-        Some((
-            target,
-            AddressField {
-                offset: r.start as u8,
-                width: r.len() as u8,
-                ip_bits,
-            },
-        ))
+        AddressField {
+            offset: r.start as u8,
+            width: r.len() as u8,
+            kind,
+        }
     }
 
     /// CPU requirements of these bytes at the recorded code width, including opcode aliases.
