@@ -2,79 +2,12 @@
 
 use super::{Code, Feature, Instruction, Mnemonic, Record, SysReg, generated, system::Selection};
 use crate::arm::barrier::{and, or};
-pub use crate::arm::cpu::{Profile, baseline, exact};
+crate::arm::cpu::target!();
 
 #[derive(Default)]
 pub(super) struct Inputs {
     features: crate::arm::cpu::Inputs<{ generated::INPUTS }>,
     pub registers: crate::arm::cpu::Inputs<{ generated::REGISTERS }, SysReg, u64>,
-}
-
-/// Capabilities of a target, independent of the current execution context.
-pub trait Target {
-    fn feature(&self, feature: Feature) -> Option<bool>;
-
-    /// Implementation of a system transfer with this direction and width.
-    fn resource(&self, _code: Code, _register: SysReg) -> Option<bool> {
-        None
-    }
-
-    /// A hardware configuration register, as returned by the target.
-    fn register(&self, _register: SysReg) -> Option<u64> {
-        None
-    }
-}
-
-impl Target for Profile {
-    fn feature(&self, feature: Feature) -> Option<bool> {
-        self.feature(feature)
-    }
-}
-
-impl<F: Fn(Feature) -> Option<bool>> Target for F {
-    fn feature(&self, feature: Feature) -> Option<bool> {
-        self(feature)
-    }
-}
-
-/// Resolve implementation-defined system accesses from a register inventory.
-pub fn with_resources<T: Target, F: Fn(Code, SysReg) -> Option<bool>>(
-    target: T,
-    read: F,
-) -> impl Target + use<T, F> {
-    struct Resources<T, F>(T, F);
-    impl<T: Target, F: Fn(Code, SysReg) -> Option<bool>> Target for Resources<T, F> {
-        fn feature(&self, feature: Feature) -> Option<bool> {
-            self.0.feature(feature)
-        }
-        fn resource(&self, code: Code, register: SysReg) -> Option<bool> {
-            (self.1)(code, register)
-        }
-        fn register(&self, register: SysReg) -> Option<u64> {
-            self.0.register(register)
-        }
-    }
-    Resources(target, read)
-}
-
-/// Resolve resource counts and capabilities from hardware identification registers.
-pub fn with_registers<T: Target, F: Fn(SysReg) -> Option<u64>>(
-    target: T,
-    read: F,
-) -> impl Target + use<T, F> {
-    struct Registers<T, F>(T, F);
-    impl<T: Target, F: Fn(SysReg) -> Option<u64>> Target for Registers<T, F> {
-        fn feature(&self, feature: Feature) -> Option<bool> {
-            self.0.feature(feature)
-        }
-        fn resource(&self, code: Code, register: SysReg) -> Option<bool> {
-            self.0.resource(code, register)
-        }
-        fn register(&self, register: SysReg) -> Option<u64> {
-            (self.1)(register)
-        }
-    }
-    Registers(target, read)
 }
 
 pub(super) struct Group {

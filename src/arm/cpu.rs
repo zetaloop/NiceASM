@@ -80,6 +80,88 @@ pub const fn exact(features: &[Feature]) -> Profile {
     Profile::declared(features, Some(false))
 }
 
+/// A target with a system register inventory.
+#[derive(Clone, Copy)]
+pub struct Resources<T, F>(pub(crate) T, pub(crate) F);
+
+/// A target with a hardware configuration register reader.
+#[derive(Clone, Copy)]
+pub struct Registers<T, F>(pub(crate) T, pub(crate) F);
+
+macro_rules! target {
+    () => {
+        pub use $crate::arm::cpu::{Profile, Registers, Resources, baseline, exact};
+
+        /// Hardware capabilities, independent of the current execution context.
+        pub trait Target {
+            fn feature(&self, feature: Feature) -> Option<bool>;
+
+            /// Implementation of a particular system register transfer, including its width and direction.
+            fn resource(&self, _code: Code, _register: SysReg) -> Option<bool> {
+                None
+            }
+
+            /// A hardware configuration register, as returned by the target.
+            fn register(&self, _register: SysReg) -> Option<u64> {
+                None
+            }
+        }
+
+        impl Target for Profile {
+            fn feature(&self, feature: Feature) -> Option<bool> {
+                self.feature(feature)
+            }
+        }
+
+        impl<F: Fn(Feature) -> Option<bool>> Target for F {
+            fn feature(&self, feature: Feature) -> Option<bool> {
+                self(feature)
+            }
+        }
+
+        impl<T: Target, F: Fn(Code, SysReg) -> Option<bool>> Target for Resources<T, F> {
+            fn feature(&self, f: Feature) -> Option<bool> {
+                self.0.feature(f)
+            }
+            fn resource(&self, c: Code, r: SysReg) -> Option<bool> {
+                (self.1)(c, r)
+            }
+            fn register(&self, r: SysReg) -> Option<u64> {
+                self.0.register(r)
+            }
+        }
+
+        /// Resolve implementation-dependent accesses from a register inventory.
+        pub fn with_resources<T: Target, F: Fn(Code, SysReg) -> Option<bool>>(
+            target: T,
+            read: F,
+        ) -> Resources<T, F> {
+            Resources(target, read)
+        }
+
+        impl<T: Target, F: Fn(SysReg) -> Option<u64>> Target for Registers<T, F> {
+            fn feature(&self, f: Feature) -> Option<bool> {
+                self.0.feature(f)
+            }
+            fn resource(&self, c: Code, r: SysReg) -> Option<bool> {
+                self.0.resource(c, r)
+            }
+            fn register(&self, r: SysReg) -> Option<u64> {
+                (self.1)(r)
+            }
+        }
+
+        /// Resolve resource counts and capabilities from hardware identification registers.
+        pub fn with_registers<T: Target, F: Fn(SysReg) -> Option<u64>>(
+            target: T,
+            read: F,
+        ) -> Registers<T, F> {
+            Registers(target, read)
+        }
+    };
+}
+pub(crate) use target;
+
 /// Target facts shared between alternative encodings and execution checks.
 pub(crate) struct Inputs<const N: usize, K = Feature, V = bool>([Option<(K, Option<V>)>; N]);
 
