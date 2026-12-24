@@ -305,14 +305,14 @@ def generate(
         if key == "PREFETCHIT":
             query = "crate::x86::IsaSet::ICACHE_PREFETCH.supported_by(cpu)"
         text.append(f"if let Some(v)={query}{{configure(Feature::{feature},o,v);}}")
-    text.append(
-        "o.prefetch=match (cpu.feature(Feature::PREFETCH),cpu.feature(Feature::PREFETCHWT1)){"
-    )
-    for mode, (aliases, wt1) in PREFETCH_MODES.items():
-        text.append(
-            f"(Some({str(aliases).lower()}),Some({str(wt1).lower()}))=>crate::x86::PrefetchMode::{mode},"
-        )
-    text.append("_=>o.prefetch,};}")
+    text.append("""
+        let aliases=cpu.feature(Feature::PREFETCH);
+        let wt1=cpu.feature(Feature::PREFETCHWT1);
+        if (aliases,wt1)!=(Some(true),Some(true)){
+            if let Some(v)=aliases{configure(Feature::PREFETCH,o,v);}
+            if let Some(v)=wt1{configure(Feature::PREFETCHWT1,o,v);}
+        }
+    }""")
     # XED groups the escaped near Jcc, MOV CR/DR, FS/GS stack and two-operand IMUL with I86.
     escaped = sorted(
         c
