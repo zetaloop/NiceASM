@@ -48,6 +48,12 @@ pub struct Memory {
     pub alignment: u8,
 }
 
+impl From<Register> for Memory {
+    fn from(base: Register) -> Self {
+        Self::new(base, 0)
+    }
+}
+
 impl Memory {
     pub fn new(base: Register, offset: impl Into<Offset>) -> Self {
         Self {

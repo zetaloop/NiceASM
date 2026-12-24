@@ -39,6 +39,15 @@ pub enum Access {
     ConditionalWrite,
 }
 
+impl Access {
+    pub const fn may_read(self) -> bool {
+        matches!(self, Self::Read | Self::ConditionalRead)
+    }
+    pub const fn may_write(self) -> bool {
+        matches!(self, Self::Write | Self::ConditionalWrite)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryOrder {
     Relaxed,

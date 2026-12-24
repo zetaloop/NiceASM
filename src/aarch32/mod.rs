@@ -333,6 +333,12 @@ impl Instruction {
         self.code.fields().iter().map(|s| s.read(self))
     }
 
+    /// Replaces all operands together, including those that share encoding fields.
+    pub fn set_operands(&mut self, operands: &[Operand]) -> Result<(), Error> {
+        *self = Self::new(self.code, self.slot, self.condition(), operands)?;
+        Ok(())
+    }
+
     pub fn set_operand(&mut self, index: usize, operand: Operand) -> Result<(), Error> {
         let fields = self.code.fields();
         if index >= fields.len() {

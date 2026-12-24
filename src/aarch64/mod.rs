@@ -236,6 +236,12 @@ impl Instruction {
         self.code.slots().iter().map(|s| s.read(self))
     }
 
+    /// Replaces all operands together, including those that share encoding fields.
+    pub fn set_operands(&mut self, operands: &[Operand]) -> Result<(), Error> {
+        *self = Self::new(self.code, operands)?;
+        Ok(())
+    }
+
     pub fn set_operand(&mut self, index: usize, operand: Operand) -> Result<(), Error> {
         let slots = self.code.slots();
         if index >= slots.len() {
@@ -336,6 +342,14 @@ impl<'a> Decoder<'a> {
         };
         self.position += 4;
         Ok(u32::from_le_bytes(*bytes))
+    }
+}
+
+impl Decoder<'_> {
+    /// Iterates over the remaining instructions with their original addresses and encodings.
+    pub fn records(mut self) -> impl core::iter::FusedIterator<Item = Result<Record, Error>> {
+        core::iter::from_fn(move || (self.position < self.data.len()).then(|| self.decode_record()))
+            .fuse()
     }
 }
 

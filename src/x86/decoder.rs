@@ -373,6 +373,14 @@ impl<'a> Decoder<'a> {
     }
 }
 
+impl Decoder<'_> {
+    /// Iterates over the remaining instructions with their original addresses and encodings.
+    pub fn records(mut self) -> impl core::iter::FusedIterator<Item = Result<Record, DecodeError>> {
+        core::iter::from_fn(move || (self.position < self.data.len()).then(|| self.decode_record()))
+            .fuse()
+    }
+}
+
 impl Iterator for Decoder<'_> {
     type Item = Result<Instruction, DecodeError>;
 

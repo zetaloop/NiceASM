@@ -4,7 +4,7 @@ use super::assembler::{self, AssembleError, Assembly, AssemblyTarget};
 use super::far::Transfer;
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
-use super::{Access, Bitness, Code, Condition, Environment, OperandKind, Register};
+use super::{Access, Bitness, Code, Condition, Environment, Mnemonic, OperandKind, Register};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Repeat {
@@ -107,6 +107,12 @@ pub struct Memory {
     /// Accessed memory width in bytes, or `0` to infer from the instruction.
     pub size: u16,
     pub broadcast: Option<Broadcast>,
+}
+
+impl From<Register> for Memory {
+    fn from(base: Register) -> Self {
+        Self::new(base, 0)
+    }
 }
 
 impl Default for Memory {
@@ -658,6 +664,10 @@ impl Instruction {
         self.header.code
     }
 
+    pub const fn mnemonic(&self) -> Mnemonic {
+        self.code().mnemonic()
+    }
+
     #[inline]
     pub fn effects(&self, env: impl Into<Environment>) -> Effects<'_> {
         Effects {
@@ -693,7 +703,7 @@ impl Instruction {
     }
 
     #[inline]
-    pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + '_ {
+    pub fn operands(&self) -> impl ExactSizeIterator<Item = Operand> + DoubleEndedIterator + '_ {
         (0..usize::from(self.header.layout.count))
             .map(|i| self.get_operand(i, self.header.layout.slots[i]))
     }
@@ -752,6 +762,12 @@ impl Instruction {
         } else {
             base
         }
+    }
+
+    /// Replaces all operands together, including those that share encoding fields.
+    pub fn set_operands(&mut self, operands: &[Operand]) -> Result<(), Error> {
+        *self = Self::with_modifiers(self.code(), operands, self.modifiers())?;
+        Ok(())
     }
 
     #[inline]
