@@ -524,7 +524,7 @@ impl Block {
 
     /// Only direct branches between entries in this call are updated. For branches between separate groups, create one map with [`Self::map_entries`] and pass it to [`Self::push_mapped`] for each group.
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
-        if entries.is_sorted_by(|a, b| a.entry().0 < b.entry().0) {
+        if let Some(find) = crate::label::ordered(entries, |e| e.entry().0) {
             let base_lbl = self.labels.len();
             self.labels.resize(base_lbl + entries.len(), None);
             let labels: Vec<Label> = (base_lbl..base_lbl + entries.len())
@@ -534,7 +534,7 @@ impl Block {
                 let (_, input) = entry.entry();
                 self.place(label);
                 if let Some(dest) = input.instruction().near_branch_target()
-                    && let Ok(pos) = entries.binary_search_by_key(&dest, |e| e.entry().0)
+                    && let Some(pos) = find(dest)
                 {
                     self.push_target(input, labels[pos]);
                     continue;

@@ -593,16 +593,13 @@ impl<'a> Block<'a> {
 
     /// Imports branches within this slice without returning a label for every instruction.
     pub fn push_entries(&mut self, entries: &[impl BlockEntry]) -> &mut Self {
+        let isa = self.isa;
         let Some(bindings) = crate::label::bindings(
             entries,
+            |e| e.entry().0,
             |e| {
                 let (ip, input) = e.entry();
-                (input.instruction().code.isa(), ip)
-            },
-            |e| {
-                let (ip, input) = e.entry();
-                let inst = input.instruction();
-                Some((inst.branch_isa()?, inst.branch_at(ip)?))
+                input.instruction().local_branch(ip, isa)
             },
             self,
             Self::label,
@@ -616,13 +613,7 @@ impl<'a> Block<'a> {
             }
             let (ip, input) = entry.entry();
             let inst = input.instruction();
-            let target = target.map(Target::from).or_else(|| {
-                if inst.bx_pc() {
-                    inst.branch_at(ip).map(Target::Address)
-                } else {
-                    None
-                }
-            });
+            let target = target.map(Target::from).or_else(|| inst.bx_address(ip));
             self.add(input, target);
         }
         self
@@ -630,6 +621,21 @@ impl<'a> Block<'a> {
 
     /// Only direct branches between entries in this call are updated. For branches between separate groups, create one map with [`Self::map_entries`] and pass it to [`Self::push_mapped`] for each group.
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
+        if let Some(find) = crate::label::ordered(entries, |e| e.entry().0) {
+            self.nodes.reserve(2 * entries.len());
+            let labels: Vec<_> = entries.iter().map(|_| self.label()).collect();
+            for (entry, &label) in entries.iter().zip(&labels) {
+                let (ip, input) = entry.entry();
+                let inst = input.instruction();
+                let target = inst
+                    .local_branch(ip, self.isa)
+                    .and_then(&find)
+                    .map(|pos| labels[pos].into())
+                    .or_else(|| inst.bx_address(ip));
+                self.place(label).add(input, target);
+            }
+            return labels;
+        }
         let map = self.map_entries(entries);
         self.import(&map, entries, map.labels());
         map.into_labels()
@@ -913,6 +919,19 @@ fn skip(code: Code, c: Condition, target: u32) -> Instruction {
 }
 
 impl Instruction {
+    fn local_branch(&self, ip: u32, isa: Isa) -> Option<u32> {
+        let addr = self.branch_at(ip)?;
+        (self.branch_isa() == Some(isa)).then_some(addr)
+    }
+
+    fn bx_address(&self, ip: u32) -> Option<Target> {
+        if self.bx_pc() {
+            self.branch_at(ip).map(Target::Address)
+        } else {
+            None
+        }
+    }
+
     fn exchange(self, mut ip: u32, out: &mut Vec<u8>) -> Result<(), Error> {
         let code = if self.code.isa() == Isa::A32 {
             if let Some(c) = self.condition().filter(|&c| c != Condition::Al) {

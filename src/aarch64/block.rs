@@ -377,6 +377,19 @@ impl<'a> Block<'a> {
     /// Only direct branches between entries in this call are updated. For branches between separate groups, create one map with [`Self::map_entries`] and pass it to [`Self::push_mapped`] for each group.
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
         self.reserve_assembly(2 * entries.len(), entries.len());
+        if let Some(find) = crate::label::ordered(entries, |e| e.entry().0) {
+            let labels: Vec<_> = entries.iter().map(|_| self.label()).collect();
+            for (entry, &label) in entries.iter().zip(&labels) {
+                let input = entry.entry().1;
+                let target = input
+                    .instruction()
+                    .branch_target()
+                    .and_then(&find)
+                    .map(|pos| labels[pos].into());
+                self.place(label).add(input, target, false);
+            }
+            return labels;
+        }
         let map = self.map_entries(entries);
         for (entry, &label) in entries.iter().zip(map.labels()) {
             self.place(label).push_mapped(&map, entry);

@@ -121,18 +121,25 @@ pub(crate) fn padding(ip: u64, alignment: u32) -> usize {
     (ip.wrapping_neg() & u64::from(alignment - 1)) as usize
 }
 
+pub(crate) fn ordered<E, K: Ord>(
+    entries: &[E],
+    key: fn(&E) -> K,
+) -> Option<impl Fn(K) -> Option<usize>> {
+    entries
+        .is_sorted_by(|a, b| key(a) < key(b))
+        .then_some(move |addr| entries.binary_search_by_key(&addr, key).ok())
+}
+
 /// Strictly ordered inputs let us allocate labels only for internal destinations.
-pub(crate) fn bindings<'a, E, K: Ord, B, L: Copy>(
+pub(crate) fn bindings<'a, E, K: Ord, B, L: Copy, F: Fn(&E) -> Option<K>>(
     entries: &'a [E],
     key: fn(&E) -> K,
-    branch: fn(&E) -> Option<K>,
+    branch: F,
     block: &mut B,
     label: fn(&mut B) -> L,
-) -> Option<impl Iterator<Item = (Option<L>, Option<L>)> + use<'a, E, K, B, L>> {
-    if !entries.is_sorted_by(|a, b| key(a) < key(b)) {
-        return None;
-    }
-    let position = move |entry: &E| entries.binary_search_by_key(&branch(entry)?, &key).ok();
+) -> Option<impl Iterator<Item = (Option<L>, Option<L>)> + use<'a, E, K, B, L, F>> {
+    let find = ordered(entries, key)?;
+    let position = move |entry: &E| find(branch(entry)?);
     let mut labels = Vec::new();
     for pos in entries.iter().filter_map(&position) {
         if labels.is_empty() {
