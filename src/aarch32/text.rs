@@ -26,15 +26,22 @@ pub(super) fn append(block: &mut Block, isa: Isa, source: &str) -> Result<(), Pa
             let raw = integer(value)
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or("invalid instruction word")?;
-            if isa == Isa::A32 && name.eq_ignore_ascii_case(".inst") {
-                block.bytes(&raw.to_le_bytes());
+            use super::Encoding;
+            let encoding = if isa == Isa::A32 && name.eq_ignore_ascii_case(".inst") {
+                Encoding::Arm
             } else if isa == Isa::T32 && name.eq_ignore_ascii_case(".inst.w") {
-                block.raw_thumb(raw, 4)?;
+                Encoding::thumb(raw >> 16)
             } else if isa == Isa::T32 && name.eq_ignore_ascii_case(".inst.n") {
-                block.raw_thumb(raw, 2)?;
+                Encoding::thumb(raw)
             } else {
                 return Err("unknown directive");
+            };
+            if encoding != Encoding::Arm
+                && (encoding == Encoding::Wide) != name.eq_ignore_ascii_case(".inst.w")
+            {
+                return Err("incorrect Thumb width");
             }
+            block.raw(encoding, raw);
             return Ok(());
         }
         if let [arg] = args

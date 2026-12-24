@@ -18,6 +18,16 @@ pub fn parse(source: &str) -> Result<Block<'static>, ParseError> {
 pub(super) fn append(block: &mut Block, source: &str) -> Result<(), ParseError> {
     let mut operands = Vec::new();
     text::append(block, source, |block, labels, name, args| {
+        if name.eq_ignore_ascii_case(".inst") {
+            let [value] = args else {
+                return Err("expected one instruction word");
+            };
+            let raw = integer(value)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("invalid instruction word")?;
+            block.fixed(&raw.to_le_bytes(), true);
+            return Ok(());
+        }
         operands.clear();
         instruction(block, labels, name, args, &mut operands)
     })

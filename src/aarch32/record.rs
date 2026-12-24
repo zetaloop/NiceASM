@@ -9,14 +9,17 @@ pub struct Encoded {
 
 impl Encoded {
     fn new(code: Code, word: u32) -> Self {
-        let bits = if code.form().encoding == Encoding::Wide {
+        Self::raw(code.form().encoding, word)
+    }
+    pub(super) fn raw(encoding: Encoding, word: u32) -> Self {
+        let bits = if encoding == Encoding::Wide {
             word.rotate_left(16)
         } else {
             word
         };
         Self {
             bytes: bits.to_le_bytes(),
-            len: code.byte_len() as u8,
+            len: encoding.byte_len() as u8,
         }
     }
 
@@ -248,7 +251,7 @@ impl<'a> Decoder<'a> {
             }
             Isa::T32 => {
                 let first = self.half()?;
-                let (encoding, word) = if first >= 0xe800 {
+                let (encoding, word) = if Encoding::thumb(first) == Encoding::Wide {
                     (Encoding::Wide, first << 16 | self.half()?)
                 } else {
                     (Encoding::Narrow, first)

@@ -96,7 +96,6 @@ impl BlockLayout {
 #[derive(Clone, Copy)]
 enum Input {
     Original(Record),
-    Raw(Record),
     Exact(Instruction),
     Flexible(Instruction, Option<super::ThumbWidth>),
     Offset(Instruction),
@@ -105,7 +104,7 @@ enum Input {
 impl Input {
     fn inst(&self) -> &Instruction {
         match self {
-            Self::Original(r) | Self::Raw(r) => r.instruction(),
+            Self::Original(r) => r.instruction(),
             Self::Exact(i) | Self::Flexible(i, _) | Self::Offset(i) => i,
         }
     }
@@ -163,17 +162,13 @@ impl Input {
                 }
             }
         }
-        if inst.bx_pc() && !matches!(self, Self::Raw(_)) {
+        if inst.bx_pc() {
             let dest = inst.branch_at(ip).ok_or(Encode(Error::Alignment))?;
             if destination.is_some() && inst.target != dest {
                 return Err(Encode(Error::Displacement));
             }
         }
         let bytes = match self {
-            Self::Raw(r) => {
-                out.extend_from_slice(r.bytes());
-                return Ok(());
-            }
             Self::Original(r) => r.rebuild(&inst, ip),
             Self::Exact(_) => encode(&inst, ip),
             Self::Flexible(..) => inst.relaxed(ip, size, out),
@@ -191,6 +186,7 @@ impl Input {
 
 #[derive(Clone)]
 enum Node {
+    Raw(super::Encoded, Option<ItState>),
     Data(Range<usize>),
     Place(Label),
     Align(u32),
@@ -318,18 +314,16 @@ impl<'a> Block<'a> {
         matches!(self.nodes.last(), Some(Node::Error(..)))
     }
 
-    pub(super) fn raw_thumb(&mut self, word: u32, len: usize) -> crate::text::Result<()> {
-        let bits = if len == 4 { word.rotate_left(16) } else { word };
-        let bytes = bits.to_le_bytes();
-        let mut decoder = super::Decoder::thumb(&bytes[..len], 0, self.state);
-        let record = decoder
-            .decode_record()
-            .map_err(|_| "invalid Thumb instruction word")?;
-        if len != decoder.position() || len == 2 && word > u16::MAX.into() {
-            return Err("incorrect Thumb width");
+    pub(super) fn raw(&mut self, encoding: super::Encoding, word: u32) {
+        let it = (encoding == super::Encoding::Narrow
+            && super::generated::identify(encoding, word) == Some(Code::IT_T1))
+        .then_some(ItState::from_bits(word as u8));
+        self.state = it.unwrap_or_else(|| self.state.advance());
+        if self.state.slot() == ItSlot::Outside {
+            self.aligned_in_it = false;
         }
-        self.append(Input::Raw(record), None);
-        Ok(())
+        self.nodes
+            .push(Node::Raw(super::Encoded::raw(encoding, word), it));
     }
 
     pub fn label(&mut self) -> Label {
@@ -763,6 +757,13 @@ impl<'a> Plan<'a> {
                         return Err(err(BlockErrorKind::DuplicateLabel(label), None));
                     }
                 }
+                Node::Raw(raw, it) => {
+                    *size = raw.byte_len();
+                    if state.slot() != ItSlot::Outside {
+                        self.it.push(len..len + *size);
+                    }
+                    state = it.unwrap_or_else(|| state.advance());
+                }
                 Node::Data(ref r) => *size = r.len(),
                 Node::Align(n) => {
                     *size = (ip.wrapping_neg() & (n - 1)) as usize;
@@ -834,6 +835,13 @@ impl<'a> Plan<'a> {
             match *node {
                 Node::Error(..) => unreachable!(),
                 Node::Place(_) => {}
+                Node::Raw(raw, it) => {
+                    if !ip.is_multiple_of(self.block.isa.alignment()) {
+                        return Err(err(BlockErrorKind::Encode(Error::Alignment), None));
+                    }
+                    state = it.unwrap_or_else(|| state.advance());
+                    out.extend_from_slice(raw.bytes());
+                }
                 Node::Data(ref r) => out.extend_from_slice(&self.block.data[r.clone()]),
                 Node::Align(_) => {
                     let code = match self.block.isa {

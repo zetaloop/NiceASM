@@ -377,7 +377,7 @@ impl<'a> Block<'a> {
         self
     }
 
-    fn fixed(&mut self, bytes: &[u8], code: bool) -> &mut Self {
+    pub(super) fn fixed(&mut self, bytes: &[u8], code: bool) -> &mut Self {
         if !bytes.is_empty() {
             let start = self.data.len();
             self.data.extend_from_slice(bytes);

@@ -111,6 +111,18 @@ enum Encoding {
     Narrow,
     Wide,
 }
+impl Encoding {
+    fn thumb(first: u32) -> Self {
+        if first >= 0xe800 {
+            Self::Wide
+        } else {
+            Self::Narrow
+        }
+    }
+    fn byte_len(self) -> usize {
+        if self == Self::Narrow { 2 } else { 4 }
+    }
+}
 enum Predicate {
     Always,
     It,
@@ -156,11 +168,7 @@ impl Code {
     }
 
     pub fn byte_len(self) -> usize {
-        if self.form().encoding == Encoding::Narrow {
-            2
-        } else {
-            4
-        }
+        self.form().encoding.byte_len()
     }
 
     pub fn mnemonic(self) -> Mnemonic {
