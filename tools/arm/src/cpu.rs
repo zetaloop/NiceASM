@@ -66,7 +66,7 @@ impl<'a> Dependencies<'a> {
         if expr["op"] == "!" && given.len() == 1 {
             if let Some(b) = expr["expr"]["value"]
                 .as_str()
-                .filter(|x| self.features.contains(x))
+                .filter(|x| self.features.contains(x) || self.versions.contains(x))
             {
                 let &a = given.first().unwrap();
                 self.conflicts.extend([(a, b), (b, a)]);
@@ -80,17 +80,27 @@ impl<'a> Dependencies<'a> {
                     .map(|&f| (given.clone(), f)),
             );
         }
-        if !given.is_disjoint(&self.features)
-            && choices
-                .iter()
-                .all(|c| !c.is_empty() && c.is_subset(&self.features))
+        if choices
+            .iter()
+            .all(|c| !c.is_empty() && c.is_subset(&self.features))
         {
             self.alternatives.insert((given.clone(), choices));
         }
     }
     fn implications(&self) -> Rules<'a> {
-        let mut rules = self.revisions.clone();
-        rules.extend(
+        // Only the features named in a premise may satisfy its revision guards.
+        let dependencies: Vec<_> = self
+            .alternatives
+            .iter()
+            .filter_map(|(given, options)| {
+                let seed = given & &self.features;
+                given
+                    .is_subset(&closure(seed.clone(), &self.revisions))
+                    .then_some((seed, options))
+            })
+            .collect();
+        // Arm ARM A1.5 and A2: these extensions use the SIMD&FP register file.
+        let mut rules = Rules::from(
             [
                 "FEAT_Crypto",
                 "FEAT_BF16",
@@ -102,7 +112,7 @@ impl<'a> Dependencies<'a> {
         );
         loop {
             let before = rules.len();
-            for (given, options) in &self.alternatives {
+            for (given, options) in &dependencies {
                 let common = if let [only] = options.as_slice() {
                     only.clone()
                 } else {
@@ -178,15 +188,20 @@ pub fn generate<'a>(doc: &'a Features, conditions: impl Iterator<Item = &'a Valu
         }
     }
     let rules = d.implications();
-    // Revisions participate in combined premises but have no public Feature identity.
     let n = d.features.len();
-    let names: Vec<_> = d.features.iter().chain(&d.versions).copied().collect();
+    // Only revisions used in exclusions need a bit in the runtime profile.
+    let markers: Set = d
+        .conflicts
+        .iter()
+        .filter_map(|&(a, _)| d.versions.contains(a).then_some(a))
+        .collect();
+    let names: Vec<_> = d.features.iter().chain(&markers).copied().collect();
     let ids: std::collections::BTreeMap<_, _> =
         names.iter().enumerate().map(|(i, &s)| (s, i)).collect();
     let id = |name: &str| ids[name];
-    let single: Vec<_> = names
+    let single: Vec<_> = names[..n]
         .iter()
-        .map(|&f| closure(Set::from([f]), &rules))
+        .map(|&f| closure(closure(Set::from([f]), &rules), &d.revisions))
         .collect();
     let mut out = String::from(
         "#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)] pub struct Feature(pub(super) u16);impl Feature{",
@@ -203,7 +218,7 @@ pub fn generate<'a>(doc: &'a Features, conditions: impl Iterator<Item = &'a Valu
     let mut offsets = vec![0];
     let mut implied = Vec::new();
     for (i, g) in single.iter().enumerate() {
-        implied.extend(g.iter().map(|f| id(f)));
+        implied.extend(g.iter().filter_map(|f| ids.get(f).copied()));
         offsets.push(implied.len());
         let conflicts: BTreeSet<_> = d
             .conflicts
@@ -211,7 +226,7 @@ pub fn generate<'a>(doc: &'a Features, conditions: impl Iterator<Item = &'a Valu
             .filter(|(a, _)| g.contains(a))
             .map(|(_, b)| id(b))
             .collect();
-        if i < n && !conflicts.is_empty() {
+        if !conflicts.is_empty() {
             write!(
                 out,
                 "Self({i})=>&[{}],",
