@@ -181,7 +181,15 @@ def generate(
         if role == "VEXDEST210":
             return "N", bank
         if role == "RM":
-            return ("VecB" if name.endswith("_B3") else "GprB"), bank
+            if bank not in {"XMM0", "YMM0", "ZMM0"}:
+                return "GprB", bank
+            rm = t.cnames.index("RM")
+            allowed = {key[rm] for key in t.tuple2rule}
+            if allowed == {0, 2, 4, 6}:
+                return "VecPair", bank
+            if allowed != set(range(8)):
+                raise ValueError(f"Unknown EVEX register selection: {name} {allowed}")
+            return "VecB", bank
         raise ValueError(f"Unknown EVEX register field: {name} -> {role}")
 
     views: dict[str, View] = {}
@@ -201,7 +209,7 @@ def generate(
             raise ValueError(f"EVEX address mismatch: {rec.iform_enum}")
         attrs = set(rec.attributes or ())
         is_apx = "EVAPX" in calls
-        is_scc = "EVAPX_SCC" in calls
+        is_scc = "SCC" in pred
         space = 2 if is_scc else (1 if is_apx else 0)
         imm_calls = [
             c for c in calls if c in {"UIMM8", "SIMM8", "SIMMz", "UIMM32", "ONE"}
@@ -221,7 +229,7 @@ def generate(
                 "UIMM32",
                 "ONE",
                 "EVAPX",
-                "EVAPX_SCC",
+                "EVAPX_SCC_DFV",
                 "EVEXR4_ONE",
                 "FORCE64",
             }
@@ -264,7 +272,7 @@ def generate(
             rest["Reg"] = tuple(sorted(pred["REG"]))
         if "NF" in pred:
             rest["Nf"] = tuple(sorted(pred["NF"]))
-        if "SCC" in pred:
+        if is_scc:
             rest["Scc"] = tuple(sorted(pred["SCC"]))
 
         pp = PREFIX[next(iter(pred["VEX_PREFIX"]))]
@@ -550,7 +558,9 @@ def encode_fields(slots: tuple[str, ...]) -> str:
             field = "n"
         else:
             field = "b"
-            vector_rm = role in {"VecB", "VecRm", "VecBCheck"}
+            vector_rm = role in {"VecB", "VecRm", "VecBCheck", "VecPair"}
+            if role == "VecPair":
+                extra.append("EvenB")
         assert field not in fields
         fields[field] = f"Some({i})"
     if "NNoRsp" in slots or "GprBNoRsp" in slots:
@@ -584,12 +594,17 @@ def emit_shapes(text: list[str], shapes: dict[Reader, int]) -> None:
                     f"instruction.registers[{i}] = Register(bank.0 + u16::from(d.state.reg() | d.state.reg_ext));"
                 )
                 continue
+            if role == "VecPair":
+                body.append(
+                    "if d.state.rm() & 1 != 0 { return Err(DecodeError::InvalidInstruction); }"
+                )
             val = {
                 "R": "d.state.reg() | d.state.reg_ext",
                 "RCheck": "low(d.state.reg() | d.state.reg_ext)?",
                 "N": "if d.state.bitness == 2 { d.state.vvvv } else { d.state.vvvv & 7 }",
                 "NNoRsp": "no_rsp(d.state.vvvv)?",
                 "VecB": "d.state.rm() | d.state.vector_rm_ext",
+                "VecPair": "d.state.rm() | d.state.vector_rm_ext",
                 "VecRm": "d.state.rm() | d.state.vector_rm_ext",
                 "VecBCheck": "low(d.state.rm() | d.state.vector_rm_ext)?",
                 "GprB": "d.state.rm() | d.state.base_ext",

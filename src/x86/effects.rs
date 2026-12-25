@@ -186,7 +186,7 @@ pub(crate) struct FieldLayout {
 }
 
 impl FieldLayout {
-    fn register(&self, i: &super::Instruction) -> Register {
+    pub(crate) fn register(&self, i: &super::Instruction) -> Register {
         let r = i.registers[usize::from(self.slot)];
         if self.count == 1 {
             return r;
@@ -1055,7 +1055,7 @@ impl Effects<'_> {
             Source::Mask => {
                 let register = i.opmask()?;
                 if a == Access::Read {
-                    let width = generated::effects::mask_width(i.code());
+                    let width = u16::from(generated::effects::lane_count(i.code()));
                     bits = (width < 64).then(|| RegisterBits::range(0..width));
                 }
                 register

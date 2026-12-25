@@ -701,7 +701,7 @@ def definitions(
         }
         fmt_flags = (
             int(bool(calls & {"SIMM8", "SE_IMM8", "SIMMz"}))
-            | (int("EVAPX_SCC" in calls) << 1)
+            | (int("SCC" in pattern.constraints) << 1)
             | (int(no_ptr) << 2)
             | (int("MEMDISPv" in calls) << 3)
             | (int(mnemonic in {"ENTER", "BOUND"}) << 4)

@@ -6,13 +6,11 @@ use crate::x86::generated;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Conversion {
-    Single,
-    Truncate,
+    Single(u8),
     Extract,
     Unpack,
-    Pair,
-    BiasBF8,
-    BiasHF8,
+    Pair(u8),
+    Bias(u8, u8),
 }
 
 #[derive(Clone, Copy)]
@@ -89,7 +87,7 @@ impl Effects<'_> {
             return state.next();
         }
         let i = self.instruction;
-        let count = generated::effects::mask_width(i.code()) as u8;
+        let count = generated::effects::lane_count(i.code());
         let selection = match cache {
             Cached::Selection(s) => *s,
             _ => Extent::Predicated(count).selection(i, self.status_register(), read),
@@ -101,8 +99,7 @@ impl Effects<'_> {
         let mut data = Input::packed(from, count);
         let mut first = data;
         match kind {
-            Conversion::Single => {}
-            Conversion::Truncate => first.width = to,
+            Conversion::Single(width) => first.width = width,
             Conversion::Extract => {
                 let block = u16::from(to) * u16::from(count);
                 let width = i.registers[1].bit_size(self.env.code)?;
@@ -116,16 +113,15 @@ impl Effects<'_> {
                 first = Input::packed(size, count);
                 first.first = u16::from(group * size) * u16::from(count);
             }
-            Conversion::Pair => {
+            Conversion::Pair(width) => {
+                data.width = width;
                 data.count = count / 2;
-                first.count = data.count;
+                first = data;
                 first.start = data.count;
             }
-            Conversion::BiasBF8 | Conversion::BiasHF8 => {
-                // ACE 16: the bias covers the discarded fraction bits.
-                let bf = matches!(kind, Conversion::BiasBF8);
-                first.first = u16::from(from == 16 && !bf);
-                first.width = if from == 16 { 10 } else { 23 } - if bf { 2 } else { 3 };
+            Conversion::Bias(offset, width) => {
+                first.first = offset.into();
+                first.width = width;
             }
         }
         let mut state = Reads {

@@ -25,7 +25,7 @@ pub(crate) enum Shuffle {
     Broadcast(u8),
     Insert(u8),
     InsertScalar,
-    Interleave(bool),
+    Interleave { high: bool, whole: bool },
     Pack,
     Blocks,
     Align,
@@ -45,7 +45,7 @@ impl Shuffle {
     fn all_inputs(self, all: u64, lane: u8) -> Option<[u64; 2]> {
         Some(match self {
             Self::Broadcast(n) => [(1 << n) - 1, 0],
-            Self::Interleave(high) => {
+            Self::Interleave { high, .. } => {
                 // The low halves plus their copies shifted by half a lane fill the vector.
                 let low = all / ((1 << (lane / 2)) + 1);
                 [if high { all ^ low } else { low }; 2]
@@ -74,7 +74,9 @@ impl Shuffle {
                 let inserted = j == (imm >> 4) & 3;
                 (inserted, if inserted { imm >> 6 } else { j })
             }
-            Self::Interleave(high) => (j & 1 != 0, base + local / 2 + u32::from(high) * (lane / 2)),
+            Self::Interleave { high, .. } => {
+                (j & 1 != 0, base + local / 2 + u32::from(high) * (lane / 2))
+            }
             Self::Pack => {
                 let pair = base + (2 * local) % lane;
                 return if local < lane / 2 {
@@ -308,7 +310,10 @@ impl Effects<'_> {
         let first = usize::from(first);
         let registers = [0, first, first + 1].map(|j| i.registers[j].enclosing(self.env.code));
         let all = u64::MAX >> (64 - count);
-        let lane = (128 / unit).min(count);
+        let lane = match kind {
+            Shuffle::Interleave { whole: true, .. } => count,
+            _ => (128 / unit).min(count),
+        };
         if selection.selected == all
             && let Some([a, b]) = kind.all_inputs(all, lane)
         {

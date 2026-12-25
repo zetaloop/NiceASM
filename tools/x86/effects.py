@@ -137,13 +137,18 @@ def element_inputs(record: Any, d: Definition) -> int | None:
         return 52
     if record.iclass in {"VPMULDQ", "VPMULUDQ"}:
         return 32
-    if "MULTISOURCE4" in record.attributes or record.category in {
-        "VFMA",
-        "FP16",
-        "LOGICAL",
-        "LOGICAL_FP",
-        "AVX512_BITALG",
-    }:
+    if (
+        record.iclass == "VBITREV"
+        or "MULTISOURCE4" in record.attributes
+        or record.category
+        in {
+            "VFMA",
+            "FP16",
+            "LOGICAL",
+            "LOGICAL_FP",
+            "AVX512_BITALG",
+        }
+    ):
         return dest.element_bits
     if re.fullmatch(
         r"V(ADD|DIV|EXP2|FIXUPIMM|GETEXP|GETMANT|MAX|MIN|MINMAX|MUL|RANGE|RCP(14|28)?|REDUCE|RNDSCALE|RSQRT(14|28)?|SCALEF|SQRT|SUB)(P[HSD]|BF16)"
@@ -190,14 +195,20 @@ def conversion(d: Definition) -> str:
         kind = "Unpack"
     elif name.startswith("VEXTRACT"):
         kind = "Extract"
-    elif name.startswith(("VCVT2", "VCVTNE2")):
-        kind = "Pair"
     elif name.startswith("VCVTBIAS"):
-        kind = "BiasBF8" if "2BF8" in name else "BiasHF8"
-    elif name[:-2] == "VPMOV":
-        kind = "Truncate"
+        # FP16 to HF8 shifts the bias byte right once. BF16 uses the entire byte.
+        if name.startswith("VCVTBIASPS"):
+            kind = f"Bias(0,{21 if '2BF8' in name else 20})"
+        elif name.startswith("VCVTBIASPH2HF8"):
+            kind = "Bias(1,7)"
+        else:
+            kind = "Bias(0,8)"
     else:
-        kind = "Single"
+        width = out if name[:-2] == "VPMOV" else source.element_bits
+        if "2UF8" in name:
+            width -= 1  # E5M3 ignores the BF16 sign bit.
+        kind = "Pair" if name.startswith(("VCVT2", "VCVTNE2")) else "Single"
+        kind = f"{kind}({width})"
     return f"{source.element_bits},{out},Conversion::{kind}"
 
 
@@ -220,7 +231,9 @@ def shuffle(d: Definition) -> str | None:
         unit = {"BW": 8, "WD": 16, "DQ": 32, "QDQ": 64, "PS": 32, "PD": 64}[
             interleave[2]
         ]
-        kind = f"Interleave({str(interleave[1] == 'H').lower()})"
+        kind = f"Interleave{{high:{str(interleave[1] == 'H').lower()},whole:false}}"
+    elif name.startswith("PINTERLEAVE"):
+        kind = f"Interleave{{high:{str(name[-2] == 'H').lower()},whole:true}}"
     elif name.startswith("PACK"):
         unit = 8 if name.endswith("B") else 16
         kind = "Pack"
@@ -424,7 +437,8 @@ def registers(
     choices: dict[str, dict[tuple, int]] = defaultdict(dict)
     unmasked: dict[int, tuple[Use, ...]] = {}
     masks = {}
-    opmasks = {}
+    opmasks = set()
+    lane_counts = {}
     saved = {}
     fields: dict[Field, int] = {}
     guards = {}
@@ -574,11 +588,14 @@ def registers(
         grouped = "MULTISOURCE4" in attrs
         for (mode, eosz), code in variants[r.inum].items():
             d = codes[code]
-            lanes = mask_width(p, d) if "MASKOP_EVEX" in attrs else 0
+            biased = r.iclass.startswith("VCVTBIAS")
+            lanes = mask_width(p, d) if biased or "MASKOP_EVEX" in attrs else 0
+            if lanes and lane_counts.setdefault(code, lanes) != lanes:
+                raise ValueError(f"Conflicting lane counts: {code}")
             factor = element_inputs(r, d) if lanes else None
             rearrange = shuffle(d)
             scalar = d.mnemonic in scalar_ops and len(args) >= 3
-            convert = (
+            convert = biased or (
                 lanes
                 and d.operands[0].masking == "Packed"
                 and args[0].name.startswith("REG")
@@ -588,7 +605,7 @@ def registers(
                     or r.iclass == "VUNPACKB"
                 )
             )
-            predicate, slot_mask = selections.get((r.inum, mode, eosz), (None, None))
+            predicate, slot_mask = selections.get((r.inum, mode, eosz)) or (None, None)
             cfcmov = r.iclass.startswith("CFCMOV")
             if cfcmov:
                 predicate = "Conditional"
@@ -901,8 +918,7 @@ def registers(
                         )
                     elif nt in {"MASK1", "MASKNOT0"}:
                         assert 0 < lanes <= 64 and o.rw in {"r", "rw"}, code
-                        if opmasks.setdefault(code, lanes) != lanes:
-                            raise ValueError(f"Conflicting mask widths: {code}")
+                        opmasks.add(code)
                         add("Mask", "r")
                         if o.rw == "rw":
                             add("Mask", "w")
@@ -1137,6 +1153,8 @@ def registers(
                 if r.iclass in {"TILERELEASE", "LDTILECFG"}:
                     for j in range(8):
                         add("Reg", "w", f"TMM{j}")
+                if r.iclass == "BSRINIT":
+                    add("Reg", "w", "BSR0")
                 if r.iclass in {"FNSAVE", "FRSTOR", "FLDENV", "FNSTENV", "FNINIT"}:
                     env = {"FNSAVE": "rw", "FNSTENV": "r"}.get(r.iclass, "w")
                     for reg in (
@@ -1465,7 +1483,7 @@ def registers(
             if kind == "Field":
                 assert isinstance(arg, tuple) and len(arg) == 2
                 f = field_rows[arg[0]]
-                if arg[1] != "Read" or not access.startswith("Read") or f.member:
+                if arg[1] != "Read" or not access.startswith("Read"):
                     continue
                 slot, span = f.slot, f.read
                 access = "Read"
@@ -1513,6 +1531,9 @@ def registers(
                 continue
             left, right = d.operands[a], d.operands[b]
             first, second = f"i.registers[{a}]", f"i.registers[{b}]"
+            if left.count > 1:
+                assert source[0] == "Field" and isinstance(source[1], tuple)
+                first = f"FIELDS[{source[1][0]}].register(i)"
             same_root = f"{first}.enclosing(bits)=={second}.enclosing(bits)"
             if left.registers.isdisjoint(right.registers):
                 if needed != "Read" or whole.stop <= part.stop:
@@ -1653,8 +1674,8 @@ def registers(
     system = [(expr, n) for expr, n in rules.items() if n in environmental]
     order = {n: j for j, (_, n) in enumerate((*ordinary, *system), count)}
     ids = [order.get(n, n) for n in ids]
-    first_mask = next(i for i, name in enumerate(names) if name in opmasks)
-    mask_widths = [opmasks.get(name, 0) for name in names[first_mask:]]
+    first = next(i for i, name in enumerate(names) if name in lane_counts)
+    counts = [lane_counts.get(name, 0) for name in names[first:]]
     used_guards = {}
     flat: list[Use] = []
     spans = []
@@ -1767,7 +1788,7 @@ def registers(
         f"pub(crate) static PARTS:[MaskedPart;{len(masked_parts)}]=[{','.join('MaskedPart::' + p for p in masked_parts)}];\n"
         f"pub(crate) static RANGES:[(R,u8,u8);{len(ranges)}]=[{','.join(f'(R::{r},{a},{b})' for r, a, b in ranges)}];\n"
         f"static SPANS:[(u16,u8,bool);{len(plans)}]=[{','.join(spans)}];\n"
-        f"pub(crate) fn mask_width(code:Code)->u16{{static WIDTHS:[u8;{len(mask_widths)}]={mask_widths};WIDTHS[code.0 as usize - {first_mask}].into()}}\n"
+        f"pub(crate) fn lane_count(code:Code)->u8{{static COUNTS:[u8;{len(counts)}]={counts};COUNTS[code.0 as usize - {first}]}}\n"
         f"static RULES:[u16;{len(ids)}]={ids};\n"
         "fn system(e:Effects<'_>,id:u16)->usize{let i=e.instruction;let bits=e.env.code;match id{"
         + "".join(f"{order[n]}=>{expr}," for expr, n in system)

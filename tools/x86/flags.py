@@ -4,7 +4,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import leaves
-from .encoding import Encodings, pattern_calls
+from .encoding import Encodings
 
 FIELDS = ("read", "written", "cleared", "set", "undefined", "conditional")
 ACTION = {"tst": 0, "mod": 1, "ah": 1, "pop": 1, "0": 2, "1": 3, "u": 4}
@@ -67,7 +67,7 @@ def flag_rules(
                     masks[-1] |= positions[a.flag]
         nf = "APX_NF" in (r.attributes or ())
         rep = r.inum in enc.repeated
-        scc = "EVAPX_SCC" in pattern_calls(r)
+        scc = "SCC" in p.constraints
         for (mode, _), code in variants[r.inum].items():
             if r.iclass in {"INT", "INT1", "INT3", "INTO", "SYSENTER", "SYSCALL"}:
                 entries[code] = {

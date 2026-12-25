@@ -17,6 +17,7 @@ pub(crate) enum Extra {
     Fixed(u8),
     AddrR(u8),
     NoRsp,
+    EvenB,
 }
 
 #[derive(Clone, Copy)]

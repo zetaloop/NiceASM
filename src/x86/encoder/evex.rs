@@ -57,6 +57,7 @@ pub(super) const fn encode(
         }
         Extra::One if inst.values[0] != 1 => return Err(EncodeError::Operands),
         Extra::NoRsp if n == 4 || b == 4 => return Err(EncodeError::Operands),
+        Extra::EvenB if b & 1 != 0 => return Err(EncodeError::Operands),
         Extra::AddrR(i) => {
             let reg = inst.registers[i as usize];
             let (bank, count, size) = match register_size(reg) {
