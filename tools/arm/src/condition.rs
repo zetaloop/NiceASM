@@ -1,7 +1,31 @@
-use crate::json::{digits, pattern};
+use crate::json::{digits, number, pattern};
 use crate::model::{Form, Span};
 use serde_json::Value;
 impl Form<'_> {
+    pub fn field_range(&self, x: &Value) -> Span {
+        if x["_type"] != "AST.SquareOp" {
+            return self.fields[x["value"].as_str().unwrap()].range();
+        }
+        let (start, width) = self.fields[x["var"]["value"].as_str().unwrap()].range();
+        let [index] = x["arguments"].as_array().unwrap().as_slice() else {
+            panic!("{}: expected one field index", self.name)
+        };
+        let bit = |v: &Value| number(&v["value"]);
+        let (high, low) = if index["_type"] == "AST.Slice" {
+            (bit(&index["left"]), bit(&index["right"]))
+        } else {
+            let i = bit(index);
+            (i, i)
+        };
+        assert!(low <= high && high < width, "{}: {x}", self.name);
+        (start + low, high - low + 1)
+    }
+    pub fn field_pattern(&self, x: &Value, value: &Value) -> Span {
+        let (pos, width) = self.field_range(x);
+        let bits = digits(value);
+        assert_eq!(bits.len(), width as usize, "{}: {x}", self.name);
+        pattern(pos, bits)
+    }
     pub fn condition(&self, x: &Value, out: &mut Vec<Span>) {
         let l = &x["left"];
         let r = &x["right"];
@@ -32,21 +56,14 @@ impl Form<'_> {
                 .collect();
         }
         if x["op"] == "IN" {
-            let pos = self.pos(l["value"].as_str().unwrap());
             return r["values"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|v| pattern(pos, digits(v)))
+                .map(|v| self.field_pattern(l, v))
                 .collect();
         }
         assert!(x["op"] == "==" || x["op"] == "!=");
-        let pos = if l["_type"] == "AST.SquareOp" {
-            assert!(self.has("imm6"));
-            self.pos("imm6") + 3
-        } else {
-            self.pos(l["value"].as_str().unwrap())
-        };
-        vec![pattern(pos, digits(r))]
+        vec![self.field_pattern(l, r)]
     }
 }

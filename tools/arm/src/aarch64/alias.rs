@@ -4,7 +4,7 @@ use super::{
     operand::{Class, Selector, Slot},
 };
 use crate::{
-    json::{digits, pattern, symbols},
+    json::{digits, symbols},
     model::Form,
     output::enumeration,
 };
@@ -15,15 +15,8 @@ use std::{
 };
 
 fn field(f: &Form, x: &Value) -> String {
-    let (pos, mask) = if x["_type"] == "AST.SquareOp" {
-        let name = x["var"]["value"].as_str().unwrap();
-        (
-            f.pos(name) + x["arguments"][0]["value"].as_u64().unwrap() as u32,
-            1,
-        )
-    } else {
-        f.area(x["value"].as_str().unwrap())
-    };
+    let (pos, width) = f.field_range(x);
+    let mask = u32::MAX >> (32 - width);
     if pos == 0 {
         format!("bits&{mask}")
     } else {
@@ -68,25 +61,19 @@ fn guard(f: &Form, x: &Value) -> String {
                 );
             }
             if op == "IN" {
-                let pos = f.pos(l["value"].as_str().unwrap());
                 let matches = r["values"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .map(|v| {
-                        let (m, n) = pattern(pos, digits(v));
+                        let (m, n) = f.field_pattern(l, v);
                         format!("bits&{m:#x}=={n:#x}")
                     })
                     .collect::<Vec<_>>();
                 return format!("({})", matches.join("||"));
             }
             if op == "::" {
-                return format!(
-                    "(({}<<{})|{})",
-                    eval(l),
-                    f.fields[r["value"].as_str().unwrap()].width,
-                    eval(r)
-                );
+                return format!("(({}<<{})|{})", eval(l), f.field_range(r).1, eval(r));
             }
             assert!(matches!(
                 op,
@@ -101,7 +88,7 @@ fn guard(f: &Form, x: &Value) -> String {
             match name {
                 "UInt" => a,
                 "IsZero" => format!("({a}==0)"),
-                "IsOnes" => format!("({a}=={})", f.area(args[0]["value"].as_str().unwrap()).1),
+                "IsOnes" => format!("({a}=={})", u32::MAX >> (32 - f.field_range(&args[0]).1)),
                 "BitCount" => format!("{a}.count_ones()"),
                 _ => {
                     let path = match name {

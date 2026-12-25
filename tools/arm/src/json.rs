@@ -57,7 +57,7 @@ fn element(rules: &Value, id: &str) -> Option<u8> {
 pub fn digits(x: &Value) -> &str {
     x["value"].as_str().unwrap().trim_matches('\'')
 }
-fn number(x: &Value) -> u32 {
+pub fn number(x: &Value) -> u32 {
     x.as_u64().unwrap().try_into().unwrap()
 }
 
