@@ -1,15 +1,5 @@
 use crate::model::{Form, Isa};
-pub struct Code<'a> {
-    pub form: &'a Form<'a>,
-    pub name: String,
-    pub encoding: crate::model::Encoding,
-}
-impl std::ops::Deref for Code<'_> {
-    type Target = crate::model::Encoding;
-    fn deref(&self) -> &Self::Target {
-        &self.encoding
-    }
-}
+pub type Code<'a> = crate::model::Row<'a, crate::a64_slots::Slot>;
 pub fn codes<'a>(forms: &'a [Form], rules: &serde_json::Value) -> Vec<Code<'a>> {
     let mut result = vec![];
     for form in forms.iter().filter(|f| f.isa == Isa::A64) {
@@ -20,10 +10,12 @@ pub fn codes<'a>(forms: &'a [Form], rules: &serde_json::Value) -> Vec<Code<'a>> 
                 encoding.allow(&a.wire, |i| a.values[i as usize].is_some());
             }
             crate::allocation::constrain(form, &mut encoding);
+            let slots = crate::a64_slots::parse(form, &encoding, &shapes);
             result.push(Code {
                 form,
                 name,
                 encoding,
+                slots,
             })
         };
         if form.suffix.contains(&"bt_option") {
@@ -89,7 +81,9 @@ impl std::fmt::Display for Relative {
 pub fn generate(rows: &[Code]) -> String {
     use crate::output::{enumeration, intern};
     use std::fmt::Write;
-    let mut out = String::from("use super::{Form,Code,Relative};");
+    let mut out = String::from(
+        "use super::{Form,Code,Relative,Slot,Register,RegisterClass,RegisterForm,ModifierKind,AddressForm,Writeback,memory};",
+    );
     out += &enumeration(
         "Code",
         &rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
@@ -130,5 +124,5 @@ pub fn generate(rows: &[Code]) -> String {
         .unwrap()
     }
     write!(out,"];pub(super)static RELATIVE:[Relative;{}]=[{}];impl Code{{pub(super)fn relative(self)->Option<&'static Relative>{{const INDEX:[u8;{}]={positions:?};RELATIVE.get(INDEX[self.0 as usize]as usize)}}}}",rel.len(),rel.iter().map(|r|r.to_string()).collect::<Vec<_>>().join(","),rows.len()).unwrap();
-    out + &crate::allocation::generate(rows)
+    out + &crate::layout::generate(rows) + &crate::allocation::generate(rows)
 }

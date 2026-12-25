@@ -110,6 +110,21 @@ pub fn arrangements<'a>(
     let mut sized = vec![];
     for &id in &f.args {
         let key = id.split('_').next().unwrap();
+        if key == "T"
+            && !f.bindings.contains_key(key)
+            && let Some(a) = rules[id]["symbols"]["symbols"][0]["value"]
+                .as_str()
+                .and_then(Arrangement::parse)
+        {
+            result.insert(
+                id,
+                Shape {
+                    wire: vec![],
+                    values: vec![Some(a)],
+                },
+            );
+            continue;
+        }
         if !matches!(key, "T" | "Ta" | "Tb" | "Ts" | "V" | "Va" | "Vb")
             || !f.bindings.contains_key(key)
             || result.contains_key(id)
@@ -134,9 +149,13 @@ pub fn arrangements<'a>(
             wire[0].1 -= missing as u32;
             width = pattern_width;
         }
-        if f.bindings[key][0].name() == "imm13" {
-            continue;
+        let field = f.bindings[key][0].name();
+        if field == "imm13" {
+            let pos = f.pos(field);
+            wire = vec![(pos + 12, 1), (pos + 1, 5)];
+            width = 6
         }
+
         let mut values = vec![None; 1 << width];
         if pattern_width != 0 {
             for (name, arr) in opts {
@@ -165,7 +184,41 @@ pub fn arrangements<'a>(
             ));
             continue;
         } else {
-            continue;
+            for (i, entry) in values.iter_mut().enumerate() {
+                let k = match field {
+                    "imm13" => {
+                        if i & 32 != 0 {
+                            3
+                        } else {
+                            ((!i & 31).checked_ilog2().unwrap_or(0) + 1).saturating_sub(3) as usize
+                        }
+                    }
+                    "tsz" => {
+                        if i == 0 {
+                            continue;
+                        }
+                        opts.len() - 1 - i.trailing_zeros() as usize
+                    }
+                    "tszh" if f.group == "sve_int_pred_dup" => {
+                        if i == 0 {
+                            continue;
+                        }
+                        opts.len() - 1 - i.trailing_zeros() as usize
+                    }
+                    "tszh" if f.group == "sve_intx_extract_narrow" && !i.is_power_of_two() => {
+                        continue;
+                    }
+                    "tszh" | "tsize" => {
+                        if i == 0 {
+                            continue;
+                        }
+                        i.ilog2() as usize
+                    }
+                    "sz" | "Q" => i,
+                    _ => panic!("{} {id} {field}", f.name),
+                };
+                *entry = Some(opts[k].1)
+            }
         }
         result.insert(id, Shape { wire, values });
     }
