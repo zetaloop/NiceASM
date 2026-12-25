@@ -8,7 +8,7 @@ repository = "https://github.com/zetaloop/NiceASM"
 description = "Decode, edit, assemble and relocate x86 and Arm machine code"
 keywords = ["assembler", "disassembler", "x86", "arm", "aarch64"]
 categories = ["no-std", "compilers", "development-tools"]
-include = ["src", "LICENSE", "README.md"]
+include = ["src/**/*.rs", "src/x86/generated/LICENSE", "src/arm/generated/NOTICE.html", "LICENSE", "README.md"]
 
 [package.metadata.docs.rs]
 all-features = true
