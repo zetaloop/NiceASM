@@ -1,5 +1,6 @@
 import importlib
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -113,10 +114,9 @@ def domain_matches(bits: Any, allowed: dict[str, tuple[int, ...]]) -> bool:
 REPLACED = {"PREFETCH_RESERVED_0F0Dr2"}
 
 
-def load(source: Path, output: Path) -> Any:
+def load(source: Path, output: Path, data: Callable[[str], Path]) -> Any:
     generator = importlib.import_module("generator")
     map_info = importlib.import_module("map_info_rdr")
-    inputs = source / "obj/dgen"
     options, _ = generator.setup_arg_parser().parse_args(
         ["--xeddir", str(source), "--gendir", str(output)]
     )
@@ -130,9 +130,9 @@ def load(source: Path, output: Path) -> Any:
         "input_pointer_names": "all-pointer-names.txt",
         "input_errors": "all-errors.txt",
     }.items():
-        setattr(options, key, str(inputs / filename))
+        setattr(options, key, str(data(filename)))
     agi = generator.all_generator_info_t(options)
-    agi.map_info = map_info.read_file(inputs / "all-map-descriptions.txt")
+    agi.map_info = map_info.read_file(data("all-map-descriptions.txt"))
     generator.gen_operand_storage_fields(options, agi)
     storage = importlib.import_module("operand_storage")
     agi.operand_storage.get_operands().update(
@@ -147,7 +147,7 @@ def load(source: Path, output: Path) -> Any:
     generator.gen_element_types(agi)
     generator.gen_pointer_names(options, agi)
     generator.gen_errors_enum(agi)
-    agi.common.state_bits = generator.read_state_spec(inputs / "all-state.txt")
+    agi.common.state_bits = generator.read_state_spec(data("all-state.txt"))
     agi.common.state_space = generator.compute_state_space(agi.common.state_bits)
     lines = []
     for filename in (
@@ -155,7 +155,7 @@ def load(source: Path, output: Path) -> Any:
         "all-dec-patterns.txt",
         "all-dec-instructions.txt",
     ):
-        lines.extend((inputs / filename).read_text().splitlines())
+        lines.extend(data(filename).read_text().splitlines())
     for filename in ("base.xed.txt", "amd.xed.txt", "padlock.xed.txt"):
         lines.extend(Path(__file__).with_name(filename).read_text().splitlines())
     lines = generator.process_continuations(lines)

@@ -123,7 +123,6 @@ with contextlib.redirect_stdout(io.StringIO()) as log:
     except Exception, SystemExit:
         sys.stderr.write(log.getvalue())
         raise
-(generated / "LICENSE").write_text((xed / "LICENSE").read_text())
 print(
     f"  x86       {encodings:4} encodings    {mnemonics:4} mnemonics    {time.perf_counter() - x86_start:.2f}s"
 )

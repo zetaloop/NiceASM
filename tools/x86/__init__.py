@@ -1,4 +1,5 @@
 import importlib
+import re
 import sys
 import tempfile
 from collections import defaultdict
@@ -732,17 +733,35 @@ def write_tables(
 
 def generate(source: Path, mbuild: Path, output: Path) -> tuple[int, int]:
     sys.path[:0] = [str(source / "pysrc"), str(mbuild)]
+    notices = set()
+
+    def data(name: str) -> Path:
+        path = source / "obj/dgen" / name
+        notices.update(
+            re.findall(r"^#\s*(Copyright .+)", path.read_text(), re.MULTILINE)
+        )
+        return path
+
     with tempfile.TemporaryDirectory(prefix="niceasm-") as temporary:
-        agi = load(source, Path(temporary))
+        agi = load(source, Path(temporary), data)
         encodings = Encodings.read(agi)
         codes, variants, specs, fields = definitions(agi, encodings)
-        return write_tables(
+        counts = write_tables(
             agi,
             encodings,
             codes,
             variants,
             specs,
             fields,
-            source / "obj/dgen/all-cpuid.txt",
+            data("all-cpuid.txt"),
             output,
         )
+    version = (source / "VERSION").read_text().strip()
+    (output / "LICENSE").write_text(
+        f"NiceASM generated these x86 tables from Intel XED {version} instruction definitions.\n"
+        "https://github.com/intelxed/xed\n\n"
+        + "\n".join(sorted(notices))
+        + "\n\n"
+        + (source / "LICENSE").read_text()
+    )
+    return counts
