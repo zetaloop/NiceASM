@@ -89,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(
         dir.join("mod.rs"),
         "pub(super)mod system;pub(super)mod registers;pub(super)mod requirements;".to_owned()
-            + &a64::generate(&codes, &mut layouts)
+            + &a64::generate(&codes, &mut layouts, json::primary(&doc))
             + &format!(
                 "pub(super)const NEP:u32={};",
                 registers.fields("AArch64", "FPCR")["NEP"].trailing_zeros()

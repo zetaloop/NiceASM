@@ -144,6 +144,17 @@ pub fn enumeration(ty: &str, names: &[String], a32: bool) -> String {
 }
 
 use crate::model::Encoding;
+pub fn groups<'a, R: std::ops::Deref<Target = Encoding>>(
+    rows: &[&'a R],
+    held: u32,
+) -> (u32, BTreeMap<u32, Vec<&'a R>>) {
+    let common = rows.iter().fold(!held, |m, r| m & r.mask);
+    let mut groups = BTreeMap::<u32, Vec<&R>>::new();
+    for r in rows {
+        groups.entry(r.value & common).or_default().push(r)
+    }
+    (common, groups)
+}
 pub fn dispatch<R: std::ops::Deref<Target = Encoding>>(
     rows: &[&R],
     held: u32,
@@ -151,11 +162,7 @@ pub fn dispatch<R: std::ops::Deref<Target = Encoding>>(
     out: &mut String,
     finish: &impl Fn(&R) -> String,
 ) {
-    let common = rows.iter().fold(!held, |m, r| m & r.mask);
-    let mut groups = BTreeMap::<u32, Vec<&R>>::new();
-    for r in rows {
-        groups.entry(r.value & common).or_default().push(r)
-    }
+    let (common, groups) = groups(rows, held);
     if groups.len() > 1 {
         out.push_str(&format!("match word&{common:#x}{{"));
         for (bits, g) in groups {

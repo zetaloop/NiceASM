@@ -250,7 +250,7 @@ fn expand<'a>(mut row: Code<'a>, out: &mut Vec<Cow<'a, Code<'a>>>) {
     out.push(Cow::Owned(row))
 }
 
-pub fn generate(codes: &[Code]) -> String {
+pub fn generate(codes: &[Code], primary: crate::model::Field) -> String {
     let mut out = String::new();
     let mut rows: Vec<_> = codes.iter().collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.mask.count_ones()));
@@ -334,8 +334,30 @@ pub fn generate(codes: &[Code]) -> String {
             patterns.push(Cow::Borrowed(row))
         }
     }
-    let leaves: Vec<_> = patterns.iter().map(Cow::as_ref).collect();
-    dispatch(&leaves, 0, false, &mut out, &result);
-    out.push('}');
-    out
+    let mut functions = String::new();
+    let op = primary.mask();
+    write!(out, "match word&{op:#x}{{").unwrap();
+    for page in 0..1u32 << primary.width {
+        // B and BL use the low bit of op1 as part of the displacement.
+        let value = page << primary.start;
+        let page_rows: Vec<_> = patterns
+            .iter()
+            .map(Cow::as_ref)
+            .filter(|r| (r.value ^ value) & r.mask & op == 0)
+            .collect();
+        if page_rows.is_empty() {
+            continue;
+        }
+        let (mask, groups) = crate::output::groups(&page_rows, op);
+        write!(out, "{value:#x}=>match word&{mask:#x}{{").unwrap();
+        for (bits, rows) in groups {
+            let name = format!("decode_{:x}", value | bits);
+            write!(out, "{bits:#x}=>{name}(word),").unwrap();
+            write!(functions, "fn {name}(word:u32)->Option<(Code,u32)>{{").unwrap();
+            dispatch(&rows, op | mask, false, &mut functions, &result);
+            functions.push('}')
+        }
+        out.push_str("_=>None},");
+    }
+    out + "_=>None}}" + &functions
 }
