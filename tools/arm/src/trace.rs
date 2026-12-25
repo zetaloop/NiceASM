@@ -1,5 +1,5 @@
 //! ETMv4 system register view (IHI 0064H.b, tables 7-1 and 7-5).
-use crate::requirements::Requirement as R;
+use crate::requirements::{Field, Requirement as R};
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum Width {
     Mask(u64),
@@ -128,11 +128,13 @@ pub fn registers() -> Vec<Trace> {
         Mask(0xffffffff),
         test(5, "NUMEXTINSEL", ">", 0),
     );
+    // ETMv4 TRCIDR5 differs from ETE at bit 31 (IHI 0064H.b §7.3.37).
+    const REDFUNCNTR: Field = Field::Mask(1 << 31);
     for i in 0..4 {
         let n = test(5, "NUMCNTR", ">", i);
         add(80 + i, &format!("CNTRLDVR{i}"), Mask(65535), n.clone());
         let c = if i == 0 {
-            n.and(test(5, "REDFUNCNTR", "==", 0))
+            n.and(R::test("TRCIDR5", REDFUNCNTR, "==", 0))
         } else {
             n
         };

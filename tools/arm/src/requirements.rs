@@ -6,9 +6,19 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Field {
+    Named(String),
+    Mask(u64),
+}
+impl From<&str> for Field {
+    fn from(name: &str) -> Self {
+        Self::Named(name.into())
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Test {
     pub reg: String,
-    pub field: String,
+    pub field: Field,
     pub op: &'static str,
     pub value: usize,
 }
@@ -33,7 +43,7 @@ impl Requirement {
             true,
         ))
     }
-    pub fn test(reg: &str, field: &str, op: &'static str, value: usize) -> Self {
+    pub fn test(reg: &str, field: impl Into<Field>, op: &'static str, value: usize) -> Self {
         Self::term(Term::Test(Test {
             reg: reg.into(),
             field: field.into(),
@@ -252,10 +262,9 @@ impl Config {
         for (i, tests) in self.0.iter().enumerate() {
             let mut groups = BTreeMap::<&str, Vec<String>>::new();
             for t in tests {
-                let bits = if t.field == "REDFUNCNTR" {
-                    1 << 31
-                } else {
-                    regs.fields("AArch64", &t.reg)[t.field.as_str()]
+                let bits = match &t.field {
+                    Field::Named(name) => regs.fields("AArch64", &t.reg)[name.as_str()],
+                    Field::Mask(mask) => *mask,
                 };
                 let n = (t.value as u64) << bits.trailing_zeros();
                 groups

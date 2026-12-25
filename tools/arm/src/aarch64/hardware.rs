@@ -6,7 +6,7 @@ use super::{
 use crate::{
     model::{Form, Span},
     output::Arms,
-    requirements::{Config, Requirement as R, Term},
+    requirements::{Config, Field, Requirement as R, Term},
     system::Registers,
 };
 use serde_json::Value;
@@ -134,8 +134,11 @@ pub fn requirements(r: &Code) -> (R, Vec<(Span, R)>) {
 }
 fn ete(t: &Term) -> bool {
     let Term::Test(x) = t else { return false };
+    let Field::Named(field) = &x.field else {
+        return false;
+    };
     matches!(
-        (x.reg.as_str(), x.field.as_str(), x.op, x.value),
+        (x.reg.as_str(), field.as_str(), x.op, x.value),
         ("TRCIDR0", "TRCBB" | "TRCCCI", "==", 1)
             | ("TRCIDR0", "TSSIZE", "!=", 0)
             | ("TRCIDR2", "CIDSIZE" | "VMIDSIZE", ">", 0)
