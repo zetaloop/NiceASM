@@ -8,16 +8,16 @@ pub struct Profile {
 }
 
 impl Profile {
-    const fn contains(&self, feature: Feature) -> bool {
-        let i = feature.0 as usize;
+    const fn contains(&self, bit: u16) -> bool {
+        let i = bit as usize;
         self.present[i / 64] & (1 << (i % 64)) != 0
     }
 
-    const fn insert(&mut self, feature: Feature) {
-        let i = feature.0 as usize;
+    const fn insert(&mut self, bit: u16) {
+        let i = bit as usize;
         let mut j = OFFSETS[i] as usize;
         while j < OFFSETS[i + 1] as usize {
-            let k = IMPLIED[j].0 as usize;
+            let k = IMPLIED[j] as usize;
             self.present[k / 64] |= 1 << (k % 64);
             j += 1;
         }
@@ -29,7 +29,7 @@ impl Profile {
             other,
         };
         while let Some((&f, rest)) = features.split_first() {
-            profile.insert(f);
+            profile.insert(f.0);
             features = rest;
         }
         loop {
@@ -57,7 +57,7 @@ impl Profile {
     }
 
     pub fn feature(&self, f: Feature) -> Option<bool> {
-        if self.contains(f) {
+        if self.contains(f.0) {
             Some(true)
         } else {
             self.other.or_else(|| {

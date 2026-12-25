@@ -63,7 +63,7 @@ impl<'a> Dependencies<'a> {
         {
             return;
         }
-        if expr["op"] == "!" && given.len() == 1 && given.is_subset(&self.features) {
+        if expr["op"] == "!" && given.len() == 1 {
             if let Some(b) = expr["expr"]["value"]
                 .as_str()
                 .filter(|x| self.features.contains(x))
@@ -89,35 +89,30 @@ impl<'a> Dependencies<'a> {
         }
     }
     fn implications(&self) -> Rules<'a> {
-        let mut rules: Rules = [
-            "FEAT_Crypto",
-            "FEAT_BF16",
-            "FEAT_DotProd",
-            "FEAT_I8MM",
-            "FEAT_RDM",
-        ]
-        .map(|x| (Set::from([x]), "FEAT_AdvSIMD"))
-        .into();
+        let mut rules = self.revisions.clone();
+        rules.extend(
+            [
+                "FEAT_Crypto",
+                "FEAT_BF16",
+                "FEAT_DotProd",
+                "FEAT_I8MM",
+                "FEAT_RDM",
+            ]
+            .map(|x| (Set::from([x]), "FEAT_AdvSIMD")),
+        );
         loop {
             let before = rules.len();
             for (given, options) in &self.alternatives {
-                let seed = given & &self.features;
-                // Revision guards only apply if the premise itself implies the revision.
-                if seed != *given
-                    && !given.is_subset(&closure(seed.clone(), &(&self.revisions | &rules)))
-                {
-                    continue;
-                }
                 let common = if let [only] = options.as_slice() {
                     only.clone()
                 } else {
                     options
                         .iter()
-                        .map(|c| closure(&seed | c, &rules))
+                        .map(|c| closure(given | c, &rules))
                         .reduce(|a, b| &a & &b)
                         .unwrap()
                 };
-                rules.extend(common.difference(&seed).map(|&f| (seed.clone(), f)));
+                rules.extend(common.difference(given).map(|&f| (given.clone(), f)));
             }
             if rules.len() == before {
                 return rules;
@@ -160,9 +155,12 @@ pub fn generate(doc: &Features) -> String {
         }
     }
     let rules = d.implications();
-    let names: Vec<_> = d.features.iter().copied().collect();
-    let id = |name: &str| names.binary_search(&name).unwrap();
-    let n = names.len();
+    // Revisions participate in combined premises but have no public Feature identity.
+    let n = d.features.len();
+    let names: Vec<_> = d.features.iter().chain(&d.versions).copied().collect();
+    let ids: std::collections::BTreeMap<_, _> =
+        names.iter().enumerate().map(|(i, &s)| (s, i)).collect();
+    let id = |name: &str| ids[name];
     let single: Vec<_> = names
         .iter()
         .map(|&f| closure(Set::from([f]), &rules))
@@ -170,7 +168,7 @@ pub fn generate(doc: &Features) -> String {
     let mut out = String::from(
         "#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)] pub struct Feature(pub(super) u16);impl Feature{",
     );
-    for (i, f) in names.iter().enumerate() {
+    for (i, f) in names[..n].iter().enumerate() {
         writeln!(
             out,
             "pub const {}:Self=Self({i});",
@@ -178,11 +176,11 @@ pub fn generate(doc: &Features) -> String {
         )
         .unwrap()
     }
-    write!(out,"pub fn all()->impl ExactSizeIterator<Item=Self>{{(0..{n}).map(Self)}} pub(super) fn excludes(self)->&'static [Self]{{match self{{").unwrap();
+    write!(out,"pub fn all()->impl ExactSizeIterator<Item=Self>{{(0..{n}).map(Self)}} pub(super) fn excludes(self)->&'static [u16]{{match self{{").unwrap();
     let mut offsets = vec![0];
     let mut implied = Vec::new();
     for (i, g) in single.iter().enumerate() {
-        implied.extend(g.iter().map(|f| format!("Feature({})", id(f))));
+        implied.extend(g.iter().map(|f| id(f)));
         offsets.push(implied.len());
         let conflicts: BTreeSet<_> = d
             .conflicts
@@ -190,13 +188,13 @@ pub fn generate(doc: &Features) -> String {
             .filter(|(a, _)| g.contains(a))
             .map(|(_, b)| id(b))
             .collect();
-        if !conflicts.is_empty() {
+        if i < n && !conflicts.is_empty() {
             write!(
                 out,
                 "Self({i})=>&[{}],",
                 conflicts
                     .into_iter()
-                    .map(|k| format!("Self({k})"))
+                    .map(|k| k.to_string())
                     .collect::<Vec<_>>()
                     .join(",")
             )
@@ -204,21 +202,17 @@ pub fn generate(doc: &Features) -> String {
         }
     }
     out.push_str("_=>&[],}}pub const fn name(self)->&'static str{match self.0{");
-    for (i, name) in names.iter().enumerate() {
+    for (i, name) in names[..n].iter().enumerate() {
         write!(out, "{i}=>{name:?},").unwrap();
     }
     out.push_str("_=>unreachable!(),}}}");
-    write!(out,"pub(super) const WORDS:usize={};pub(super) static OFFSETS:[u16;{}]={offsets:?};pub(super) static IMPLIED:&[Feature]=&[{}];pub(super) static COMBINED:&[(&[Feature],Feature)]=&[",n.div_ceil(64),offsets.len(),implied.join(",")).unwrap();
+    write!(out,"pub(super) const WORDS:usize={};pub(super) static OFFSETS:[u16;{}]={offsets:?};pub(super) static IMPLIED:&[u16]=&{implied:?};pub(super) static COMBINED:&[(&[u16],u16)]=&[",names.len().div_ceil(64),offsets.len()).unwrap();
     for (guard, f) in rules {
         if guard.len() > 1 && guard.iter().all(|g| !single[id(g)].contains(f)) {
             write!(
                 out,
-                "(&[{}],Feature({})),",
-                guard
-                    .iter()
-                    .map(|n| format!("Feature({})", id(n)))
-                    .collect::<Vec<_>>()
-                    .join(","),
+                "(&{:?},{}),",
+                guard.iter().map(|n| id(n)).collect::<Vec<_>>(),
                 id(f)
             )
             .unwrap();
