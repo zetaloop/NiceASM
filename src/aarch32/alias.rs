@@ -381,14 +381,8 @@ impl Preferred<'_> {
 }
 
 impl Code {
-    fn construct(
-        self,
-        slot: ItSlot,
-        cond: Option<Condition>,
-        ops: &[Operand],
-        pc: u32,
-    ) -> Result<Instruction, Error> {
-        let build = |args: &[Operand]| Instruction::new(self, slot, cond, args);
+    fn construct(self, slot: ItSlot, ops: &[Operand], pc: u32) -> Result<Instruction, Error> {
+        let build = |args: &[Operand]| Instruction::from_operands(self, slot, args);
         let slots = self.fields();
         let last = slots.last().map(Field::slot);
         if let [
@@ -410,7 +404,7 @@ impl Code {
             } else {
                 value.into()
             };
-            return Instruction::build(self, slot, cond, |i| prefix.get(i).copied().unwrap_or(op));
+            return Instruction::build(self, slot, |i| prefix.get(i).copied().unwrap_or(op));
         }
         if let [
             Operand::Coprocessor(cp),
@@ -471,10 +465,10 @@ impl Code {
                 msb: (lsb + width - 1) as u8,
             }
             .into();
-            return Instruction::build(self, slot, cond, |i| regs.get(i).copied().unwrap_or(bits));
+            return Instruction::build(self, slot, |i| regs.get(i).copied().unwrap_or(bits));
         }
         if ops.len() == slots.len() {
-            let inst = Instruction::build(self, slot, cond, |i| {
+            let inst = Instruction::build(self, slot, |i| {
                 if matches!(
                     (slots[i].slot(), ops[i]),
                     (Slot::Address, Operand::Register(Register::PC))
@@ -512,7 +506,7 @@ impl Code {
                 let omitted =
                     matches!(self.binding(), Binding::Optional) && ops.len() + 2 == slots.len();
                 if omitted || ops.len() + 1 == slots.len() {
-                    return Instruction::build(self, slot, cond, |i| {
+                    return Instruction::build(self, slot, |i| {
                         ops.get(i.saturating_sub(usize::from(omitted)))
                             .copied()
                             .unwrap_or(Shift::Immediate(kind, 0).into())
@@ -538,7 +532,7 @@ impl Code {
                 if slots.len() == prefix.len() + 3 =>
             {
                 let next = Register::ALL.get(*t as usize + 1).ok_or(Error::Operand)?;
-                Instruction::build(self, slot, cond, |i| match slots.len() - i {
+                Instruction::build(self, slot, |i| match slots.len() - i {
                     1 => *mem,
                     2 => (*next).into(),
                     _ => ops[i],
@@ -553,16 +547,20 @@ impl Code {
                     mem,
                 ],
             ) if slots.len() == prefix.len() + 2 && *t2 as u8 == *t as u8 + 1 => {
-                Instruction::build(self, slot, cond, |i| {
-                    if i == slots.len() - 1 { *mem } else { ops[i] }
-                })
+                Instruction::build(
+                    self,
+                    slot,
+                    |i| {
+                        if i == slots.len() - 1 { *mem } else { ops[i] }
+                    },
+                )
             }
             (Binding::First | Binding::Commutative | Binding::Repeated, [d, n, m]) if d == n => {
                 build(&[*d, *m])
             }
             (Binding::Commutative, [d, n, m]) if d == m => build(&[*d, *n]),
             (Binding::Optional, [n, rest @ ..]) if slots.len() == ops.len() + 1 => {
-                Instruction::build(self, slot, cond, |i| if i < 2 { *n } else { rest[i - 2] })
+                Instruction::build(self, slot, |i| if i < 2 { *n } else { rest[i - 2] })
             }
             _ => Err(Error::OperandCount),
         }
@@ -612,6 +610,21 @@ fn assemble_at(
     })
 }
 
+impl Error {
+    // Report the candidate that got furthest through construction and placement.
+    fn progress(self) -> u8 {
+        match self {
+            Self::OperandCount => 0,
+            Self::Operand => 1,
+            Self::Condition => 2,
+            Self::Alignment => 3,
+            Self::Displacement => 4,
+            Self::UnsupportedTarget => 5,
+            _ => unreachable!(),
+        }
+    }
+}
+
 pub(super) fn select<T>(
     isa: Isa,
     slot: ItSlot,
@@ -626,8 +639,8 @@ pub(super) fn select<T>(
         mnemonic,
         width,
     } = request;
+    let mut error = Error::OperandCount;
     let mut select = |base: Mnemonic, ops: &[Operand]| {
-        let mut error = Error::OperandCount;
         for &code in base.candidates(isa) {
             if width.is_some_and(|w| w as usize != code.byte_len()) {
                 if error == Error::OperandCount {
@@ -644,8 +657,12 @@ pub(super) fn select<T>(
             {
                 continue;
             }
-            match code.construct(slot, condition, ops, pc).and_then(|inst| {
-                if inst.mnemonic() != base || inst.unpredictable() {
+            match code.construct(slot, ops, pc).and_then(|inst| {
+                if inst.invalid_operands() {
+                    return Err(Error::Operand);
+                }
+                let inst = inst.with_condition(condition)?;
+                if inst.mnemonic() != base || code.execution_constraint(&inst) {
                     return Err(Error::Condition);
                 }
                 let value = finish(inst)?;
@@ -655,11 +672,8 @@ pub(super) fn select<T>(
                 Ok(value)
             }) {
                 Ok(result) => return Ok(result),
-                Err(_) if error == Error::UnsupportedTarget => {}
-                Err(Error::UnsupportedTarget) => error = Error::UnsupportedTarget,
-                Err(Error::OperandCount) => {}
-                Err(e) if !matches!(error, Error::Alignment | Error::Displacement) => error = e,
-                _ => {}
+                Err(e) if e.progress() > error.progress() => error = e,
+                Err(_) => (),
             }
         }
         Err(error)
@@ -835,9 +849,8 @@ pub(super) fn select<T>(
         ops = &spelling;
         base = if flags { Mnemonic::MOVS } else { Mnemonic::MOV };
     }
-    let result = select(base, ops);
-    if result.is_ok() {
-        return result;
+    if let Ok(result) = select(base, ops) {
+        return Ok(result);
     }
     use Mnemonic as M;
     if let [d @ Operand::Vector(_), Operand::Immediate(imm)] = operands {
@@ -870,7 +883,7 @@ pub(super) fn select<T>(
         {
             (mnemonic, *rn, *m)
         }
-        _ => return result,
+        _ => return Err(error),
     };
     if !mask.is_power_of_two() {
         return select(multiple, &[rn, Operand::List(mask)]);

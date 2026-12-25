@@ -196,10 +196,14 @@ impl Instruction {
         condition: Option<Condition>,
         operands: &[Operand],
     ) -> Result<Self, Error> {
+        Self::from_operands(code, slot, operands)?.with_condition(condition)
+    }
+
+    fn from_operands(code: Code, slot: ItSlot, operands: &[Operand]) -> Result<Self, Error> {
         if operands.len() != code.fields().len() {
             return Err(Error::OperandCount);
         }
-        let inst = Self::build(code, slot, condition, |i| operands[i])?;
+        let inst = Self::build(code, slot, |i| operands[i])?;
         inst.check_base(operands.first().copied())?;
         Ok(inst)
     }
@@ -211,34 +215,13 @@ impl Instruction {
         Ok(())
     }
 
-    fn build(
-        code: Code,
-        slot: ItSlot,
-        condition: Option<Condition>,
-        operand: impl Fn(usize) -> Operand,
-    ) -> Result<Self, Error> {
+    fn build(code: Code, slot: ItSlot, operand: impl Fn(usize) -> Operand) -> Result<Self, Error> {
         let mut inst = Self {
             code,
             slot,
             fields: code.form().value,
             target: 0,
         };
-        if code.isa() == Isa::A32 && slot != ItSlot::Outside {
-            return Err(Error::Condition);
-        }
-        match code.form().predicate {
-            Predicate::Field(pos) => {
-                let c = condition.unwrap_or(Condition::Al);
-                if c == Condition::Nv || (c == Condition::Al && code.isa() == Isa::T32) {
-                    return Err(Error::Condition);
-                }
-                inst.fields |= (c as u32) << pos;
-            }
-            _ if condition.is_some_and(|c| c != inst.condition().unwrap_or(Condition::Al)) => {
-                return Err(Error::Condition);
-            }
-            _ => {}
-        }
         for (i, field) in code.fields().iter().enumerate() {
             field.slot().put(&mut inst, operand(i))?;
         }
@@ -247,6 +230,27 @@ impl Instruction {
             return Err(Error::Operand);
         }
         Ok(inst)
+    }
+
+    // Variable condition fields are disjoint from operand bits. EQ is valid in both ISAs.
+    fn with_condition(mut self, condition: Option<Condition>) -> Result<Self, Error> {
+        if self.code.isa() == Isa::A32 && self.slot != ItSlot::Outside {
+            return Err(Error::Condition);
+        }
+        match self.code.form().predicate {
+            Predicate::Field(pos) => {
+                let c = condition.unwrap_or(Condition::Al);
+                if c == Condition::Nv || (c == Condition::Al && self.code.isa() == Isa::T32) {
+                    return Err(Error::Condition);
+                }
+                self.fields |= (c as u32) << pos;
+            }
+            _ if condition.is_some_and(|c| c != self.condition().unwrap_or(Condition::Al)) => {
+                return Err(Error::Condition);
+            }
+            _ => {}
+        }
+        Ok(self)
     }
 
     pub const fn code(&self) -> Code {
@@ -318,9 +322,11 @@ impl Instruction {
     }
 
     pub fn unpredictable(&self) -> bool {
-        self.code.constrained(self)
-            || self.code.execution_constraint(self)
-            || self.adr_pc() && self.target & 3 == 2
+        self.invalid_operands() || self.code.execution_constraint(self)
+    }
+
+    fn invalid_operands(&self) -> bool {
+        self.code.constrained(self) || self.adr_pc() && self.target & 3 == 2
     }
 
     fn writeback_listed(&self) -> bool {
@@ -356,7 +362,7 @@ impl Instruction {
         if index >= fields.len() {
             return Err(Error::OperandCount);
         }
-        let updated = Self::build(self.code, self.slot, self.condition(), |i| {
+        let updated = Self::build(self.code, self.slot, |i| {
             if i == index {
                 operand
             } else {
@@ -366,7 +372,7 @@ impl Instruction {
         if index == 0 {
             updated.check_base(Some(operand))?;
         }
-        *self = updated;
+        *self = updated.with_condition(self.condition())?;
         Ok(())
     }
 }
