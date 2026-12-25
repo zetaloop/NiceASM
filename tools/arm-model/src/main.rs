@@ -7,14 +7,17 @@ mod a64;
 mod alias_gen;
 mod constrained;
 mod controls;
+mod coprocessor;
 mod cpu;
 mod emit;
 mod float;
 mod json;
 mod model;
 mod output;
+mod requirements;
 mod rules;
 mod system;
+mod trace;
 use serde_json::Value;
 use std::{env, fs, path::Path};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -39,7 +42,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(dir.join("registers.rs"), fp)?;
     fs::write(dir.join("mod.rs"), a64::generate(&codes))?;
     let rows = a32_ops::rows(&forms, &doc["assembly_rules"]);
-    let a32 = a32_ops::generate(&rows) + &system::coprocessors(&registers, &forms);
+    let a32 = a32_ops::generate(&rows)
+        + &system::coprocessors(&registers, &forms)
+        + &coprocessor::generate(&rows, &registers, &doc["assembly_rules"]);
     let out = dest.join("aarch32/generated");
     fs::create_dir_all(&out)?;
     fs::write(out.join("mod.rs"), a32)?;
