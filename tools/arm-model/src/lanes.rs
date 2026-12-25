@@ -107,10 +107,7 @@ pub fn generate(rows: &[Code], layouts: &mut Layouts) -> String {
         if !r.lanes() {
             continue;
         }
-        let mem = format!(
-            "{{let Operand::Memory(m)=const{{{}}}.read(inst)else{{unreachable!()}};m}}",
-            layouts.slot(r.slots.last().unwrap())
-        );
+        let mem = layouts.memory(r);
         if r.slots.len() == 2 {
             let load = m.starts_with("LD");
             let action = match g {

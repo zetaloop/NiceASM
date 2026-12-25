@@ -110,11 +110,8 @@ impl Transfer {
         let load = self.load;
         let addr = match r.slots.last().unwrap() {
             Slot::Target => "MemoryAddress::Literal(inst.target)".into(),
-            s => {
-                let base = format!(
-                    "{{let Operand::Memory(m)=const{{{}}}.read(inst)else{{unreachable!()}};m}}",
-                    l.slot(s)
-                );
+            _ => {
+                let base = l.memory(r);
                 match m {
                     "LDGM" | "STGM" | "STZGM" | "LDG" => {
                         let block = match m {

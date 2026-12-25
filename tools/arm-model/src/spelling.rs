@@ -783,9 +783,18 @@ pub fn generate(rows: &[Code], layouts: &mut Layouts) -> String {
         values.resize(width, 0);
         write!(operands, "({},{values:?}),", fields.len()).unwrap()
     }
-    write!(out,"use super::{{Instruction,Spelling,Operand,Error}};pub(super)static READERS:[fn(&Instruction)->Operand;{}]=[",readers.len()).unwrap();
-    for reader in readers {
-        writeln!(out, "|inst|{reader},").unwrap()
+    out.push_str("use super::{Instruction,Spelling,Operand,Error};");
+    for (i, reader) in readers.iter().enumerate() {
+        writeln!(out, "fn arg_{i}(inst:&Instruction)->Operand{{{reader}}}").unwrap()
+    }
+    write!(
+        out,
+        "pub(super)static READERS:[fn(&Instruction)->Operand;{}]=[",
+        readers.len()
+    )
+    .unwrap();
+    for i in 0..readers.len() {
+        write!(out, "arg_{i},").unwrap()
     }
     write!(out,"];pub(super)static MNEMONICS:[Mnemonic;{}]=[{labels}];impl Spelling{{#[inline]pub(super)fn operands(self)->&'static[u16]{{static OPS:[(u8,[u16;{width}]);{}]=[{operands}];let(n,row)=&OPS[self.0 as usize];&row[..*n as usize]}}}}",spells.len(),spells.len()).unwrap();
     write!(out,"pub(super)static ALIAS_CODES:[u64;{}]={flags:?};pub(super)fn preferred(inst:&Instruction)->Spelling{{let bits=inst.fields;match inst.code{{{preferred}_=>Spelling(inst.code.0)}}}}",flags.len()).unwrap();

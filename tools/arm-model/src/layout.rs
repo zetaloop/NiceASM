@@ -1,7 +1,7 @@
 use crate::{
     a64::Code,
     a64_slots::{Class, Fixed, Slot, width},
-    address::{Base, Offset},
+    address::{Address, Base, Offset},
     matrix::{Index, Matrix},
     model::Span,
     output::intern,
@@ -154,42 +154,49 @@ impl Layouts {
             System(write) => format!("System{{start:5,write:{write}}}"),
             Pstate | PstateImmediate | SysOp => format!("{s:?}"),
             Target => "Address".into(),
-            Memory(a) => {
-                let base = match &a.base {
-                    Base::Stack(p) => format!("Stack({p})"),
-                    Base::Vector(v) => format!("Vector({})", self.vector(v)),
-                };
-                let offset = match &a.offset {
-                    Offset::Fixed(n) => format!("Fixed({n})"),
-                    Offset::Unsigned(w, shift) => format!("Unsigned{{wire:&{w:?},shift:{shift}}}"),
-                    Offset::VectorLength(w, scale, signed) => format!(
-                        "VectorLength{{wire:&{w:?},width:{},scale:{scale},signed:{signed}}}",
-                        width(w)
-                    ),
-                    Offset::Multiple((start, mask), unit) => {
-                        format!("Multiple{{start:{start},mask:{mask},unit:{unit}}}")
-                    }
-                    Offset::Register(field, shift, optional) => {
-                        format!("Register{{field:{field},shift:{shift},optional:{optional}}}")
-                    }
-                    Offset::Indexed(index, option, scaled, shift) => format!(
-                        "Indexed{{index:{index},option:{option},scaled:{scaled},shift:{shift}}}"
-                    ),
-                    Offset::Immediate(start, width, shift, sign) => format!(
-                        "Immediate{{start:{start},width:{width},shift:{shift},sign:{sign:?}}}"
-                    ),
-                    Offset::Vector(v, kind, signed, amount, (shift, mask)) => format!(
-                        "Vector(&memory::VectorIndex{{register:{},kind:ModifierKind::{kind:?},signed:{signed},amount:{amount},shift:{shift},mask:{mask}}})",
-                        self.vector(v)
-                    ),
-                };
-                format!(
-                    "Memory(&AddressForm{{base:memory::BaseForm::{base},offset:memory::OffsetForm::{offset},writeback:Writeback::{:?}}})",
-                    a.writeback
-                )
-            }
+            Memory(a) => format!("Memory(&{})", self.address(a)),
         };
         format!("Slot::{expr}")
+    }
+    fn address(&mut self, a: &Address) -> String {
+        let base = match &a.base {
+            Base::Stack(p) => format!("Stack({p})"),
+            Base::Vector(v) => format!("Vector({})", self.vector(v)),
+        };
+        let offset = match &a.offset {
+            Offset::Fixed(n) => format!("Fixed({n})"),
+            Offset::Unsigned(w, shift) => format!("Unsigned{{wire:&{w:?},shift:{shift}}}"),
+            Offset::VectorLength(w, scale, signed) => format!(
+                "VectorLength{{wire:&{w:?},width:{},scale:{scale},signed:{signed}}}",
+                width(w)
+            ),
+            Offset::Multiple((start, mask), unit) => {
+                format!("Multiple{{start:{start},mask:{mask},unit:{unit}}}")
+            }
+            Offset::Register(field, shift, optional) => {
+                format!("Register{{field:{field},shift:{shift},optional:{optional}}}")
+            }
+            Offset::Indexed(index, option, scaled, shift) => {
+                format!("Indexed{{index:{index},option:{option},scaled:{scaled},shift:{shift}}}")
+            }
+            Offset::Immediate(start, width, shift, sign) => {
+                format!("Immediate{{start:{start},width:{width},shift:{shift},sign:{sign:?}}}")
+            }
+            Offset::Vector(v, kind, signed, amount, (shift, mask)) => format!(
+                "Vector(&memory::VectorIndex{{register:{},kind:ModifierKind::{kind:?},signed:{signed},amount:{amount},shift:{shift},mask:{mask}}})",
+                self.vector(v)
+            ),
+        };
+        format!(
+            "AddressForm{{base:memory::BaseForm::{base},offset:memory::OffsetForm::{offset},writeback:Writeback::{:?}}}",
+            a.writeback
+        )
+    }
+    pub fn memory(&mut self, r: &Code) -> String {
+        let Some(Slot::Memory(a)) = r.slots.last() else {
+            panic!("missing address in {}", r.name)
+        };
+        format!("{}.read(inst.fields)", self.address(a))
     }
     fn tables(mut self) -> String {
         let mut out = String::new();
