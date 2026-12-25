@@ -536,16 +536,20 @@ fn groups<'a>(f: &Form<'a>) -> Vec<Vec<&'a str>> {
     }
     groups
 }
-pub fn parse(f: &Form, e: &Encoding, shapes: &Shapes) -> Vec<Slot> {
+pub fn parse(f: &Form, e: &Encoding, shapes: &Shapes) -> (Vec<Slot>, Option<usize>) {
     if matches!(f.group, "systeminstrs" | "syspairinstrs") {
         let r = Slot::Reg(Class::X, f.pos("Rt"));
-        return match f.mnemonic {
-            "SYS" => vec![Slot::SysOp, r],
-            "SYSL" => vec![r, Slot::SysOp],
-            "SYSP" => vec![Slot::SysOp, r, Slot::Next(Class::X, f.pos("Rt"))],
-            _ => unreachable!(),
-        };
+        return (
+            match f.mnemonic {
+                "SYS" => vec![Slot::SysOp, r],
+                "SYSL" => vec![r, Slot::SysOp],
+                "SYSP" => vec![Slot::SysOp, r, Slot::Next(Class::X, f.pos("Rt"))],
+                _ => unreachable!(),
+            },
+            None,
+        );
     }
+    let mut tied = None;
     let mut slots = vec![];
     if f.suffix.contains(&"cond_option") {
         slots.push(Slot::Condition(f.bound("cond")))
@@ -574,9 +578,11 @@ pub fn parse(f: &Form, e: &Encoding, shapes: &Shapes) -> Vec<Slot> {
                     || slots.first() != Some(&s)
                 {
                     slots.push(s)
+                } else {
+                    assert!(tied.replace(slots.len()).is_none())
                 }
             }
         }
     }
-    slots
+    (slots, tied)
 }

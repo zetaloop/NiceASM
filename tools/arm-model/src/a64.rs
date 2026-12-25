@@ -10,12 +10,13 @@ pub fn codes<'a>(forms: &'a [Form], rules: &serde_json::Value) -> Vec<Code<'a>> 
                 encoding.allow(&a.wire, |i| a.values[i as usize].is_some());
             }
             crate::allocation::constrain(form, &mut encoding);
-            let slots = crate::a64_slots::parse(form, &encoding, &shapes);
+            let (slots, tied) = crate::a64_slots::parse(form, &encoding, &shapes);
             result.push(Code {
                 form,
                 name,
                 encoding,
                 slots,
+                tied,
             })
         };
         if form.suffix.contains(&"bt_option") {
@@ -82,7 +83,7 @@ pub fn generate(rows: &[Code]) -> String {
     use crate::output::{enumeration, intern};
     use std::fmt::Write;
     let mut out = String::from(
-        "use super::{Form,Code,Relative,Slot,Register,RegisterClass,RegisterForm,ModifierKind,AddressForm,Writeback,memory};",
+        "use super::{Form,Code,Mnemonic,Relative,Slot,Register,RegisterClass,RegisterForm,ModifierKind,AddressForm,Writeback,memory};",
     );
     out += &enumeration(
         "Code",

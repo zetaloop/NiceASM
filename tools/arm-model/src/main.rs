@@ -23,6 +23,8 @@ mod output;
 mod requirements;
 mod rules;
 mod shapes;
+mod spelling;
+mod syntax;
 mod system;
 mod trace;
 mod vectors;

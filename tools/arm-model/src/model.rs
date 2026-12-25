@@ -116,6 +116,7 @@ pub struct Row<'a, S> {
     pub name: String,
     pub encoding: Encoding,
     pub slots: Vec<S>,
+    pub tied: Option<usize>,
 }
 impl<S> std::ops::Deref for Row<'_, S> {
     type Target = Encoding;

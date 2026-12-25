@@ -107,6 +107,7 @@ pub fn rows<'a>(forms: &'a [Form], rules: &Value) -> Vec<Row<'a>> {
                 "excluded {name}"
             );
             rows.push(Row {
+                tied: None,
                 form: f,
                 name,
                 encoding: v,

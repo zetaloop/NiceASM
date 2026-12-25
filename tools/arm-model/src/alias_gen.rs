@@ -3,19 +3,16 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
 };
-fn target_method(out: &mut String, names: &BTreeSet<String>, a64: bool) {
+pub fn target_method(out: &mut String, names: &BTreeSet<String>, a64: bool) {
     let attr = if a64 {
         "#[doc(hidden)]pub const"
     } else {
         "#[cfg(feature=\"alloc\")] pub(super)"
     };
-    let mut body = String::new();
-    for n in names {
-        write!(body, "Self::{n}=>true,").unwrap();
-    }
+    let body = crate::output::variants(names.iter().map(String::as_str));
     writeln!(
         out,
-        "impl Mnemonic{{{attr} fn takes_target(self)->bool{{match self{{{body}_=>false}}}}}}"
+        "impl Mnemonic{{{attr} fn takes_target(self)->bool{{matches!(self,{body})}}}}"
     )
     .unwrap();
 }
@@ -93,7 +90,7 @@ pub fn a32(rows: &[Row]) -> (Vec<String>, String) {
             writeln!(out, "(Self::{n},0)=>Some(Self::{target}),").unwrap();
         }
     }
-    out.push_str("_=>None}} pub(super) fn alias_only(self)->bool{match self{");
+    out.push_str("_=>None}} pub(super) fn alias_only(self)->bool{matches!(self,");
     let mut names = names.into_iter().collect::<Vec<_>>();
     for stem in ["LSL", "LSR", "ASR", "ROR", "RRX"] {
         names.push(stem.into());
@@ -101,10 +98,13 @@ pub fn a32(rows: &[Row]) -> (Vec<String>, String) {
     }
     let mut offsets = vec![0];
     let mut codes = vec![];
+    out += &crate::output::variants(
+        names
+            .iter()
+            .filter(|n| !by_name.contains_key(*n))
+            .map(String::as_str),
+    );
     for n in &names {
-        if !by_name.contains_key(n) {
-            write!(out, "Self::{n}=>true,").unwrap();
-        }
         for group in by_name.entry(n.clone()).or_default() {
             group.sort_by_key(|r| (r.form.width == 32, r.form.group.ends_with("_nimm")));
             codes.extend(group.iter().map(|r| format!("Code::{}", r.name)));
@@ -112,7 +112,7 @@ pub fn a32(rows: &[Row]) -> (Vec<String>, String) {
         }
     }
     assert!(codes.len() <= u16::MAX.into());
-    writeln!(out,"_=>false}}}}pub(super) fn candidates(self,isa:Isa)->&'static [Code]{{static START:[u16;{}]={offsets:?};static CODES:[Code;{}]=[{}];let i=self.0 as usize*2+isa as usize;&CODES[START[i] as usize..START[i+1] as usize]}}}}",offsets.len(),codes.len(),codes.join(",")).unwrap();
+    writeln!(out,")}}pub(super) fn candidates(self,isa:Isa)->&'static [Code]{{static START:[u16;{}]={offsets:?};static CODES:[Code;{}]=[{}];let i=self.0 as usize*2+isa as usize;&CODES[START[i] as usize..START[i+1] as usize]}}}}",offsets.len(),codes.len(),codes.join(",")).unwrap();
     target_method(&mut out, &targets, false);
     (names, out)
 }

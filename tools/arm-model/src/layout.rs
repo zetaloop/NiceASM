@@ -265,5 +265,7 @@ pub fn generate(rows: &[Code]) -> String {
         out.push_str("],")
     }
     out.push_str("];SLOTS[INDEX[self.0 as usize]as usize]}}");
-    out + &layouts.tables()
+    out + &crate::spelling::generate(rows, &mut layouts)
+        + &crate::syntax::generate(rows, &mut layouts)
+        + &layouts.tables()
 }
