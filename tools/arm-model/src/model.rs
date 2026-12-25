@@ -111,6 +111,7 @@ impl Form<'_> {
         (m & e.mask == m).then(|| self.read(e, k))
     }
 }
+#[derive(Clone)]
 pub struct Row<'a, S> {
     pub form: &'a Form<'a>,
     pub name: String,

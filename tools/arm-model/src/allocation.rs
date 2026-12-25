@@ -96,7 +96,7 @@ use crate::{
     a64::Code,
     output::{Arms, dispatch},
 };
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 fn unpredictable(f: &Form) -> Option<String> {
     let mut tests = Vec::new();
@@ -231,6 +231,25 @@ fn result(r: &Code) -> String {
     }
     format!("Some((Code::{},{word}))", r.name)
 }
+
+// Split on the first differing bit so the alternatives are disjoint.
+fn expand<'a>(mut row: Code<'a>, out: &mut Vec<Cow<'a, Code<'a>>>) {
+    while let Some((mask, value)) = row.encoding.excluded.pop() {
+        if (value ^ row.value) & row.mask & mask != 0 {
+            continue;
+        }
+        while mask & !row.mask != 0 {
+            let bit = (mask & !row.mask).isolate_highest_one();
+            let mut other = row.clone();
+            other.encoding.fix(bit, bit & !value);
+            expand(other, out);
+            row.encoding.fix(bit, bit & value);
+        }
+        return;
+    }
+    out.push(Cow::Owned(row))
+}
+
 pub fn generate(codes: &[Code]) -> String {
     let mut out = String::new();
     let mut rows: Vec<_> = codes.iter().collect();
@@ -301,7 +320,22 @@ pub fn generate(codes: &[Code]) -> String {
         .unwrap()
     }
     out.push_str("pub(super)fn identify(word:u32)->Option<(Code,u32)>{");
-    dispatch(&rows, 0, false, &mut out, &result);
+    // Only overlapping exclusions benefit from sharing their tests in the tree.
+    let mut patterns = vec![];
+    for row in rows {
+        let mut seen = 0;
+        if row.excluded.iter().any(|&(mask, _)| {
+            let common = seen & mask;
+            seen |= mask;
+            common != 0
+        }) {
+            expand(row.clone(), &mut patterns)
+        } else {
+            patterns.push(Cow::Borrowed(row))
+        }
+    }
+    let leaves: Vec<_> = patterns.iter().map(Cow::as_ref).collect();
+    dispatch(&leaves, 0, false, &mut out, &result);
     out.push('}');
     out
 }
