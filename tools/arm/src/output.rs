@@ -144,7 +144,7 @@ pub fn enumeration(ty: &str, names: &[String], a32: bool) -> String {
 }
 
 use crate::model::Encoding;
-pub fn groups<'a, R: std::ops::Deref<Target = Encoding>>(
+fn groups<'a, R: std::ops::Deref<Target = Encoding>>(
     rows: &[&'a R],
     held: u32,
 ) -> (u32, BTreeMap<u32, Vec<&'a R>>) {
@@ -155,10 +155,46 @@ pub fn groups<'a, R: std::ops::Deref<Target = Encoding>>(
     }
     (common, groups)
 }
+
+pub fn prefixes<R: std::ops::Deref<Target = Encoding>>(
+    rows: Vec<&R>,
+    bits: std::ops::Range<u32>,
+    out: &mut String,
+    mut emit: impl FnMut(u32, u32, &[&R]) -> String,
+) {
+    let shift = bits.start;
+    let keys = u32::MAX >> (32 - bits.len());
+    write!(out, "match word>>{shift}").unwrap();
+    if bits.end < 32 {
+        write!(out, "&{keys:#x}").unwrap();
+    }
+    out.push('{');
+    let mut pending = vec![rows];
+    while let Some(rows) = pending.pop() {
+        let (mut mask, parts) = groups(&rows, !(keys << shift));
+        // A pair such as B/BL can share one jump target and select the code locally.
+        if rows.len() > 2 && parts.len() > 1 {
+            pending.extend(parts.into_values().rev());
+            continue;
+        }
+        if let [a, b] = rows.as_slice() {
+            mask &= !(a.value ^ b.value);
+        }
+        let value = rows[0].value & mask;
+        let target = emit(value, mask, &rows);
+        // Range patterns send unrelated prefixes through a second decision tree.
+        for prefix in 0..=keys {
+            if prefix << shift & mask == value {
+                write!(out, "{prefix:#x}=>{target},").unwrap()
+            }
+        }
+    }
+    out.push_str("_=>None}")
+}
+
 pub fn dispatch<R: std::ops::Deref<Target = Encoding>>(
     rows: &[&R],
     held: u32,
-    arm: bool,
     out: &mut String,
     finish: &impl Fn(&R) -> String,
 ) {
@@ -167,7 +203,7 @@ pub fn dispatch<R: std::ops::Deref<Target = Encoding>>(
         out.push_str(&format!("match word&{common:#x}{{"));
         for (bits, g) in groups {
             out.push_str(&format!("{bits:#x}=>{{"));
-            dispatch(&g, held | common, arm, out, finish);
+            dispatch(&g, held | common, out, finish);
             out.push_str("},");
         }
         out.push_str("_=>None}");
@@ -182,9 +218,7 @@ pub fn dispatch<R: std::ops::Deref<Target = Encoding>>(
             tests.push(format!("word&{mask:#x}=={:#x}", r.value & mask))
         }
         for &(m, v) in &r.excluded {
-            if !arm || (m, v) != (15 << 28, 15 << 28) {
-                tests.push(format!("word&{m:#x}!={v:#x}"))
-            }
+            tests.push(format!("word&{m:#x}!={v:#x}"))
         }
         let target = finish(r);
         if tests.is_empty() {

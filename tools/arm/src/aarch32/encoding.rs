@@ -1,8 +1,14 @@
 use super::operand::{Slot, Writeback};
 use super::{operand as slots, vector};
-use crate::model::{Form, Isa, Part};
+use crate::{
+    model::{Form, Isa, Part},
+    output::{dispatch, enumeration, intern, prefixes},
+};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeSet, HashSet},
+    fmt::Write,
+};
 pub type Row<'a> = crate::model::Row<'a, Slot>;
 pub fn rows<'a>(forms: &'a [Form], rules: &Value) -> Vec<Row<'a>> {
     let mut rows = vec![];
@@ -100,7 +106,8 @@ pub fn rows<'a>(forms: &'a [Form], rules: &Value) -> Vec<Row<'a>> {
                 }
                 *mask &= !v.mask;
                 *value &= *mask;
-                true
+                // The top-level dispatch already separates the unconditional encoding space.
+                !arm || (*mask, *value) != (15 << 28, 15 << 28)
             });
             assert!(
                 v.excluded.iter().all(|&(m, _)| m & !v.mask != 0),
@@ -122,41 +129,71 @@ pub fn rows<'a>(forms: &'a [Form], rules: &Value) -> Vec<Row<'a>> {
     rows
 }
 
-pub fn identify(rows: &[Row]) -> String {
-    let mut out =
-        "pub(super) fn identify(encoding:Encoding,word:u32)->Option<Code>{match encoding{"
-            .to_owned();
-    for (kind, isa, width) in [
-        ("Arm", Isa::A32, 32),
-        ("Narrow", Isa::T32, 16),
-        ("Wide", Isa::T32, 32),
-    ] {
+fn identify(rows: &[Row]) -> String {
+    let select = |isa, width| {
         let mut selected: Vec<_> = rows
             .iter()
             .filter(|r| r.form.isa == isa && r.form.width == width)
             .collect();
         selected.sort_by_key(|r| std::cmp::Reverse(r.mask.count_ones()));
-        out.push_str(&format!("Encoding::{kind}=>{{"));
-        if isa == Isa::A32 {
-            let (a, b): (Vec<_>, Vec<_>) = selected.into_iter().partition(|r| r.value >> 28 == 15);
-            out.push_str("if word>>28==15{");
-            dispatch(&a, 15 << 28, true, &mut out);
-            out.push_str("}else{");
-            dispatch(&b, 0, true, &mut out);
-            out.push('}');
-        } else {
-            dispatch(&selected, 0, false, &mut out)
+        selected
+    };
+    let result = |r: &Row| format!("Some(Code::{})", r.name);
+    let mut out = String::from(
+        "#[inline]pub(super)fn identify(encoding:Encoding,word:u32)->Option<Code>{
+            match encoding{
+                Encoding::Arm if word>>28==15=>unconditional(word),
+                Encoding::Arm=>conditional(word),
+                Encoding::Narrow|Encoding::Wide=>thumb_word(encoding,word),
+            }
         }
-        out.push_str("},");
-    }
+        fn thumb_word(encoding:Encoding,word:u32)->Option<Code>{
+            if matches!(encoding,Encoding::Narrow){",
+    );
+    dispatch(&select(Isa::T32, 16), 0, &mut out, &result);
+    out.push_str("}else{");
+    dispatch(&select(Isa::T32, 32), 0, &mut out, &result);
     out.push_str("}}");
-    out
+
+    let (unconditional, conditional): (Vec<_>, Vec<_>) = select(Isa::A32, 32)
+        .into_iter()
+        .partition(|r| r.value >> 28 == 15);
+    let (upper, lower): (Vec<_>, Vec<_>) = conditional
+        .into_iter()
+        .partition(|r| r.value & (1 << 27) != 0);
+    let (registers, indexed_rows): (Vec<_>, Vec<_>) =
+        lower.into_iter().partition(|r| r.value & (7 << 25) == 0);
+    let mut functions = String::new();
+    let mut indexed = |group, held, out: &mut String| {
+        prefixes(group, 20..28, out, |value, mask, rows: &[&Row]| {
+            let mask = mask | held;
+            if let [r] = rows
+                && r.mask == mask
+                && r.excluded.is_empty()
+            {
+                return result(r);
+            }
+            let name = format!("decode_{:x}", held | value);
+            if held == 0 {
+                functions.push_str("#[inline(always)]")
+            }
+            write!(functions, "fn {name}(word:u32)->Option<Code>{{").unwrap();
+            dispatch(rows, mask, &mut functions, &result);
+            functions.push('}');
+            format!("{name}(word)")
+        });
+    };
+    out.push_str("fn unconditional(word:u32)->Option<Code>{");
+    indexed(unconditional, 15 << 28, &mut out);
+    // Register forms also use low opcode bits. Immediate operations and single transfers can dispatch on bits 27:20.
+    out.push_str("}fn conditional(word:u32)->Option<Code>{if word&0x8000000!=0{");
+    dispatch(&upper, 1 << 27, &mut out, &result);
+    out.push_str("}else if word&0xe000000==0{");
+    dispatch(&registers, 7 << 25, &mut out, &result);
+    out.push_str("}else{");
+    indexed(indexed_rows, 0, &mut out);
+    out + "}}" + &functions
 }
-fn dispatch(rows: &[&Row], held: u32, arm: bool, out: &mut String) {
-    crate::output::dispatch(rows, held, arm, out, &|r| format!("Some(Code::{})", r.name))
-}
-use crate::output::{enumeration, intern};
-use std::{collections::BTreeSet, fmt::Write};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Binding {

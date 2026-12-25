@@ -93,7 +93,7 @@ pub fn constrain(f: &Form, e: &mut Encoding) {
 }
 
 use super::encoding::Code;
-use crate::output::{Arms, dispatch, groups};
+use crate::output::{Arms, dispatch, prefixes};
 use std::{borrow::Cow, fmt::Write};
 
 fn unpredictable(f: &Form) -> Option<String> {
@@ -258,7 +258,7 @@ pub fn generate(codes: &[Code]) -> String {
         .filter(|r| r.form.group == "hints")
         .collect();
     out.push_str("const fn id_hints(word:u32)->Option<(Code,u32)>{");
-    dispatch(&hints, 0, false, &mut out, &result);
+    dispatch(&hints, 0, &mut out, &result);
     out.push('}');
     let mut accepts = Arms::default();
     let mut originals = Arms::default();
@@ -334,30 +334,13 @@ pub fn generate(codes: &[Code]) -> String {
     }
     let mut functions = String::new();
     // The top ten bits include the load/store addressing modes and SIMD element sizes.
-    const SHIFT: u32 = 32 - 10;
-    write!(out, "match word>>{SHIFT}{{").unwrap();
-    let mut pending = vec![patterns.iter().map(Cow::as_ref).collect::<Vec<_>>()];
-    while let Some(rows) = pending.pop() {
-        let (mut mask, parts) = groups(&rows, (1 << SHIFT) - 1);
-        // A pair such as B/BL can share one jump target and select the code locally.
-        if rows.len() > 2 && parts.len() > 1 {
-            pending.extend(parts.into_values().rev());
-            continue;
-        }
-        if let [a, b] = rows.as_slice() {
-            mask &= !(a.value ^ b.value);
-        }
-        let value = rows[0].value & mask;
+    let rows = patterns.iter().map(Cow::as_ref).collect();
+    prefixes(rows, 22..32, &mut out, |value, mask, rows| {
         let name = format!("decode_{value:x}");
-        // Range patterns send unrelated prefixes through a second decision tree.
-        for prefix in 0..=u32::MAX >> SHIFT {
-            if prefix << SHIFT & mask == value {
-                write!(out, "{prefix:#x}=>{name}(word),").unwrap()
-            }
-        }
         write!(functions, "fn {name}(word:u32)->Option<(Code,u32)>{{").unwrap();
-        dispatch(&rows, mask, false, &mut functions, &result);
-        functions.push('}')
-    }
-    out + "_=>None}}" + &functions
+        dispatch(rows, mask, &mut functions, &result);
+        functions.push('}');
+        format!("{name}(word)")
+    });
+    out + "}" + &functions
 }
