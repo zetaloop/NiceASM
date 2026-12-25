@@ -306,7 +306,8 @@ impl Fp<'_> {
     }
 }
 
-pub fn floating(codes: &[crate::a64::Code], registers: &Registers) -> String {
+pub fn floating(codes: &[crate::a64::Code], registers: &Registers) -> (String, Vec<bool>) {
+    let mut uses = Vec::with_capacity(codes.len());
     let fp = Fp {
         control: registers.fields("AArch64", "FPCR"),
         status: registers.fields("AArch64", "FPSR"),
@@ -349,7 +350,9 @@ pub fn floating(codes: &[crate::a64::Code], registers: &Registers) -> String {
         }
     }
     writeln!(out,"pub const ROUNDING:u32={};pub const ENABLE:u32={shift};pub const TRAPS:u32={traps};pub const OPTIONAL:&[(crate::aarch64::Feature,u32)]=&[",fp.control["RMode"]).unwrap();
-    for (name, bits) in optional {
+    let mut fields = optional.into_iter().collect::<Vec<_>>();
+    fields.sort_by_key(|(name, bits)| (*name == "TRAPFPE", std::cmp::Reverse(*bits)));
+    for (name, bits) in fields {
         writeln!(out, "(crate::aarch64::Feature::{name},{bits}),").unwrap()
     }
     write!(
@@ -364,8 +367,10 @@ pub fn floating(codes: &[crate::a64::Code], registers: &Registers) -> String {
     for r in codes {
         let f = r.form;
         if let Some(p) = float::product(f) {
+            uses.push(true);
             products.add(&r.name, format!("Product::{}", product(p)))
         } else if let Some(op) = float::floating(f) {
+            uses.push(true);
             if let Some(source) = op.source {
                 let key = match source {
                     model::MergeSource::Destination | model::MergeSource::Accumulator => "Rd",
@@ -385,9 +390,11 @@ pub fn floating(codes: &[crate::a64::Code], registers: &Registers) -> String {
                 merges += 1;
             }
             cases.add(&r.name, fp.floating(f, op))
+        } else {
+            uses.push(false)
         }
     }
     println!("A64: {merges} scalar merges");
     write!(out,"pub(in crate::aarch64)fn product(code:Code)->Product{{match code{{{}_=>Product::Integer,}}}}pub(in crate::aarch64)fn floating(inst:&Instruction)->Option<Floating>{{let word=inst.fields;Some(match inst.code(){{{}_=>return None,}})}}",products.emit("Code"),cases.emit("Code")).unwrap();
-    out
+    (out, uses)
 }

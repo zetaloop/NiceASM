@@ -92,7 +92,7 @@ fn base(f: &Form, x: &Value, extra: &mut Vec<(Span, R)>) -> R {
         _ => R::yes(),
     }
 }
-fn requirements(r: &Code) -> (R, Vec<(Span, R)>) {
+pub fn requirements(r: &Code) -> (R, Vec<(Span, R)>) {
     let f = r.form;
     let mut extra = vec![];
     let mut b = base(f, f.condition, &mut extra);

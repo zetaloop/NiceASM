@@ -16,9 +16,11 @@ mod controls;
 mod coprocessor;
 mod cpu;
 mod emit;
+mod execution;
 mod float;
 mod hardware;
 mod json;
+mod lanes;
 mod layout;
 mod matrix;
 mod model;
@@ -49,7 +51,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let regs: Value = serde_json::from_slice(&fs::read(source.join("Registers.json"))?)?;
     let registers = system::Registers::new(&regs);
     let codes = a64::codes(&forms, &doc["assembly_rules"]);
-    let fp = emit::floating(&codes, &registers);
+    let mut layouts = layout::Layouts::default();
+    let (floating, fp) = emit::floating(&codes, &registers);
+    let (exec, access) = execution::generate(&codes, &mut layouts, &fp);
+    let fp = access + &floating + &lanes::generate(&codes, &mut layouts);
     let dir = dest.join("aarch64/generated");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("registers.rs"), fp)?;
@@ -62,7 +67,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(
         dir.join("mod.rs"),
         "pub(super)mod system;pub(super)mod registers;pub(super)mod requirements;".to_owned()
-            + &a64::generate(&codes)
+            + &a64::generate(&codes, &mut layouts)
+            + &exec
             + &system::sync(&registers, false),
     )?;
     let rows = a32_ops::rows(&forms, &doc["assembly_rules"]);

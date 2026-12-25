@@ -249,8 +249,7 @@ fn fixed(v: Fixed) -> &'static str {
         Fixed::Dsync => "Hint(super::Hint::Dsync)",
     }
 }
-pub fn generate(rows: &[Code]) -> String {
-    let mut layouts = Layouts::default();
+pub fn generate(rows: &[Code], layouts: &mut Layouts) -> String {
     let (shapes, index) = intern(rows.iter().map(|r| &r.slots));
     let mut out = format!(
         "impl Code{{pub(super)const fn slots(self)->&'static [Slot]{{const INDEX:[u16;{}]={index:?};static SLOTS:[&[Slot];{}]=[",
@@ -265,7 +264,7 @@ pub fn generate(rows: &[Code]) -> String {
         out.push_str("],")
     }
     out.push_str("];SLOTS[INDEX[self.0 as usize]as usize]}}");
-    out + &crate::spelling::generate(rows, &mut layouts)
-        + &crate::syntax::generate(rows, &mut layouts)
-        + &layouts.tables()
+    out + &crate::spelling::generate(rows, layouts)
+        + &crate::syntax::generate(rows, layouts)
+        + &std::mem::take(layouts).tables()
 }
