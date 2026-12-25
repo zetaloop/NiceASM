@@ -132,7 +132,7 @@ impl Transfer {
         if matches!(self.kind, Kind::Compare | Kind::Update) {
             let compare = self.kind == Kind::Compare;
             let op = if compare { "CompareExchange" } else { "Update" };
-            let checked = if m.starts_with("RCW") { "Checked" } else { "" };
+            let checked = if r.rcw() { "Checked" } else { "" };
             let zero = if self.pair || self.vector {
                 "false"
             } else if compare {

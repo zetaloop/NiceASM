@@ -1,7 +1,7 @@
 use crate::controls::{Controls, controls};
 use crate::model::{
     Field, FlagRule, Form, Inputs, Multiplicands, Placement, Precision, Product, ResultFlags,
-    Scale, Sign, Update,
+    Scale, Update,
 };
 use crate::{float, model, rules};
 #[derive(Default)]
@@ -250,11 +250,7 @@ impl Fp<'_> {
         )
     }
     fn floating(&self, f: &Form, op: model::Floating) -> String {
-        let sign = match op.sign {
-            Sign::Full => "Full",
-            Sign::Magnitude => "Magnitude",
-            Sign::Absolute => "Absolute",
-        };
+        let sign = op.sign;
         let step = match op.step {
             Precision::Bytes(n) => n.to_string(),
             Precision::Scaled(base, field) => format!("{base}u32<<{}", field.read()),
@@ -301,7 +297,7 @@ impl Fp<'_> {
         let inputs = sources(f, op.inputs, op.narrow);
         let segments = op.segments;
         format!(
-            "{{let step={step};Floating{{step,control:{selected},predicate:{predicate},identity:{identity},segments:{segments},inputs:Inputs::{inputs},sign:Sign::{sign}}}}}"
+            "{{let step={step};Floating{{step,control:{selected},predicate:{predicate},identity:{identity},segments:{segments},inputs:Inputs::{inputs},sign:Sign::{sign:?}}}}}"
         )
     }
 }
@@ -310,6 +306,7 @@ pub fn floating(
     codes: &[crate::a64::Code],
     registers: &Registers,
 ) -> (String, Vec<crate::plans::Facts>) {
+    use crate::plans::{Facts, Float};
     let mut uses = Vec::with_capacity(codes.len());
     let fp = Fp {
         control: registers.fields("AArch64", "FPCR"),
@@ -369,15 +366,12 @@ pub fn floating(
     let mut merges = 0;
     for r in codes {
         let f = r.form;
+        let mut facts = Facts::default();
         if let Some(p) = float::product(f) {
-            uses.push(crate::plans::Facts {
-                product: true,
-                ..Default::default()
-            });
+            facts.fp = Some(Float::Matrix);
             products.add(&r.name, format!("Product::{}", product(p)))
         } else if let Some(op) = float::floating(f) {
-            let mut merge = None;
-            if let Some(source) = op.source {
+            facts.fp = Some(if let Some(source) = op.source {
                 let key = match source {
                     model::MergeSource::Destination | model::MergeSource::Accumulator => "Rd",
                     model::MergeSource::First => "Rn",
@@ -393,21 +387,18 @@ pub fn floating(
                     "{} missing {key}",
                     f.name
                 );
-                merge = Some((
-                    field.start,
-                    matches!(source, model::MergeSource::Accumulator),
-                    op.sign,
-                ));
                 merges += 1;
-            }
-            uses.push(crate::plans::Facts {
-                floating: Some(merge),
-                ..Default::default()
+                Float::Merge {
+                    shift: field.start,
+                    accumulator: matches!(source, model::MergeSource::Accumulator),
+                    sign: op.sign,
+                }
+            } else {
+                Float::Vector
             });
             cases.add(&r.name, fp.floating(f, op))
-        } else {
-            uses.push(crate::plans::Facts::default())
         }
+        uses.push(facts)
     }
     println!("A64: {merges} scalar merges");
     write!(out,"pub(in crate::aarch64)fn product(code:Code)->Product{{match code{{{}_=>Product::Integer,}}}}pub(in crate::aarch64)fn floating(inst:&Instruction)->Option<Floating>{{let word=inst.fields;Some(match inst.code(){{{}_=>return None,}})}}",products.emit("Code"),cases.emit("Code")).unwrap();

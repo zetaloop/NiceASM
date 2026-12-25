@@ -2,6 +2,7 @@ use crate::{
     a64::Code,
     a64_slots::{Class, Slot},
     address::{Offset, Writeback},
+    execution::Mops,
     layout::Layouts,
     output::{Arms, intern},
     transfer::Kind,
@@ -53,24 +54,49 @@ use Range::*;
 impl Range {
     fn emit(self) -> String {
         let simple = match self {
- Low(n)=>format!("range(0,{n})"),
-Slice(i,n)=>format!("range({i},{n})"),
-NoTag=>"outside(64,56,4)".into(),
-Tag=>"tag_mask(values,Stack(5).register(word))".into(),
-Tags=>"tags(values,cpu,Stack(5).register(word),X(0).register(word))".into(),
-Bit=>"range(((word>>31)<<5)|(word>>19&31),1)".into(),
-Extend(n)=>format!("range(0,(8u32<<(word>>13&3)).min({n}-(word>>10&7)))"),
-Index(shift)=>{let end=match shift {0=>"64".into(),1=>"64-(word>>12&1)".into(),_=>format!("64-{shift}*(word>>12&1)")};format!("range(0,(8u32<<(word>>13&3)).min({end}))")},
-Shift(n)=>return format!("{{let shift=word>>22&3;let count=word>>10&63;Coverage::range(if matches!(shift,1|2){{count}}else{{0}},if shift==3{{{n}}}else{{{n}-count}})}}"),
-Variable(n,left)=>format!("shift({n},{left},values,X(16).register(word))"),
-Extract(n,lo)=>if lo{format!("range(word>>10&63,{n}-(word>>10&63))")}else{"range(0,word>>10&63)".into()},
-Bitfield(n,part)=>return format!("{{let r=word>>16&63;let s=word>>10&63;{}}}",match part{0=>"let start=if r<=s{r}else{0};Coverage::range(start,s+1-start)".into(),1=>format!("Coverage::range(0,if r>s{{{n}-r}}else{{0}})"),_=>format!("let end=({n}+s-r)%{n}+1;Coverage::range(end,{n}-end)")}),
-Keep(n)=>format!("outside({n},(word>>21&3)*16,16)"),
-Ct=>"range(0,32<<(word>>22&1))".into(),
-Flags=>"all(u128::from(u64::from(word&15).rotate_left(word>>15&63)))".into(),
-Ptr=>"range(0,64-(word>>10&7))".into(),
-Optional=>"optional(64)".into(),
-Modifier=>return " if Stack(5).register(word)==Register::SP{Coverage::optional(64)}else{Coverage::default()}".into()};
+            Low(n) => format!("range(0,{n})"),
+            Slice(i, n) => format!("range({i},{n})"),
+            NoTag => "outside(64,56,4)".into(),
+            Tag => "tag_mask(values,Stack(5).register(word))".into(),
+            Tags => "tags(values,cpu,Stack(5).register(word),X(0).register(word))".into(),
+            Bit => "range(((word>>31)<<5)|(word>>19&31),1)".into(),
+            Extend(n) => format!("range(0,(8u32<<(word>>13&3)).min({n}-(word>>10&7)))"),
+            Index(shift) => {
+                let end = match shift {
+                    0 => "64".into(),
+                    1 => "64-(word>>12&1)".into(),
+                    _ => format!("64-{shift}*(word>>12&1)"),
+                };
+                format!("range(0,(8u32<<(word>>13&3)).min({end}))")
+            }
+            Shift(n) => {
+                let first = "if matches!(shift,1|2){count}else{0}";
+                let length = format!("if shift==3{{{n}}}else{{{n}-count}}");
+                return format!(
+                    "{{let shift=word>>22&3;let count=word>>10&63;Coverage::range({first},{length})}}"
+                );
+            }
+            Variable(n, left) => format!("shift({n},{left},values,X(16).register(word))"),
+            Extract(n, true) => format!("range(word>>10&63,{n}-(word>>10&63))"),
+            Extract(_, false) => "range(0,word>>10&63)".into(),
+            Bitfield(n, part) => {
+                let range = match part {
+                    0 => "let start=if r<=s{r}else{0};Coverage::range(start,s+1-start)".into(),
+                    1 => format!("Coverage::range(0,if r>s{{{n}-r}}else{{0}})"),
+                    _ => format!("let end=({n}+s-r)%{n}+1;Coverage::range(end,{n}-end)"),
+                };
+                return format!("{{let r=word>>16&63;let s=word>>10&63;{range}}}");
+            }
+            Keep(n) => format!("outside({n},(word>>21&3)*16,16)"),
+            Ct => "range(0,32<<(word>>22&1))".into(),
+            Flags => "all(u128::from(u64::from(word&15).rotate_left(word>>15&63)))".into(),
+            Ptr => "range(0,64-(word>>10&7))".into(),
+            Optional => "optional(64)".into(),
+            Modifier => {
+                let sp = "Stack(5).register(word)==Register::SP";
+                return format!("if {sp}{{Coverage::optional(64)}}else{{Coverage::default()}}");
+            }
+        };
         format!("Coverage::{simple}")
     }
 }
@@ -94,7 +120,7 @@ impl General {
     fn read(&mut self, x: Field, n: u32) {
         self.reads.push((x, Low(n)))
     }
-    fn address(&mut self, r: &Code) {
+    fn address(&mut self, r: &Code, transfer: Option<&crate::transfer::Transfer>) {
         let g = r.form.group;
         let m = r.form.mnemonic;
         let mut base = vec![];
@@ -109,7 +135,7 @@ impl General {
             }
             wb = a.writeback != Writeback::None
         }
-        let Some(t) = r.transfer() else {
+        let Some(t) = transfer else {
             if let [_, Slot::Reg(Class::X, pos), Slot::Memory(_)] = r.slots.as_slice() {
                 base.push((X(*pos), Low(64)))
             }
@@ -150,14 +176,14 @@ impl General {
                 }
             }
             Kind::Update if t.pair => {
-                after = !m.starts_with("RCW");
+                after = !r.rcw();
                 self.read(X(0), 64);
                 self.read(X(16), 64);
                 self.writes.extend([X(0), X(16)]);
                 self.path = Path::Constrained
             }
             Kind::Update if !t.vector => {
-                after = m.starts_with("RCW");
+                after = r.rcw();
                 self.read(X(16), n);
                 self.writes.push(X(0))
             }
@@ -223,7 +249,7 @@ impl General {
         }
     }
     fn auth(&mut self, m: &str) {
-        let sp = Fixed(30);
+        let link = Fixed(30);
         if m.ends_with("1716") || m.ends_with("171615") {
             self.read(Fixed(17), 64);
             self.read(Fixed(16), 64);
@@ -239,7 +265,7 @@ impl General {
             return;
         }
         if matches!(m, "PACIAZ" | "PACIBZ" | "AUTIAZ" | "AUTIBZ" | "XPACLRI") || m.contains("SP") {
-            self.read(sp, 64);
+            self.read(link, 64);
             if matches!(m, "AUTIASP" | "AUTIBSP") {
                 self.reads.push((Fixed(16), Optional))
             }
@@ -249,7 +275,7 @@ impl General {
             if m.ends_with("PPCR") {
                 self.read(X(5), 64)
             }
-            self.writes.push(sp)
+            self.writes.push(link)
         } else {
             self.read(X(0), 64);
             if matches!(m, "AUTIA" | "AUTIB") {
@@ -264,7 +290,8 @@ impl General {
             self.writes.push(X(0))
         }
     }
-    fn branch(&mut self, m: &str) {
+    fn branch(&mut self, r: &Code) {
+        let m = r.form.mnemonic;
         if matches!(m, "ERETAA" | "ERETAB") {
             self.read(Sp, 64)
         } else if m.starts_with("RET") && m != "RET" {
@@ -282,7 +309,7 @@ impl General {
                     self.read(Stack(0), 64)
                 }
             }
-            if m.starts_with("BL") {
+            if r.gcs() == Some(crate::execution::Gcs::Call) {
                 self.writes.push(Fixed(30))
             }
         }
@@ -300,16 +327,17 @@ impl General {
         if r.lanes() {
             return p;
         }
-        if r.transfer().is_some() || matches!(r.slots.last(), Some(Slot::Memory(_))) {
-            p.address(r);
+        let transfer = r.transfer();
+        if transfer.is_some() || matches!(r.slots.last(), Some(Slot::Memory(_))) {
+            p.address(r, transfer.as_ref());
             return p;
         }
         if let Some((kind, _)) = r.mops() {
-            if kind.starts_with("Set") && kind != "Setgo" {
+            if matches!(kind, Mops::Set | Mops::Setg) {
                 p.read(X(16), 8)
             }
             p.read(X(0), 64);
-            if kind.starts_with("Cpy") {
+            if matches!(kind, Mops::Cpy | Mops::Cpyf) {
                 p.read(X(16), 64)
             }
             p.read(X(5), 64);
@@ -329,7 +357,7 @@ impl General {
                 p.read(Fixed(16), 64);
                 p.writes.push(Fixed(16))
             }
-            "branch_imm" | "branch_reg" | "miscbranch" => p.branch(m),
+            "branch_imm" | "branch_reg" | "miscbranch" => p.branch(r),
             "testbranch" | "testfault" => p.reads.push((X(0), Bit)),
             "compbranch" | "compbranch_imm" | "compfault_imm" => p.read(X(0), n),
             "compbranch_regs" | "compbranch_regs2" | "compfault_regs" => {

@@ -1,9 +1,28 @@
 use crate::{
-    a64::Code, a64_slots::Slot, hardware, layout::Layouts, model::Form, output::Arms,
-    requirements::Term,
+    a64::Code, a64_slots::Slot, hardware, layout::Layouts, output::Arms, requirements::Term,
 };
 use std::fmt::Write;
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mops {
+    Cpy,
+    Cpyf,
+    Set,
+    Setg,
+    Setgo,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Gcs {
+    Call,
+    Return,
+}
 impl Code<'_> {
+    pub fn rcw(&self) -> bool {
+        matches!(self.form.group, "rcwcomswap" | "rcwcomswappr")
+            || matches!(self.form.group, "memop" | "memop_128")
+                && self.form.has("S")
+                && self.form.fixed("o3") == 1
+                && self.form.fixed("opc") != 0
+    }
     pub fn fault(&self) -> bool {
         matches!(
             self.form.group,
@@ -27,36 +46,39 @@ impl Code<'_> {
     fn entry(&self) -> bool {
         matches!(self.mnemonic.as_str(), "SVC" | "HVC" | "SMC" | "BRK")
     }
-    pub fn gcs(&self) -> Option<&'static str> {
+    pub fn gcs(&self) -> Option<Gcs> {
         match self.form.group {
-            "branch_reg" | "branch_imm" | "miscbranch" if self.mnemonic.starts_with("BL") => {
-                Some("Call")
+            "branch_reg" | "branch_imm" if self.form.mnemonic.starts_with("BL") => Some(Gcs::Call),
+            "branch_reg" | "miscbranch" if self.form.mnemonic.starts_with("RET") => {
+                Some(Gcs::Return)
             }
-            "branch_reg" | "miscbranch" if self.mnemonic.starts_with("RET") => Some("Return"),
             _ => None,
         }
     }
-    pub fn mops(&self) -> Option<(&'static str, &'static str)> {
-        if !matches!(self.form.group, "memcms" | "memset_go") {
+    pub fn mops(&self) -> Option<(Mops, &'static str)> {
+        let f = self.form;
+        if !matches!(f.group, "memcms" | "memset_go") {
             return None;
         }
-        let (n, kind) = [
-            ("CPYF", "Cpyf"),
-            ("CPY", "Cpy"),
-            ("SETGO", "Setgo"),
-            ("SETG", "Setg"),
-            ("SET", "Set"),
-        ]
-        .into_iter()
-        .find(|(n, _)| self.mnemonic.starts_with(n))
-        .unwrap();
-        let stage = match self.mnemonic.as_bytes()[n.len()] {
-            b'P' => "Prologue",
-            b'M' => "Main",
-            b'E' => "Epilogue",
-            _ => unreachable!(),
+        let op = f.fixed("op1");
+        let (kind, stage) = if op == 3 {
+            let kind = match f.selected(self, "o0") {
+                None => Mops::Setgo,
+                Some(0) => Mops::Set,
+                _ => Mops::Setg,
+            };
+            (kind, f.read(self, "op2") >> 2)
+        } else {
+            (
+                if f.fixed("o0") == 1 {
+                    Mops::Cpy
+                } else {
+                    Mops::Cpyf
+                },
+                op,
+            )
         };
-        Some((kind, stage))
+        Some((kind, ["Prologue", "Main", "Epilogue"][stage as usize]))
     }
     fn state(&self) -> Option<&'static str> {
         Some(match self.mnemonic.as_str() {
@@ -127,9 +149,7 @@ impl Code<'_> {
                 | "FCMPE" | "FJCVTZS" | "MATCH" | "NANDS" | "NMATCH" | "NORS" | "ORNS" | "ORRS"
                 | "PFIRST" | "PNEXT" | "PTEST" | "PTRUES" | "RDFFRS" | "SUBPS" | "SUBS"
                 | "TEXIT" => "F::masks(0,15)",
-                _ if m.starts_with("WHILE") || m.starts_with("RCW") || g == "floatcmp" => {
-                    "F::masks(0,15)"
-                }
+                _ if m.starts_with("WHILE") || self.rcw() || g == "floatcmp" => "F::masks(0,15)",
                 _ => return None,
             }
             .into(),
@@ -190,14 +210,14 @@ impl Code<'_> {
     fn pc(&self) -> Option<(Option<u32>, bool)> {
         let f = self.form;
         let m = f.mnemonic;
-        if self.relative().is_some() {
+        if let Some(relative) = self.relative() {
             return Some((
-                Some(if m == "ADRP" { 12 } else { 0 }),
-                !matches!(f.group, "pcreladdr" | "loadlit" | "dp_1src_imm"),
+                Some(if relative.page { 12 } else { 0 }),
+                self.direct() || f.group == "miscbranch",
             ));
         }
         if f.group == "branch_reg" && m != "DRPS" {
-            return Some(((self.gcs() == Some("Call")).then_some(0), true));
+            return Some(((self.gcs() == Some(Gcs::Call)).then_some(0), true));
         }
         if self.entry() || self.fault() || m == "TENTER" {
             return Some((Some(0), true));
@@ -233,38 +253,18 @@ impl Code<'_> {
             || g.starts_with("sve_intx_pred_arith_binary")
             || matches!(g, "sve_int_bin_pred_log" | "sve_int_bin_pred_div");
         let constant = matches!(g, "sve_int_dup_fpimm_pred" | "sve_int_dup_imm_pred");
-        if !(accumulate
-            || constant
-            || matches!(
-                g,
-                "sve_int_movprfx_pred"
-                    | "sve_int_perm_cpy_r"
-                    | "sve_int_perm_cpy_v"
-                    | "sve_int_perm_rev"
-                    | "sve_int_perm_revd"
-                    | "sve_int_un_pred_arit_0"
-                    | "sve_int_un_pred_arit_1"
-                    | "sve_intx_pred_arith_unary"
-            ) && matches!(
-                m,
-                "ABS"
-                    | "CLS"
-                    | "CLZ"
-                    | "CNOT"
-                    | "CNT"
-                    | "CPY"
-                    | "MOVPRFX"
-                    | "NEG"
-                    | "NOT"
-                    | "RBIT"
-                    | "REVB"
-                    | "REVD"
-                    | "REVH"
-                    | "REVW"
-                    | "SQABS"
-                    | "SQNEG"
-            ))
-        {
+        let copy = match g {
+            "sve_int_movprfx_pred"
+            | "sve_int_perm_cpy_r"
+            | "sve_int_perm_cpy_v"
+            | "sve_int_perm_rev"
+            | "sve_int_perm_revd" => true,
+            "sve_int_un_pred_arit_0" => !m.starts_with("SXT") && !m.starts_with("UXT"),
+            "sve_int_un_pred_arit_1" => !m.starts_with('F'),
+            "sve_intx_pred_arith_unary" => !matches!(m, "URECPE" | "URSQRTE"),
+            _ => false,
+        };
+        if !accumulate && !constant && !copy {
             return None;
         }
         let source = if constant {
@@ -278,51 +278,6 @@ impl Code<'_> {
             val(1)
         ))
     }
-}
-fn full_sve(f: &Form) -> bool {
-    let m = f.mnemonic;
-    let g = f.group;
-    if g.starts_with("sve_mem_") {
-        return match g {
-            "sve_mem_ldqr_si" | "sve_mem_ldqr_ss" => m.starts_with("LD1RO"),
-            "sve_mem_cst_si" | "sve_mem_cst_ss" => f.args.contains(&".Q"),
-            "sve_mem_32b_fill" | "sve_mem_32b_pfill" | "sve_mem_cld_si" | "sve_mem_cld_ss"
-            | "sve_mem_cldnt_si" | "sve_mem_cldnt_ss" | "sve_mem_cstnt_si" | "sve_mem_cstnt_ss"
-            | "sve_mem_eld_si" | "sve_mem_eld_ss" | "sve_mem_eldq_si" | "sve_mem_eldq_ss"
-            | "sve_mem_est_si" | "sve_mem_est_ss" | "sve_mem_estq_si" | "sve_mem_estq_ss"
-            | "sve_mem_ld_dup" | "sve_mem_prfm_si" | "sve_mem_prfm_ss" | "sve_mem_pspill"
-            | "sve_mem_spill" => false,
-            _ => true,
-        };
-    }
-    g == "sve_intx_lut6_8"
-        || matches!(
-            m,
-            "ADDPT"
-                | "ADR"
-                | "BFMMLA"
-                | "FADDA"
-                | "FMMLA"
-                | "FTMAD"
-                | "FTSMUL"
-                | "FTSSEL"
-                | "HISTCNT"
-                | "HISTSEG"
-                | "MADPT"
-                | "MATCH"
-                | "MLAPT"
-                | "NMATCH"
-                | "RDFFR"
-                | "RDFFRS"
-                | "SETFFR"
-                | "SM4E"
-                | "SM4EKEY"
-                | "SMMLA"
-                | "SUBPT"
-                | "UMMLA"
-                | "USMMLA"
-                | "WRFFR"
-        )
 }
 fn execution(r: &Code, fp: bool) -> String {
     let f = r.form;
@@ -385,36 +340,42 @@ fn execution(r: &Code, fp: bool) -> String {
             }
         } else if !matches!(m, "ADDSPL" | "ADDSVL" | "RDSVL") {
             flag("sve");
-            if full_sve(f) {
-                flag("full")
-            } else {
-                for (base, feature) in [
-                    ("SVE_AES", "SSVE_AES"),
-                    ("SVE_AES2", "SSVE_AES"),
-                    ("SVE_PMULL128", "SSVE_AES"),
-                    ("SVE_BITPERM", "SSVE_BITPERM"),
-                    ("SVE_B16B16", "SME2"),
-                    ("SVE_BFSCALE", "SME2"),
-                    ("SVE_PERM256", "SVE_PERM256"),
-                    ("SSVE_FEXPA", "SSVE_FEXPA"),
-                    ("SSVE_FP8FMA", "SSVE_FP8FMA"),
-                    ("SSVE_FP8DOT2", "SSVE_FP8DOT2"),
-                    ("SSVE_FP8DOT4", "SSVE_FP8DOT4"),
-                ] {
-                    if has(base) {
-                        restricted = Some(feature);
-                        if feature.starts_with("SSVE_FP8") {
-                            normal = feature.strip_prefix("SSVE_")
-                        }
+            for (base, feature) in [
+                ("SVE_AES", "SSVE_AES"),
+                ("SVE_AES2", "SSVE_AES"),
+                ("SVE_PMULL128", "SSVE_AES"),
+                ("SVE_BITPERM", "SSVE_BITPERM"),
+                ("SVE_B16B16", "SME2"),
+                ("SVE_BFSCALE", "SME2"),
+                ("SVE_PERM256", "SVE_PERM256"),
+                ("SSVE_FEXPA", "SSVE_FEXPA"),
+                ("SSVE_FP8FMA", "SSVE_FP8FMA"),
+                ("SSVE_FP8DOT2", "SSVE_FP8DOT2"),
+                ("SSVE_FP8DOT4", "SSVE_FP8DOT4"),
+            ] {
+                if has(base) {
+                    restricted = Some(feature);
+                    if feature.starts_with("SSVE_FP8") {
+                        normal = feature.strip_prefix("SSVE_")
                     }
                 }
-                if matches!(m, "COMPACT" | "EXPAND") {
-                    restricted = Some("SME2P2")
-                } else if m == "RAX1" {
-                    restricted = Some("SME2P1")
-                } else if has("SME2") && (has("FP8") || has("LUT") || has("FAMINMAX")) {
-                    restricted = Some("SME2")
-                }
+            }
+            if matches!(m, "COMPACT" | "EXPAND") {
+                restricted = Some("SME2P2")
+            } else if m == "RAX1" {
+                restricted = Some("SME2P1")
+            } else if has("SME2") && (has("FP8") || has("LUT") || has("FAMINMAX")) {
+                restricted = Some("SME2")
+            }
+            // A separate SME alternative admits streaming execution without FA64.
+            if restricted.is_none()
+                && !req
+                    .0
+                    .iter()
+                    .flatten()
+                    .any(|v| matches!(v,Term::Feature(name,true)if name.starts_with("SME")))
+            {
+                flag("full")
             }
         }
     } else if g.starts_with("asim")
@@ -448,18 +409,15 @@ fn execution(r: &Code, fp: bool) -> String {
     if let Some(n) = restricted {
         props.push(format!("restricted_requires:Some(Feature::{n})"))
     }
-    if let Some(rest) = m.strip_prefix("RCW") {
+    if r.rcw() {
         let wide = matches!(g, "memop_128" | "rcwcomswappr");
-        let soft = rest.starts_with('S') && !rest.starts_with("SET") && !rest.starts_with("SWP");
-        let name = &rest[soft as usize..];
-        let op = if name.starts_with("CAS") {
-            "Cas"
-        } else if name.starts_with("SET") {
-            "Orr"
-        } else if name.starts_with("CLR") {
-            "Bic"
-        } else {
-            "Swp"
+        let soft = f.fixed("S") != 0;
+        let op = match f.selected(r, "opc") {
+            None => "Cas",
+            Some(1) => "Bic",
+            Some(2) => "Swp",
+            Some(3) => "Orr",
+            _ => unreachable!(),
         };
         props.push(format!(
             "rcw:Some(Rcw{{operation:Operation::{op},wide:{wide},soft:{soft}}})"
@@ -471,11 +429,11 @@ fn execution(r: &Code, fp: bool) -> String {
         ))
     }
     if let Some(gcs) = r.gcs() {
-        props.push(format!("gcs:Some(super::effects::gcs::Gcs::{gcs})"))
+        props.push(format!("gcs:Some(super::effects::gcs::Gcs::{gcs:?})"))
     }
     if let Some((kind, stage)) = r.mops() {
         props.push(format!(
-            "mops:Some(Mops{{kind:Kind::{kind},stage:Stage::{stage}}})"
+            "mops:Some(Mops{{kind:Kind::{kind:?},stage:Stage::{stage}}})"
         ))
     }
     props.join(",")
@@ -496,7 +454,7 @@ pub fn generate(
     for (i, r) in rows.iter().enumerate() {
         let name = &r.name;
         let info = &mut facts[i];
-        let path = execution(r, info.product || info.floating.is_some());
+        let path = execution(r, info.fp.is_some());
         if !path.is_empty() {
             execution_rules.add(name, format!("Execution{{{path},..Execution::default()}}"))
         }
@@ -514,8 +472,9 @@ pub fn generate(
         if nzcv.is_some() || r.mops().is_some() {
             bits[i / 64] |= 1 << (i % 64)
         }
-        info.control = r.pc().is_some() || r.mops().is_some() || nzcv.is_some() && !info.choice;
-        if let Some((first, write)) = r.pc() {
+        let pc = r.pc();
+        info.control = pc.is_some() || r.mops().is_some() || nzcv.is_some() && !info.choice;
+        if let Some((first, write)) = pc {
             let rule = nzcv.as_deref().unwrap_or("F::default()");
             let taken = r.taken(layouts);
             control.add(name,format!("{{let taken={taken};Control{{flags:{rule},first:{first:?},write:{write},taken}}}}"));

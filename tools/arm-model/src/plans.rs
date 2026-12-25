@@ -6,12 +6,20 @@ use crate::{
     simd,
 };
 use std::fmt::Write;
+pub enum Float {
+    Matrix,
+    Vector,
+    Merge {
+        shift: u8,
+        accumulator: bool,
+        sign: crate::model::Sign,
+    },
+}
 #[derive(Default)]
 pub struct Facts {
     pub control: bool,
     pub choice: bool,
-    pub floating: Option<Option<(u8, bool, crate::model::Sign)>>,
-    pub product: bool,
+    pub fp: Option<Float>,
 }
 fn predicate(r: &Code) -> Option<String> {
     let f = r.form;
@@ -136,13 +144,18 @@ fn matrix(r: &Code) -> String {
 fn extension(r: &Code, info: &Facts, shifts: &mut Arms, regions: &mut Arms) -> Option<String> {
     let m = r.form.mnemonic;
     let g = r.form.group;
-    if let Some(merge) = info.floating {
-        return Some(match merge {
-            Some((shift, accumulator, sign)) => format!(
+    match info.fp {
+        Some(Float::Merge {
+            shift,
+            accumulator,
+            sign,
+        }) => {
+            return Some(format!(
                 "Float(Some(Merge{{shift:{shift},accumulator:{accumulator},sign:Sign::{sign:?}}}))"
-            ),
-            None => "Float(None)".into(),
-        });
+            ));
+        }
+        Some(Float::Vector) => return Some("Float(None)".into()),
+        Some(Float::Matrix) | None => (),
     }
     if info.choice {
         return Some("Choice".into());
@@ -173,9 +186,7 @@ fn extension(r: &Code, info: &Facts, shifts: &mut Arms, regions: &mut Arms) -> O
             g.starts_with("mortlach_expand") && bits != "6"
         ));
     }
-    if info.product
-        || g.starts_with("mortlach_") && r.slots.iter().any(|s| matches!(s, Slot::Matrix(_)))
-    {
+    if g.starts_with("mortlach_") && r.slots.iter().any(|s| matches!(s, Slot::Matrix(_))) {
         return Some(format!("Matrix(Matrix::{})", matrix(r)));
     }
     if matches!(g, "asimdins" | "asisdone") || m == "FMOV" && g.starts_with("float") {

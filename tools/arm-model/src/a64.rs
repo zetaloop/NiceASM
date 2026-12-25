@@ -36,6 +36,13 @@ pub fn codes<'a>(forms: &'a [Form], rules: &serde_json::Value) -> Vec<Code<'a>> 
 }
 
 impl Code<'_> {
+    pub fn direct(&self) -> bool {
+        self.form.bindings.contains_key("label")
+            && !matches!(
+                self.form.group,
+                "pcreladdr" | "loadlit" | "dp_1src_imm" | "miscbranch"
+            )
+    }
     pub fn relative(&self) -> Option<Relative> {
         let f = self.form;
         if !f.bindings.contains_key("label") {
@@ -63,7 +70,7 @@ pub struct Relative {
     wire: crate::model::Wire,
     shift: u8,
     back: bool,
-    page: bool,
+    pub page: bool,
 }
 impl std::fmt::Display for Relative {
     fn fmt(&self, o: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -97,17 +104,12 @@ pub fn generate(rows: &[Code], layouts: &mut crate::layout::Layouts) -> String {
     for r in rows {
         let f = r.form;
         let e = &r.encoding;
-        let has_target = r.relative().is_some();
-        positions.push(if has_target {
+        let branch = r.direct();
+        positions.push(if f.bindings.contains_key("label") {
             ids.next().unwrap()
         } else {
             rel.len()
         });
-        let branch = has_target
-            && !matches!(
-                f.group,
-                "pcreladdr" | "loadlit" | "dp_1src_imm" | "miscbranch"
-            );
         let upper = f.suffix.contains(&"s_2_option");
         let first = if matches!(f.mnemonic, "LASTA" | "LASTB" | "CLASTA" | "CLASTB")
             && f.args[0].split("__").next() == Some("R")
