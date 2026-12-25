@@ -190,7 +190,20 @@ fn dispatch(rows: &[&Row], held: u32, arm: bool, out: &mut String) {
 use crate::output::{enumeration, intern};
 use std::{collections::BTreeSet, fmt::Write};
 
-pub fn binding(r: &Row) -> &'static str {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Binding {
+    Pair,
+    Repeated,
+    Singles,
+    Direct,
+    First,
+    OptionalPair,
+    IntegerConversion,
+    Commutative,
+    Optional,
+}
+pub fn binding(r: &Row) -> Binding {
+    use Binding::*;
     let m = r.mnemonic.as_str();
     let g = r.form.group;
     let has = |k: &str| r.form.fields.contains_key(k);
@@ -199,28 +212,28 @@ pub fn binding(r: &Row) -> &'static str {
             .contains(&s.split("__").next().unwrap())
     });
     match r.form.operation {
-        "VCVT_is" => "IntegerConversion",
-        "VCVT_xv" => "Repeated",
-        _ if has("cmode") && optional => "First",
-        _ if r.form.bindings.contains_key("Sm1") => "Singles",
-        _ if matches!(g, "ldstximm" | "ldstxreg" | "ldst_excl") && m.ends_with('D') => "Pair",
-        _ if has("Rt2") && g.starts_with("ld") && m.ends_with('D') => "OptionalPair",
+        "VCVT_is" => IntegerConversion,
+        "VCVT_xv" => Repeated,
+        _ if has("cmode") && optional => First,
+        _ if r.form.bindings.contains_key("Sm1") => Singles,
+        _ if matches!(g, "ldstximm" | "ldstxreg" | "ldst_excl") && m.ends_with('D') => Pair,
+        _ if has("Rt2") && g.starts_with("ld") && m.ends_with('D') => OptionalPair,
         _ if has("Rdn") || r.form.syntax.contains(&"sp_choice") => {
             if has("Rm") && matches!(m, "ADD" | "AND" | "ADC" | "EOR" | "ORR") {
-                "Commutative"
+                Commutative
             } else {
-                "First"
+                First
             }
         }
         _ if has("Rdm") => {
             if has("Rs") && !has("DM") {
-                "First"
+                First
             } else {
-                "Commutative"
+                Commutative
             }
         }
-        _ if optional || g == "addsub16_3l" => "Optional",
-        _ => "Direct",
+        _ if optional || g == "addsub16_3l" => Optional,
+        _ => Direct,
     }
 }
 fn alias(r: &Row) -> &'static str {
@@ -244,7 +257,9 @@ fn alias(r: &Row) -> &'static str {
         (_, "VORR") => "Move",
         (_, "MUL") if r.form.width == 16 => "Multiply",
         _ => match binding(r) {
-            b @ ("Pair" | "Repeated" | "Singles") => b,
+            Binding::Pair => "Pair",
+            Binding::Repeated => "Repeated",
+            Binding::Singles => "Singles",
             _ => "Direct",
         },
     }

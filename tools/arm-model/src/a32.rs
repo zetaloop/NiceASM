@@ -193,7 +193,7 @@ pub fn generate(rows: &[Row]) -> String {
         method(
             "binding(self)->Binding",
             "Binding::Direct",
-            (b != "Direct").then(|| format!("Binding::{b}")),
+            (b != crate::a32_ops::Binding::Direct).then(|| format!("Binding::{b:?}")),
         );
         method(
             "expansion(self)->Option<Expansion>",

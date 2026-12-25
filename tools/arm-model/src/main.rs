@@ -4,6 +4,7 @@ mod a32_ops;
 mod a32_slots;
 mod a32_vector;
 mod a64;
+mod access;
 mod alias_gen;
 mod constrained;
 mod controls;
@@ -43,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(dir.join("mod.rs"), a64::generate(&codes))?;
     let rows = a32_ops::rows(&forms, &doc["assembly_rules"]);
     let a32 = a32_ops::generate(&rows)
+        + &access::generate(&rows)
         + &system::coprocessors(&registers, &forms)
         + &coprocessor::generate(&rows, &registers, &doc["assembly_rules"]);
     let out = dest.join("aarch32/generated");
