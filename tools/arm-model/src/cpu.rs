@@ -131,7 +131,27 @@ struct Parameter {
     constraints: Vec<Value>,
 }
 
-pub fn generate(doc: &Features) -> String {
+pub fn cpu_feature(name: &str) -> bool {
+    !matches!(name, "FEAT_GICv3" | "FEAT_GICv3_NMI")
+}
+// A condition may refer to a capability with no dependency declaration in Features.json.
+fn inputs<'a>(x: &'a Value, names: &mut Set<'a>) {
+    match x["_type"].as_str() {
+        Some("AST.BinaryOp") => {
+            inputs(&x["left"], names);
+            inputs(&x["right"], names)
+        }
+        Some("AST.UnaryOp") => inputs(&x["expr"], names),
+        Some("AST.Function") if x["name"] == "IsFeatureImplemented" => {
+            let name = x["arguments"][0]["value"].as_str().unwrap();
+            if cpu_feature(name) {
+                names.insert(name);
+            }
+        }
+        _ => (),
+    }
+}
+pub fn generate<'a>(doc: &'a Features, conditions: impl Iterator<Item = &'a Value>) -> String {
     let params = &doc.parameters;
     let (features, versions) = params
         .iter()
@@ -142,6 +162,9 @@ pub fn generate(doc: &Features) -> String {
         versions,
         ..Default::default()
     };
+    for expr in conditions {
+        inputs(expr, &mut d.features)
+    }
     for c in params.iter().flat_map(|p| &p.constraints) {
         if c["op"] == "==>" || c["op"] == "<=>" {
             for given in alternatives(&c["left"], true) {

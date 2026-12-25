@@ -49,12 +49,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let features = serde_json::from_slice(&fs::read(source.join("Features.json"))?)?;
     let arm = dest.join("arm/generated");
     fs::create_dir_all(&arm)?;
-    fs::write(arm.join("mod.rs"), cpu::generate(&features))?;
     fs::copy(source.join("docs/notice.html"), arm.join("NOTICE.html"))?;
     let doc: Value = serde_json::from_slice(&fs::read(source.join("Instructions.json"))?)?;
     let forms = json::parse(&doc);
     let regs: Value = serde_json::from_slice(&fs::read(source.join("Registers.json"))?)?;
     let registers = system::Registers::new(&regs);
+    let conditions = forms
+        .iter()
+        .map(|f| f.condition)
+        .chain(registers.entries.values().flat_map(|&r| {
+            std::iter::once(r)
+                .chain(r["accessors"].as_array().into_iter().flatten())
+                .map(|x| &x["condition"])
+        }));
+    fs::write(arm.join("mod.rs"), cpu::generate(&features, conditions))?;
     let codes = a64::codes(&forms, &doc["assembly_rules"]);
     let mut layouts = layout::Layouts::default();
     let (floating, mut facts) = emit::floating(&codes, &registers);

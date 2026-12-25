@@ -126,9 +126,7 @@ impl Requirement {
             _ => {
                 let arg = x["arguments"][0]["value"].as_str().unwrap_or_default();
                 match x["name"].as_str() {
-                    Some("IsFeatureImplemented")
-                        if !matches!(arg, "FEAT_GICv3" | "FEAT_GICv3_NMI") =>
-                    {
+                    Some("IsFeatureImplemented") if crate::cpu::cpu_feature(arg) => {
                         Self::feature(arg)
                     }
                     Some("HaveEL") => Self::feature(arg),
