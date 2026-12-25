@@ -142,3 +142,57 @@ pub fn enumeration(ty: &str, names: &[String], a32: bool) -> String {
     write!(out,"pub fn all()->impl ExactSizeIterator<Item=Self>{{(0..{}).map(Self)}}{}pub const fn name(self)->&'static str{{Self::spelling_at(self.0 as usize)}}}}",names.len(),lookup(&labels,value)).unwrap();
     out
 }
+
+use crate::model::Encoding;
+pub fn dispatch<R: std::ops::Deref<Target = Encoding>>(
+    rows: &[&R],
+    held: u32,
+    arm: bool,
+    out: &mut String,
+    finish: &impl Fn(&R) -> String,
+) {
+    let common = rows.iter().fold(!held, |m, r| m & r.mask);
+    let mut groups = BTreeMap::<u32, Vec<&R>>::new();
+    for r in rows {
+        groups.entry(r.value & common).or_default().push(r)
+    }
+    if groups.len() > 1 {
+        out.push_str(&format!("match word&{common:#x}{{"));
+        for (bits, g) in groups {
+            out.push_str(&format!("{bits:#x}=>{{"));
+            dispatch(&g, held | common, arm, out, finish);
+            out.push_str("},");
+        }
+        out.push_str("_=>None}");
+        return;
+    }
+    for r in rows {
+        let mask = r.mask & !held;
+        let mut tests = vec![];
+        if mask == u32::MAX {
+            tests.push(format!("word=={:#x}", r.value))
+        } else if mask != 0 {
+            tests.push(format!("word&{mask:#x}=={:#x}", r.value & mask))
+        }
+        for &(m, v) in &r.excluded {
+            if !arm || (m, v) != (15 << 28, 15 << 28) {
+                tests.push(format!("word&{m:#x}!={v:#x}"))
+            }
+        }
+        let target = finish(r);
+        if tests.is_empty() {
+            out.push_str(&target);
+            return;
+        }
+        out.push_str(&format!("if {}{{return {target};}}", tests.join("&&")));
+    }
+    out.push_str("None")
+}
+
+pub fn variants<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    names
+        .into_iter()
+        .map(|n| format!("Self::{n}"))
+        .collect::<Vec<_>>()
+        .join("|")
+}

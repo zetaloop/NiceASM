@@ -4,11 +4,22 @@ pub struct Code<'a> {
     pub name: String,
     pub encoding: crate::model::Encoding,
 }
-pub fn codes<'a>(forms: &'a [Form]) -> Vec<Code<'a>> {
+impl std::ops::Deref for Code<'_> {
+    type Target = crate::model::Encoding;
+    fn deref(&self) -> &Self::Target {
+        &self.encoding
+    }
+}
+pub fn codes<'a>(forms: &'a [Form], rules: &serde_json::Value) -> Vec<Code<'a>> {
     let mut result = vec![];
     for form in forms.iter().filter(|f| f.isa == Isa::A64) {
         let name = form.name.to_ascii_uppercase();
-        let mut add = |name, encoding| {
+        let mut add = |name, mut encoding| {
+            let shapes = crate::shapes::arrangements(form, &encoding, rules);
+            for a in shapes.values() {
+                encoding.allow(&a.wire, |i| a.values[i as usize].is_some());
+            }
+            crate::allocation::constrain(form, &mut encoding);
             result.push(Code {
                 form,
                 name,
@@ -119,5 +130,5 @@ pub fn generate(rows: &[Code]) -> String {
         .unwrap()
     }
     write!(out,"];pub(super)static RELATIVE:[Relative;{}]=[{}];impl Code{{pub(super)fn relative(self)->Option<&'static Relative>{{const INDEX:[u8;{}]={positions:?};RELATIVE.get(INDEX[self.0 as usize]as usize)}}}}",rel.len(),rel.iter().map(|r|r.to_string()).collect::<Vec<_>>().join(","),rows.len()).unwrap();
-    out
+    out + &crate::allocation::generate(rows)
 }

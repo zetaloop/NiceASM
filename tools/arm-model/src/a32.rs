@@ -174,16 +174,6 @@ pub fn generate(rows: &[Row]) -> String {
             }
         };
         method(
-            "copied_source(self)->bool",
-            "false",
-            r.copied().then(|| "true".into()),
-        );
-        method(
-            "wide_suffix(self)->bool",
-            "false",
-            (matches!(f.group, "cps" | "hints") && f.suffix.contains(&"W")).then(|| "true".into()),
-        );
-        method(
             "reserved(self)->u32",
             "0",
             (r.should != 0).then(|| format!("{:#x}", r.should)),
@@ -256,6 +246,25 @@ pub fn generate(rows: &[Row]) -> String {
         out.push('}')
     }
     out.push_str("_=>unreachable!(),}}impl Code{pub(super)fn relative(self)->Option<&'static Relative>{RELATIVES.get(usize::from(self.form().transform.wrapping_sub(1)))}");
+    for (name, selected) in [
+        (
+            "copied_source",
+            rows.iter().filter(|r| r.copied()).collect::<Vec<_>>(),
+        ),
+        (
+            "wide_suffix",
+            rows.iter()
+                .filter(|r| matches!(r.form.group, "cps" | "hints") && r.form.suffix.contains(&"W"))
+                .collect(),
+        ),
+    ] {
+        let cases = crate::output::variants(selected.iter().map(|r| r.name.as_str()));
+        write!(
+            out,
+            "pub(super)fn {name}(self)->bool{{matches!(self,{cases})}}"
+        )
+        .unwrap()
+    }
     for ((sig, default), arms) in methods {
         writeln!(
             out,

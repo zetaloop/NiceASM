@@ -37,17 +37,7 @@ pub fn outside_it(node: &Value) -> Option<&str> {
     result
 }
 fn size(s: &str) -> Option<u8> {
-    match s
-        .trim_start_matches('.')
-        .trim_start_matches(|c: char| c.is_ascii_digit())
-        .trim_end_matches(['[', '-'])
-    {
-        "B" => Some(1),
-        "H" => Some(2),
-        "S" => Some(4),
-        "D" => Some(8),
-        _ => None,
-    }
+    crate::shapes::Arrangement::parse(s).map(|a| a.bytes)
 }
 fn element(rules: &Value, id: &str) -> Option<u8> {
     let rule = &rules[id];

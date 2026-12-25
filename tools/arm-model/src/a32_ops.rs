@@ -2,7 +2,7 @@ use crate::a32_slots::{Slot, Writeback};
 use crate::model::{Form, Isa, Part};
 use crate::{a32_slots as slots, a32_vector as vector};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 pub type Row<'a> = crate::model::Row<'a, Slot>;
 pub fn rows<'a>(forms: &'a [Form], rules: &Value) -> Vec<Row<'a>> {
     let mut rows = vec![];
@@ -152,40 +152,7 @@ pub fn identify(rows: &[Row]) -> String {
     out
 }
 fn dispatch(rows: &[&Row], held: u32, arm: bool, out: &mut String) {
-    let common = rows.iter().fold(!held, |m, r| m & r.mask);
-    let mut groups = BTreeMap::<u32, Vec<&Row>>::new();
-    for r in rows {
-        groups.entry(r.value & common).or_default().push(r)
-    }
-    if groups.len() > 1 {
-        out.push_str(&format!("match word&{common:#x}{{"));
-        for (bits, g) in groups {
-            out.push_str(&format!("{bits:#x}=>{{"));
-            dispatch(&g, held | common, arm, out);
-            out.push_str("},");
-        }
-        out.push_str("_=>None}");
-        return;
-    }
-    for r in rows {
-        let mask = r.mask & !held;
-        let mut tests = vec![];
-        if mask != 0 {
-            tests.push(format!("word&{mask:#x}=={:#x}", r.value & mask))
-        }
-        for &(m, v) in &r.excluded {
-            if !arm || (m, v) != (15 << 28, 15 << 28) {
-                tests.push(format!("word&{m:#x}!={v:#x}"))
-            }
-        }
-        let target = format!("Some(Code::{})", r.name);
-        if tests.is_empty() {
-            out.push_str(&target);
-            return;
-        }
-        out.push_str(&format!("if {}{{return {target};}}", tests.join("&&")));
-    }
-    out.push_str("None")
+    crate::output::dispatch(rows, held, arm, out, &|r| format!("Some(Code::{})", r.name))
 }
 use crate::output::{enumeration, intern};
 use std::{collections::BTreeSet, fmt::Write};

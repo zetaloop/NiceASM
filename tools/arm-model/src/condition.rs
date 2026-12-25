@@ -12,32 +12,33 @@ impl Form<'_> {
                 self.condition(l, out);
                 self.condition(r, out)
             }
-            "AST.BinaryOp" if x["op"] == "!=" => out.push(self.test(x)),
-            "AST.UnaryOp" if x["op"] == "!" => {
-                let t = &x["expr"];
-                if t["op"] == "IN" {
-                    for v in t["right"]["values"].as_array().unwrap() {
-                        out.push(pattern(
-                            self.pos(t["left"]["value"].as_str().unwrap()),
-                            digits(v),
-                        ))
-                    }
-                } else {
-                    out.push(self.test(t))
-                }
-            }
+            "AST.BinaryOp" if x["op"] == "!=" => out.extend(self.patterns(x)),
+            "AST.BinaryOp" if x["op"] == "||" => {}
+            "AST.UnaryOp" if x["op"] == "!" => out.extend(self.patterns(&x["expr"])),
             // VMOVL's three permitted high bits are fixed by the element-size projection.
             "AST.BinaryOp" if x["op"] == "IN" && l["value"] == "imm3H" => {}
             _ => panic!("{}: {x}", self.name),
         }
     }
-    fn test(&self, x: &Value) -> Span {
+    fn patterns(&self, x: &Value) -> Vec<Span> {
         let l = &x["left"];
         let r = &x["right"];
         if x["op"] == "&&" {
-            let (a, b) = self.test(l);
-            let (c, d) = self.test(r);
-            return (a | c, b | d);
+            let right = self.patterns(r);
+            return self
+                .patterns(l)
+                .into_iter()
+                .flat_map(|(a, b)| right.iter().map(move |&(c, d)| (a | c, b | d)))
+                .collect();
+        }
+        if x["op"] == "IN" {
+            let pos = self.pos(l["value"].as_str().unwrap());
+            return r["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| pattern(pos, digits(v)))
+                .collect();
         }
         assert!(x["op"] == "==" || x["op"] == "!=");
         let pos = if l["_type"] == "AST.SquareOp" {
@@ -46,6 +47,6 @@ impl Form<'_> {
         } else {
             self.pos(l["value"].as_str().unwrap())
         };
-        pattern(pos, digits(r))
+        vec![pattern(pos, digits(r))]
     }
 }
