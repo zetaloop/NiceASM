@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     report(
         "AArch64",
         Instant::now(),
-        aarch64::generate(&forms, rules, json::primary(&doc), &registers, dest)?,
+        aarch64::generate(&forms, rules, &registers, dest)?,
     );
     Ok(())
 }

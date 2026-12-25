@@ -93,7 +93,7 @@ pub fn constrain(f: &Form, e: &mut Encoding) {
 }
 
 use super::encoding::Code;
-use crate::output::{Arms, dispatch};
+use crate::output::{Arms, dispatch, groups};
 use std::{borrow::Cow, fmt::Write};
 
 fn unpredictable(f: &Form) -> Option<String> {
@@ -248,7 +248,7 @@ fn expand<'a>(mut row: Code<'a>, out: &mut Vec<Cow<'a, Code<'a>>>) {
     out.push(Cow::Owned(row))
 }
 
-pub fn generate(codes: &[Code], primary: crate::model::Field) -> String {
+pub fn generate(codes: &[Code]) -> String {
     let mut out = String::new();
     let mut rows: Vec<_> = codes.iter().collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.mask.count_ones()));
@@ -333,29 +333,31 @@ pub fn generate(codes: &[Code], primary: crate::model::Field) -> String {
         }
     }
     let mut functions = String::new();
-    let op = primary.mask();
-    write!(out, "match word&{op:#x}{{").unwrap();
-    for page in 0..1u32 << primary.width {
-        // B and BL use the low bit of op1 as part of the displacement.
-        let value = page << primary.start;
-        let page_rows: Vec<_> = patterns
-            .iter()
-            .map(Cow::as_ref)
-            .filter(|r| (r.value ^ value) & r.mask & op == 0)
-            .collect();
-        if page_rows.is_empty() {
+    // The top ten bits include the load/store addressing modes and SIMD element sizes.
+    const SHIFT: u32 = 32 - 10;
+    write!(out, "match word>>{SHIFT}{{").unwrap();
+    let mut pending = vec![patterns.iter().map(Cow::as_ref).collect::<Vec<_>>()];
+    while let Some(rows) = pending.pop() {
+        let (mut mask, parts) = groups(&rows, (1 << SHIFT) - 1);
+        // A pair such as B/BL can share one jump target and select the code locally.
+        if rows.len() > 2 && parts.len() > 1 {
+            pending.extend(parts.into_values().rev());
             continue;
         }
-        let (mask, groups) = crate::output::groups(&page_rows, op);
-        write!(out, "{value:#x}=>match word&{mask:#x}{{").unwrap();
-        for (bits, rows) in groups {
-            let name = format!("decode_{:x}", value | bits);
-            write!(out, "{bits:#x}=>{name}(word),").unwrap();
-            write!(functions, "fn {name}(word:u32)->Option<(Code,u32)>{{").unwrap();
-            dispatch(&rows, op | mask, false, &mut functions, &result);
-            functions.push('}')
+        if let [a, b] = rows.as_slice() {
+            mask &= !(a.value ^ b.value);
         }
-        out.push_str("_=>None},");
+        let value = rows[0].value & mask;
+        let name = format!("decode_{value:x}");
+        // Range patterns send unrelated prefixes through a second decision tree.
+        for prefix in 0..=u32::MAX >> SHIFT {
+            if prefix << SHIFT & mask == value {
+                write!(out, "{prefix:#x}=>{name}(word),").unwrap()
+            }
+        }
+        write!(functions, "fn {name}(word:u32)->Option<(Code,u32)>{{").unwrap();
+        dispatch(&rows, mask, false, &mut functions, &result);
+        functions.push('}')
     }
     out + "_=>None}}" + &functions
 }

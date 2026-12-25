@@ -25,7 +25,6 @@ use std::{fs, io, path::Path};
 pub fn generate(
     forms: &[Form],
     rules: &Value,
-    primary: crate::model::Field,
     registers: &Registers,
     dest: &Path,
 ) -> io::Result<(usize, usize)> {
@@ -62,7 +61,7 @@ pub fn generate(
             + &aliases
             + &syntax::generate(&codes, &mut layouts)
             + &layouts.tables()
-            + &allocation::generate(&codes, primary)
+            + &allocation::generate(&codes)
             + &format!(
                 "pub(super)const NEP:u32={};",
                 registers.fields("AArch64", "FPCR")["NEP"].trailing_zeros()

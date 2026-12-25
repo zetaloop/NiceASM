@@ -96,25 +96,6 @@ pub fn pattern(pos: u32, bits: &str) -> Span {
     (mask << pos, value << pos)
 }
 
-pub fn primary(doc: &Value) -> Field {
-    let a64 = doc["instructions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|set| set["name"] == "A64")
-        .unwrap();
-    let op = a64["encoding"]["values"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|v| v["name"] == "op1")
-        .unwrap();
-    Field {
-        start: number(&op["range"]["start"]) as u8,
-        width: number(&op["range"]["width"]) as u8,
-        value: None,
-    }
-}
 pub fn parse(doc: &Value) -> Vec<Form<'_>> {
     fn walk<'a>(set: &'a Value, rules: &'a Value, isa: Isa, forms: &mut Vec<Form<'a>>) {
         let group = set["name"].as_str().unwrap();
