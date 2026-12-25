@@ -154,7 +154,7 @@ impl Requirement {
             .and(extent(a, index))
     }
 }
-fn extent(a: &Value, index: usize) -> Requirement {
+pub fn extent(a: &Value, index: usize) -> Requirement {
     use Requirement as R;
     if a["indexes"].is_null() {
         return R::yes();

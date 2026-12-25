@@ -27,6 +27,7 @@ mod matrix;
 mod model;
 mod output;
 mod requirements;
+mod roles;
 mod rules;
 mod shapes;
 mod spelling;
@@ -60,7 +61,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (transfers, vector) = transfer::generate(&codes, &bank, &mut layouts);
     let fields = codes.iter().map(general::General::new).collect::<Vec<_>>();
     let (stack, regs) = general::generate(&codes, &fields, &mut layouts);
-    let fp = access + &regs + &vector + &floating + &lanes::generate(&codes, &mut layouts);
+    let fp = access
+        + &roles::generate(&bank, &registers)
+        + &regs
+        + &vector
+        + &floating
+        + &lanes::generate(&codes, &mut layouts);
     let dir = dest.join("aarch64/generated");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("registers.rs"), fp)?;
