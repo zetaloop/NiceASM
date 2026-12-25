@@ -376,7 +376,9 @@ pub(in crate::aarch64) enum Rule {
     CompareTotal,
     CompareMagnitude,
     ToFixed,
-    FromFixed,
+    FromFixed {
+        rounds_to_normal: bool,
+    },
     Round,
 }
 
@@ -406,7 +408,7 @@ impl Controls {
             return Self::default();
         }
         let mut c = Self {
-            kind: Rule::FromFixed,
+            kind: Rule::Fixed,
             read: ROUNDING,
             conditional: IXE,
             status: IXC,
@@ -421,6 +423,10 @@ impl Controls {
                 c.status |= OFC;
             }
             if frac > 14 {
+                // Just below the smallest normal, unbounded binary16 spacing is 2^-25.
+                c.kind = Rule::FromFixed {
+                    rounds_to_normal: frac > 25,
+                };
                 c.read |= FZ16;
                 c.conditional |= AH | UFE;
                 if frac > 24 {
@@ -477,18 +483,15 @@ impl Controls {
                     }
                 }
             }
-            FromFixed => {
-                if self.read & FZ16 != 0 {
-                    match get(FZ16) {
-                        Some(true) => {
-                            self.conditional &= !UFE;
-                            direct |= UFC;
-                        }
-                        Some(false) => self.conditional &= !AH,
-                        None => direct |= UFC,
-                    }
+            FromFixed { rounds_to_normal } => match get(FZ16) {
+                Some(true) => {
+                    self.conditional &= !UFE;
+                    direct |= UFC;
                 }
-            }
+                Some(false) if !rounds_to_normal => self.conditional &= !AH,
+                Some(false) => (),
+                None => direct |= UFC,
+            },
             Compare | ToFixed | Round => {
                 if self.read & FZ16 != 0 {
                     // Every finite binary16 input is an integer multiple of 2^-24.
