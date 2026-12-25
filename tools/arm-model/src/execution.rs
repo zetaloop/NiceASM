@@ -480,7 +480,11 @@ fn execution(r: &Code, fp: bool) -> String {
     }
     props.join(",")
 }
-pub fn generate(rows: &[Code], layouts: &mut Layouts, fp: &[bool]) -> (String, String) {
+pub fn generate(
+    rows: &[Code],
+    layouts: &mut Layouts,
+    facts: &mut [crate::plans::Facts],
+) -> (String, String) {
     let mut state = Arms::default();
     let mut barrier = Arms::default();
     let mut flags = Arms::default();
@@ -491,7 +495,8 @@ pub fn generate(rows: &[Code], layouts: &mut Layouts, fp: &[bool]) -> (String, S
     let mut bits = vec![0u64; rows.len().div_ceil(64)];
     for (i, r) in rows.iter().enumerate() {
         let name = &r.name;
-        let path = execution(r, fp[i]);
+        let info = &mut facts[i];
+        let path = execution(r, info.product || info.floating.is_some());
         if !path.is_empty() {
             execution_rules.add(name, format!("Execution{{{path},..Execution::default()}}"))
         }
@@ -502,12 +507,14 @@ pub fn generate(rows: &[Code], layouts: &mut Layouts, fp: &[bool]) -> (String, S
             barrier.add(name, format!("Action::{act}"))
         }
         if let Some(choice) = r.choice(layouts) {
+            info.choice = true;
             choices.add(name, choice)
         }
         let nzcv = r.flags(layouts);
         if nzcv.is_some() || r.mops().is_some() {
             bits[i / 64] |= 1 << (i % 64)
         }
+        info.control = r.pc().is_some() || r.mops().is_some() || nzcv.is_some() && !info.choice;
         if let Some((first, write)) = r.pc() {
             let rule = nzcv.as_deref().unwrap_or("F::default()");
             let taken = r.taken(layouts);

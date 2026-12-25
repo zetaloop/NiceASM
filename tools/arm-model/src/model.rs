@@ -233,7 +233,7 @@ pub enum Operation {
     Suppressed,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Sign {
     Full,
     Magnitude,

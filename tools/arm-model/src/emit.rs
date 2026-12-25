@@ -306,7 +306,10 @@ impl Fp<'_> {
     }
 }
 
-pub fn floating(codes: &[crate::a64::Code], registers: &Registers) -> (String, Vec<bool>) {
+pub fn floating(
+    codes: &[crate::a64::Code],
+    registers: &Registers,
+) -> (String, Vec<crate::plans::Facts>) {
     let mut uses = Vec::with_capacity(codes.len());
     let fp = Fp {
         control: registers.fields("AArch64", "FPCR"),
@@ -367,10 +370,13 @@ pub fn floating(codes: &[crate::a64::Code], registers: &Registers) -> (String, V
     for r in codes {
         let f = r.form;
         if let Some(p) = float::product(f) {
-            uses.push(true);
+            uses.push(crate::plans::Facts {
+                product: true,
+                ..Default::default()
+            });
             products.add(&r.name, format!("Product::{}", product(p)))
         } else if let Some(op) = float::floating(f) {
-            uses.push(true);
+            let mut merge = None;
             if let Some(source) = op.source {
                 let key = match source {
                     model::MergeSource::Destination | model::MergeSource::Accumulator => "Rd",
@@ -387,11 +393,20 @@ pub fn floating(codes: &[crate::a64::Code], registers: &Registers) -> (String, V
                     "{} missing {key}",
                     f.name
                 );
+                merge = Some((
+                    field.start,
+                    matches!(source, model::MergeSource::Accumulator),
+                    op.sign,
+                ));
                 merges += 1;
             }
+            uses.push(crate::plans::Facts {
+                floating: Some(merge),
+                ..Default::default()
+            });
             cases.add(&r.name, fp.floating(f, op))
         } else {
-            uses.push(false)
+            uses.push(crate::plans::Facts::default())
         }
     }
     println!("A64: {merges} scalar merges");

@@ -26,10 +26,12 @@ mod layout;
 mod matrix;
 mod model;
 mod output;
+mod plans;
 mod requirements;
 mod roles;
 mod rules;
 mod shapes;
+mod simd;
 mod spelling;
 mod syntax;
 mod system;
@@ -55,8 +57,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let registers = system::Registers::new(&regs);
     let codes = a64::codes(&forms, &doc["assembly_rules"]);
     let mut layouts = layout::Layouts::default();
-    let (floating, fp) = emit::floating(&codes, &registers);
-    let (exec, access) = execution::generate(&codes, &mut layouts, &fp);
+    let (floating, mut facts) = emit::floating(&codes, &registers);
+    let (exec, access) = execution::generate(&codes, &mut layouts, &mut facts);
     let bank = bank::Bank::new(&registers, &codes, &doc["assembly_rules"]);
     let (transfers, vector) = transfer::generate(&codes, &bank, &mut layouts);
     let fields = codes.iter().map(general::General::new).collect::<Vec<_>>();
@@ -66,6 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         + &regs
         + &vector
         + &floating
+        + &plans::generate(&codes, &fields, &facts)
         + &lanes::generate(&codes, &mut layouts);
     let dir = dest.join("aarch64/generated");
     fs::create_dir_all(&dir)?;
