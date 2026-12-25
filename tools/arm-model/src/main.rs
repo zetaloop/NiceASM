@@ -18,6 +18,7 @@ mod cpu;
 mod emit;
 mod execution;
 mod float;
+mod general;
 mod hardware;
 mod json;
 mod lanes;
@@ -57,7 +58,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (exec, access) = execution::generate(&codes, &mut layouts, &fp);
     let bank = bank::Bank::new(&registers, &codes, &doc["assembly_rules"]);
     let (transfers, vector) = transfer::generate(&codes, &bank, &mut layouts);
-    let fp = access + &vector + &floating + &lanes::generate(&codes, &mut layouts);
+    let fields = codes.iter().map(general::General::new).collect::<Vec<_>>();
+    let (stack, regs) = general::generate(&codes, &fields, &mut layouts);
+    let fp = access + &regs + &vector + &floating + &lanes::generate(&codes, &mut layouts);
     let dir = dest.join("aarch64/generated");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("registers.rs"), fp)?;
@@ -74,6 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "pub(super)const NEP:u32={};",
                 registers.fields("AArch64", "FPCR")["NEP"].trailing_zeros()
             )
+            + &stack
             + &exec
             + &transfers
             + &system::sync(&registers, false),
