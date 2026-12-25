@@ -7,7 +7,7 @@ pub struct Registers<'a> {
     arrays: BTreeMap<String, &'a Value>,
     pub entries: BTreeMap<(&'a str, &'a str), &'a Value>,
 }
-pub fn mask(field: &Value) -> u64 {
+pub fn mask(field: &Value) -> u128 {
     field["rangeset"]
         .as_array()
         .unwrap()
@@ -15,8 +15,8 @@ pub fn mask(field: &Value) -> u64 {
         .fold(0, |m, p| {
             let n = p["width"].as_u64().unwrap();
             let start = p["start"].as_u64().unwrap();
-            assert!(n + start <= 64);
-            m | ((u64::MAX >> (64 - n)) << start)
+            assert!(n + start <= 128);
+            m | ((u128::MAX >> (128 - n)) << start)
         })
 }
 impl<'a> Registers<'a> {
@@ -66,7 +66,7 @@ impl<'a> Registers<'a> {
         let mut fields = vec![];
         visit_fields(reg, &mut |x, bits, condition| {
             if let Some(name) = x["name"].as_str() {
-                fields.push((name, bits, condition))
+                fields.push((name, bits.try_into().unwrap(), condition))
             }
         });
         fields
@@ -74,8 +74,8 @@ impl<'a> Registers<'a> {
 }
 
 // A nested field numbers bits locally. Its parent can occupy several disjoint ranges.
-fn scatter(value: u64, mut parent: u64) -> u64 {
-    if parent == u64::MAX {
+fn scatter(value: u128, mut parent: u128) -> u128 {
+    if parent == u128::MAX {
         return value;
     }
     let mut bits = 0;
@@ -91,12 +91,15 @@ fn scatter(value: u64, mut parent: u64) -> u64 {
     }
     bits
 }
-fn visit_fields<'a>(reg: &'a Value, visit: &mut impl FnMut(&'a Value, u64, Option<&'a Value>)) {
+pub fn visit_fields<'a>(
+    reg: &'a Value,
+    visit: &mut impl FnMut(&'a Value, u128, Option<&'a Value>),
+) {
     fn walk<'a>(
         x: &'a Value,
-        parent: u64,
+        parent: u128,
         condition: Option<&'a Value>,
-        visit: &mut impl FnMut(&'a Value, u64, Option<&'a Value>),
+        visit: &mut impl FnMut(&'a Value, u128, Option<&'a Value>),
     ) {
         if x["bitfields"].is_object() {
             walk(&x["bitfields"], parent, condition, visit)
@@ -127,10 +130,10 @@ fn visit_fields<'a>(reg: &'a Value, visit: &mut impl FnMut(&'a Value, u64, Optio
     }
     if let Some(sets) = reg["fieldsets"].as_array() {
         for field in sets.iter().flat_map(|s| s["values"].as_array().unwrap()) {
-            walk(field, u64::MAX, None, visit)
+            walk(field, u128::MAX, None, visit)
         }
     } else {
-        walk(reg, u64::MAX, None, visit)
+        walk(reg, u128::MAX, None, visit)
     }
 }
 
@@ -255,6 +258,10 @@ pub fn selectors(
             if let Some(k) = a["index_variable"].as_str() {
                 name = name.replace(&format!("<{k}>"), &i.to_string())
             }
+            if name.contains('<') {
+                assert!(name.starts_with('S'));
+                continue;
+            }
             let mut raw = 0;
             for (&k, &n) in fields.iter().zip(widths) {
                 let part = bits(&e["encodings"][k], i);
@@ -312,5 +319,5 @@ pub fn defined(reg: &Value) -> u64 {
             result |= bits
         }
     });
-    result
+    result.try_into().unwrap()
 }

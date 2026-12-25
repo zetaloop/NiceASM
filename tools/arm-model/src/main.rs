@@ -8,6 +8,8 @@ mod access;
 mod address;
 mod alias_gen;
 mod allocation;
+mod bank;
+mod bindings;
 mod condition;
 mod constrained;
 mod controls;
@@ -15,6 +17,7 @@ mod coprocessor;
 mod cpu;
 mod emit;
 mod float;
+mod hardware;
 mod json;
 mod layout;
 mod matrix;
@@ -50,7 +53,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = dest.join("aarch64/generated");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("registers.rs"), fp)?;
-    fs::write(dir.join("mod.rs"), a64::generate(&codes))?;
+    let bank = bank::Bank::new(&registers, &codes, &doc["assembly_rules"]);
+    fs::write(dir.join("system.rs"), bank.emit())?;
+    fs::write(
+        dir.join("requirements.rs"),
+        hardware::generate(&codes, &bank, &registers),
+    )?;
+    fs::write(
+        dir.join("mod.rs"),
+        "pub(super)mod system;pub(super)mod registers;pub(super)mod requirements;".to_owned()
+            + &a64::generate(&codes)
+            + &system::sync(&registers, false),
+    )?;
     let rows = a32_ops::rows(&forms, &doc["assembly_rules"]);
     let a32 = a32_ops::generate(&rows)
         + &access::generate(&rows)
