@@ -28,7 +28,7 @@ pub fn generate(
     primary: crate::model::Field,
     registers: &Registers,
     dest: &Path,
-) -> io::Result<()> {
+) -> io::Result<(usize, usize)> {
     let codes = encoding::codes(forms, rules);
     let mut layouts = layout::Layouts::default();
     let (floating, mut facts) = float::generate(&codes, registers);
@@ -52,10 +52,17 @@ pub fn generate(
         dir.join("requirements.rs"),
         hardware::generate(&codes, &bank, registers),
     )?;
+    let slots = layout::generate(&codes, &mut layouts);
+    let (aliases, mnemonics) = alias::generate(&codes, &mut layouts);
     fs::write(
         dir.join("mod.rs"),
         "pub(super)mod system;pub(super)mod registers;pub(super)mod requirements;".to_owned()
-            + &encoding::generate(&codes, &mut layouts, primary)
+            + &encoding::generate(&codes)
+            + &slots
+            + &aliases
+            + &syntax::generate(&codes, &mut layouts)
+            + &layouts.tables()
+            + &allocation::generate(&codes, primary)
             + &format!(
                 "pub(super)const NEP:u32={};",
                 registers.fields("AArch64", "FPCR")["NEP"].trailing_zeros()
@@ -65,6 +72,5 @@ pub fn generate(
             + &transfers
             + &crate::system::sync(registers, false),
     )?;
-    println!("AArch64: {} encodings", codes.len());
-    Ok(())
+    Ok((codes.len(), mnemonics))
 }

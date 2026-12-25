@@ -478,7 +478,7 @@ fn braces(rows: &[Row]) -> String {
     write!(out,"#[cfg(feature=\"alloc\")]impl Mnemonic{{#[doc(hidden)]pub const fn list_at(self,index:usize)->bool{{matches!((self,index),{})}} pub(super)const fn structure(self)->bool{{matches!(self,Self::{})}}}}",patterns.join("|"),structures.into_iter().collect::<Vec<_>>().join("|Self::")).unwrap();
     out
 }
-pub fn generate(rows: &[Row]) -> String {
+pub fn generate(rows: &[Row]) -> (String, usize) {
     let mut out = String::from("use super::*;");
     out += &braces(rows);
     let (mnemonics, aliases) = super::alias::generate(rows);
@@ -496,5 +496,5 @@ pub fn generate(rows: &[Row]) -> String {
     layout(rows, &mut out);
     out += &aliases;
     out += &identify(rows);
-    out + &super::execution::generate(rows)
+    (out + &super::execution::generate(rows), mnemonics.len())
 }

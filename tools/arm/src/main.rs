@@ -10,7 +10,7 @@ mod system;
 mod trace;
 
 use serde_json::Value;
-use std::{env, fs, path::Path};
+use std::{env, fs, path::Path, time::Instant};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
@@ -32,7 +32,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .chain(registers.conditions());
     fs::write(arm.join("mod.rs"), cpu::generate(&features, conditions))?;
     let rules = &doc["assembly_rules"];
-    aarch32::generate(&forms, rules, &registers, dest)?;
-    aarch64::generate(&forms, rules, json::primary(&doc), &registers, dest)?;
+    let report = |isa: &str, start: Instant, (codes, names): (usize, usize)| {
+        println!(
+            "  {isa:<10}{codes:4} encodings    {names:4} mnemonics    {:.2}s",
+            start.elapsed().as_secs_f64()
+        );
+    };
+    report(
+        "AArch32",
+        Instant::now(),
+        aarch32::generate(&forms, rules, &registers, dest)?,
+    );
+    report(
+        "AArch64",
+        Instant::now(),
+        aarch64::generate(&forms, rules, json::primary(&doc), &registers, dest)?,
+    );
     Ok(())
 }

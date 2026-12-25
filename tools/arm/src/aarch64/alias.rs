@@ -647,7 +647,7 @@ fn candidates(mut all: Choices, names: &[String]) -> String {
     }
     out + "_=>unreachable!(),}}"
 }
-pub fn generate(rows: &[Code], layouts: &mut Layouts) -> String {
+pub fn generate(rows: &[Code], layouts: &mut Layouts) -> (String, usize) {
     let mut all = Choices::new();
     let mut names = BTreeSet::new();
     let mut targets = BTreeSet::new();
@@ -800,5 +800,5 @@ pub fn generate(rows: &[Code], layouts: &mut Layouts) -> String {
     }
     write!(out,"];pub(super)static MNEMONICS:[Mnemonic;{}]=[{labels}];impl Spelling{{#[inline]pub(super)fn operands(self)->&'static[u16]{{static OPS:[(u8,[u16;{width}]);{}]=[{operands}];let(n,row)=&OPS[self.0 as usize];&row[..*n as usize]}}}}",spells.len(),spells.len()).unwrap();
     write!(out,"pub(super)static ALIAS_CODES:[u64;{}]={flags:?};pub(super)fn preferred(inst:&Instruction)->Spelling{{let bits=inst.fields;match inst.code{{{preferred}_=>Spelling(inst.code.0)}}}}",flags.len()).unwrap();
-    out + &candidates(all, &names)
+    (out + &candidates(all, &names), names.len())
 }

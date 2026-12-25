@@ -196,7 +196,7 @@ impl Layouts {
         };
         format!("{}.read(inst.fields)", self.address(a))
     }
-    fn tables(mut self) -> String {
+    pub fn tables(mut self) -> String {
         let mut out = String::new();
         for (i, v) in self.vectors.iter().enumerate() {
             let e = id(&mut self.elements, &v.elements);
@@ -269,7 +269,5 @@ pub fn generate(rows: &[Code], layouts: &mut Layouts) -> String {
         out.push_str("],")
     }
     out.push_str("];SLOTS[INDEX[self.0 as usize]as usize]}}");
-    out + &super::alias::generate(rows, layouts)
-        + &super::syntax::generate(rows, layouts)
-        + &std::mem::take(layouts).tables()
+    out
 }

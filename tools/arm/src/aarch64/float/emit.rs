@@ -218,7 +218,6 @@ pub fn generate(
     .unwrap();
     let mut products = crate::output::Arms::default();
     let mut cases = crate::output::Arms::default();
-    let mut merges = 0;
     for r in codes {
         let f = r.form;
         let mut facts = Facts::default();
@@ -242,7 +241,6 @@ pub fn generate(
                     "{} missing {key}",
                     f.name
                 );
-                merges += 1;
                 Float::Merge {
                     shift: field.start,
                     accumulator: matches!(source, MergeSource::Accumulator),
@@ -255,7 +253,6 @@ pub fn generate(
         }
         uses.push(facts)
     }
-    println!("A64: {merges} scalar merges");
     write!(out,"pub(in crate::aarch64)fn product(code:Code)->Product{{match code{{{}_=>Product::Integer,}}}}pub(in crate::aarch64)fn floating(inst:&Instruction)->Option<Floating>{{let word=inst.fields;Some(match inst.code(){{{}_=>return None,}})}}",products.emit("Code"),cases.emit("Code")).unwrap();
     (out, uses)
 }

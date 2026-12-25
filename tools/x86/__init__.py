@@ -187,7 +187,7 @@ def write_tables(
     fields: dict,
     cpuid: Path,
     output: Path,
-) -> None:
+) -> tuple[int, int]:
     registers = sorted(
         agi.regs_info, key=lambda reg: (reg.rtype != "INVALID", reg.rtype, reg.ordinal)
     )
@@ -727,16 +727,16 @@ def write_tables(
         ]
     )
     (output / "mod.rs").write_text("\n".join(text))
-    print(f"Generated {len(codes)} instruction forms and {len(registers)} registers")
+    return len(codes), len(mnemonics) - 1
 
 
-def generate(source: Path, mbuild: Path, output: Path) -> None:
+def generate(source: Path, mbuild: Path, output: Path) -> tuple[int, int]:
     sys.path[:0] = [str(source / "pysrc"), str(mbuild)]
     with tempfile.TemporaryDirectory(prefix="niceasm-") as temporary:
         agi = load(source, Path(temporary))
         encodings = Encodings.read(agi)
         codes, variants, specs, fields = definitions(agi, encodings)
-        write_tables(
+        return write_tables(
             agi,
             encodings,
             codes,

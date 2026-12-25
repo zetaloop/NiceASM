@@ -12,15 +12,20 @@ use crate::{model::Form, system::Registers};
 use serde_json::Value;
 use std::{fs, io, path::Path};
 
-pub fn generate(forms: &[Form], rules: &Value, regs: &Registers, dest: &Path) -> io::Result<()> {
+pub fn generate(
+    forms: &[Form],
+    rules: &Value,
+    regs: &Registers,
+    dest: &Path,
+) -> io::Result<(usize, usize)> {
     let rows = encoding::rows(forms, rules);
-    let source = encoding::generate(&rows)
+    let (encoding, mnemonics) = encoding::generate(&rows);
+    let source = encoding
         + &registers::generate(&rows)
         + &system::coprocessors(regs, forms)
         + &system::generate(&rows, regs, rules);
     let dir = dest.join("aarch32/generated");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("mod.rs"), source)?;
-    println!("AArch32: {} encodings", rows.len());
-    Ok(())
+    Ok((rows.len(), mnemonics))
 }

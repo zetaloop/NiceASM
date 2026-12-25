@@ -86,11 +86,7 @@ impl std::fmt::Display for Relative {
         )
     }
 }
-pub fn generate(
-    rows: &[Code],
-    layouts: &mut super::layout::Layouts,
-    primary: crate::model::Field,
-) -> String {
+pub fn generate(rows: &[Code]) -> String {
     use crate::output::{enumeration, intern};
     use std::fmt::Write;
     let mut out = String::from(
@@ -131,5 +127,5 @@ pub fn generate(
         .unwrap()
     }
     write!(out,"];pub(super)static RELATIVE:[Relative;{}]=[{}];impl Code{{pub(super)fn relative(self)->Option<&'static Relative>{{const INDEX:[u8;{}]={positions:?};RELATIVE.get(INDEX[self.0 as usize]as usize)}}}}",rel.len(),rel.iter().map(|r|r.to_string()).collect::<Vec<_>>().join(","),rows.len()).unwrap();
-    out + &super::layout::generate(rows, layouts) + &super::allocation::generate(rows, primary)
+    out
 }
