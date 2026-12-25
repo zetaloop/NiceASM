@@ -113,7 +113,7 @@ subprocess.run(
         "--locked",
         "--release",
         "--manifest-path",
-        "tools/arm-model/Cargo.toml",
+        "tools/arm/Cargo.toml",
         "--",
         arm_source(cache, revisions["arm"]),
         "src",
