@@ -31,6 +31,7 @@ pub struct Pstate<'a> {
     pub required: Requirement,
 }
 pub struct Operation<'a> {
+    pub accessor: &'a Value,
     pub family: &'a str,
     pub name: &'a str,
     pub raw: usize,
@@ -172,6 +173,7 @@ impl<'a> Bank<'a> {
                         };
                         operations.push(Operation {
                             family: op,
+                            accessor: a,
                             raw,
                             name,
                             usage,

@@ -32,6 +32,7 @@ mod spelling;
 mod syntax;
 mod system;
 mod trace;
+mod transfer;
 mod vectors;
 use serde_json::Value;
 use std::{env, fs, path::Path};
@@ -54,11 +55,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut layouts = layout::Layouts::default();
     let (floating, fp) = emit::floating(&codes, &registers);
     let (exec, access) = execution::generate(&codes, &mut layouts, &fp);
-    let fp = access + &floating + &lanes::generate(&codes, &mut layouts);
+    let bank = bank::Bank::new(&registers, &codes, &doc["assembly_rules"]);
+    let (transfers, vector) = transfer::generate(&codes, &bank, &mut layouts);
+    let fp = access + &vector + &floating + &lanes::generate(&codes, &mut layouts);
     let dir = dest.join("aarch64/generated");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("registers.rs"), fp)?;
-    let bank = bank::Bank::new(&registers, &codes, &doc["assembly_rules"]);
     fs::write(dir.join("system.rs"), bank.emit())?;
     fs::write(
         dir.join("requirements.rs"),
@@ -68,7 +70,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dir.join("mod.rs"),
         "pub(super)mod system;pub(super)mod registers;pub(super)mod requirements;".to_owned()
             + &a64::generate(&codes, &mut layouts)
+            + &format!(
+                "pub(super)const NEP:u32={};",
+                registers.fields("AArch64", "FPCR")["NEP"].trailing_zeros()
+            )
             + &exec
+            + &transfers
             + &system::sync(&registers, false),
     )?;
     let rows = a32_ops::rows(&forms, &doc["assembly_rules"]);

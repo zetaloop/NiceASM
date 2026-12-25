@@ -10,7 +10,7 @@ impl Code<'_> {
             "compfault_regs" | "compfault_imm" | "testfault"
         ) || self.mnemonic == "FLT"
     }
-    fn transition(&self) -> Option<&'static str> {
+    pub fn transition(&self) -> Option<&'static str> {
         Some(match self.mnemonic.as_str() {
             "TENTER" => "Enter",
             "TEXIT" => "Exit",
@@ -27,7 +27,7 @@ impl Code<'_> {
     fn entry(&self) -> bool {
         matches!(self.mnemonic.as_str(), "SVC" | "HVC" | "SMC" | "BRK")
     }
-    fn gcs(&self) -> Option<&'static str> {
+    pub fn gcs(&self) -> Option<&'static str> {
         match self.form.group {
             "branch_reg" | "branch_imm" | "miscbranch" if self.mnemonic.starts_with("BL") => {
                 Some("Call")
