@@ -1,6 +1,22 @@
+mod a32;
+mod a32_json;
+mod a32_ops;
+mod a32_slots;
+mod a32_vector;
+mod a64;
+mod alias_gen;
+mod constrained;
+mod controls;
 mod cpu;
+mod emit;
+mod float;
+mod json;
+mod model;
+mod output;
+mod rules;
+mod system;
+use serde_json::Value;
 use std::{env, fs, path::Path};
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let source = args.next().expect("expected Arm source directory");
@@ -12,5 +28,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&arm)?;
     fs::write(arm.join("mod.rs"), cpu::generate(&features))?;
     fs::copy(source.join("docs/notice.html"), arm.join("NOTICE.html"))?;
+    let doc: Value = serde_json::from_slice(&fs::read(source.join("Instructions.json"))?)?;
+    let forms = json::parse(&doc);
+    let regs: Value = serde_json::from_slice(&fs::read(source.join("Registers.json"))?)?;
+    let registers = system::Registers::new(&regs);
+    let codes = a64::codes(&forms);
+    let fp = emit::floating(&codes, &registers);
+    let dir = dest.join("aarch64/generated");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("registers.rs"), fp)?;
+    fs::write(dir.join("mod.rs"), a64::generate(&codes))?;
+    let rows = a32_ops::rows(&forms, &doc["assembly_rules"]);
+    let a32 = a32_ops::generate(&rows) + &system::coprocessors(&registers, &forms);
+    let out = dest.join("aarch32/generated");
+    fs::create_dir_all(&out)?;
+    fs::write(out.join("mod.rs"), a32)?;
+    println!("Arm: {} A32/T32, {} A64", rows.len(), codes.len());
     Ok(())
 }
