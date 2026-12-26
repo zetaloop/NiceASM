@@ -172,6 +172,6 @@ pub fn generate(rows: &[Code], layouts: &mut Layouts) -> String {
         }
     }
     write!(out,"impl Code{{pub(super)fn format_flags(self)->u16{{match self{{{}_=>0}}}}pub(super)fn condition(self,inst:&Instruction)->Option<super::Condition>{{let op=match self{{{}_=>return None}};let Operand::Condition(c)=op else{{unreachable!()}};Some(c)}}",flags.emit("Self"),conditions.emit("Self")).unwrap();
-    write!(out,"#[cfg(feature=\"alloc\")]pub(super)fn page_field(self)->Option<(u8,u8,u32)>{{match self{{{}_=>None}}}}#[cfg(feature=\"alloc\")]pub(super)fn expansion(self,word:u32)->Option<super::block::Long>{{use super::block::Long;Some(match self{{{}_=>return None}})}}}}",pages.emit("Self"),long.emit("Self")).unwrap();
+    write!(out,"#[cfg(feature=\"alloc\")]pub(super)const fn page_field(self)->Option<(u8,u8,u32)>{{match self{{{}_=>None}}}}#[cfg(feature=\"alloc\")]pub(super)fn expansion(self,word:u32)->Option<super::block::Long>{{use super::block::Long;Some(match self{{{}_=>return None}})}}}}",pages.emit("Self"),long.emit("Self")).unwrap();
     out + "impl super::PstateField{pub(super)fn spelling(self,mnemonic:Mnemonic)->&'static str{match(mnemonic,self){(Mnemonic::SMSTART|Mnemonic::SMSTOP,Self::Svcrsm)=>\"SM\",(Mnemonic::SMSTART|Mnemonic::SMSTOP,Self::Svcrza)=>\"ZA\",_=>self.name()}}}"
 }

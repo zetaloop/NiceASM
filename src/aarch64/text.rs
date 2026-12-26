@@ -26,7 +26,7 @@ pub(super) fn append(block: &mut Block, source: &str) -> Result<(), ParseError> 
             let raw = integer(value)
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or("invalid instruction word")?;
-            block.fixed(&raw.to_le_bytes(), true);
+            block.fixed(raw);
             return Ok(());
         }
         operands.clear();

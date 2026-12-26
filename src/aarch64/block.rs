@@ -1,5 +1,5 @@
 use alloc::{vec, vec::Vec};
-use core::{fmt, ops::Range};
+use core::fmt;
 
 pub use crate::label::EntryMap;
 use crate::label::padding;
@@ -130,8 +130,42 @@ impl Long {
 
 #[derive(Clone, Copy)]
 enum Field {
-    Relative(&'static Relative, Option<Code>),
+    Relative(Code, bool),
     Low12 { start: u8, scale: u8 },
+}
+
+#[derive(Clone, Copy)]
+pub struct Word {
+    bits: u32,
+    field: Option<Field>,
+    address: u64,
+}
+
+impl Word {
+    const fn new(
+        inst: &Instruction,
+        bits: u32,
+        exact: bool,
+        binding: Option<bool>,
+    ) -> Result<Self, Error> {
+        let (bits, field) = if let Some(true) = binding {
+            let Some((start, scale, shift_bit)) = inst.code.page_field() else {
+                return Err(Error::Operand);
+            };
+            (bits & !shift_bit, Some(Field::Low12 { start, scale }))
+        } else if inst.code.relative().is_some() {
+            (bits, Some(Field::Relative(inst.code, !exact)))
+        } else if binding.is_some() {
+            return Err(Error::Operand);
+        } else {
+            (bits, None)
+        };
+        Ok(Self {
+            bits,
+            field,
+            address: inst.target,
+        })
+    }
 }
 
 impl Slot {
@@ -160,7 +194,10 @@ impl Slot {
 impl Field {
     fn apply(self, word: u32, ip: u64, address: u64) -> Result<u32, Error> {
         match self {
-            Self::Relative(rule, _) => rule.encode(word, ip, rule.base(address)),
+            Self::Relative(code, _) => {
+                let rule = code.relative().unwrap();
+                rule.encode(word, ip, rule.base(address))
+            }
             Self::Low12 { start, scale } => {
                 let low = (address & 0xfff) as u32;
                 if low & ((1 << scale) - 1) != 0 {
@@ -172,19 +209,18 @@ impl Field {
     }
 }
 
-#[derive(Clone)]
-enum Node {
-    Fixed {
-        data: Range<usize>,
-        code: bool,
-    },
+#[derive(Clone, Copy)]
+struct Fixup {
+    offset: usize,
+    kind: Patch,
+}
+
+#[derive(Clone, Copy)]
+enum Patch {
+    Code,
     Place(Label),
     Align(u32),
-    Word {
-        word: u32,
-        field: Field,
-        target: Target,
-    },
+    Word(Field, Target),
     Error(BlockErrorKind, Option<Target>),
 }
 
@@ -194,7 +230,8 @@ type Select = fn(&dyn cpu::Target, Mnemonic, &[Operand]) -> Result<Instruction, 
 pub struct Block<'a> {
     cpu: Option<(&'a (dyn cpu::Target + Sync), Select)>,
     data: Vec<u8>,
-    nodes: Vec<Node>,
+    fixups: Vec<Fixup>,
+    aligned: bool,
     labels: u32,
     relaxable: bool,
     sources: crate::text::SourceMap,
@@ -215,24 +252,30 @@ impl<'a> Block<'a> {
     }
 
     pub(crate) fn text_locations(&mut self) -> (usize, &mut crate::text::SourceMap) {
-        (self.nodes.len(), &mut self.sources)
+        (self.fixups.len(), &mut self.sources)
     }
 
     #[doc(hidden)]
     #[inline]
-    pub fn reserve_assembly(&mut self, nodes: usize, words: usize) {
-        self.nodes.reserve(nodes);
-        self.data.reserve(4 * words);
+    pub fn reserve_assembly(&mut self, fixups: usize, bytes: usize) {
+        self.fixups
+            .reserve(fixups + usize::from(!self.aligned && bytes != 0));
+        self.data.reserve(bytes);
     }
 
     /// A block containing only labels is empty.
     pub fn is_empty(&self) -> bool {
-        self.nodes.iter().all(|node| matches!(node, Node::Place(_)))
+        self.data.is_empty()
+            && self
+                .fixups
+                .iter()
+                .all(|f| matches!(f.kind, Patch::Place(_)))
     }
 
     pub fn clear(&mut self) {
         self.data.clear();
-        self.nodes.clear();
+        self.fixups.clear();
+        self.aligned = false;
         self.labels = 0;
         self.relaxable = false;
         self.sources.clear();
@@ -247,43 +290,51 @@ impl<'a> Block<'a> {
     }
 
     #[doc(hidden)]
+    pub const fn template(
+        inst: Result<Instruction, Error>,
+        binding: Option<bool>,
+    ) -> Result<Word, Error> {
+        let i = pass!(inst);
+        Word::new(&i, i.fields, false, binding)
+    }
+
+    #[doc(hidden)]
     #[inline]
-    pub fn template(
+    pub fn select(
         &self,
         mnemonic: Mnemonic,
         operands: &[Operand],
-        inst: Result<Instruction, Error>,
-    ) -> Result<Instruction, Error> {
+        binding: Option<bool>,
+        word: Result<Word, Error>,
+    ) -> Result<Word, Error> {
         match self.cpu {
-            Some((cpu, select)) => select(cpu, mnemonic, operands),
-            None => inst,
+            Some((cpu, select)) => Self::template(select(cpu, mnemonic, operands), binding),
+            None => word,
         }
     }
 
     /// Appends assembly with local labels. A parse error discards the appended statements.
     pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
-        let (nodes, data, labels, relaxable) = (
-            self.nodes.len(),
-            self.data.len(),
-            self.labels,
-            self.relaxable,
-        );
+        let (fixups, data) = (self.fixups.len(), self.data.len());
+        let (labels, aligned, relaxable) = (self.labels, self.aligned, self.relaxable);
         if let Err(error) = super::text::append(self, source) {
-            self.nodes.truncate(nodes);
+            self.fixups.truncate(fixups);
             self.data.truncate(data);
             self.labels = labels;
+            self.aligned = aligned;
             self.relaxable = relaxable;
-            if let Some(Node::Fixed { data: range, .. }) = self.nodes.last_mut() {
-                range.end = data;
-            }
             return Err(error);
         }
         Ok(self)
     }
 
     pub(super) fn assembly_error(&self) -> Option<Error> {
-        match self.nodes.last() {
-            Some(Node::Error(BlockErrorKind::Encode(e), _)) => Some(*e),
+        let last = self.fixups.last()?;
+        if last.offset != self.data.len() {
+            return None;
+        }
+        match last.kind {
+            Patch::Error(BlockErrorKind::Encode(e), _) => Some(e),
             _ => None,
         }
     }
@@ -321,7 +372,7 @@ impl<'a> Block<'a> {
                 if targets.next().is_none() {
                     return self.push_target(input, target);
                 }
-                self.nodes.push(Node::Error(
+                self.fixup(Patch::Error(
                     BlockErrorKind::AmbiguousTarget(ip),
                     Some(ip.into()),
                 ));
@@ -375,7 +426,7 @@ impl<'a> Block<'a> {
 
     /// Returns labels in input order. To rebind branches across separate calls, share one [`Self::map_entries`] result with [`Self::push_mapped`].
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
-        self.reserve_assembly(2 * entries.len(), entries.len());
+        self.reserve_assembly(entries.len(), 4 * entries.len());
         if let Some(find) = crate::label::ordered(entries, |e| e.entry().0) {
             let labels: Vec<_> = entries.iter().map(|_| self.label()).collect();
             for (entry, &label) in entries.iter().zip(&labels) {
@@ -397,44 +448,42 @@ impl<'a> Block<'a> {
     }
 
     pub fn place(&mut self, label: Label) -> &mut Self {
-        self.nodes.push(Node::Place(label));
+        self.fixup(Patch::Place(label));
         self
     }
 
-    pub(super) fn fixed(&mut self, bytes: &[u8], code: bool) -> &mut Self {
-        if !bytes.is_empty() {
-            let start = self.data.len();
-            self.data.extend_from_slice(bytes);
-            if let Some(Node::Fixed {
-                data,
-                code: previous,
-            }) = self.nodes.last_mut()
-                && *previous == code
-            {
-                data.end = self.data.len();
-            } else {
-                self.nodes.push(Node::Fixed {
-                    data: start..self.data.len(),
-                    code,
-                });
-            }
+    fn fixup(&mut self, kind: Patch) {
+        self.fixups.push(Fixup {
+            offset: self.data.len(),
+            kind,
+        });
+    }
+
+    pub(super) fn fixed(&mut self, word: u32) -> &mut Self {
+        if !self.aligned {
+            self.fixup(Patch::Code);
+            self.aligned = true;
         }
+        self.data.extend_from_slice(&word.to_le_bytes());
         self
     }
 
     pub fn bytes(&mut self, data: &[u8]) -> &mut Self {
-        self.fixed(data, false)
+        self.aligned &= data.len().is_multiple_of(4);
+        self.data.extend_from_slice(data);
+        self
     }
 
     /// Aligns the next byte at its final address, filling aligned words with NOPs.
     pub fn align(&mut self, alignment: u32) -> &mut Self {
         if !alignment.is_power_of_two() {
-            self.nodes.push(Node::Error(
+            self.fixup(Patch::Error(
                 BlockErrorKind::InvalidAlignment(alignment),
                 None,
             ));
         } else if alignment > 1 {
-            self.nodes.push(Node::Align(alignment));
+            self.fixup(Patch::Align(alignment));
+            self.aligned = alignment >= 4;
         }
         self
     }
@@ -469,20 +518,44 @@ impl<'a> Block<'a> {
         inst: Result<Instruction, Error>,
         target: Option<(Target, bool)>,
     ) -> &mut Self {
-        match inst {
-            Ok(i) => match target {
-                None => self.push(i),
-                Some((t, false)) => self.push_target(i, t),
-                Some((t, true)) => self.push_lo12(i, t),
-            },
-            Err(e) => {
-                self.nodes.push(Node::Error(
-                    BlockErrorKind::Encode(e),
-                    target.map(|(t, _)| t),
+        self.append_word(
+            Self::template(inst, target.map(|(_, lo)| lo)),
+            target.map(|(t, _)| t),
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn append_word(&mut self, word: Result<Word, Error>, target: Option<Target>) -> &mut Self {
+        match word {
+            Ok(Word {
+                bits, field: None, ..
+            }) => return self.fixed(bits),
+            Ok(Word {
+                bits,
+                field: Some(field),
+                address,
+            }) => {
+                if target.is_none()
+                    && let Field::Relative(code, _) = field
+                    && code.relative().unwrap().base(address) != address
+                {
+                    self.fixup(Patch::Error(
+                        BlockErrorKind::Encode(Error::Alignment),
+                        Some(address.into()),
+                    ));
+                    return self;
+                }
+                self.fixup(Patch::Word(
+                    field,
+                    target.unwrap_or(Target::Address(address)),
                 ));
-                self
+                self.relaxable |= matches!(field, Field::Relative(_, true));
+                self.aligned = true;
+                self.data.extend_from_slice(&bits.to_le_bytes());
             }
+            Err(e) => self.fixup(Patch::Error(BlockErrorKind::Encode(e), target)),
         }
+        self
     }
 
     /// Selection and layout errors are reported by [`Self::encode`].
@@ -539,43 +612,21 @@ impl<'a> Block<'a> {
         let inst = input.instruction();
         let record = input.record();
         let word = record.map_or(inst.fields, Record::word);
-        let node = if let Some(rule) = inst.code.relative() {
-            if target.is_none() && rule.base(inst.target) != inst.target {
-                Node::Error(
-                    BlockErrorKind::Encode(Error::Alignment),
-                    Some(inst.target.into()),
-                )
-            } else {
-                let code = (!exact && record.is_none()).then_some(inst.code);
-                self.relaxable |= code.is_some();
-                Node::Word {
-                    word,
-                    field: Field::Relative(rule, code),
-                    target: target.unwrap_or(Target::Address(inst.target)),
-                }
-            }
-        } else if let Some(t) = target {
-            Node::Error(BlockErrorKind::Encode(Error::Operand), Some(t))
-        } else {
-            return self.fixed(&word.to_le_bytes(), true);
-        };
-        self.nodes.push(node);
-        self
+        self.append_word(
+            Word::new(inst, word, exact || record.is_some(), target.map(|_| false)),
+            target,
+        )
     }
 
     /// Binds an ADD immediate or an unsigned load/store offset to the low 12 address bits.
     pub fn push_lo12(&mut self, input: impl BlockInput, target: impl Into<Target>) -> &mut Self {
         let inst = input.instruction();
-        let target = target.into();
-        self.nodes.push(match inst.code.page_field() {
-            Some((start, scale, shift_bit)) => Node::Word {
-                word: input.record().map_or(inst.fields, Record::word) & !shift_bit,
-                field: Field::Low12 { start, scale },
-                target,
-            },
-            None => Node::Error(BlockErrorKind::Encode(Error::Operand), Some(target)),
-        });
-        self
+        let word = input.record().map_or(inst.fields, Record::word);
+        self.append_word(Word::new(inst, word, true, Some(true)), Some(target.into()))
+    }
+
+    fn word(&self, offset: usize) -> u32 {
+        u32::from_le_bytes(self.data[offset..offset + 4].try_into().unwrap())
     }
 
     fn layout(
@@ -589,8 +640,10 @@ impl<'a> Block<'a> {
             len: 0,
             labels: vec![None; self.labels as usize],
         };
-        for (i, node) in self.nodes.iter().enumerate() {
-            let at = ip.wrapping_add(layout.len as u64);
+        let mut growth = 0;
+        for (i, f) in self.fixups.iter().enumerate() {
+            let offset = f.offset + growth;
+            let at = ip.wrapping_add(offset as u64);
             let error = |kind, target| BlockError {
                 block,
                 ip: at,
@@ -598,25 +651,26 @@ impl<'a> Block<'a> {
                 kind,
                 location: self.sources.get(i),
             };
-            if at & 3 != 0 && matches!(node, Node::Fixed { code: true, .. } | Node::Word { .. }) {
-                return Err(error(BlockErrorKind::Encode(Error::Alignment), None));
-            }
-            match node {
-                Node::Fixed { data, .. } => layout.len += data.len(),
-                Node::Align(n) => layout.len += padding(at, *n),
-                Node::Word { .. } => layout.len += width(wide, i),
-                Node::Error(kind, t) => return Err(error(*kind, *t)),
-                Node::Place(l) => {
+            match f.kind {
+                Patch::Code | Patch::Word(..) if at & 3 != 0 => {
+                    return Err(error(BlockErrorKind::Encode(Error::Alignment), None));
+                }
+                Patch::Word(..) => growth += width(wide, i) - 4,
+                Patch::Code => {}
+                Patch::Align(n) => growth += padding(at, n),
+                Patch::Error(kind, t) => return Err(error(kind, t)),
+                Patch::Place(l) => {
                     let pos = layout
                         .labels
                         .get_mut(l.0 as usize)
-                        .ok_or_else(|| error(BlockErrorKind::UnboundLabel(*l), None))?;
-                    if pos.replace(layout.len).is_some() {
-                        return Err(error(BlockErrorKind::DuplicateLabel(*l), None));
+                        .ok_or_else(|| error(BlockErrorKind::UnboundLabel(l), None))?;
+                    if pos.replace(offset).is_some() {
+                        return Err(error(BlockErrorKind::DuplicateLabel(l), None));
                     }
                 }
             }
         }
+        layout.len = self.data.len() + growth;
         Ok(layout)
     }
 
@@ -627,52 +681,85 @@ impl<'a> Block<'a> {
         wide: &[Option<Long>],
         out: &mut Vec<u8>,
     ) -> Result<(), BlockError> {
-        let start = out.len();
         let layout = &placed[block].1;
+        let start = out.len();
         out.reserve(layout.len);
-        for (i, node) in self.nodes.iter().enumerate() {
-            match node {
-                Node::Fixed { data, .. } => out.extend_from_slice(&self.data[data.clone()]),
-                Node::Align(n) => {
+        let result = if layout.len == self.data.len() && wide.is_empty() {
+            self.emit_words::<true>(block, placed, wide, out)
+        } else {
+            self.emit_words::<false>(block, placed, wide, out)
+        };
+        if result.is_err() {
+            out.truncate(start);
+        }
+        result
+    }
+
+    fn emit_words<const CONTIGUOUS: bool>(
+        &self,
+        block: usize,
+        placed: &[Placed],
+        wide: &[Option<Long>],
+        out: &mut Vec<u8>,
+    ) -> Result<(), BlockError> {
+        let layout = &placed[block].1;
+        let start = out.len();
+        let mut cursor = 0;
+        if CONTIGUOUS {
+            out.extend_from_slice(&self.data);
+        }
+        for (i, f) in self.fixups.iter().enumerate() {
+            match f.kind {
+                Patch::Align(n) if !CONTIGUOUS => {
+                    out.extend_from_slice(&self.data[cursor..f.offset]);
+                    cursor = f.offset;
                     let ip = layout.ip.wrapping_add((out.len() - start) as u64);
-                    let pad = padding(ip, *n);
+                    let pad = padding(ip, n);
                     out.resize(out.len() + pad % 4, 0);
                     for _ in 0..pad / 4 {
                         out.extend_from_slice(&Code::NOP_HI_HINTS.form().value.to_le_bytes());
                     }
                 }
-                Node::Place(_) => {}
-                Node::Error(..) => unreachable!(),
-                Node::Word {
-                    word,
-                    field,
-                    target,
-                } => {
-                    let ip = layout.ip.wrapping_add((out.len() - start) as u64);
-                    let result = address(placed, block, *target).and_then(|a| {
-                        if let Some(Some(long)) = wide.get(i)
-                            && let Field::Relative(rule, _) = field
-                        {
-                            long.write(*word, rule, ip, a, out)
+                Patch::Word(field, target) => {
+                    let at = if CONTIGUOUS {
+                        start + f.offset
+                    } else {
+                        out.extend_from_slice(&self.data[cursor..f.offset]);
+                        cursor = f.offset + 4;
+                        out.len()
+                    };
+                    let ip = layout.ip.wrapping_add((at - start) as u64);
+                    let error = |kind| BlockError {
+                        block,
+                        ip,
+                        target: Some(target),
+                        kind,
+                        location: self.sources.get(i),
+                    };
+                    let address = address(placed, block, target).map_err(error)?;
+                    let word = self.word(f.offset);
+                    if !CONTIGUOUS
+                        && let Some(Some(long)) = wide.get(i)
+                        && let Field::Relative(code, _) = field
+                    {
+                        long.write(word, code.relative().unwrap(), ip, address, out)
+                            .map_err(|e| error(BlockErrorKind::Encode(e)))?;
+                    } else {
+                        let patched = field
+                            .apply(word, ip, address)
+                            .map_err(|e| error(BlockErrorKind::Encode(e)))?;
+                        if CONTIGUOUS {
+                            out[at..at + 4].copy_from_slice(&patched.to_le_bytes());
                         } else {
-                            field
-                                .apply(*word, ip, a)
-                                .map(|w| out.extend_from_slice(&w.to_le_bytes()))
+                            out.extend_from_slice(&patched.to_le_bytes());
                         }
-                        .map_err(BlockErrorKind::Encode)
-                    });
-                    if let Err(kind) = result {
-                        out.truncate(start);
-                        return Err(BlockError {
-                            block,
-                            ip,
-                            target: Some(*target),
-                            kind,
-                            location: self.sources.get(i),
-                        });
                     }
                 }
+                _ => {}
             }
+        }
+        if !CONTIGUOUS {
+            out.extend_from_slice(&self.data[cursor..]);
         }
         Ok(())
     }
@@ -736,28 +823,27 @@ fn settle(
             if !block.relaxable {
                 continue;
             }
-            let mut ip = base;
-            for (i, node) in block.nodes.iter().enumerate() {
-                match node {
-                    Node::Fixed { data, .. } => ip = ip.wrapping_add(data.len() as u64),
-                    Node::Align(n) => ip = ip.wrapping_add(padding(ip, *n) as u64),
-                    Node::Word {
-                        word,
-                        field,
-                        target,
-                    } => {
+            let mut growth = 0;
+            for (i, f) in block.fixups.iter().enumerate() {
+                let ip = base.wrapping_add((f.offset + growth) as u64);
+                match f.kind {
+                    Patch::Align(n) => growth += padding(ip, n),
+                    Patch::Word(Field::Relative(code, true), target) => {
                         let len = width(&wide[b], i);
-                        if let Field::Relative(rule, Some(code)) = *field
-                            && wide[b].get(i).is_none_or(Option::is_none)
-                            && let Ok(dest) = address(placed, b, *target)
-                            && rule.encode(*word, ip, dest) == Err(Error::Displacement)
-                            && let Some(long) = code.expansion(*word)
+                        if wide[b].get(i).is_none_or(Option::is_none)
+                            && let Ok(dest) = address(placed, b, target)
+                            && code
+                                .relative()
+                                .unwrap()
+                                .encode(block.word(f.offset), ip, dest)
+                                == Err(Error::Displacement)
+                            && let Some(long) = code.expansion(block.word(f.offset))
                         {
-                            wide[b].resize(block.nodes.len(), None);
+                            wide[b].resize(block.fixups.len(), None);
                             wide[b][i] = Some(long);
                             changed |= long.len() > 4;
                         }
-                        ip = ip.wrapping_add(len as u64);
+                        growth += len - 4;
                     }
                     _ => {}
                 }
@@ -810,7 +896,7 @@ pub fn relocate_blocks<E: BlockEntry>(
         .enumerate()
         .map(|(i, (list, _))| {
             let mut block = Block::new();
-            block.reserve_assembly(2 * list.len(), list.len());
+            block.reserve_assembly(list.len(), 4 * list.len());
             map.extend(list.iter().map(|e| (e.entry().0, block.label())), |l| {
                 (i, l).into()
             });

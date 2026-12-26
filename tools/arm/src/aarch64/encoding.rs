@@ -165,6 +165,6 @@ pub fn generate(rows: &[Code]) -> String {
         )
         .unwrap()
     }
-    write!(out,"];pub(super)static RELATIVE:[Relative;{}]=[{}];impl Code{{pub(super)fn relative(self)->Option<&'static Relative>{{const INDEX:[u8;{}]={positions:?};RELATIVE.get(INDEX[self.0 as usize]as usize)}}}}",rel.len(),rel.iter().map(|r|r.to_string()).collect::<Vec<_>>().join(","),rows.len()).unwrap();
+    write!(out,"];pub(super)static RELATIVE:[Relative;{}]=[{}];impl Code{{pub(super)const fn relative(self)->Option<&'static Relative>{{const INDEX:[u8;{}]={positions:?};let i=INDEX[self.0 as usize]as usize;if i<RELATIVE.len(){{Some(&RELATIVE[i])}}else{{None}}}}}}",rel.len(),rel.iter().map(|r|r.to_string()).collect::<Vec<_>>().join(","),rows.len()).unwrap();
     out
 }

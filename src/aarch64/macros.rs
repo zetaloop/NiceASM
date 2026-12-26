@@ -18,15 +18,25 @@
 #[macro_export]
 macro_rules! aarch64 {
     (@reserve $b:ident $plans:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
-        $crate::__niceasm!(@runs $b; $(
-            $({ let _ = stringify!($label); false },)*
-            $($crate::aarch64!(@row [] () $op $($args)*),)?
-        )*)
+        let (fixups, bytes) = const {
+            let mut rows: &[(bool, usize)] = &[$(
+                $({ let _ = stringify!($label); (true, 0) },)*
+                $($crate::aarch64!(@row [] () $op $($args)*),)?
+            )*];
+            let (mut fixups, mut bytes) = (0, 0);
+            while let Some((&(patch, len), rest)) = rows.split_first() {
+                fixups += patch as usize;
+                bytes += len;
+                rows = rest;
+            }
+            (fixups, bytes)
+        };
+        $b.reserve_assembly(fixups, bytes);
     };
-    (@row [] () byte $($args:tt)*) => { false };
-    (@row [] () align $($args:tt)*) => { false };
-    (@row [] () balign $($args:tt)*) => { false };
-    (@row [] () p2align $($args:tt)*) => { false };
+    (@row [] () byte $(($v:tt))+) => { (false, [$(stringify!($v)),+].len()) };
+    (@row [] () align $($args:tt)*) => { (true, 0) };
+    (@row [] () balign $($args:tt)*) => { (true, 0) };
+    (@row [] () p2align $($args:tt)*) => { (true, 0) };
     (@row $b:tt $labels:tt $op:ident ()) => {
         $crate::aarch64!(@emit ($b $labels $op) [] [])
     };
@@ -65,7 +75,7 @@ macro_rules! aarch64 {
     (@args $ctx:tt $done:tt $([$($binding:tt)*])?) => {
         $crate::aarch64!(@emit $ctx $done [$($($binding)*)?])
     };
-    // Only the final address or a binding can split a run of fixed words.
+    // The final address operand and page bindings identify words that need a fixup.
     (@input (([] () $($op:tt)*) $done:tt [$($tail:tt)*] $($shift:tt)*) $($value:tt)*) => {
         $crate::aarch64!(@args ([] () $($op)*) $done $($tail)*)
     };
@@ -106,7 +116,7 @@ macro_rules! aarch64 {
             match source { Some(op) => op.modified(name, amount), None => None }
         })
     };
-    (@memory (([] () $($op:tt)*) $done:tt [] $wb:ident $base:tt) $($offset:tt)*) => { true };
+    (@memory (([] () $($op:tt)*) $done:tt [] $wb:ident $base:tt) $($offset:tt)*) => { (false, 4) };
     (@memory $next:tt) => { $crate::aarch64!(@memory $next 0) };
     (@memory $next:tt # {$v:expr}) => {
         $crate::aarch64!(@address $next [@] i64::try_from($v).ok().map($crate::aarch64::Offset::from))
@@ -152,8 +162,8 @@ macro_rules! aarch64 {
             }
         })
     };
-    (@emit ([] () $op:ident) $ops:tt [$low:tt $($target:tt)+]) => { false };
-    (@emit ([] () $op:ident) $ops:tt []) => { !$crate::aarch64!(@name $op).takes_target() };
+    (@emit ([] () $op:ident) $ops:tt [$low:tt $($target:tt)+]) => { (true, 4) };
+    (@emit ([] () $op:ident) $ops:tt []) => { ($crate::aarch64!(@name $op).takes_target(), 4) };
     (@emit ($b:ident $labels:tt $op:ident) [$( ([$($id:ident)*] $arg:expr) )*] $binding:tt) => {{
         let name = $crate::aarch64!(@name $op);
         let input = &const { 'request: {
@@ -163,13 +173,14 @@ macro_rules! aarch64 {
                 None => break 'request None,
             }),*];
             let inst = $crate::aarch64::Instruction::template(name, &mut operands);
-            Some((operands, inst))
+            Some((operands, $crate::aarch64::Block::template(inst, $crate::aarch64!(@binding $binding))))
         }};
         let inst = match input {
-            Some((ops, inst)) => $b.template(name, ops, *inst),
+            Some((ops, word)) => $b.select(name, ops, $crate::aarch64!(@binding $binding), *word),
             None => Err($crate::aarch64::Error::Operand),
         };
-        $b.prepared(inst, $crate::aarch64!(@target $labels $binding))
+        let target: Option<($crate::aarch64::Target, bool)> = $crate::aarch64!(@target $labels $binding);
+        $b.append_word(inst, target.map(|(t, _)| t))
     }};
     (@emit ($b:ident $labels:tt $op:ident) [$( ($deps:tt $arg:expr) )*] $binding:tt) => {'instruction: {
         let mut operands: [$crate::aarch64::Operand; _] = [$(match $arg {
@@ -185,6 +196,8 @@ macro_rules! aarch64 {
         const { $crate::aarch64::Mnemonic::from_name(stringify!($op))
             .expect(concat!("unknown A64 mnemonic ", stringify!($op))) }
     };
+    (@binding []) => { None };
+    (@binding [$low:tt $($dest:tt)+]) => { Some($low) };
     (@target $labels:tt []) => { None };
     (@target $labels:tt [$low:tt $($dest:tt)+]) => {
         Some(($crate::__niceasm!(@target aarch64 $labels $($dest)+), $low))
