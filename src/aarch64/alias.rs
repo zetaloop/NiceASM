@@ -79,10 +79,12 @@ pub fn assemble(
 
 pub(super) struct Candidate {
     code: Code,
-    count: u8,
+    shape: u8,
     transform: u8,
     first: u32,
 }
+
+const LAST_REGISTER: u8 = 1 << 7;
 
 // Plain register classes and vector arrangements occupy opposite ends of the mask.
 const fn signature(class: RegisterClass, arrangement: Option<Arrangement>) -> u32 {
@@ -116,9 +118,28 @@ impl Candidate {
         } else {
             u32::MAX
         };
+        let mut shape = count;
+        if transform == 0
+            && matches!(
+                code.slots().last(),
+                Some(
+                    Slot::Register(..)
+                        | Slot::StackRegister(..)
+                        | Slot::BitRegister(..)
+                        | Slot::Modified(_)
+                        | Slot::Vector(_)
+                        | Slot::Scalar(..)
+                        | Slot::Next(..)
+                        | Slot::Predicate { .. }
+                        | Slot::Fixed(Operand::Register(_))
+                )
+            )
+        {
+            shape |= LAST_REGISTER;
+        }
         Self {
             code,
-            count,
+            shape,
             transform,
             first,
         }
@@ -163,10 +184,13 @@ impl<'a> Selection<'a> {
     const fn next(&mut self) -> Result<Instruction, Error> {
         while let Some((candidate, rest)) = self.remaining.split_first() {
             self.remaining = rest;
-            if candidate.count as usize != self.operands.len() {
+            if (candidate.shape & !LAST_REGISTER) as usize != self.operands.len() {
                 continue;
             }
-            if candidate.first & self.first == 0 {
+            if candidate.first & self.first == 0
+                || candidate.shape & LAST_REGISTER != 0
+                    && !matches!(self.operands.last(), Some(Operand::Register(_)))
+            {
                 self.reject(Error::Operand);
                 continue;
             }
