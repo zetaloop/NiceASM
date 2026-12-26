@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     json::{digits, symbols},
-    model::Form,
+    model::{FlowKind, Form},
     output::enumeration,
 };
 use serde_json::Value;
@@ -638,6 +638,7 @@ pub fn generate(rows: &[Code], layouts: &mut Layouts) -> (String, usize) {
     let mut all = Choices::new();
     let mut names = BTreeSet::new();
     let mut targets = BTreeSet::new();
+    let mut branches = BTreeSet::new();
     let mut preferred = String::new();
     let mut spells = vec![];
     let mut flags = vec![0u64; rows.len().div_ceil(64)];
@@ -672,6 +673,11 @@ pub fn generate(rows: &[Code], layouts: &mut Layouts) -> (String, usize) {
     for &i in &order {
         let r = &rows[i];
         let n = r.slots.len();
+        if matches!(r.slots.as_slice(), [Slot::Target])
+            && matches!(r.flow_kind(), FlowKind::DirectJump | FlowKind::DirectCall)
+        {
+            branches.insert(&r.mnemonic);
+        }
         add(&mut all, r, &r.mnemonic, n, Recipe::direct(n));
     }
     let transfer = |r: &Code| ["size", "VR", "opc"].map(|k| r.form.read(r, k));
@@ -761,6 +767,11 @@ pub fn generate(rows: &[Code], layouts: &mut Layouts) -> (String, usize) {
     let names = names.into_iter().collect::<Vec<_>>();
     let mut out = enumeration("Mnemonic", &names, false);
     crate::output::target_method(&mut out, &targets, true);
+    out.push_str("#[cfg(feature=\"alloc\")]impl Mnemonic{pub(super)fn branch_template(self)->Option<Result<super::block::Word,Error>>{match self{");
+    for name in branches {
+        writeln!(out,"Self::{name}=>Some(const{{super::Block::template(Instruction::template(Mnemonic::{name},&mut [Operand::Address(0)]),Some(false))}}),").unwrap();
+    }
+    out.push_str("_=>None}}}");
     let (readers, ids) = crate::output::intern(spells.iter().flat_map(|(_, items)| items));
     let mut ids = ids.into_iter();
     let width = spells.iter().map(|s| s.1.len()).max().unwrap();

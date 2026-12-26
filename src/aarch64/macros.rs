@@ -162,8 +162,10 @@ macro_rules! aarch64 {
             }
         })
     };
-    (@emit ([] () $op:ident) $ops:tt [$low:tt $($target:tt)+]) => { (true, 4) };
-    (@emit ([] () $op:ident) $ops:tt []) => { ($crate::aarch64!(@name $op).takes_target(), 4) };
+    (@emit ([] () $op:ident) $ops:tt [$low:tt $($target:tt)+]) => { (true, 0) };
+    (@emit ([] () $op:ident) $ops:tt []) => {
+        if $crate::aarch64!(@name $op).takes_target() { (true, 0) } else { (false, 4) }
+    };
     (@emit ($b:ident $labels:tt $op:ident) [$( ([$($id:ident)*] $arg:expr) )*] $binding:tt) => {{
         let name = $crate::aarch64!(@name $op);
         let input = &const { 'request: {
