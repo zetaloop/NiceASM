@@ -384,8 +384,8 @@ def write_tables(
         ]
         cond_arms.append(f"{' | '.join(group)} => Some(Condition::{variant}),")
     text = [
-        "use super::metadata::{Access, Bitness, Condition, Encoding, FlowControl, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, Slot};",
-        "use super::{Error, Instruction, Operand};",
+        "use super::metadata::{Access, Bitness, Condition, Encoding, Opcode, OperandLayout, OperandInfo, OperandKind, OperandSpec, Slot};",
+        "use super::{Error, FlowKind, Instruction, Operand};",
         "pub(crate) mod cpu;",
         "pub(crate) mod evex;",
         "pub(crate) mod effects;",
@@ -458,7 +458,8 @@ def write_tables(
     operand_rows: list[str] = []
     mnemonic_rows = ["Mnemonic::INVALID"]
     isa_rows = ["IsaSet::INVALID"]
-    flow_rows = ["FlowControl::Invalid"]
+    flow_kinds = ["FlowKind::Invalid"]
+    conditional = [0] * ((len(names) + 63) // 64)
     opcode_rows = [
         "Opcode { encoding: Encoding::Legacy, map: 0, byte: 0, variable_bits: 0 }"
     ]
@@ -501,7 +502,7 @@ def write_tables(
         (0, 0, scalar): 0
     }
     memory_rows = ["0"]
-    for name in names[1:]:
+    for index, name in enumerate(names[1:], 1):
         code = codes[name]
         value_slots = max(
             value_slots,
@@ -558,7 +559,9 @@ def write_tables(
         encoding = ("Legacy", "Vex", "Evex", "Xop")[code.opcode.space]
         mnemonic_rows.append(f"Mnemonic::{identifier(code.mnemonic)}")
         isa_rows.append(f"IsaSet::{identifier(code.isa_set)}")
-        flow_rows.append(f"FlowControl::{code.flow}")
+        flow_kinds.append(f"FlowKind::{code.flow.kind}")
+        if code.flow.conditional:
+            conditional[index // 64] |= 1 << (index % 64)
         opcode_rows.append(
             f"Opcode {{ encoding: Encoding::{encoding}, map: {code.opcode.map}, "
             f"byte: {code.opcode.byte}, variable_bits: {code.opcode.variable_bits} }}"
@@ -706,9 +709,10 @@ def write_tables(
             f"pub(crate) static ISA_SETS: [IsaSet; {count}] = ["
             + ", ".join(isa_rows)
             + "];",
-            f"pub(crate) static FLOWS: [FlowControl; {count}] = ["
-            + ", ".join(flow_rows)
+            f"pub(crate) static FLOW_KINDS: [FlowKind; {count}] = ["
+            + ", ".join(flow_kinds)
             + "];",
+            f"pub(crate) static CONDITIONAL: [u64; {len(conditional)}] = {conditional};",
             f"pub(crate) static OPCODES: [Opcode; {count}] = ["
             + ",\n".join(opcode_rows)
             + "];",

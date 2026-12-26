@@ -15,7 +15,7 @@ use super::decoder::{AddressField, AddressKind};
 use super::encoder::{self, EncodeError, relative};
 use super::generated::legacy::{self, HeadMask};
 use super::instruction::MEMORY_SLOT;
-use super::{Bitness, Code, Condition, FlowControl, Instruction, Operand, Record, Register};
+use super::{Bitness, Code, Condition, Flow, FlowKind, Instruction, Operand, Record, Register};
 
 #[doc(hidden)]
 #[derive(Clone, Copy)]
@@ -142,14 +142,16 @@ fn unsupported(item: u32, target: Option<Target>) -> BlockError {
     )
 }
 
-const fn unconditional_terminator(flow: FlowControl) -> bool {
-    matches!(
-        flow,
-        FlowControl::UnconditionalBranch
-            | FlowControl::IndirectBranch
-            | FlowControl::Return
-            | FlowControl::Exception
-    )
+const fn unconditional_terminator(flow: Flow) -> bool {
+    !flow.conditional
+        && (flow.is_jump()
+            || matches!(
+                flow.kind,
+                FlowKind::Return
+                    | FlowKind::SystemReturn
+                    | FlowKind::ExceptionReturn
+                    | FlowKind::Exception
+            ))
 }
 
 /// Strategy for 64-bit direct branches whose targets exceed the signed 32-bit displacement range.
@@ -777,7 +779,7 @@ impl Block {
 
     fn finish_instruction(&mut self, instruction: &Instruction) -> &mut Self {
         self.last_terminator_end =
-            unconditional_terminator(instruction.code().flow_control()).then(|| self.current_pos());
+            unconditional_terminator(instruction.flow()).then(|| self.current_pos());
         self
     }
 

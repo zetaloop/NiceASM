@@ -423,24 +423,27 @@ impl Block {
                 s
             }
         };
-        match (code.flow_control(), self.far_branch) {
-            (FlowControl::UnconditionalBranch, FarBranch::Pool) => Some(FarKind::PoolJmp {
+        let flow = code.flow();
+        match (flow.kind, flow.conditional, self.far_branch) {
+            (FlowKind::DirectJump, false, FarBranch::Pool) => Some(FarKind::PoolJmp {
                 slot: alloc_slot(),
                 bnd,
             }),
-            (FlowControl::UnconditionalBranch, FarBranch::JmpAbs) if !bnd => Some(FarKind::AbsJmp),
-            (FlowControl::ConditionalBranch, FarBranch::Pool) => Some(FarKind::PoolJcc {
+            (FlowKind::DirectJump, false, FarBranch::JmpAbs) if !bnd => Some(FarKind::AbsJmp),
+            (FlowKind::DirectJump, true, FarBranch::Pool) => Some(FarKind::PoolJcc {
                 cond: Condition::ALL[usize::from(code.opcode().byte & 15)],
                 slot: alloc_slot(),
                 bnd,
             }),
-            (FlowControl::ConditionalBranch, FarBranch::JmpAbs) if !bnd => Some(FarKind::AbsJcc {
+            (FlowKind::DirectJump, true, FarBranch::JmpAbs) if !bnd => Some(FarKind::AbsJcc {
                 cond: Condition::ALL[usize::from(code.opcode().byte & 15)],
             }),
-            (FlowControl::Call, FarBranch::Pool | FarBranch::JmpAbs) => Some(FarKind::PoolCall {
-                slot: alloc_slot(),
-                bnd,
-            }),
+            (FlowKind::DirectCall, false, FarBranch::Pool | FarBranch::JmpAbs) => {
+                Some(FarKind::PoolCall {
+                    slot: alloc_slot(),
+                    bnd,
+                })
+            }
             _ => None,
         }
     }

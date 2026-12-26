@@ -4,7 +4,7 @@ use super::assembler::{self, AssembleError, Assembly, AssemblyTarget};
 use super::far::Transfer;
 use super::generated::{REGISTER_SLOTS, VALUE_SLOTS};
 use super::metadata::{OperandLayout, Slot};
-use super::{Access, Bitness, Code, Condition, Environment, Mnemonic, OperandKind, Register};
+use super::{Access, Bitness, Code, Condition, Environment, Flow, Mnemonic, OperandKind, Register};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Repeat {
@@ -667,6 +667,10 @@ impl Instruction {
 
     pub const fn mnemonic(&self) -> Mnemonic {
         self.code().mnemonic()
+    }
+
+    pub const fn flow(&self) -> Flow {
+        self.code().flow()
     }
 
     #[inline]

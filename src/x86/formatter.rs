@@ -9,8 +9,7 @@ use super::generated::{FMT_FLAGS, implicit_osz};
 use super::instruction::NO_FLAGS;
 use super::metadata::Slot;
 use super::{
-    Bitness, Broadcast, Code, FlowControl, Instruction, Memory, Mnemonic, Register, Repeat,
-    Rounding,
+    Bitness, Broadcast, Code, FlowKind, Instruction, Memory, Mnemonic, Register, Repeat, Rounding,
 };
 
 const FMT_IMM_SIGNED: u8 = 1 << 0;
@@ -358,8 +357,8 @@ impl Formatter {
             if self.syntax == Syntax::Att
                 && idx == 0
                 && matches!(
-                    code.flow_control(),
-                    FlowControl::IndirectBranch | FlowControl::IndirectCall
+                    code.flow().kind,
+                    FlowKind::IndirectJump | FlowKind::IndirectCall
                 )
             {
                 out.write_char('*')?;

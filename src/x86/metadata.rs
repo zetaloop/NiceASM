@@ -1,5 +1,5 @@
-use super::Broadcast;
 use super::generated::{self, Code, IsaSet, Mnemonic, Register, RegisterClass};
+use super::{Broadcast, Flow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Bitness {
@@ -160,38 +160,6 @@ pub enum Encoding {
     Vex,
     Evex,
     Xop,
-}
-
-/// The control operation of an encoding, excluding incidental faults and asynchronous events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FlowControl {
-    /// The [`Code::INVALID`] sentinel.
-    Invalid,
-    Next,
-    /// A jump with an encoded near or far target.
-    UnconditionalBranch,
-    ConditionalBranch,
-    /// A jump through a register or memory operand.
-    IndirectBranch,
-    /// A direct call or explicit entry to a system service or guest.
-    Call,
-    /// A call through a register or memory operand.
-    IndirectCall,
-    Return,
-    Interrupt,
-    /// An instruction defined to fault, such as `UD2`.
-    Exception,
-    /// An explicit conditional exception, such as `INTO` or a bounds check.
-    ConditionalException,
-    /// `XBEGIN`; the encoded target is the fallback address.
-    TransactionBegin,
-    /// `XEND`; an unsuccessful commit resumes at the outer transaction's fallback address.
-    TransactionEnd,
-    /// `XABORT`; an active transaction resumes at its fallback address.
-    TransactionAbort,
-    /// A transfer to a different execution context, possibly selected by a register (`ENCLU`, `GETSEC`).
-    ContextSwitch,
-    Halt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -378,8 +346,12 @@ impl Code {
         generated::OPCODES[self.0 as usize]
     }
 
-    pub const fn flow_control(self) -> FlowControl {
-        generated::FLOWS[self.0 as usize]
+    pub const fn flow(self) -> Flow {
+        let index = self.0 as usize;
+        Flow {
+            kind: generated::FLOW_KINDS[index],
+            conditional: generated::CONDITIONAL[index / 64] & (1 << (index % 64)) != 0,
+        }
     }
 
     pub const fn supports_bitness(self, bitness: Bitness) -> bool {

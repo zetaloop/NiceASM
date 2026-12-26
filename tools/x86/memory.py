@@ -260,16 +260,15 @@ def generate(
             loc = "FromRead(0)" if slot == mem else f"Descriptor({slot})"
             return add(loc, "cr", size, when=("Descriptors",))
 
-        def fred_frame(vector: int | None) -> None:
+        def fred_frame(vector: str = "None") -> None:
             # Intel SDM vol. 3A, FRED event delivery: ring 3 enters stack level zero.
-            vec = "None" if vector is None else f"Some({vector})"
-            act = "cw" if op == "INTO" else "w"
+            act = "cw" if d.flow.conditional else "w"
             add("Msr(0x1cc,-64)", act, 64, when=("Fred(true)", "User(true)"))
             kernel = ("Fred(true)", "User(false)")
-            add(f"FredStack({vec},-64,false)", act, 64, when=kernel)
+            add(f"FredStack({vector},-64,false)", act, 64, when=kernel)
             for off, n in [(-4, 4), (-24, 24)]:
                 add(
-                    f"FredStack({vec},{off},true)",
+                    f"FredStack({vector},{off},true)",
                     act,
                     n,
                     when=(*kernel, "SupervisorShadow"),
@@ -303,16 +302,14 @@ def generate(
                     "Within(24)",
                     when=(*protected, "Shadow") if op == "RET_FAR" else ("Shadow",),
                 )
-            elif op in {"INT", "INT1", "INT3", "INTO"}:
+            elif d.flow.kind == "Interrupt":
                 vector = {
                     "INT": "None",
                     "INT1": "Some(1)",
                     "INT3": "Some(3)",
                     "INTO": "Some(4)",
                 }[op]
-                conditional = op == "INTO"
-                rd = "cr" if conditional else "r"
-                wr = "cw" if conditional else "w"
+                rd, wr = ("cr", "cw") if d.flow.conditional else ("r", "w")
                 if not long:
                     add(f"InterruptGate({vector},4)", rd, 4, when=("Real",))
                     add("Stack(-6)", wr, 6, when=("Real",))
@@ -345,9 +342,9 @@ def generate(
                         "Within(24)",
                         when=(domain, "Shadow"),
                     )
-                fred_frame({"INT1": 1, "INT3": 3, "INTO": 4}.get(op))
+                fred_frame(vector)
             elif op in {"SYSCALL", "SYSENTER"}:
-                fred_frame(None)
+                fred_frame()
             elif op in {"UIRET", "ERETS", "ERETU"}:
                 if op == "UIRET":
                     add("Stack(0)", "r", 24)

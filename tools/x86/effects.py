@@ -988,11 +988,11 @@ def registers(
                                     )
                                 ):
                                     add("Bits", o.rw, (value, *interval))
-                                elif d.flow == "ConditionalBranch" and value in {
-                                    "IP",
-                                    "EIP",
-                                    "RIP",
-                                }:
+                                elif (
+                                    d.flow.kind == "DirectJump"
+                                    and d.flow.conditional
+                                    and value in {"IP", "EIP", "RIP"}
+                                ):
                                     add("Reg", "cr", value)
                                     add("Reg", "cw", value)
                                 else:
@@ -1029,7 +1029,7 @@ def registers(
                 if r.iclass in {"CALL_FAR", "JMP_FAR", "RET_FAR"}:
                     add("Reg", "w", "CS")
                 # Intel SDM vol. 2, INT: the frame contains the interrupted CS and IP.
-                interrupt = r.iclass in {"INT", "INT1", "INT3", "INTO"}
+                interrupt = d.flow.kind == "Interrupt"
                 if interrupt:
                     ip = next(
                         arg
@@ -1037,7 +1037,7 @@ def registers(
                         if kind == "Reg" and arg in {"IP", "EIP", "RIP"}
                     )
                     terms.pop(("Reg", ip, "Write"))
-                    read, write = ("cr", "cw") if r.iclass == "INTO" else ("r", "w")
+                    read, write = ("cr", "cw") if d.flow.conditional else ("r", "w")
                     for action in (read, write):
                         add("When", action, guarded("RIP", "Ia32e(true)"))
                         add("When", action, guarded("RSP", "Ia32e(true)"))

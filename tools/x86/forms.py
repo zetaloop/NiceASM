@@ -29,6 +29,12 @@ class Operand:
     zero_upper: bool = False
 
 
+@dataclass(frozen=True)
+class Flow:
+    kind: str
+    conditional: bool = False
+
+
 @dataclass
 class Definition:
     mnemonic: str
@@ -36,58 +42,61 @@ class Definition:
     opcode: Opcode
     operands: tuple[Operand, ...]
     modes: int
-    flow: str
+    flow: Flow
     default_modes: int = 0
     noncanonical: bool = True
     fmt_flags: int = 0
     plain_modes: int = 0
 
 
-def flow_control(record: Any) -> str:
+def flow_control(record: Any) -> Flow:
     match record.iclass:
         case "XBEGIN":
-            return "TransactionBegin"
+            return Flow("TransactionBegin")
         case "XEND":
-            return "TransactionEnd"
+            return Flow("TransactionEnd")
         case "XABORT":
-            return "TransactionAbort"
+            return Flow("TransactionAbort")
+        case "VMCALL" | "VMMCALL" | "SEAMCALL" | "TDCALL":
+            return Flow("SystemCall")
+        case "SEAMRET":
+            return Flow("SystemReturn")
+        case "IRET" | "IRETD" | "IRETQ" | "UIRET" | "ERETS" | "ERETU":
+            return Flow("ExceptionReturn")
         case (
-            "VMCALL"
-            | "VMMCALL"
-            | "VMGEXIT"
+            "VMGEXIT"
             | "VMLAUNCH"
             | "VMRESUME"
             | "VMRUN"
-            | "SEAMCALL"
-            | "TDCALL"
+            | "ENCLU"
+            | "GETSEC"
+            | "SKINIT"
         ):
-            return "Call"
-        case "ERETS" | "ERETU" | "UIRET" | "SEAMRET":
-            return "Return"
-        case "ENCLU" | "GETSEC" | "SKINIT":
-            return "ContextSwitch"
+            return Flow("ContextSwitch")
         case "HLT":
-            return "Halt"
+            return Flow("Halt")
         case "UD0" | "UD1" | "UD2" | "UDB":
-            return "Exception"
-        case "INTO" | "BOUND" | "BNDCL" | "BNDCN" | "BNDCU":
-            return "ConditionalException"
+            return Flow("Exception")
+        case "BOUND" | "BNDCL" | "BNDCN" | "BNDCU":
+            return Flow("Exception", True)
     indirect = "INDIRECT_BRANCH" in (record.attributes or ())
     match record.category:
         case "CALL":
-            return "IndirectCall" if indirect else "Call"
+            return Flow("IndirectCall" if indirect else "DirectCall")
         case "UNCOND_BR":
-            return "IndirectBranch" if indirect else "UnconditionalBranch"
+            return Flow("IndirectJump" if indirect else "DirectJump")
         case "COND_BR":
-            return "ConditionalBranch"
+            return Flow("DirectJump", True)
         case "SYSCALL":
-            return "Call"
-        case "RET" | "SYSRET":
-            return "Return"
+            return Flow("SystemCall")
+        case "SYSRET":
+            return Flow("SystemReturn")
+        case "RET":
+            return Flow("Return")
         case "INTERRUPT":
-            return "Interrupt"
+            return Flow("Interrupt", record.iclass == "INTO")
         case _:
-            return "Next"
+            return Flow("Next")
 
 
 def matches(bits: Any, values: dict[str, int]) -> bool:

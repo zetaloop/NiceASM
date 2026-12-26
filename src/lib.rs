@@ -19,6 +19,7 @@ extern crate alloc;
 
 #[cfg(any(feature = "aarch32", feature = "aarch64"))]
 mod arm;
+mod flow;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 mod format;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
@@ -39,6 +40,7 @@ mod runs;
     any(feature = "aarch32", feature = "aarch64", feature = "x86")
 ))]
 mod text;
+pub use flow::{Flow, FlowKind};
 pub use runs::Runs;
 #[cfg(all(
     feature = "alloc",

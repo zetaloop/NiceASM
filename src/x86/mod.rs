@@ -40,7 +40,7 @@ mod state;
 pub mod text;
 mod vex;
 
-pub use crate::{Runs, Symbol};
+pub use crate::{Flow, FlowKind, Runs, Symbol};
 crate::format::mnemonic_display!();
 pub use address::Address;
 pub use assembler::{AssembleError, Assembly, AssemblyTarget, assemble};
@@ -77,8 +77,7 @@ pub use memory::{
     AddressState, ControlValue, MaskLayout, MemoryAccess, MemoryAddress, MemoryRange, MemorySpace,
 };
 pub use metadata::{
-    Access, Bitness, CodeMode, Condition, Encoding, FlowControl, Opcode, OperandInfo, OperandKind,
-    OperandSpec,
+    Access, Bitness, CodeMode, Condition, Encoding, Opcode, OperandInfo, OperandKind, OperandSpec,
 };
 pub use state::{ComponentMask, ContextSwitch, StateAccess, StateIndex, StateResource, StateTable};
 
