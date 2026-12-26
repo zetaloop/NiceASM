@@ -4,7 +4,6 @@
 use super::{
     Assembly, Binding, Bitness, Block, Broadcast, Code, Memory, Mnemonic, Modifiers, Operand,
     Register, RegisterClass, Repeat, Rounding,
-    block::Node,
     formatter::FMT_MOFFS,
     generated::{FMT_FLAGS, implicit_osz},
 };
@@ -250,8 +249,8 @@ fn instruction<'a>(
         None
     };
     b.add_filtered(request.with_modifiers(mods), ops, binding, filter);
-    if let Some(Node::Error { kind, .. }) = b.nodes.last() {
-        return Err(match *kind {
+    if let Some(kind) = b.assembly_error() {
+        return Err(match kind {
             super::BlockErrorKind::Assemble(e) => ParseErrorKind::Assembly(e),
             super::BlockErrorKind::Encode(e) => ParseErrorKind::Assembly(e.into()),
             _ => unreachable!(),

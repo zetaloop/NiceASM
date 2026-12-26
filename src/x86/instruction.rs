@@ -609,8 +609,9 @@ impl Instruction {
 
     #[inline]
     #[cfg(feature = "alloc")]
-    pub(super) fn branch(code: Code) -> Self {
+    pub(super) fn branch(code: Code, flags: u32) -> Self {
         Self {
+            flags,
             header: Header {
                 code,
                 layout: OperandLayout::B,

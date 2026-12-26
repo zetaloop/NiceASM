@@ -17,7 +17,7 @@
 /// ```
 #[macro_export]
 macro_rules! aarch64 {
-    (@reserve $b:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
+    (@reserve $b:ident $plans:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
         $crate::__niceasm!(@runs $b; $(
             $({ let _ = stringify!($label); false },)*
             $($crate::aarch64!(@row [] () $op $($args)*),)?

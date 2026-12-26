@@ -157,7 +157,7 @@ impl ShortTest {
     }
 
     fn jump(self, code: Code, inst: &Instruction) -> Instruction {
-        let mut jump = Instruction::branch(code);
+        let mut jump = Instruction::branch(code, 0);
         if matches!(self, Self::Inverse(_)) {
             jump.set_repeat_prefix(inst.repeat_prefix());
         }
@@ -183,7 +183,7 @@ impl LongJump {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BranchWork {
     None,
-    Memory(Code, u8),
+    Memory(u8),
     Align {
         align: u32,
         next: u32,
@@ -220,7 +220,7 @@ impl BranchRule {
 impl BranchWork {
     fn len(self) -> u64 {
         match self {
-            Self::Direct { len, .. } | Self::Memory(_, len) => len.into(),
+            Self::Direct { len, .. } | Self::Memory(len) => len.into(),
             Self::Sequence {
                 test,
                 short_len,
@@ -237,6 +237,7 @@ struct Placement<'a> {
     block: &'a Block,
     ip: u64,
     mask: u64,
+    // Cumulative growth before each fixup, relative to the original byte buffer.
     offsets: Vec<u64>,
     first_align: u32,
 }
@@ -284,6 +285,18 @@ impl Widths<'_> {
         target: impl Fn(u8) -> u64,
     ) -> Result<u8, BlockErrorKind> {
         let code = rule.code;
+        // Long mode has one IP width, so a prefix cannot change this form's reach.
+        if bits == Bitness::Bits64 {
+            let n = rule.first.len();
+            if rule.first.delta(ip, target(n)).is_none() {
+                return Err(BlockErrorKind::Encode(EncodeError::Displacement));
+            }
+            return if rule.heads == 0 {
+                Err(BlockErrorKind::Assemble(AssembleError::UnsupportedTarget))
+            } else {
+                Ok(n)
+            };
+        }
         let fixed = self.fixed(code);
         let target_at = |n| fixed.is_none_or(|f| f == n).then(|| target(n));
         let len = rule.plan(bits, inst, ip, target_at)?.len();
@@ -344,15 +357,7 @@ impl Block {
     }
 
     fn targets(&self) -> impl Iterator<Item = Target> + '_ {
-        self.nodes
-            .iter()
-            .filter_map(|node| match node {
-                Node::Memory { target, .. }
-                | Node::AbsBranch { target, .. }
-                | Node::Branch { target, .. } => Some(*target),
-                _ => None,
-            })
-            .chain(self.fixups.iter().map(|f| f.target))
+        self.fixups.iter().filter_map(|f| f.target)
     }
 }
 
@@ -360,7 +365,7 @@ impl Placement<'_> {
     fn estimate_target(
         &self,
         index: usize,
-        cursor: (usize, u64, u32),
+        cursor: (usize, i64, u32),
         works: &[BranchWork],
         target: Target,
         next_offsets: &[u64],
@@ -378,15 +383,19 @@ impl Placement<'_> {
             let base = if t_idx <= i {
                 next_offsets[t_idx]
             } else {
-                let mut shift = after_i as i64 - offsets[i + 1] as i64;
+                let mut shift = after_i - offsets[i + 1] as i64;
                 while shift != 0 && alignment < t_node {
                     let k = alignment as usize;
                     let BranchWork::Align { align, larger, .. } = works[k] else {
                         unreachable!()
                     };
-                    let new_s = (offsets[k] as i64 + shift) as u64;
-                    let pad = padding(ip.wrapping_add(new_s) & mask, align) as u64;
-                    shift = (new_s + pad) as i64 - offsets[k + 1] as i64;
+                    let new_s = offsets[k] as i64 + shift;
+                    let start = u64::from(self.block.fixups[k].start);
+                    let pad = padding(
+                        ip.wrapping_add(start).wrapping_add_signed(new_s) & mask,
+                        align,
+                    ) as i64;
+                    shift = new_s + pad - offsets[k + 1] as i64;
                     // Both IPs now agree modulo this alignment and every smaller power of two.
                     alignment = larger;
                 }
@@ -530,20 +539,77 @@ impl Block {
     }
 
     pub fn encode(&self, ip: u64) -> Result<(Vec<u8>, BlockLayout), BlockError> {
-        let mut out = Vec::with_capacity(self.bytes.len() + self.nodes.len() * 6);
+        let mut out = Vec::new();
         let layout = self.encode_into(ip, &mut out)?;
         Ok((out, layout))
+    }
+
+    fn initial(
+        &self,
+        index: usize,
+        blocks: &[(&Block, u64)],
+        output: &mut Vec<u8>,
+    ) -> Option<BlockLayout> {
+        let mask = self.mode.ip_mask();
+        let ip = blocks[index].1 & mask;
+        let start = output.len();
+        output.extend_from_slice(&self.bytes);
+        let bytes = &mut output[start..];
+        for f in &self.fixups {
+            let at = f.start as usize;
+            let current = ip.wrapping_add(at as u64) & mask;
+            if let Patch::Align(align) = f.kind
+                && padding(current, align) == 0
+            {
+                continue;
+            }
+            let target = f.target?.resolve(index, Some, |owner, l, delta| {
+                let &(b, ip) = blocks.get(owner)?;
+                let (_, offset) = (*b.labels.get(l.0 as usize)?)?;
+                Some(
+                    ip.wrapping_add(u64::from(offset))
+                        .wrapping_add_signed(delta)
+                        & b.mode.ip_mask(),
+                )
+            })?;
+            match f.kind {
+                Patch::Address { len, field, .. } => field
+                    .write(&mut bytes[at..at + len as usize], current, target)
+                    .ok()?,
+                Patch::Branch { rule, .. } if rule.heads != 0 => rule
+                    .first
+                    .apply(
+                        &mut bytes[at..at + rule.first.len() as usize],
+                        current,
+                        target,
+                    )
+                    .ok()?,
+                _ => return None,
+            }
+        }
+        Some(BlockLayout {
+            base_ip: ip,
+            ip_mask: mask,
+            code_len: bytes.len(),
+            total_len: bytes.len(),
+            labels: self
+                .labels
+                .iter()
+                .map(|slot| slot.map(|(_, offset)| offset as usize))
+                .collect(),
+        })
     }
 
     /// On error, `output` retains its original contents.
     pub fn encode_into(&self, ip: u64, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
         let blocks = [(self, ip)];
+        let start = output.len();
+        if let Some(layout) = self.initial(0, &blocks, output) {
+            return Ok(layout);
+        }
+        output.truncate(start);
         with_spellings(&blocks, |shorter| {
             let (position, work) = self.prepare(ip, &blocks)?;
-            // The initial offsets already describe the shortest permitted branch heads.
-            if let Ok(layout) = position.write(0, core::slice::from_ref(&position), &work, output) {
-                return Ok(layout);
-            }
             let mut positions = [position];
             let mut passes = [work];
             settle(&mut positions, &mut passes, shorter)?;
@@ -558,59 +624,45 @@ impl Block {
     ) -> Result<(Placement<'_>, Pass), BlockError> {
         let mask = self.mode.ip_mask();
         let ip = ip & mask;
-        let n = self.nodes.len();
+        let n = self.fixups.len();
         let mut last_align = n as u32;
         let mut works = vec![BranchWork::None; n];
         let mut offsets = Vec::with_capacity(n + 1);
         let mut cur = 0u64;
         offsets.push(0);
-
-        for (i, node) in self.nodes.iter().enumerate() {
-            match node {
-                Node::Error { item, target, kind } => {
-                    return Err(BlockError::new(*item, *target, *kind));
-                }
-                Node::Fixed { len, .. } => cur += u64::from(*len),
-                Node::Align { align, .. } => {
+        let mut record_error = None;
+        for (i, f) in self.fixups.iter().enumerate() {
+            match f.kind {
+                Patch::Error(kind) => return Err(BlockError::new(f.item, f.target, kind)),
+                Patch::Align(align) => {
                     works[i] = BranchWork::Align {
-                        align: *align,
+                        align,
                         next: last_align,
                         larger: n as u32,
                     };
                     last_align = i as u32;
-                    cur += padding(ip.wrapping_add(cur) & mask, *align) as u64;
+                    cur += padding(ip.wrapping_add(u64::from(f.start) + cur) & mask, align) as u64;
                 }
-                Node::Memory {
-                    item, target, len, ..
+                Patch::Address { form, .. } => {
+                    let result = self.check_label(f.item, f.target.unwrap(), blocks);
+                    if matches!(form, AddressForm::Original) {
+                        record_error = record_error.or(result.err());
+                    } else {
+                        result?;
+                    }
                 }
-                | Node::AbsBranch {
-                    item, target, len, ..
-                } => {
-                    self.check_label(*item, *target, blocks)?;
-                    cur += u64::from(*len);
-                }
-                Node::Branch {
-                    item,
-                    inst,
-                    target,
-                    heads,
-                    first,
-                    ..
-                } => {
-                    self.check_label(*item, *target, blocks)?;
-                    let code = inst.code();
+                Patch::Branch { rule, .. } => {
+                    self.check_label(f.item, f.target.unwrap(), blocks)?;
                     works[i] = BranchWork::Direct {
-                        rule: BranchRule {
-                            code,
-                            heads: *heads,
-                            first: *first,
-                        },
-                        len: first.len(),
+                        rule,
+                        len: rule.first.len(),
                     };
-                    cur += u64::from(first.len());
                 }
             }
             offsets.push(cur);
+        }
+        if let Some(error) = record_error {
+            return Err(error);
         }
 
         // Reverse the alignment list, using the larger links as a monotone stack.
@@ -633,9 +685,6 @@ impl Block {
             };
             first_align = last_align;
             last_align = next;
-        }
-        for f in &self.fixups {
-            self.check_label(f.item, f.target, blocks)?;
         }
         Ok((
             Placement {
@@ -675,79 +724,63 @@ impl Placement<'_> {
         let mut cur = 0u64;
         let mut alignment = self.first_align;
         if next_offsets.is_empty() {
-            *next_offsets = vec![0; block.nodes.len() + 1];
+            *next_offsets = vec![0; block.fixups.len() + 1];
         }
 
-        for (i, node) in block.nodes.iter().enumerate() {
+        for (i, f) in block.fixups.iter().enumerate() {
             next_offsets[i] = cur;
-            let cur_ip = ip.wrapping_add(cur) & mask;
-            match node {
-                Node::Fixed { len, .. } => cur += u64::from(*len),
-                Node::Align { align, .. } => {
+            let cur_ip = ip.wrapping_add(u64::from(f.start) + cur) & mask;
+            match f.kind {
+                Patch::Align(align) => {
                     let BranchWork::Align { next, .. } = works[i] else {
                         unreachable!()
                     };
                     alignment = next;
-                    cur += padding(cur_ip, *align) as u64;
+                    cur += padding(cur_ip, align) as u64;
                 }
-                Node::Memory {
-                    item,
-                    inst,
+                Patch::Address {
                     len,
-                    target,
-                    exact: false,
+                    form:
+                        AddressForm::Moffs {
+                            len: width,
+                            supported,
+                            ..
+                        },
+                    ..
                 } => {
-                    if works[i] == BranchWork::None
-                        && let Some((AddressKind::SignExtended, width)) =
-                            inst.absolute_field(block.bitness())
-                        && let Some(code) = inst.code().moffs()
-                    {
+                    if works[i] == BranchWork::None {
+                        let target = f.target.unwrap();
                         let dest = self.estimate_target(
                             index,
-                            (i, cur + u64::from(*len), alignment),
+                            (i, cur as i64, alignment),
                             works,
-                            *target,
+                            target,
                             next_offsets,
                             blocks,
                         );
-                        if !AddressKind::SignExtended.fits(dest, width) {
-                            let mut wider = inst.widened(code);
-                            wider.values[MEMORY_SLOT] = dest;
-                            if let Ok(encoded) = encoder::encode(block.bitness(), &wider, cur_ip) {
-                                if !block.supports(code, encoded.bytes()) {
-                                    return Err(unsupported(*item, Some(*target)));
-                                }
-                                works[i] = BranchWork::Memory(code, encoded.byte_len() as u8);
-                                changed = true;
+                        if !AddressKind::SignExtended.fits(dest, 4) {
+                            if !supported {
+                                return Err(unsupported(f.item, f.target));
                             }
+                            works[i] = BranchWork::Memory(width);
+                            changed = true;
                         }
                     }
-                    cur += if let BranchWork::Memory(_, width) = works[i] {
-                        width
-                    } else {
-                        *len
-                    } as u64;
+                    if let BranchWork::Memory(width) = works[i] {
+                        cur += u64::from(width - len);
+                    }
                 }
-                Node::Memory { len, .. } | Node::AbsBranch { len, .. } => {
-                    cur += u64::from(*len);
-                }
-                Node::Branch {
-                    item,
-                    inst,
-                    target,
-                    exact,
-                    ..
-                } => {
-                    let target = *target;
-                    let site = BranchSite {
-                        item: *item,
-                        inst,
-                        target,
-                    };
+                Patch::Address { .. } => {}
+                Patch::Branch { rule, flags, exact } => {
+                    let item = f.item;
+                    let target = f.target.unwrap();
+                    let inst = &Instruction::branch(rule.code, flags);
+                    let site = BranchSite { item, inst, target };
+                    let initial = u64::from(rule.first.len());
                     let target_at = |len| {
                         self.estimate_target(
                             index,
-                            (i, cur + len, alignment),
+                            (i, (cur + len) as i64 - initial as i64, alignment),
                             works,
                             target,
                             next_offsets,
@@ -771,7 +804,7 @@ impl Placement<'_> {
                                     .delta(cur_ip, target_at(u64::from(len)))
                                     .is_some() =>
                         {
-                            cur += u64::from(len);
+                            cur += u64::from(len) - initial;
                             continue;
                         }
                         BranchWork::Direct { mut rule, .. } => loop {
@@ -783,11 +816,11 @@ impl Placement<'_> {
                                 Err(
                                     BlockErrorKind::Encode(EncodeError::Displacement)
                                     | BlockErrorKind::Assemble(AssembleError::UnsupportedTarget),
-                                ) if *exact => {
+                                ) if exact => {
                                     break prev;
                                 }
                                 Err(BlockErrorKind::Assemble(AssembleError::UnsupportedTarget))
-                                    if !*exact
+                                    if !exact
                                         && code.opcode().map != 0
                                         && let Some(cond) = inst.condition() =>
                                 {
@@ -805,7 +838,7 @@ impl Placement<'_> {
                                     | BlockErrorKind::Assemble(
                                         AssembleError::UnsupportedTarget,
                                     )),
-                                ) if !*exact => match legacy::branch_step(code, block.bitness()) {
+                                ) if !exact => match legacy::branch_step(code, block.bitness()) {
                                     BranchStep::Widen(wider) => {
                                         rule = block
                                             .branch_rule(wider, inst)
@@ -826,7 +859,7 @@ impl Placement<'_> {
                                             break BranchWork::Far(far);
                                         }
                                         if matches!(kind, BlockErrorKind::Assemble(_)) {
-                                            return Err(BlockError::new(*item, Some(target), kind));
+                                            return Err(BlockError::new(item, Some(target), kind));
                                         }
                                         break BranchWork::Direct {
                                             rule,
@@ -835,7 +868,7 @@ impl Placement<'_> {
                                     }
                                 },
                                 Err(kind) => {
-                                    return Err(BlockError::new(*item, Some(target), kind));
+                                    return Err(BlockError::new(item, Some(target), kind));
                                 }
                             }
                         },
@@ -856,12 +889,12 @@ impl Placement<'_> {
                         works[i] = next;
                         changed = true;
                     }
-                    cur += next.len();
+                    cur += next.len() - initial;
                 }
-                Node::Error { .. } => unreachable!(),
+                Patch::Error(_) => unreachable!(),
             }
         }
-        next_offsets[block.nodes.len()] = cur;
+        next_offsets[block.fixups.len()] = cur;
         Ok(changed)
     }
 
@@ -888,7 +921,7 @@ impl Placement<'_> {
             5
         };
 
-        let body_len = offsets[block.nodes.len()] as usize;
+        let body_len = block.bytes.len() + offsets[block.fixups.len()] as usize;
         let code_len = body_len + skip_len;
         let total_len = code_len + pool_bytes;
         let pool_ip = ip.wrapping_add(code_len as u64) & mask;
@@ -902,97 +935,49 @@ impl Placement<'_> {
         };
 
         let emit_res: Result<(), BlockError> = (|| {
-            let mut fixups = block.fixups.iter().peekable();
-            for (i, node) in block.nodes.iter().enumerate() {
-                let cur_ip = ip.wrapping_add(offsets[i]) & mask;
-                match node {
-                    Node::Fixed { start, len } => {
-                        let s = *start as usize;
-                        let base = output.len();
-                        output.extend_from_slice(&block.bytes[s..s + *len as usize]);
-                        while let Some(f) = fixups.next_if(|f| f.start - *start < *len) {
-                            let inner = f.start - *start;
-                            let at = base + inner as usize;
-                            let ip = cur_ip.wrapping_add(u64::from(inner)) & mask;
-                            f.field
-                                .write(
-                                    &mut output[at..at + usize::from(f.len)],
-                                    ip,
-                                    resolve(f.target),
-                                )
-                                .map_err(|e| {
-                                    BlockError::new(
-                                        f.item,
-                                        Some(f.target),
-                                        BlockErrorKind::Encode(e),
-                                    )
-                                })?;
-                        }
-                    }
-                    Node::Align { item, .. } => {
+            let mut cursor = 0;
+            for (i, f) in block.fixups.iter().enumerate() {
+                let start = f.start as usize;
+                output.extend_from_slice(&block.bytes[cursor..start]);
+                cursor = start;
+                let cur_ip = ip.wrapping_add(start as u64 + offsets[i]) & mask;
+                match f.kind {
+                    Patch::Align(_) => {
                         let pad = (offsets[i + 1] - offsets[i]) as usize;
-                        write_nops(block, *item, pad, output)?;
+                        write_nops(block, f.item, pad, output)?;
                     }
-                    Node::Memory {
-                        item,
-                        inst,
-                        target,
-                        len,
-                        ..
-                    } => {
-                        let (mut patched, len) = match works[i] {
-                            BranchWork::Memory(code, n) => (inst.widened(code), n),
-                            _ => (*inst, *len),
-                        };
-                        let address = resolve(*target);
-                        if let Some((kind, width)) = patched.absolute_field(block.bitness())
-                            && !kind.fits(address, width)
+                    Patch::Address { len, field, form } => {
+                        cursor += len as usize;
+                        let address = resolve(f.target.unwrap());
+                        let base = output.len();
+                        if let (BranchWork::Memory(n), AddressForm::Moffs { head, .. }) =
+                            (works[i], form)
                         {
-                            return Err(BlockError::new(
-                                *item,
-                                Some(*target),
-                                BlockErrorKind::Encode(EncodeError::Displacement),
-                            ));
+                            output.extend_from_slice(&head[..usize::from(n - 8)]);
+                            output.extend_from_slice(&address.to_le_bytes());
+                        } else {
+                            output.extend_from_slice(&block.bytes[start..cursor]);
+                            field
+                                .write(&mut output[base..], cur_ip, address)
+                                .map_err(|e| {
+                                    BlockError::new(f.item, f.target, BlockErrorKind::Encode(e))
+                                })?;
                         }
-                        patched.values[MEMORY_SLOT] = address;
-                        let written =
-                            encoder::encode_into(block.bitness(), &patched, cur_ip, output)
-                                .map_err(|e| {
-                                    BlockError::new(*item, Some(*target), BlockErrorKind::Encode(e))
-                                })?;
-                        debug_assert_eq!(written, usize::from(len));
                     }
-                    Node::AbsBranch {
-                        item,
-                        inst,
-                        target,
-                        len,
-                    } => {
-                        let mut patched = *inst;
-                        patched.values[0] = resolve(*target);
-                        let written =
-                            encoder::encode_into(block.bitness(), &patched, cur_ip, output)
-                                .map_err(|e| {
-                                    BlockError::new(*item, Some(*target), BlockErrorKind::Encode(e))
-                                })?;
-                        debug_assert_eq!(written, usize::from(*len));
-                    }
-                    Node::Branch {
-                        item, inst, target, ..
-                    } => {
-                        let site = BranchSite {
-                            item: *item,
-                            inst,
-                            target: *target,
-                        };
-                        let dest = resolve(*target);
+                    Patch::Branch { rule, flags, .. } => {
+                        cursor += usize::from(rule.first.len());
+                        let item = f.item;
+                        let inst = &Instruction::branch(rule.code, flags);
+                        let target = f.target.unwrap();
+                        let site = BranchSite { item, inst, target };
+                        let dest = resolve(target);
                         match works[i] {
                             BranchWork::Direct { rule, len, .. } => {
                                 let p = rule
                                     .plan(block.bitness(), inst, cur_ip, |n| {
                                         (n == len).then_some(dest)
                                     })
-                                    .map_err(|kind| BlockError::new(*item, Some(*target), kind))?;
+                                    .map_err(|kind| BlockError::new(item, Some(target), kind))?;
                                 debug_assert_eq!(p.len(), len);
                                 p.write(rule.code.opcode().byte, output);
                             }
@@ -1013,12 +998,12 @@ impl Placement<'_> {
                                     .plan(block.bitness(), &head, cur_ip, |n| {
                                         (n == short_len).then_some(dst)
                                     })
-                                    .map_err(|kind| BlockError::new(*item, Some(*target), kind))?
+                                    .map_err(|kind| BlockError::new(item, Some(target), kind))?
                                     .write(head.code().opcode().byte, output);
                                 if matches!(test, ShortTest::Loop) {
                                     let skip = [0xeb, tail.len()];
                                     if !block.supports(Code::JMP_RELBRB, &skip) {
-                                        return Err(unsupported(*item, Some(*target)));
+                                        return Err(unsupported(item, Some(target)));
                                     }
                                     output.extend_from_slice(&skip);
                                 }
@@ -1028,9 +1013,7 @@ impl Placement<'_> {
                                         rule.plan(block.bitness(), &jump, near_ip, |n| {
                                             (n == len).then_some(dest)
                                         })
-                                        .map_err(|kind| {
-                                            BlockError::new(*item, Some(*target), kind)
-                                        })?
+                                        .map_err(|kind| BlockError::new(item, Some(target), kind))?
                                         .write(rule.code.opcode().byte, output);
                                     }
                                     LongJump::Far(far) => {
@@ -1046,10 +1029,11 @@ impl Placement<'_> {
                             | BranchWork::Align { .. } => unreachable!(),
                         }
                     }
-                    Node::Error { .. } => unreachable!(),
+                    Patch::Error(_) => unreachable!(),
                 }
             }
 
+            output.extend_from_slice(&block.bytes[cursor..]);
             let skip_at = output.len();
             if skip_len == 2 {
                 output.extend_from_slice(&[0xeb, pool_bytes as u8]);
@@ -1182,6 +1166,18 @@ fn settle(
 /// Encodes separately placed blocks together. Qualified label targets use input indices.
 /// Each output buffer and layout belongs to the block at the same index.
 pub fn encode_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
+    let initial: Option<Vec<_>> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, (b, _))| {
+            let mut out = Vec::new();
+            let layout = b.initial(i, blocks, &mut out)?;
+            Some((out, layout))
+        })
+        .collect();
+    if let Some(placed) = initial {
+        return Ok(placed);
+    }
     with_spellings(blocks, |shorter| {
         let mut positions = Vec::with_capacity(blocks.len());
         let mut passes = Vec::with_capacity(blocks.len());

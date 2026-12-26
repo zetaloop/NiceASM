@@ -59,7 +59,7 @@ pub(crate) struct Plan {
     rep: u8,
     address: bool,
     head: &'static Head,
-    reach: Reach,
+    pub(crate) reach: Reach,
     #[cfg(feature = "alloc")]
     bit: HeadMask,
     delta: u64,
@@ -175,6 +175,14 @@ impl Reach {
             None
         }
     }
+
+    #[cfg(feature = "alloc")]
+    pub(crate) fn apply(self, bytes: &mut [u8], ip: u64, target: u64) -> Result<(), EncodeError> {
+        let delta = self.delta(ip, target).ok_or(EncodeError::Displacement)?;
+        let n = self.width() as usize;
+        bytes[usize::from(self.len()) - n..].copy_from_slice(&delta.to_le_bytes()[..n]);
+        Ok(())
+    }
 }
 
 struct Spellings {
@@ -247,24 +255,35 @@ impl Spellings {
 }
 
 #[cfg(feature = "alloc")]
+pub(crate) const fn first(
+    form: &Branch,
+    bits: Bitness,
+    code: Code,
+    inst: &Instruction,
+) -> Result<Plan, EncodeError> {
+    let mut plans = pass!(spellings(form, bits, code, inst));
+    Ok(need!(pass!(plans.next()), Displacement))
+}
+
+#[cfg(feature = "alloc")]
 pub(crate) fn choices(
     form: &Branch,
     bits: Bitness,
     code: Code,
     inst: &Instruction,
     accept: Option<impl FnMut(Plan) -> bool>,
-) -> Result<(HeadMask, Reach), EncodeError> {
+) -> Result<(HeadMask, Plan), EncodeError> {
+    let Some(mut accept) = accept else {
+        return Ok((HeadMask::MAX, first(form, bits, code, inst)?));
+    };
     let mut plans = spellings(form, bits, code, inst)?;
     let mut p = plans.next()?.ok_or(EncodeError::Displacement)?;
-    let Some(mut accept) = accept else {
-        return Ok((HeadMask::MAX, p.reach));
-    };
-    let mut shortest = p.reach;
+    let mut shortest = p;
     let mut allowed = 0;
     loop {
         if accept(p) {
             if allowed == 0 {
-                shortest = p.reach;
+                shortest = p;
             }
             allowed |= p.bit;
         }

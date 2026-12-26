@@ -132,12 +132,12 @@ macro_rules! __niceasm {
             use ::core::borrow::BorrowMut as _;
             ($block).borrow_mut()
         };
-        $crate::$arch!(@reserve block; $($(@ $label)* $([$op $($args)*])?;)*);
+        $crate::$arch!(@reserve block plans; $($(@ $label)* $([$op $($args)*])?;)*);
         let labels = $names.map(|_: &str| block.label());
         let _ = &labels;
         $(
             $(block.place($crate::__niceasm!(@get ($names labels) $label));)*
-            $($crate::__niceasm!(@row $arch block ($names labels) $op $($args)*);)?
+            $($crate::__niceasm!(@row $arch block ($names labels plans) $op $($args)*);)?
         )*
     }};
     (@runs $b:ident; $($row:expr,)*) => {{
@@ -156,7 +156,7 @@ macro_rules! __niceasm {
         $b.reserve_assembly(nodes, units);
     }};
     (@get $labels:tt {$value:expr}) => { $value };
-    (@get ($names:tt $labels:ident) $name:ident) => {
+    (@get ($names:tt $labels:ident $($plans:ident)?) $name:ident) => {
         $labels[const {
             let names: &[&str] = &$names;
             let key = stringify!($name).as_bytes();

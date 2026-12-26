@@ -26,6 +26,11 @@ pub enum Binding {
     FromStart(i64),
 }
 
+type Statement = (
+    Binding,
+    Option<(&'static [Operand], &'static assembler::Template)>,
+);
+
 impl Instruction {
     fn absolute_field(&self, bits: Bitness) -> Option<(AddressKind, u8)> {
         if self.base != Register::INVALID || !self.has_memory() {
@@ -291,51 +296,40 @@ impl BlockLayout {
     }
 }
 
-#[derive(Clone)]
-pub(crate) enum Node {
-    Fixed {
-        start: u32,
-        len: u32,
-    },
-    Align {
-        align: u32,
-        item: u32,
-    },
-    Memory {
-        exact: bool,
-        item: u32,
-        inst: Instruction,
-        target: Target,
-        len: u8,
-    },
-    AbsBranch {
-        item: u32,
-        inst: Instruction,
-        target: Target,
-        len: u8,
-    },
-    Branch {
-        item: u32,
-        inst: Instruction,
-        target: Target,
-        exact: bool,
-        heads: HeadMask,
-        first: relative::Reach,
-    },
-    Error {
-        item: u32,
-        target: Option<Target>,
-        kind: BlockErrorKind,
-    },
+#[derive(Clone, Copy)]
+struct Fixup {
+    start: u32,
+    item: u32,
+    target: Option<Target>,
+    kind: Patch,
 }
 
-#[derive(Clone)]
-struct Fixup {
-    item: u32,
-    start: u32,
-    len: u8,
-    target: Target,
-    field: AddressField,
+#[derive(Clone, Copy)]
+enum Patch {
+    Align(u32),
+    Branch {
+        rule: BranchRule,
+        flags: u32,
+        exact: bool,
+    },
+    Address {
+        len: u8,
+        field: AddressField,
+        form: AddressForm,
+    },
+    Error(BlockErrorKind),
+}
+
+#[derive(Clone, Copy)]
+enum AddressForm {
+    Original,
+    Fixed,
+    // Only the bytes before the eight-byte offset differ between wide MOV encodings.
+    Moffs {
+        head: [u8; 15 - 8],
+        len: u8,
+        supported: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -351,11 +345,10 @@ pub struct Block {
     mode: CodeMode,
     features: Captured,
     pub far_branch: FarBranch,
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) nodes: Vec<Node>,
-    pub(crate) labels: Vec<Option<(u32, u32)>>,
+    bytes: Vec<u8>,
+    labels: Vec<Option<(u32, u32)>>,
     fixups: Vec<Fixup>,
-    pub(crate) items: u32,
+    items: u32,
     last_terminator_end: Option<(u32, u32)>,
     sources: crate::text::SourceMap,
 }
@@ -380,7 +373,6 @@ impl Block {
             features,
             far_branch: FarBranch::None,
             bytes: Vec::new(),
-            nodes: Vec::new(),
             labels: Vec::new(),
             fixups: Vec::new(),
             items: 0,
@@ -393,8 +385,12 @@ impl Block {
         self.features.supports(self.bitness(), code, bytes)
     }
 
-    fn branch_rule(&self, code: Code, inst: &Instruction) -> Result<BranchRule, EncodeError> {
-        let (heads, first) = relative::choices(
+    fn branch_plans(
+        &self,
+        code: Code,
+        inst: &Instruction,
+    ) -> Result<(BranchRule, relative::Plan), EncodeError> {
+        let (heads, plan) = relative::choices(
             encoder::branch_form(code).expect("branch form"),
             self.bitness(),
             code,
@@ -405,38 +401,93 @@ impl Block {
                 self.supports(code, &bytes[..n])
             }),
         )?;
-        Ok(BranchRule { code, heads, first })
+        Ok((
+            BranchRule {
+                code,
+                heads,
+                first: plan.reach,
+            },
+            plan,
+        ))
+    }
+
+    fn branch_rule(&self, code: Code, inst: &Instruction) -> Result<BranchRule, EncodeError> {
+        self.branch_plans(code, inst).map(|(rule, _)| rule)
+    }
+
+    fn fixup(&mut self, item: u32, target: Option<Target>, kind: Patch) {
+        self.fixups.push(Fixup {
+            start: self.bytes.len() as u32,
+            item,
+            target,
+            kind,
+        });
     }
 
     fn add_branch(&mut self, item: u32, inst: Instruction, target: Target, exact: bool) {
-        let node = match self.branch_rule(inst.code(), &inst) {
-            Ok(rule) => Node::Branch {
-                item,
-                inst,
-                target,
-                exact,
-                heads: rule.heads,
-                first: rule.first,
-            },
-            Err(e) => Node::Error {
-                item,
-                target: Some(target),
-                kind: BlockErrorKind::Encode(e),
-            },
-        };
-        self.nodes.push(node);
+        match self.branch_plans(inst.code(), &inst) {
+            Ok((rule, plan)) => {
+                self.fixup(
+                    item,
+                    Some(target),
+                    Patch::Branch {
+                        rule,
+                        flags: inst.raw_flags(),
+                        exact,
+                    },
+                );
+                plan.write(rule.code.opcode().byte, &mut self.bytes);
+            }
+            Err(e) => self.fixup(item, Some(target), Patch::Error(BlockErrorKind::Encode(e))),
+        }
     }
 
     #[doc(hidden)]
-    pub fn reserve_assembly(&mut self, nodes: usize, bytes: usize) {
-        self.nodes.reserve(nodes);
+    pub const fn templates<const N: usize>(
+        rows: [(Option<Statement>, bool, usize); N],
+    ) -> (usize, [usize; 3], [Statement; N]) {
+        let mut templates = [(Binding::Operand, None); N];
+        let mut bytes = [0; 3];
+        let (mut n, mut fixups) = (0, 0);
+        let mut rest = rows.as_slice();
+        while let Some((&(row, bound, len), tail)) = rest.split_first() {
+            rest = tail;
+            let mut sizes = [len; 3];
+            fixups += bound as usize;
+            if let Some(statement) = row {
+                templates[n] = statement;
+                n += 1;
+                if let Some((args, template)) = statement.1 {
+                    fixups += (matches!(statement.0, Binding::Target(_))
+                        || matches!(args, [Operand::Branch(_)]))
+                        as usize;
+                    let mut i = 0;
+                    while i < sizes.len() {
+                        if let Ok((_, len)) = template.0[i].0 {
+                            sizes[i] = len;
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            let mut i = 0;
+            while i < sizes.len() {
+                bytes[i] += sizes[i];
+                i += 1;
+            }
+        }
+        (fixups, bytes, templates)
+    }
+
+    #[doc(hidden)]
+    pub fn reserve_assembly(&mut self, fixups: usize, bytes: usize) {
+        self.fixups.reserve(fixups);
         self.bytes.reserve(bytes);
     }
 
     /// Resets the block to empty while retaining its allocated buffers and layout settings.
     pub fn clear(&mut self) {
         self.bytes.clear();
-        self.nodes.clear();
         self.labels.clear();
         self.fixups.clear();
         self.items = 0;
@@ -446,24 +497,28 @@ impl Block {
 
     /// Appends Intel assembly with local labels. A parse error discards the appended statements.
     pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
-        let (nodes, bytes, labels) = (self.nodes.len(), self.bytes.len(), self.labels.len());
+        let (fixups, bytes, labels) = (self.fixups.len(), self.bytes.len(), self.labels.len());
         let (items, end) = (self.items, self.last_terminator_end);
-        let tail = self.nodes.last().and_then(|node| match node {
-            Node::Fixed { len, .. } => Some(*len),
-            _ => None,
-        });
         if let Err(error) = super::text::append(self, source) {
-            self.nodes.truncate(nodes);
+            self.fixups.truncate(fixups);
             self.bytes.truncate(bytes);
             self.labels.truncate(labels);
             self.items = items;
             self.last_terminator_end = end;
-            if let (Some(old), Some(Node::Fixed { len, .. })) = (tail, self.nodes.last_mut()) {
-                *len = old;
-            }
             return Err(error);
         }
         Ok(self)
+    }
+
+    pub(super) fn assembly_error(&self) -> Option<BlockErrorKind> {
+        let f = self.fixups.last()?;
+        if f.item + 1 == self.items
+            && let Patch::Error(kind) = f.kind
+        {
+            Some(kind)
+        } else {
+            None
+        }
     }
 
     /// Allocates one label per entry. To run inserted code on branches to an entry, place its label before the inserted code.
@@ -489,11 +544,11 @@ impl Block {
                 }
                 let item = self.next_item();
                 self.last_terminator_end = None;
-                self.nodes.push(Node::Error {
+                self.fixup(
                     item,
-                    target: Some(Target::Address(dest)),
-                    kind: BlockErrorKind::AmbiguousTarget(dest),
-                });
+                    Some(Target::Address(dest)),
+                    Patch::Error(BlockErrorKind::AmbiguousTarget(dest)),
+                );
                 return self;
             }
         }
@@ -586,7 +641,7 @@ impl Block {
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        self.bytes.is_empty() && self.fixups.is_empty()
     }
 
     /// Allocates a new unbound [`Label`].
@@ -605,34 +660,23 @@ impl Block {
     }
 
     fn current_pos(&self) -> (u32, u32) {
-        match self.nodes.last() {
-            Some(&Node::Fixed { len, .. }) => ((self.nodes.len() - 1) as u32, len),
-            _ => (self.nodes.len() as u32, 0),
-        }
+        (self.fixups.len() as u32, self.bytes.len() as u32)
     }
 
     /// Binds `label` to the current position in the block.
     pub fn place(&mut self, label: Label) -> &mut Self {
         let idx = label.0 as usize;
-        if idx >= self.labels.len() {
-            let item = self.next_item();
-            self.nodes.push(Node::Error {
-                item,
-                target: Some(label.into()),
-                kind: BlockErrorKind::UnboundLabel(label),
-            });
-            return self;
-        }
-        if self.labels[idx].is_some() {
-            let item = self.next_item();
-            self.nodes.push(Node::Error {
-                item,
-                target: Some(label.into()),
-                kind: BlockErrorKind::DuplicateLabel(label),
-            });
-            return self;
-        }
-        self.labels[idx] = Some(self.current_pos());
+        let pos = self.current_pos();
+        let kind = match self.labels.get_mut(idx) {
+            Some(slot @ None) => {
+                *slot = Some(pos);
+                return self;
+            }
+            Some(_) => BlockErrorKind::DuplicateLabel(label),
+            None => BlockErrorKind::UnboundLabel(label),
+        };
+        let item = self.next_item();
+        self.fixup(item, Some(label.into()), Patch::Error(kind));
         self
     }
 
@@ -703,7 +747,7 @@ impl Block {
         let item = self.next_item();
         self.add_branch(
             item,
-            Instruction::branch(Code::JMP_RELBRB),
+            Instruction::branch(Code::JMP_RELBRB, 0),
             target.into(),
             false,
         );
@@ -716,7 +760,7 @@ impl Block {
         self.last_terminator_end = None;
         self.add_branch(
             item,
-            Instruction::branch(legacy::JCC_SHORT[condition as usize]),
+            Instruction::branch(legacy::JCC_SHORT[condition as usize], 0),
             target.into(),
             false,
         );
@@ -725,7 +769,7 @@ impl Block {
 
     pub fn call(&mut self, target: impl Into<Target>) -> &mut Self {
         self.push_target(
-            Instruction::branch(legacy::CALL_NEAR[self.bitness() as usize]),
+            Instruction::branch(legacy::CALL_NEAR[self.bitness() as usize], 0),
             target,
         )
     }
@@ -734,9 +778,7 @@ impl Block {
         let _ = self.next_item();
         if !data.is_empty() {
             self.last_terminator_end = None;
-            let start = self.bytes.len() as u32;
             self.bytes.extend_from_slice(data);
-            self.append_fixed(start, data.len() as u32);
         }
         self
     }
@@ -745,16 +787,13 @@ impl Block {
     pub fn align(&mut self, alignment: u32) -> &mut Self {
         let item = self.next_item();
         if !alignment.is_power_of_two() {
-            self.nodes.push(Node::Error {
+            self.fixup(
                 item,
-                target: None,
-                kind: BlockErrorKind::InvalidAlignment(alignment),
-            });
+                None,
+                Patch::Error(BlockErrorKind::InvalidAlignment(alignment)),
+            );
         } else if alignment > 1 {
-            self.nodes.push(Node::Align {
-                align: alignment,
-                item,
-            });
+            self.fixup(item, None, Patch::Align(alignment));
         }
         self
     }
@@ -767,14 +806,6 @@ impl Block {
 
     pub(crate) fn text_locations(&mut self) -> (usize, &mut crate::text::SourceMap) {
         (self.items as usize, &mut self.sources)
-    }
-
-    fn append_fixed(&mut self, start: u32, len: u32) {
-        if let Some(Node::Fixed { len: prev, .. }) = self.nodes.last_mut() {
-            *prev += len;
-        } else {
-            self.nodes.push(Node::Fixed { start, len });
-        }
     }
 
     fn finish_instruction(&mut self, instruction: &Instruction) -> &mut Self {
@@ -802,26 +833,22 @@ impl Block {
         } else if field.is_none() && target.is_some() {
             EncodeError::Operands
         } else {
-            let start = self.bytes.len() as u32;
-            let len = record.bytes().len() as u8;
-            self.bytes.extend_from_slice(record.bytes());
             if let Some((address, field)) = field {
-                self.fixups.push(Fixup {
+                let target = target.unwrap_or(Target::Address(address));
+                self.fixup(
                     item,
-                    start,
-                    len,
-                    field,
-                    target: target.unwrap_or(Target::Address(address)),
-                });
+                    Some(target),
+                    Patch::Address {
+                        len: record.bytes().len() as u8,
+                        field,
+                        form: AddressForm::Original,
+                    },
+                );
             }
-            self.append_fixed(start, u32::from(len));
+            self.bytes.extend_from_slice(record.bytes());
             return self.finish_instruction(record.instruction());
         };
-        self.nodes.push(Node::Error {
-            item,
-            target,
-            kind: BlockErrorKind::Encode(error),
-        });
+        self.fixup(item, target, Patch::Error(BlockErrorKind::Encode(error)));
         self.last_terminator_end = None;
         self
     }
@@ -834,11 +861,11 @@ impl Block {
 
     fn displacement_error_at(&mut self, item: u32) -> &mut Self {
         self.last_terminator_end = None;
-        self.nodes.push(Node::Error {
+        self.fixup(
             item,
-            target: None,
-            kind: BlockErrorKind::Encode(EncodeError::Displacement),
-        });
+            None,
+            Patch::Error(BlockErrorKind::Encode(EncodeError::Displacement)),
+        );
         self
     }
 
@@ -861,7 +888,29 @@ impl Block {
         template: &assembler::Template,
     ) -> &mut Self {
         let deferred = matches!(operands, [Operand::Branch(_)]);
-        let (selected, buf) = &template.0[self.bitness() as usize];
+        let (selected, buf, reach) = &template.0[self.bitness() as usize];
+        if let (Some(first), Ok((inst, len)), Binding::Target(target)) =
+            (*reach, *selected, binding)
+            && !self.features.active()
+        {
+            let item = self.next_item();
+            let rule = BranchRule {
+                code: inst.code(),
+                heads: HeadMask::MAX,
+                first,
+            };
+            self.fixup(
+                item,
+                Some(target),
+                Patch::Branch {
+                    rule,
+                    flags: inst.raw_flags(),
+                    exact: false,
+                },
+            );
+            self.bytes.extend_from_slice(&buf[..len]);
+            return self.finish_instruction(&inst);
+        }
         // A supported winner stays optimal when other candidates are excluded.
         if !deferred
             && self.features.active()
@@ -914,11 +963,11 @@ impl Block {
             Ok(res) => res,
             Err(err) => {
                 self.last_terminator_end = None;
-                self.nodes.push(Node::Error {
+                self.fixup(
                     item,
-                    target: explicit_target,
-                    kind: BlockErrorKind::from_assemble(err),
-                });
+                    explicit_target,
+                    Patch::Error(BlockErrorKind::from_assemble(err)),
+                );
                 return self;
             }
         };
@@ -928,18 +977,13 @@ impl Block {
             if encoder::branch_form(instruction.code()).is_some() {
                 self.add_branch(item, instruction, target, false);
             } else if deferred && !self.supports(instruction.code(), &buf[..len]) {
-                self.nodes.push(Node::Error {
+                self.fixup(
                     item,
-                    target: Some(target),
-                    kind: BlockErrorKind::Assemble(AssembleError::UnsupportedTarget),
-                });
+                    Some(target),
+                    Patch::Error(BlockErrorKind::Assemble(AssembleError::UnsupportedTarget)),
+                );
             } else {
-                self.nodes.push(Node::AbsBranch {
-                    item,
-                    inst: instruction,
-                    target,
-                    len: len as u8,
-                });
+                self.add_address(item, instruction, target, true, &buf[..len]);
             }
             return self.finish_instruction(&instruction);
         }
@@ -968,30 +1012,67 @@ impl Block {
                 return self.encode_fixed(item, fixed);
             }
             let target = explicit_target.unwrap_or(Target::Address(dest));
-            self.nodes.push(Node::Memory {
-                exact: instruction.displacement_size() != 0,
+            self.add_address(
                 item,
-                inst: instruction,
+                instruction,
                 target,
-                len: len as u8,
-            });
-            return self.finish_instruction(&instruction);
-        }
-
-        if let Some(target) = explicit_target {
-            self.nodes.push(Node::Error {
+                instruction.displacement_size() != 0,
+                &buf[..len],
+            );
+        } else if explicit_target.is_some() {
+            self.fixup(
                 item,
-                target: Some(target),
-                kind: BlockErrorKind::Encode(EncodeError::Operands),
-            });
+                explicit_target,
+                Patch::Error(BlockErrorKind::Encode(EncodeError::Operands)),
+            );
             self.last_terminator_end = None;
             return self;
+        } else {
+            self.bytes.extend_from_slice(&buf[..len]);
         }
-
-        let start = self.bytes.len() as u32;
-        self.bytes.extend_from_slice(&buf[..len]);
-        self.append_fixed(start, len as u32);
         self.finish_instruction(&instruction)
+    }
+
+    fn add_address(
+        &mut self,
+        item: u32,
+        inst: Instruction,
+        target: Target,
+        exact: bool,
+        bytes: &[u8],
+    ) {
+        let len = bytes.len() as u8;
+        let (kind, width, tail) = if inst.near_branch_target().is_some() {
+            (AddressKind::Absolute, 8, 0)
+        } else {
+            let (kind, width) = match inst.base {
+                Register::RIP => (AddressKind::Relative(64), 4),
+                Register::EIP => (AddressKind::Relative(32), 4),
+                _ => inst
+                    .absolute_field(self.bitness())
+                    .expect("address operand"),
+            };
+            (kind, width, inst.code().memory_tail())
+        };
+        let field = AddressField::new(len - width - tail, width, kind);
+        let form = if !exact
+            && kind == AddressKind::SignExtended
+            && let Some(code) = inst.code().moffs()
+            && let Ok(encoded) = encoder::encode(self.bitness(), &inst.widened(code), 0)
+        {
+            let mut head = [0; 15 - 8];
+            let n = encoded.byte_len() - 8;
+            head[..n].copy_from_slice(&encoded.bytes()[..n]);
+            AddressForm::Moffs {
+                head,
+                len: encoded.byte_len() as u8,
+                supported: self.supports(code, encoded.bytes()),
+            }
+        } else {
+            AddressForm::Fixed
+        };
+        self.fixup(item, Some(target), Patch::Address { len, field, form });
+        self.bytes.extend_from_slice(bytes);
     }
 
     fn add_instruction(
@@ -1001,75 +1082,51 @@ impl Block {
         exact: bool,
     ) -> &mut Self {
         let item = self.next_item();
-        if let Some(dest) = instruction.near_branch_target() {
-            let target = explicit_target.unwrap_or(Target::Address(dest));
+        let mut probe = instruction;
+        let dest = if let Some(dest) = instruction.near_branch_target() {
             if encoder::branch_form(instruction.code()).is_some() {
-                self.add_branch(item, instruction, target, exact);
-            } else {
-                let mut probe = instruction;
-                probe.values[0] = 0;
-                let mut buf = encoder::Buffer::default();
-                match encoder::encode_raw(self.bitness(), &probe, 0, &mut buf) {
-                    Ok(len) => self.nodes.push(Node::AbsBranch {
-                        item,
-                        inst: instruction,
-                        target,
-                        len: len as u8,
-                    }),
-                    Err(e) => self.nodes.push(Node::Error {
-                        item,
-                        target: Some(target),
-                        kind: BlockErrorKind::Encode(e),
-                    }),
-                }
+                self.add_branch(
+                    item,
+                    instruction,
+                    explicit_target.unwrap_or(Target::Address(dest)),
+                    exact,
+                );
+                return self.finish_instruction(&instruction);
             }
-            return self.finish_instruction(&instruction);
-        }
-        if let Some(dest) = instruction.ip_relative_memory_address().or_else(|| {
-            explicit_target?;
-            instruction.absolute_field(self.bitness()).map(|_| 0)
-        }) {
-            let target = explicit_target.unwrap_or(Target::Address(dest));
-            let mut probe = instruction;
+            probe.values[0] = 0;
+            Some(dest)
+        } else {
+            let address = instruction.ip_relative_memory_address().or_else(|| {
+                explicit_target?;
+                instruction.absolute_field(self.bitness()).map(|_| 0)
+            });
             probe.values[MEMORY_SLOT] = 0;
+            address
+        };
+        if let Some(dest) = dest {
+            let target = explicit_target.unwrap_or(Target::Address(dest));
             let mut buf = encoder::Buffer::default();
             match encoder::encode_raw(self.bitness(), &probe, 0, &mut buf) {
-                Ok(len) => self.nodes.push(Node::Memory {
-                    exact,
-                    item,
-                    inst: instruction,
-                    target,
-                    len: len as u8,
-                }),
-                Err(e) => self.nodes.push(Node::Error {
-                    item,
-                    target: Some(target),
-                    kind: BlockErrorKind::Encode(e),
-                }),
+                Ok(len) => self.add_address(item, instruction, target, exact, &buf[..len]),
+                Err(e) => self.fixup(item, Some(target), Patch::Error(BlockErrorKind::Encode(e))),
             }
-            return self.finish_instruction(&instruction);
-        }
-        if let Some(target) = explicit_target {
-            self.nodes.push(Node::Error {
+        } else if explicit_target.is_some() {
+            self.fixup(
                 item,
-                target: Some(target),
-                kind: BlockErrorKind::Encode(EncodeError::Operands),
-            });
+                explicit_target,
+                Patch::Error(BlockErrorKind::Encode(EncodeError::Operands)),
+            );
             self.last_terminator_end = None;
             return self;
+        } else {
+            return self.encode_fixed(item, instruction);
         }
-        self.encode_fixed(item, instruction)
+        self.finish_instruction(&instruction)
     }
 
     fn encode_fixed(&mut self, item: u32, instruction: Instruction) -> &mut Self {
-        let start = self.bytes.len() as u32;
-        match encoder::encode_into(self.bitness(), &instruction, 0, &mut self.bytes) {
-            Ok(len) => self.append_fixed(start, len as u32),
-            Err(e) => self.nodes.push(Node::Error {
-                item,
-                target: None,
-                kind: BlockErrorKind::Encode(e),
-            }),
+        if let Err(e) = encoder::encode_into(self.bitness(), &instruction, 0, &mut self.bytes) {
+            self.fixup(item, None, Patch::Error(BlockErrorKind::Encode(e)));
         }
         self.finish_instruction(&instruction)
     }

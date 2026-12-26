@@ -85,7 +85,7 @@ impl AddressKind {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) struct AddressField {
     offset: u8,
     width: u8,
@@ -93,6 +93,15 @@ pub(crate) struct AddressField {
 }
 
 impl AddressField {
+    #[cfg(feature = "alloc")]
+    pub(crate) fn new(offset: u8, width: u8, kind: AddressKind) -> Self {
+        Self {
+            offset,
+            width,
+            kind,
+        }
+    }
+
     pub(crate) fn write(&self, bytes: &mut [u8], ip: u64, target: u64) -> Result<(), EncodeError> {
         let value = if let AddressKind::Relative(bits) = self.kind {
             Reach::new(bytes.len() as u8, self.width, bits)

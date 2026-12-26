@@ -1,6 +1,8 @@
 use core::fmt;
 
 use super::encoder::{Buffer, EncodeError, Encoded, encode_raw, encoding_requirements};
+#[cfg(feature = "alloc")]
+use super::encoder::{branch_form, relative};
 use super::generated::{
     MNEMONIC_OFFSETS, MODES, OPERAND_SLOTS, SELECT_FLAGS, assembly_size, candidates, signature,
 };
@@ -630,7 +632,11 @@ pub(crate) fn select(
 }
 
 #[cfg(feature = "alloc")]
-type Prepared = (Result<(Instruction, usize), AssembleError>, [u8; 15]);
+type Prepared = (
+    Result<(Instruction, usize), AssembleError>,
+    [u8; 15],
+    Option<relative::Reach>,
+);
 #[cfg(feature = "alloc")]
 pub struct Template(pub(super) [Prepared; 3]);
 
@@ -640,7 +646,7 @@ impl Assembly {
     pub const fn template(self, operands: &[Operand]) -> Template {
         let input = Request::new(self, operands, None, false);
         let modes = [Bitness::Bits16, Bitness::Bits32, Bitness::Bits64];
-        let mut plans = [(Err(AssembleError::InvalidMnemonic), [0; 15]); 3];
+        let mut plans = [(Err(AssembleError::InvalidMnemonic), [0; 15], None); 3];
         let mut i = 0;
         while i < modes.len() {
             let bits = modes[i];
@@ -648,6 +654,15 @@ impl Assembly {
                 Ok(request) => Selection::new(request, bits).unfiltered(&mut plans[i].1),
                 Err(error) => Err(error.at(self, bits)),
             };
+            if let Ok((inst, _)) = plans[i].0
+                && let Some(0) = inst.near_branch_target()
+                && let Some(form) = branch_form(inst.code())
+            {
+                let Ok(plan) = relative::first(form, bits, inst.code(), &inst) else {
+                    unreachable!()
+                };
+                plans[i].2 = Some(plan.reach);
+            }
             i += 1;
         }
         Template(plans)

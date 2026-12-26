@@ -19,30 +19,36 @@
 /// ```
 #[macro_export]
 macro_rules! x86 {
-    (@reserve $b:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
-        $crate::__niceasm!(@runs $b; $($($crate::x86!(@fixed $op $($args)*),)?)*)
+    (@reserve $b:ident $plans:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
+        let (fixups, bytes, templates) = &const {
+            $crate::x86::Block::templates([$($($crate::x86!(@size $op $($args)*),)?)*])
+        };
+        $b.reserve_assembly(*fixups, bytes[$b.bitness() as usize]);
+        let mut $plans = templates.iter();
+        let _ = &mut $plans;
     };
-    (@fixed align $($args:tt)*) => { false };
-    (@fixed balign $($args:tt)*) => { false };
-    (@fixed p2align $($args:tt)*) => { false };
-    (@fixed $op:ident $(($($arg:tt)*))+ $(=> $mods:expr)?) => {
-        !(false $(|| $crate::x86!(@bound $($arg)*))+)
+    (@size align $($args:tt)*) => { (None, true, 0) };
+    (@size balign $($args:tt)*) => { (None, true, 0) };
+    (@size p2align $($args:tt)*) => { (None, true, 0) };
+    (@size byte $(($v:tt))+) => { (None, false, [$(stringify!($v)),+].len()) };
+    (@size $op:ident $($args:tt)*) => {
+        $crate::x86!(@row [] () $op $($args)*)
     };
     (@bound @ $($target:tt)+) => { true };
     (@bound $($size:ident)? [$base:tt + @ $($target:tt)+]) => { true };
     (@bound $($size:ident)? [@$($target:tt)+]) => { true };
     (@bound $($size:ident)? [$idx:tt * $scale:tt + @$($target:tt)+]) => { true };
     (@bound $($arg:tt)*) => { false };
-    (@row $b:ident $labels:tt $op:ident () $(=> $mods:expr)?) => {
+    (@row $b:tt $labels:tt $op:ident () $(=> $mods:expr)?) => {
         $crate::x86!(@emit $b $labels $op [] $(=> $mods)?)
     };
-    (@row $b:ident $labels:tt $op:ident $(($($arg:tt)+))+ $(=> $mods:expr)?) => {
+    (@row $b:tt $labels:tt $op:ident $(($($arg:tt)+))+ $(=> $mods:expr)?) => {
         $crate::x86!(@emit $b $labels $op [$(($($arg)+))+] $(=> $mods)?)
     };
-    (@emit $b:ident $labels:tt $op:ident $args:tt => $mods:expr) => {
+    (@emit $b:tt $labels:tt $op:ident $args:tt => $mods:expr) => {
         $crate::x86!(@live $b $labels $op $args => $mods)
     };
-    (@emit $b:ident $labels:tt $op:ident [$($args:tt)*]) => {
+    (@emit $b:tt $labels:tt $op:ident [$($args:tt)*]) => {
         $crate::x86!(@stage ($b $labels $op [$($args)*]) [] $($args)*)
     };
     // A target is evaluated at insertion, independently of the encoding fields.
@@ -69,7 +75,7 @@ macro_rules! x86 {
     (@stage $ctx:tt $target:tt $skip:tt $($rest:tt)*) => {
         $crate::x86!(@stage $ctx $target $($rest)*)
     };
-    (@stage ($b:ident $labels:tt $op:ident [$(($($arg:tt)+))*]) [$($($dest:tt)+)?]) => {{
+    (@stage ([] () $op:ident [$(($($arg:tt)+))*]) $target:tt) => {{
         let (binding, data) = &const { 'plan: {
             let op = $crate::x86!(@name $op);
             let mut target = $crate::x86::Binding::Operand;
@@ -80,9 +86,15 @@ macro_rules! x86 {
             op.resolve_address(&mut operands);
             (target, Some((operands, op.template(&operands))))
         }};
-        let binding = *binding;
+        (Some((*binding, match data {
+            Some((args, template)) => Some((args.as_slice(), template)),
+            None => None,
+        })), false, 0)
+    }};
+    (@stage ($b:ident ($names:tt $labels:ident $plans:ident) $op:ident $args:tt) [$($($dest:tt)+)?]) => {{
+        let (binding, data) = *$plans.next().unwrap();
         $(let binding = if matches!(binding, $crate::x86::Binding::Target(_)) {
-            $crate::x86::Binding::Target($crate::__niceasm!(@target x86 $labels $($dest)+))
+            $crate::x86::Binding::Target($crate::__niceasm!(@target x86 ($names $labels) $($dest)+))
         } else { binding };)?
         match data {
             Some((args, template)) => $b.prepared(&const { $crate::x86!(@name $op) }, args, binding, template),
@@ -92,6 +104,9 @@ macro_rules! x86 {
     (@name $op:ident) => {
         $crate::x86::Assembly::from_name(stringify!($op))
             .expect(concat!("unknown x86 mnemonic ", stringify!($op)))
+    };
+    (@live [] () $op:ident [$(($($arg:tt)+))*] $(=> $mods:expr)?) => {
+        (None, false $(|| $crate::x86!(@bound $($arg)*))*, 15)
     };
     (@live $b:ident $labels:tt $op:ident [$(($($arg:tt)+))*] $(=> $mods:expr)?) => {'instruction: {
         let op = const { $crate::x86!(@name $op) };

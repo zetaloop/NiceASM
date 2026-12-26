@@ -26,6 +26,11 @@ impl Encoding {
     pub(crate) const fn moffs(&self) -> bool {
         self.flags & Self::MOFFS != 0
     }
+
+    #[cfg(feature = "alloc")]
+    pub(super) fn tail(&self, map: u8) -> u8 {
+        self.imm + u8::from(self.flags & Self::IMM2 != 0) + u8::from(map == 4)
+    }
 }
 
 pub(crate) struct Fields {

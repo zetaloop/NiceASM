@@ -81,6 +81,18 @@ impl Code {
     pub(super) fn evex_form(self) -> Option<&'static super::evex::Form> {
         evex_forms::FORMS.get(self.encoding_index()?.checked_sub(Self::EVEX_START)?)
     }
+
+    #[cfg(feature = "alloc")]
+    pub(super) fn memory_tail(self) -> u8 {
+        let id = self.encoding_index().expect("encoded instruction");
+        if id < Self::VEX_START {
+            forms::ENCODINGS[id].tail(self.opcode().map)
+        } else if id < Self::EVEX_START {
+            vex::FORMS[id - Self::VEX_START].tail
+        } else {
+            evex_forms::FORMS[id - Self::EVEX_START].tail.unsigned_abs()
+        }
+    }
 }
 
 impl Instruction {
@@ -386,9 +398,16 @@ const fn displacement(base: Register, target: u64, next_ip: u64) -> Result<u64, 
 }
 
 #[inline]
-pub(super) fn branch_form(code: Code) -> Option<&'static relative::Branch> {
-    let id = code.encoding_index()?;
-    forms::BRANCHES.get(id.checked_sub(forms::ENCODINGS.len())?)
+pub(super) const fn branch_form(code: Code) -> Option<&'static relative::Branch> {
+    let Some(id) = code.encoding_index() else {
+        return None;
+    };
+    let index = id.wrapping_sub(forms::ENCODINGS.len());
+    if index < forms::BRANCHES.len() {
+        Some(&forms::BRANCHES[index])
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
