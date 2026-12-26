@@ -2,7 +2,7 @@ use super::{
     Effects, ExceptionLevel, RegisterInput, RegisterValues, cpu, generated::registers, input,
 };
 use crate::aarch64::{
-    Code, Mnemonic, Offset, Operand, PstateField, Register, RegisterClass, SysReg,
+    Code, FlowKind, Mnemonic, Offset, Operand, PstateField, Register, RegisterClass, SysReg,
 };
 
 pub(in crate::aarch64) enum Stack {
@@ -18,6 +18,7 @@ impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
         let (e, tables) =
             self.executing(&super::generated::execution(i), &mut cpu::Inputs::default())?;
         let env = e.env;
+        let flow = i.flow();
         match i.code() {
             Code::MSR_SI_PSTATE => {
                 if env.el == Some(ExceptionLevel::EL0) && i.fields >> 16 & 7 != 3 {
@@ -46,11 +47,7 @@ impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
                     }
                 }
             }
-            Code::ERET_64E_BRANCH_REG
-            | Code::ERETAA_64E_BRANCH_REG
-            | Code::ERETAB_64E_BRANCH_REG
-            | Code::DRPS_64E_BRANCH_REG
-            | Code::TEXIT_TE_BRANCH_REG => {
+            code if code == Code::DRPS_64E_BRANCH_REG || flow.kind == FlowKind::ExceptionReturn => {
                 let selected = env.spsel?;
                 let levels = match tables {
                     Some(t) => t.levels(),
@@ -74,16 +71,15 @@ impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
                     }
                 }
             }
-            Code::DCPS1_DC_EXCEPTION | Code::DCPS2_DC_EXCEPTION | Code::DCPS3_DC_EXCEPTION => {
+            _ if flow.kind == FlowKind::DebugStateChange => {
                 return (env.spsel? && env.el? as u32 >= i.fields & 3 && e.debug_levels() != 0)
                     .then_some(0);
             }
             Code::TENTER_TE_EXCEPTION => return env.spsel?.then_some(0),
-            Code::SMC_EX_EXCEPTION
-            | Code::HVC_EX_EXCEPTION
-            | Code::SVC_EX_EXCEPTION
-            | Code::BRK_EX_EXCEPTION => return e.same_stack().then_some(0),
-            code if registers::fault(code) => {
+            code if code == Code::BRK_EX_EXCEPTION || flow.kind == FlowKind::SystemCall => {
+                return e.same_stack().then_some(0);
+            }
+            _ if flow.kind == FlowKind::Exception && flow.conditional => {
                 return (e.same_stack() || registers::control(i, e.values).taken == Some(false))
                     .then_some(0);
             }

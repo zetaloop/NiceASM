@@ -6,7 +6,10 @@ use super::{
     memory::Kind,
     operand::{Class, Slot},
 };
-use crate::output::{Arms, intern};
+use crate::{
+    model::FlowKind,
+    output::{Arms, intern},
+};
 use std::{
     collections::BTreeMap,
     fmt::{self, Write},
@@ -291,10 +294,12 @@ impl General {
         }
     }
     fn branch(&mut self, r: &Code) {
+        use FlowKind::*;
         let m = r.form.mnemonic;
+        let kind = r.flow_kind();
         if matches!(m, "ERETAA" | "ERETAB") {
             self.read(Sp, 64)
-        } else if m.starts_with("RET") && m != "RET" {
+        } else if kind == Return && m != "RET" {
             self.read(Fixed(30), 64);
             self.read(Sp, 64);
             if m.ends_with("PPCR") {
@@ -302,16 +307,14 @@ impl General {
             } else if !m.ends_with("PPC") {
                 self.reads.push((Fixed(16), Optional))
             }
-        } else if m.starts_with('B') || m == "RET" {
-            if !matches!(m, "B" | "BL") {
-                self.read(X(5), 64);
-                if m.ends_with(['A', 'B']) {
-                    self.read(Stack(0), 64)
-                }
+        } else if matches!(kind, IndirectJump | IndirectCall | Return) {
+            self.read(X(5), 64);
+            if m.ends_with(['A', 'B']) {
+                self.read(Stack(0), 64)
             }
-            if r.gcs() == Some(super::execution::Gcs::Call) {
-                self.writes.push(Fixed(30))
-            }
+        }
+        if matches!(kind, DirectCall | IndirectCall) {
+            self.writes.push(Fixed(30))
         }
     }
     pub fn new(r: &Code) -> Self {

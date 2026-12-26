@@ -54,7 +54,7 @@ mod vector;
 use core::fmt;
 
 pub use crate::arm::{Condition, Feature, Flag, FloatImm, Imm};
-pub use crate::{Runs, Symbol};
+pub use crate::{Flow, FlowKind, Runs, Symbol};
 crate::format::mnemonic_display!();
 use alias::Spelling;
 pub use alias::{AssemblyRequest, Preferred, assemble};
@@ -112,7 +112,7 @@ impl Mnemonic {
 struct Form {
     value: u32,
     mask: u32,
-    branch: bool,
+    flow: Flow,
     upper: bool,
     first: u8,
 }
@@ -124,6 +124,10 @@ impl Code {
 
     pub const fn mnemonic(self) -> Mnemonic {
         generated::MNEMONICS[self.0 as usize]
+    }
+
+    pub const fn flow(self) -> Flow {
+        self.form().flow
     }
 }
 
@@ -227,6 +231,10 @@ impl Instruction {
         self.spell(self.code.mnemonic())
     }
 
+    pub const fn flow(&self) -> Flow {
+        self.code.flow()
+    }
+
     const fn spell(&self, base: Mnemonic) -> Mnemonic {
         Mnemonic(base.0 + (self.code.form().upper as u16 & (self.fields >> 30) as u16))
     }
@@ -267,7 +275,11 @@ impl Instruction {
 
     /// The explicitly addressed destination of a direct control transfer.
     pub fn branch_target(&self) -> Option<u64> {
-        self.code.form().branch.then_some(self.target)
+        matches!(
+            self.flow().kind,
+            FlowKind::DirectJump | FlowKind::DirectCall
+        )
+        .then_some(self.target)
     }
 
     /// The NZCV condition of the base encoding, before preferred-alias inversion.

@@ -4,7 +4,7 @@ use super::{
     Binding, Effects, ExceptionLevel, Register, RegisterInput, RegisterValues, Storage, SysReg,
 };
 use crate::aarch64::{
-    Code, Feature, Instruction, Operand, PstateField, RegisterClass, Runs, SysOp, cpu,
+    Code, Feature, FlowKind, Instruction, Operand, PstateField, RegisterClass, Runs, SysOp, cpu,
 };
 
 #[derive(Clone, Copy)]
@@ -105,7 +105,7 @@ impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
             .map(Into::into)
             .for_each(&mut *emit);
         // A conditional fault still reads its comparison operands when it falls through.
-        if rules::fault(inst.code()) {
+        if inst.flow().conditional {
             inst.effects()
                 .with_env(self.env)
                 .general()
@@ -271,14 +271,6 @@ impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
                 self.operation(emit);
                 return true;
             }
-            Code::SMC_EX_EXCEPTION
-            | Code::HVC_EX_EXCEPTION
-            | Code::SVC_EX_EXCEPTION
-            | Code::BRK_EX_EXCEPTION
-            | Code::TENTER_TE_EXCEPTION => {
-                self.exception_entry(levels, emit);
-                return true;
-            }
             Code::MSR_SI_PSTATE => {
                 let field = PstateField::read(self.instruction.fields).unwrap();
                 let reg = field.register();
@@ -312,18 +304,17 @@ impl<V: RegisterValues, C: cpu::Target + ?Sized> Effects<'_, V, C> {
                 }
                 return true;
             }
-            Code::DCPS1_DC_EXCEPTION | Code::DCPS2_DC_EXCEPTION | Code::DCPS3_DC_EXCEPTION => true,
-            Code::HLT_EX_EXCEPTION
-            | Code::DRPS_64E_BRANCH_REG
-            | Code::ERET_64E_BRANCH_REG
-            | Code::ERETAA_64E_BRANCH_REG
-            | Code::ERETAB_64E_BRANCH_REG
-            | Code::TEXIT_TE_BRANCH_REG => false,
-            _ if rules::fault(code) => {
-                self.exception_entry(levels, emit);
-                return true;
-            }
-            _ => return false,
+            Code::UDF_ONLY_PERM_UNDEF => return false,
+            Code::DRPS_64E_BRANCH_REG => false,
+            _ => match code.flow().kind {
+                FlowKind::DebugStateChange => true,
+                FlowKind::Halt | FlowKind::ExceptionReturn => false,
+                FlowKind::SystemCall | FlowKind::Exception => {
+                    self.exception_entry(levels, emit);
+                    return true;
+                }
+                _ => return false,
+            },
         };
         let levels = if debug {
             self.debug_levels()

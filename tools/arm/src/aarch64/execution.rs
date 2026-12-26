@@ -1,5 +1,5 @@
 use super::{encoding::Code, hardware, layout::Layouts, operand::Slot};
-use crate::{output::Arms, requirements::Term};
+use crate::{model::FlowKind, output::Arms, requirements::Term};
 use std::fmt::Write;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mops {
@@ -22,12 +22,6 @@ impl Code<'_> {
                 && self.form.fixed("o3") == 1
                 && self.form.fixed("opc") != 0
     }
-    pub fn fault(&self) -> bool {
-        matches!(
-            self.form.group,
-            "compfault_regs" | "compfault_imm" | "testfault"
-        ) || self.mnemonic == "FLT"
-    }
     pub fn transition(&self) -> Option<&'static str> {
         Some(match self.mnemonic.as_str() {
             "TENTER" => "Enter",
@@ -43,14 +37,12 @@ impl Code<'_> {
         })
     }
     fn entry(&self) -> bool {
-        matches!(self.mnemonic.as_str(), "SVC" | "HVC" | "SMC" | "BRK")
+        self.flow_kind() == FlowKind::SystemCall || self.form.operation == "BRK"
     }
     pub fn gcs(&self) -> Option<Gcs> {
-        match self.form.group {
-            "branch_reg" | "branch_imm" if self.form.mnemonic.starts_with("BL") => Some(Gcs::Call),
-            "branch_reg" | "miscbranch" if self.form.mnemonic.starts_with("RET") => {
-                Some(Gcs::Return)
-            }
+        match self.flow_kind() {
+            FlowKind::DirectCall | FlowKind::IndirectCall => Some(Gcs::Call),
+            FlowKind::Return => Some(Gcs::Return),
             _ => None,
         }
     }
@@ -86,7 +78,7 @@ impl Code<'_> {
             "SEVL" => "Signal",
             "CLREX" => "Clear",
             "DRPS" => "DebugReturn",
-            "ERET" | "ERETAA" | "ERETAB" | "TEXIT" => "Return",
+            _ if self.flow_kind() == FlowKind::ExceptionReturn => "Return",
             m if self.form.group.starts_with("ldstexcl") => {
                 if m.starts_with("LD") {
                     "Load"
@@ -109,12 +101,12 @@ impl Code<'_> {
             "CSDB" => "Fixed(B::Consumption)",
             "PSB" => "Fixed(B::Profiling)",
             "TSB" => "Fixed(B::Trace)",
-            "DCPS1" | "DCPS2" | "DCPS3" => "Debug",
-            "ERET" | "ERETAA" | "ERETAB" => "Return",
             "SYSL" => "System",
             _ if self.entry() => "Entry",
             _ if self.fault() => "Fault",
             _ if self.transition().is_some() => "Transition",
+            _ if self.flow_kind() == FlowKind::DebugStateChange => "Debug",
+            _ if self.flow_kind() == FlowKind::ExceptionReturn => "Return",
             _ => return None,
         })
     }
@@ -144,11 +136,16 @@ impl Code<'_> {
                 _ if matches!(g, "condbranch" | "condsel" | "floatsel") => "F::condition(inst,0)",
                 "ADDS" | "ANDS" | "BICS" | "BRKAS" | "BRKBS" | "BRKNS" | "BRKPAS" | "BRKPBS"
                 | "CMPEQ" | "CMPGE" | "CMPGT" | "CMPHI" | "CMPHS" | "CMPLE" | "CMPLO" | "CMPLS"
-                | "CMPLT" | "CMPNE" | "DRPS" | "EORS" | "ERET" | "ERETAA" | "ERETAB" | "FCMP"
-                | "FCMPE" | "FJCVTZS" | "MATCH" | "NANDS" | "NMATCH" | "NORS" | "ORNS" | "ORRS"
-                | "PFIRST" | "PNEXT" | "PTEST" | "PTRUES" | "RDFFRS" | "SUBPS" | "SUBS"
-                | "TEXIT" => "F::masks(0,15)",
-                _ if m.starts_with("WHILE") || self.rcw() || g == "floatcmp" => "F::masks(0,15)",
+                | "CMPLT" | "CMPNE" | "DRPS" | "EORS" | "FCMP" | "FCMPE" | "FJCVTZS" | "MATCH"
+                | "NANDS" | "NMATCH" | "NORS" | "ORNS" | "ORRS" | "PFIRST" | "PNEXT" | "PTEST"
+                | "PTRUES" | "RDFFRS" | "SUBPS" | "SUBS" => "F::masks(0,15)",
+                _ if m.starts_with("WHILE")
+                    || self.rcw()
+                    || g == "floatcmp"
+                    || self.flow_kind() == FlowKind::ExceptionReturn =>
+                {
+                    "F::masks(0,15)"
+                }
                 _ => return None,
             }
             .into(),
@@ -166,10 +163,7 @@ impl Code<'_> {
         if matches!(m, "PACIA" | "PACIB") {
             return format!("(inst.fields&{0}!={0}).then_some(false)", f.mask("Rn"));
         }
-        if !self.fault()
-            && !f.group.starts_with("compbranch")
-            && !matches!(f.group, "testbranch" | "sve_int_cterm")
-        {
+        if !self.fault() && !self.conditional_jump() && f.group != "sve_int_cterm" {
             return "Some(true)".into();
         }
         let i = usize::from(self.fault());
@@ -207,33 +201,32 @@ impl Code<'_> {
         format!("input::compare(values,{left}.read(inst),{right},{width},Condition::{cc})")
     }
     fn pc(&self) -> Option<(Option<u32>, bool)> {
-        let f = self.form;
-        let m = f.mnemonic;
+        use FlowKind::*;
+        let kind = self.flow_kind();
         if let Some(relative) = self.relative() {
             return Some((
                 Some(if relative.page { 12 } else { 0 }),
-                self.direct() || f.group == "miscbranch",
+                matches!(kind, DirectJump | DirectCall | Return),
             ));
         }
-        if f.group == "branch_reg" && m != "DRPS" {
-            return Some(((self.gcs() == Some(Gcs::Call)).then_some(0), true));
+        match kind {
+            IndirectJump | Return | ExceptionReturn => Some((None, true)),
+            IndirectCall | SystemCall => Some((Some(0), true)),
+            Exception if self.form.operation != "UDF_perm_undef" => Some((Some(0), true)),
+            Halt => Some((Some(0), false)),
+            _ => matches!(
+                self.form.mnemonic,
+                "PACIA"
+                    | "PACIB"
+                    | "PACIASP"
+                    | "PACIBSP"
+                    | "PACIASPPC"
+                    | "PACIBSPPC"
+                    | "PACNBIASPPC"
+                    | "PACNBIBSPPC"
+            )
+            .then_some((Some(0), false)),
         }
-        if self.entry() || self.fault() || m == "TENTER" {
-            return Some((Some(0), true));
-        }
-        matches!(
-            m,
-            "PACIA"
-                | "PACIB"
-                | "PACIASP"
-                | "PACIBSP"
-                | "PACIASPPC"
-                | "PACIBSPPC"
-                | "PACNBIASPPC"
-                | "PACNBIBSPPC"
-                | "HLT"
-        )
-        .then_some((Some(0), false))
     }
     fn choice(&self, layouts: &mut Layouts) -> Option<String> {
         let f = self.form;
@@ -287,10 +280,8 @@ fn execution(r: &Code, fp: bool) -> String {
     if matches!(m, "STGM" | "LDGM" | "STZGM") {
         flag("gm")
     }
-    if matches!(
-        m,
-        "ERET" | "ERETAA" | "ERETAB" | "HVC" | "SMC" | "TENTER" | "TEXIT" | "DRPS"
-    ) {
+    if r.flow_kind() == FlowKind::ExceptionReturn || matches!(m, "HVC" | "SMC" | "TENTER" | "DRPS")
+    {
         flag("privileged")
     }
     if g != "memop" && !matches!(m, "FCMTL" | "FCMTLMG") && fp {
@@ -447,7 +438,6 @@ pub fn generate(
     let mut flags = Arms::default();
     let mut control = Arms::default();
     let mut execution_rules = Arms::default();
-    let mut faults = vec![];
     let mut choices = Arms::default();
     let mut bits = vec![0u64; rows.len().div_ceil(64)];
     for (i, r) in rows.iter().enumerate() {
@@ -480,7 +470,6 @@ pub fn generate(
         }
         if let Some(expr) = nzcv {
             if r.fault() {
-                faults.push(format!("Code::{name}"));
                 flags.add(name, format!("{{let taken={};{expr}}}", r.taken(layouts)))
             } else {
                 flags.add(name, expr)
@@ -496,10 +485,9 @@ pub fn generate(
     }
     write!(out,"pub(super)fn execution(inst:&Instruction)->super::effects::Execution{{use super::{{Feature,effects::{{Execution,rcw::{{Rcw,Operation}},mops::{{Mops,Kind,MopsStage as Stage}}}}}};match inst.code{{{}_=>Execution::default()}}}}pub(super)fn flag_effects(inst:&Instruction,values:&impl super::RegisterValues)->super::FlagEffects{{use super::{{Condition,FlagEffects as F,effects::input}};match inst.code{{{}_=>F::default()}}}}",execution_rules.emit("Code"),flags.emit("Code")).unwrap();
     let reg = format!(
-        "use super::*;use crate::aarch64::{{Condition,FlagEffects as F,RegisterValues,effects::{{input,ranges::Control,select::Choice}}}};pub(in crate::aarch64)const LENGTHS:[u32;5]=[16,32,64,128,256];pub(in crate::aarch64)fn choice(inst:&Instruction)->Option<Choice>{{Some(match inst.code(){{{}_=>return None}})}}pub(in crate::aarch64)fn control(inst:&Instruction,values:&impl RegisterValues)->Control{{match inst.code(){{{}_=>Control{{flags:flag_effects(inst,values),..Control::default()}}}}}}pub(in crate::aarch64)fn fault(code:Code)->bool{{matches!(code,{})}}",
+        "use super::*;use crate::aarch64::{{Condition,FlagEffects as F,RegisterValues,effects::{{input,ranges::Control,select::Choice}}}};pub(in crate::aarch64)const LENGTHS:[u32;5]=[16,32,64,128,256];pub(in crate::aarch64)fn choice(inst:&Instruction)->Option<Choice>{{Some(match inst.code(){{{}_=>return None}})}}pub(in crate::aarch64)fn control(inst:&Instruction,values:&impl RegisterValues)->Control{{match inst.code(){{{}_=>Control{{flags:flag_effects(inst,values),..Control::default()}}}}}}",
         choices.emit("Code"),
         control.emit("Code"),
-        faults.join("|")
     );
     (out, reg)
 }

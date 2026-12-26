@@ -1,4 +1,4 @@
-use crate::model::{Form, Isa};
+use crate::model::{FlowKind, Form, Isa};
 pub type Code<'a> = crate::model::Row<'a, super::operand::Slot>;
 pub fn codes<'a>(forms: &'a [Form], rules: &serde_json::Value) -> Vec<Code<'a>> {
     let mut result = vec![];
@@ -36,12 +36,40 @@ pub fn codes<'a>(forms: &'a [Form], rules: &serde_json::Value) -> Vec<Code<'a>> 
 }
 
 impl Code<'_> {
-    pub fn direct(&self) -> bool {
-        self.form.bindings.contains_key("label")
-            && !matches!(
-                self.form.group,
-                "pcreladdr" | "loadlit" | "dp_1src_imm" | "miscbranch"
-            )
+    pub fn conditional_jump(&self) -> bool {
+        matches!(
+            self.form.group,
+            "condbranch"
+                | "testbranch"
+                | "compbranch"
+                | "compbranch_imm"
+                | "compbranch_regs"
+                | "compbranch_regs2"
+        )
+    }
+    pub fn fault(&self) -> bool {
+        matches!(
+            self.form.group,
+            "compfault_regs" | "compfault_imm" | "testfault"
+        ) || self.form.operation == "FLT"
+    }
+    pub fn flow_kind(&self) -> FlowKind {
+        use FlowKind::*;
+        match self.form.operation {
+            "B_uncond" => DirectJump,
+            "BL" => DirectCall,
+            "BR" | "BRA" => IndirectJump,
+            "BLR" | "BLRA" => IndirectCall,
+            "RET" | "RETA" | "RETASPPC_imm" | "RETASPPCR_reg" => Return,
+            "ERET" | "ERETA" | "TEXIT" => ExceptionReturn,
+            "SVC" | "HVC" | "SMC" => SystemCall,
+            "BRK" | "UDF_perm_undef" | "TENTER" => Exception,
+            "DRPS" | "DCPS1" | "DCPS2" | "DCPS3" => DebugStateChange,
+            "HLT" => Halt,
+            _ if self.fault() => Exception,
+            _ if self.conditional_jump() => DirectJump,
+            _ => Next,
+        }
     }
     pub fn relative(&self) -> Option<Relative> {
         let f = self.form;
@@ -90,7 +118,7 @@ pub fn generate(rows: &[Code]) -> String {
     use crate::output::{enumeration, intern};
     use std::fmt::Write;
     let mut out = String::from(
-        "use super::{Form,Code,Mnemonic,Relative,Slot,Register,RegisterClass,RegisterForm,ModifierKind,AddressForm,Writeback,memory};",
+        "use super::{Flow,FlowKind,Form,Code,Mnemonic,Relative,Slot,Register,RegisterClass,RegisterForm,ModifierKind,AddressForm,Writeback,memory};",
     );
     out += &enumeration(
         "Code",
@@ -98,13 +126,24 @@ pub fn generate(rows: &[Code]) -> String {
         false,
     );
     let (rel, index) = intern(rows.iter().filter_map(Code::relative));
+    let (flows, flow_ids) = intern(
+        rows.iter()
+            .map(|r| (r.flow_kind(), r.conditional_jump() || r.fault())),
+    );
+    write!(out, "const FLOWS:[Flow;{}]=[", flows.len()).unwrap();
+    for (kind, conditional) in flows {
+        write!(
+            out,
+            "Flow{{kind:FlowKind::{kind:?},conditional:{conditional}}},"
+        )
+        .unwrap();
+    }
     let mut ids = index.into_iter();
     let mut positions = vec![];
-    write!(out, "pub(super) static FORMS:[Form;{}]=[", rows.len()).unwrap();
-    for r in rows {
+    write!(out, "];pub(super) static FORMS:[Form;{}]=[", rows.len()).unwrap();
+    for (r, flow) in rows.iter().zip(flow_ids) {
         let f = r.form;
         let e = &r.encoding;
-        let branch = r.direct();
         positions.push(if f.bindings.contains_key("label") {
             ids.next().unwrap()
         } else {
@@ -120,7 +159,7 @@ pub fn generate(rows: &[Code]) -> String {
         };
         writeln!(
             out,
-            "Form{{mask:{:#x},value:{:#x},branch:{branch},upper:{upper},first:{first}}},",
+            "Form{{mask:{:#x},value:{:#x},flow:FLOWS[{flow}],upper:{upper},first:{first}}},",
             e.mask | e.should,
             e.value | e.default
         )

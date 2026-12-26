@@ -7,6 +7,22 @@ pub enum Isa {
     T32,
     A64,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlowKind {
+    Next,
+    DirectJump,
+    IndirectJump,
+    DirectCall,
+    IndirectCall,
+    Return,
+    SystemCall,
+    Exception,
+    ExceptionReturn,
+    DebugStateChange,
+    Halt,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
     pub start: u8,
