@@ -20,10 +20,13 @@
 #[macro_export]
 macro_rules! x86 {
     (@reserve $b:ident $plans:ident; $($(@ $label:tt)* $([$op:ident $($args:tt)*])?;)*) => {
-        let (fixups, bytes, templates) = &const {
-            $crate::x86::Block::templates([$($($crate::x86!(@size $op $($args)*),)?)*])
+        let (fixups, bytes, templates) = const {
+            let (fixups, bytes, templates) = &const {
+                $crate::x86::Block::templates([$($($crate::x86!(@size $op $($args)*),)?)*])
+            };
+            (*fixups, *bytes, templates)
         };
-        $b.reserve_assembly(*fixups, bytes[$b.bitness() as usize]);
+        $b.reserve_assembly(fixups, bytes[$b.bitness() as usize]);
         let mut $plans = templates.iter();
         let _ = &mut $plans;
     };
@@ -86,13 +89,13 @@ macro_rules! x86 {
             op.resolve_address(&mut operands);
             (target, Some((operands, op.template(&operands))))
         }};
-        (Some((*binding, match data {
+        (Some((binding, match data {
             Some((args, template)) => Some((args.as_slice(), template)),
             None => None,
         })), false, 0)
     }};
     (@stage ($b:ident ($names:tt $labels:ident $plans:ident) $op:ident $args:tt) [$($($dest:tt)+)?]) => {{
-        let (binding, data) = *$plans.next().unwrap();
+        let (&binding, data) = *$plans.next().unwrap();
         $(let binding = if matches!(binding, $crate::x86::Binding::Target(_)) {
             $crate::x86::Binding::Target($crate::__niceasm!(@target x86 ($names $labels) $($dest)+))
         } else { binding };)?

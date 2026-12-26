@@ -27,7 +27,7 @@ pub enum Binding {
 }
 
 type Statement = (
-    Binding,
+    &'static Binding,
     Option<(&'static [Operand], &'static assembler::Template)>,
 );
 
@@ -447,7 +447,7 @@ impl Block {
     pub const fn templates<const N: usize>(
         rows: [(Option<Statement>, bool, usize); N],
     ) -> (usize, [usize; 3], [Statement; N]) {
-        let mut templates = [(Binding::Operand, None); N];
+        let mut templates = [(&Binding::Operand, None); N];
         let mut bytes = [0; 3];
         let (mut n, mut fixups) = (0, 0);
         let mut rest = rows.as_slice();

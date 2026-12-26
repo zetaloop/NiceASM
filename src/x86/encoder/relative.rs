@@ -1,5 +1,6 @@
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
+use core::num::NonZeroU8;
 
 use crate::x86::{Bitness, Code, EncodeError, Instruction, Register, generated::legacy};
 #[cfg(feature = "alloc")]
@@ -198,29 +199,30 @@ const fn context_for(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Reach(u8);
+pub(crate) struct Reach(NonZeroU8);
 
 impl Reach {
     // A branch has a four-bit instruction length and two power-of-two widths in bytes.
     pub(crate) const fn new(len: u8, width: u8, ip_bits: u8) -> Self {
-        Self(len | (width.ilog2() as u8) << 4 | (ip_bits.ilog2() as u8 - 3) << 6)
+        let packed = len | (width.ilog2() as u8) << 4 | (ip_bits.ilog2() as u8 - 3) << 6;
+        Self(NonZeroU8::new(packed).unwrap())
     }
 
     pub(crate) const fn len(self) -> u8 {
-        self.0 & 15
+        self.0.get() & 15
     }
     const fn width(self) -> u8 {
-        1 << (self.0 >> 4 & 3)
+        1 << (self.0.get() >> 4 & 3)
     }
     const fn ip_bits(self) -> u8 {
-        8 << (self.0 >> 6)
+        8 << (self.0.get() >> 6)
     }
 
     const fn prefixed(self, n: u8) -> Result<Self, EncodeError> {
         if self.len() + n > 15 {
             Err(EncodeError::TooLong)
         } else {
-            Ok(Self(self.0 + n))
+            Ok(Self(self.0.checked_add(n).unwrap()))
         }
     }
 
