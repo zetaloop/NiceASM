@@ -1,5 +1,5 @@
 use alloc::{vec, vec::Vec};
-use core::fmt;
+use core::{fmt, mem};
 
 pub use crate::label::EntryMap;
 use crate::label::padding;
@@ -218,7 +218,7 @@ struct Fixup {
 #[derive(Clone, Copy)]
 enum Patch {
     Code,
-    Place(Label),
+    Place(Label, u32),
     Align(u32),
     Word(Field, Target),
     Error(BlockErrorKind, Option<Target>),
@@ -271,7 +271,7 @@ impl<'a> Block<'a> {
             && self
                 .fixups
                 .iter()
-                .all(|f| matches!(f.kind, Patch::Place(_)))
+                .all(|f| matches!(f.kind, Patch::Place(..)))
     }
 
     pub fn clear(&mut self) {
@@ -438,20 +438,36 @@ impl<'a> Block<'a> {
                     .branch_target()
                     .and_then(&find)
                     .map(|pos| labels[pos].into());
-                self.place(label).add(input, target, false);
+                self.place_entry(label).add(input, target, false);
             }
             return labels;
         }
         let map = self.map_entries(entries);
         for (entry, &label) in entries.iter().zip(map.labels()) {
-            self.place(label).push_mapped(&map, entry);
+            self.place_entry(label).push_mapped(&map, entry);
         }
         map.into_labels()
     }
 
     pub fn place(&mut self, label: Label) -> &mut Self {
-        self.fixup(Patch::Place(label));
+        self.fixup(Patch::Place(label, 1));
         self
+    }
+
+    // Consecutive entries have a fixed stride up to the next fixup.
+    fn place_entry(&mut self, label: Label) -> &mut Self {
+        if let Some(Fixup {
+            offset,
+            kind: Patch::Place(first, count),
+        }) = self.fixups.last_mut()
+            && first.0.checked_add(*count) == Some(label.0)
+            && *offset + 4 * *count as usize == self.data.len()
+        {
+            *count += 1;
+            self
+        } else {
+            self.place(label)
+        }
     }
 
     fn fixup(&mut self, kind: Patch) {
@@ -672,13 +688,21 @@ impl<'a> Block<'a> {
                 Patch::Code => {}
                 Patch::Align(n) => growth += padding(at, n),
                 Patch::Error(kind, t) => return Err(error(kind, t)),
-                Patch::Place(l) => {
-                    let pos = layout
-                        .labels
-                        .get_mut(l.0 as usize)
-                        .ok_or_else(|| error(BlockErrorKind::UnboundLabel(l), None))?;
-                    if pos.replace(offset).is_some() {
-                        return Err(error(BlockErrorKind::DuplicateLabel(l), None));
+                Patch::Place(first, count) => {
+                    for j in 0..count {
+                        let label = Label::new(first.0 + j);
+                        let pos = offset + 4 * j as usize;
+                        let fail = |kind| BlockError {
+                            ip: ip.wrapping_add(pos as u64),
+                            ..error(kind, None)
+                        };
+                        let slot = layout
+                            .labels
+                            .get_mut(label.0 as usize)
+                            .ok_or_else(|| fail(BlockErrorKind::UnboundLabel(label)))?;
+                        if slot.replace(pos).is_some() {
+                            return Err(fail(BlockErrorKind::DuplicateLabel(label)));
+                        }
                     }
                 }
             }
@@ -698,9 +722,10 @@ impl<'a> Block<'a> {
         let start = out.len();
         out.reserve(layout.len);
         let result = if layout.len == self.data.len() && wide.is_empty() {
-            self.emit_words::<true>(block, placed, wide, out)
+            out.extend_from_slice(&self.data);
+            self.emit_words::<true>(block, placed, wide, out, start)
         } else {
-            self.emit_words::<false>(block, placed, wide, out)
+            self.emit_words::<false>(block, placed, wide, out, start)
         };
         if result.is_err() {
             out.truncate(start);
@@ -714,13 +739,10 @@ impl<'a> Block<'a> {
         placed: &[Placed],
         wide: &[Option<Long>],
         out: &mut Vec<u8>,
+        start: usize,
     ) -> Result<(), BlockError> {
         let layout = &placed[block].1;
-        let start = out.len();
         let mut cursor = 0;
-        if CONTIGUOUS {
-            out.extend_from_slice(&self.data);
-        }
         for (i, f) in self.fixups.iter().enumerate() {
             match f.kind {
                 Patch::Align(n) if !CONTIGUOUS => {
@@ -750,7 +772,11 @@ impl<'a> Block<'a> {
                         location: self.sources.get(self.alignment.source(i)),
                     };
                     let address = address(placed, block, target).map_err(error)?;
-                    let word = self.word(f.offset);
+                    let word = if CONTIGUOUS {
+                        u32::from_le_bytes(out[at..at + 4].try_into().unwrap())
+                    } else {
+                        self.word(f.offset)
+                    };
                     if !CONTIGUOUS
                         && let Some(Some(long)) = wide.get(i)
                         && let Field::Relative(code, _) = field
@@ -785,17 +811,34 @@ impl<'a> Block<'a> {
 
     pub fn encode_into(&self, ip: u64, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
         let mut placed = [(Vec::new(), self.layout(0, ip, &[])?)];
-        match self.write(0, &placed, &[], output) {
-            Ok(()) => {}
-            Err(e) if self.relaxable && e.may_move() => {
-                let mut wide = [Vec::new()];
-                settle(&[(self, ip)], &mut placed, &mut wide)?;
-                self.write(0, &placed, &wide[0], output)?;
-            }
-            Err(e) => return Err(e),
+        if let Err(error) = self.write(0, &placed, &[], output) {
+            self.relaxed(ip, &mut placed, output, error)?;
         }
         let [(_, layout)] = placed;
         Ok(layout)
+    }
+
+    fn relaxed(
+        &self,
+        ip: u64,
+        placed: &mut [Placed; 1],
+        output: &mut Vec<u8>,
+        error: BlockError,
+    ) -> Result<(), BlockError> {
+        if !self.relaxable || !error.may_move() {
+            return Err(error);
+        }
+        let mut wide = [Vec::new()];
+        settle(&[(self, ip)], placed, &mut wide)?;
+        self.write(0, placed, &wide[0], output)
+    }
+
+    // Imported entries are contiguous until a branch needs to expand.
+    fn patch(&mut self, index: usize, placed: &[Placed]) -> Result<(), BlockError> {
+        let mut data = mem::take(&mut self.data);
+        let result = self.emit_words::<true>(index, placed, &[], &mut data, 0);
+        self.data = data;
+        result
     }
 }
 
@@ -878,25 +921,38 @@ pub fn encode_blocks(
     for (i, &(b, ip)) in blocks.iter().enumerate() {
         placed.push((Vec::new(), b.layout(i, ip, &[])?));
     }
-    let emit = |placed: &mut [Placed], wide: &[Vec<Option<Long>>]| {
-        for (i, &(b, _)) in blocks.iter().enumerate() {
-            let mut out = core::mem::take(&mut placed[i].0);
-            out.clear();
-            b.write(i, placed, wide.get(i).map_or(&[], Vec::as_slice), &mut out)?;
-            placed[i].0 = out;
-        }
-        Ok::<_, BlockError>(())
-    };
-    match emit(&mut placed, &[]) {
-        Ok(()) => {}
-        Err(e) if e.may_move() && blocks.iter().any(|(b, _)| b.relaxable) => {
-            let mut wide = vec![Vec::new(); blocks.len()];
-            settle(blocks, &mut placed, &mut wide)?;
-            emit(&mut placed, &wide)?
-        }
-        Err(e) => return Err(e),
+    if let Err(error) = emit(blocks, &mut placed, &[]) {
+        relax(blocks, &mut placed, error)?;
     }
     Ok(placed)
+}
+
+fn emit(
+    blocks: &[(&Block<'_>, u64)],
+    placed: &mut [Placed],
+    wide: &[Vec<Option<Long>>],
+) -> Result<(), BlockError> {
+    for (i, &(b, _)) in blocks.iter().enumerate() {
+        let mut out = mem::take(&mut placed[i].0);
+        out.clear();
+        let result = b.write(i, placed, wide.get(i).map_or(&[], Vec::as_slice), &mut out);
+        placed[i].0 = out;
+        result?;
+    }
+    Ok(())
+}
+
+fn relax(
+    blocks: &[(&Block<'_>, u64)],
+    placed: &mut [Placed],
+    error: BlockError,
+) -> Result<(), BlockError> {
+    if !error.may_move() || !blocks.iter().any(|(b, _)| b.relaxable) {
+        return Err(error);
+    }
+    let mut wide = vec![Vec::new(); blocks.len()];
+    settle(blocks, placed, &mut wide)?;
+    emit(blocks, placed, &wide)
 }
 
 /// Relocates a set of blocks together, rebinding direct branches across their original entries.
@@ -920,22 +976,46 @@ pub fn relocate_blocks<E: BlockEntry>(
     let mut labels = map.labels().iter();
     for (b, (entries, _)) in built.iter_mut().zip(blocks) {
         for (entry, &label) in entries.iter().zip(&mut labels) {
-            b.place(label).push_mapped(&map, entry);
+            b.place_entry(label).push_mapped(&map, entry);
         }
     }
-    let placed: Vec<_> = built
-        .iter()
-        .zip(blocks)
-        .map(|(b, (_, ip))| (b, *ip))
-        .collect();
-    encode_blocks(&placed)
+    let mut placed = Vec::with_capacity(blocks.len());
+    for (i, (b, (_, ip))) in built.iter().zip(blocks).enumerate() {
+        placed.push((Vec::new(), b.layout(i, *ip, &[])?));
+    }
+    for (i, b) in built.iter_mut().enumerate() {
+        if let Err(error) = b.patch(i, &placed) {
+            let refs: Vec<_> = built
+                .iter()
+                .zip(blocks)
+                .map(|(b, (_, ip))| (b, *ip))
+                .collect();
+            relax(&refs, &mut placed, error)?;
+            return Ok(placed);
+        }
+    }
+    for (out, b) in placed.iter_mut().zip(built) {
+        out.0 = b.data;
+    }
+    Ok(placed)
 }
 
 pub fn relocate(
     entries: &[impl BlockEntry],
     ip: u64,
 ) -> Result<(Vec<u8>, BlockLayout), BlockError> {
-    Block::from_entries(entries).0.encode(ip)
+    let mut block = Block::from_entries(entries).0;
+    let mut placed = [(Vec::new(), block.layout(0, ip, &[])?)];
+    let bytes = match block.patch(0, &placed) {
+        Ok(()) => block.data,
+        Err(error) => {
+            let mut out = Vec::new();
+            block.relaxed(ip, &mut placed, &mut out, error)?;
+            out
+        }
+    };
+    let [(_, layout)] = placed;
+    Ok((bytes, layout))
 }
 
 /// On error, `output` retains its original contents.
