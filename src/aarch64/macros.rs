@@ -204,12 +204,11 @@ macro_rules! aarch64 {
         };
         let __niceasm_target: ::core::option::Option<($crate::aarch64::Target, ::core::primitive::bool)> =
             $crate::aarch64!(@target $labels $binding);
-        let __niceasm_inst = match __niceasm_input {
+        match __niceasm_input {
             ::core::option::Option::Some((__niceasm_ops, __niceasm_word)) => $crate::aarch64::Block::select(
-                $b, $crate::aarch64!(@name $op), __niceasm_ops, $crate::aarch64!(@binding $binding), *__niceasm_word),
-            ::core::option::Option::None => ::core::result::Result::Err($crate::aarch64::Error::Operand),
-        };
-        $b.append_word(__niceasm_inst, __niceasm_target.map(|(__niceasm_address, _)| __niceasm_address))
+                $b, $crate::aarch64!(@name $op), __niceasm_ops, __niceasm_word, __niceasm_target),
+            ::core::option::Option::None => $b.prepared(::core::result::Result::Err($crate::aarch64::Error::Operand), __niceasm_target),
+        }
     }};
     (@emit ($b:ident $labels:tt $op:ident) [$( ($deps:tt $arg:expr) )*] $binding:tt) => {
         $crate::__niceasm!(@operands [] [$($arg),*] __niceasm_ops {

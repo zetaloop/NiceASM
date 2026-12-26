@@ -321,15 +321,15 @@ impl<'a> Block<'a> {
     #[doc(hidden)]
     #[inline]
     pub fn select(
-        &self,
+        &mut self,
         mnemonic: Mnemonic,
         operands: &[Operand],
-        binding: Option<bool>,
-        word: Result<Word, Error>,
-    ) -> Result<Word, Error> {
+        word: &Result<Word, Error>,
+        target: Option<(Target, bool)>,
+    ) -> &mut Self {
         match self.cpu {
-            Some((cpu, select)) => Self::template(select(cpu, mnemonic, operands), binding),
-            None => word,
+            Some((cpu, select)) => self.prepared(select(cpu, mnemonic, operands), target),
+            None => self.append_word(*word, target.map(|(t, _)| t)),
         }
     }
 
@@ -562,11 +562,12 @@ impl<'a> Block<'a> {
         )
     }
 
-    #[doc(hidden)]
-    pub fn append_word(&mut self, word: Result<Word, Error>, target: Option<Target>) -> &mut Self {
+    #[inline]
+    fn append_word(&mut self, word: Result<Word, Error>, target: Option<Target>) -> &mut Self {
         self.append(word, target, Site::Template)
     }
 
+    #[inline]
     fn append(
         &mut self,
         word: Result<Word, Error>,
@@ -581,31 +582,33 @@ impl<'a> Block<'a> {
                 bits,
                 field: Some(field),
                 address,
-            }) => {
-                if target.is_none()
-                    && let Field::Relative(code) = field
-                    && code.relative().unwrap().base(address) != address
-                {
-                    self.fixup(Patch::Error(
-                        BlockErrorKind::Encode(Error::Alignment),
-                        Some(address.into()),
-                    ));
-                    return self;
-                }
-                let site = bind(field, bits);
-                self.fixup(Patch::Word(
-                    site,
-                    target.unwrap_or(Target::Address(address)),
-                ));
-                self.relaxable |= site.flexible().is_some();
-                self.alignment.known = true;
-                if let Site::InPlace(..) = site {
-                    self.data.extend_from_slice(&bits.to_le_bytes());
-                }
-            }
+            }) => self.append_address(bind(field, bits), bits, address, target),
             Err(e) => self.fixup(Patch::Error(BlockErrorKind::Encode(e), target)),
         }
         self
+    }
+
+    #[inline(never)]
+    fn append_address(&mut self, site: Site, bits: u32, address: u64, target: Option<Target>) {
+        if target.is_none()
+            && let Site::InPlace(code, _) | Site::Template(Field::Relative(code), _) = site
+            && code.relative().unwrap().base(address) != address
+        {
+            self.fixup(Patch::Error(
+                BlockErrorKind::Encode(Error::Alignment),
+                Some(address.into()),
+            ));
+            return;
+        }
+        self.fixup(Patch::Word(
+            site,
+            target.unwrap_or(Target::Address(address)),
+        ));
+        self.relaxable |= site.flexible().is_some();
+        self.alignment.known = true;
+        if let Site::InPlace(..) = site {
+            self.data.extend_from_slice(&bits.to_le_bytes());
+        }
     }
 
     /// Selection and layout errors are reported by [`Self::encode`].
@@ -652,16 +655,13 @@ impl<'a> Block<'a> {
     pub fn branch(&mut self, mnemonic: Mnemonic, target: impl Into<Target>) -> &mut Self {
         let target = target.into();
         let operands = &[Operand::Address(0)];
-        let word = match mnemonic.branch_template() {
-            Some(word) => self.select(mnemonic, operands, Some(false), word),
-            None => {
-                let inst = self
-                    .assemble(mnemonic, operands)
-                    .and_then(|i| i.branch_target().map(|_| i).ok_or(Error::Operand));
-                Self::template(inst, Some(false))
-            }
-        };
-        self.append_word(word, Some(target))
+        if let Some(word) = mnemonic.branch_template() {
+            return self.select(mnemonic, operands, &word, Some((target, false)));
+        }
+        let inst = self
+            .assemble(mnemonic, operands)
+            .and_then(|i| i.branch_target().map(|_| i).ok_or(Error::Operand));
+        self.prepared(inst, Some((target, false)))
     }
 
     fn add(&mut self, input: impl BlockInput, target: Option<Target>, exact: bool) -> &mut Self {
