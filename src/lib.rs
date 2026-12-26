@@ -32,6 +32,12 @@ mod label;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 #[macro_use]
 mod macros;
+#[cfg(all(
+    feature = "alloc",
+    any(feature = "aarch32", feature = "aarch64", feature = "x86")
+))]
+#[doc(hidden)]
+pub use macros::assembly as __niceasm;
 #[cfg(any(feature = "aarch32", feature = "aarch64", feature = "x86"))]
 mod names;
 mod runs;

@@ -119,6 +119,56 @@ macro_rules! block_inputs {
 #[cfg(feature = "alloc")]
 pub(crate) use block_inputs;
 
+#[cfg(feature = "alloc")]
+pub mod assembly {
+    use core::borrow::BorrowMut;
+
+    pub trait Receiver<B>: BorrowMut<B> {
+        #[inline]
+        fn __niceasm_block(&mut self) -> &mut B {
+            self.borrow_mut()
+        }
+    }
+
+    impl<B, T: BorrowMut<B> + ?Sized> Receiver<B> for T {}
+
+    pub const fn label(names: &[&str], key: &str, duplicate: &str) -> Option<usize> {
+        let key = key.as_bytes();
+        let mut found = None;
+        let mut i = 0;
+        while i < names.len() {
+            let s = names[i].as_bytes();
+            if s.len() == key.len() {
+                let mut j = 0;
+                while j < s.len() && s[j] == key[j] {
+                    j += 1;
+                }
+                if j == s.len() {
+                    assert!(found.is_none(), "{}", duplicate);
+                    found = Some(i);
+                }
+            }
+            i += 1;
+        }
+        found
+    }
+
+    pub const fn integer(n: i128) -> Option<u64> {
+        if n >= i64::MIN as i128 && n <= u64::MAX as i128 {
+            Some(n as u64)
+        } else {
+            None
+        }
+    }
+
+    pub fn immediate<T: From<u64>, V>(value: V) -> Option<T>
+    where
+        i128: TryFrom<V>,
+    {
+        integer(i128::try_from(value).ok()?).map(T::from)
+    }
+}
+
 // Collect the local names before emitting any instructions so forward references and
 // trailing labels work without one recursive macro expansion per instruction.
 #[doc(hidden)]
@@ -128,40 +178,42 @@ macro_rules! __niceasm {
     (@lines $arch:ident $block:expr; $names:tt $(
         $(@($label:tt))* $([$op:ident $($args:tt)*])?;
     )*) => {{
-        let block: &mut $crate::$arch::Block = {
-            use ::core::borrow::BorrowMut as _;
-            ($block).borrow_mut()
+        let __niceasm_block: &mut $crate::$arch::Block = {
+            use $crate::__niceasm::Receiver as _;
+            ($block).__niceasm_block()
         };
-        $crate::$arch!(@reserve block plans; $($(@ $label)* $([$op $($args)*])?;)*);
-        let labels = $names.map(|_: &str| block.label());
-        let _ = &labels;
+        $crate::$arch!(@reserve __niceasm_block __niceasm_plans; $($(@ $label)* $([$op $($args)*])?;)*);
+        let __niceasm_labels = $names.map(|_: &::core::primitive::str| __niceasm_block.label());
         $(
-            $(block.place($crate::__niceasm!(@get ($names labels) $label));)*
-            $($crate::__niceasm!(@row $arch block ($names labels plans) $op $($args)*);)?
+            $(__niceasm_block.place($crate::__niceasm!(@get ($names __niceasm_labels) $label));)*
+            $($crate::__niceasm!(@row $arch __niceasm_block ($names __niceasm_labels __niceasm_plans) $op $($args)*);)?
         )*
+    }};
+    (@count $($item:tt)*) => {
+        <[&::core::primitive::str]>::len(&[$(::core::stringify!($item)),*])
+    };
+    // End temporary borrows at each interpolated value, before evaluating the next one.
+    (@operands [$($done:ident)*] [$value:expr $(, $rest:expr)*] $ops:ident $emit:block else $error:expr) => {
+        match { $value } {
+            ::core::option::Option::Some(__niceasm_value) =>
+                $crate::__niceasm!(@operands [$($done)* __niceasm_value] [$($rest),*] $ops $emit else $error),
+            ::core::option::Option::None => $error,
+        }
+    };
+    (@operands [$($done:ident)*] [] $ops:ident $emit:block else $error:expr) => {{
+        let mut $ops = [$($done),*];
+        $emit
     }};
     (@get $labels:tt {$value:expr}) => { $value };
     (@get ($names:tt $labels:ident $($plans:ident)?) $name:ident) => {
         $labels[const {
-            let names: &[&str] = &$names;
-            let key = stringify!($name).as_bytes();
-            let mut found = None;
-            let mut i = 0;
-            while i < names.len() {
-                let s = names[i].as_bytes();
-                let mut j = 0;
-                while j < s.len() && j < key.len() && s[j] == key[j] { j += 1; }
-                if j == s.len() && j == key.len() {
-                    assert!(found.is_none(), concat!("duplicate label @", stringify!($name)));
-                    found = Some(i);
-                }
-                i += 1;
-            }
-            found.expect(concat!("undefined label @", stringify!($name)))
+            $crate::__niceasm::label(&$names, ::core::stringify!($name),
+                ::core::concat!("duplicate label @", ::core::stringify!($name)))
+                .expect(::core::concat!("undefined label @", ::core::stringify!($name)))
         }]
     };
     (@target $arch:ident $labels:tt $name:tt $($offset:tt)*) => {
-        $crate::$arch::Target::from($crate::__niceasm!(@get $labels $name)) $($offset)*
+        <$crate::$arch::Target as ::core::convert::From<_>>::from($crate::__niceasm!(@get $labels $name)) $($offset)*
     };
     (@row x86 $b:ident $labels:tt align ($n:tt)) => {
         $b.align($n)
@@ -181,16 +233,12 @@ macro_rules! __niceasm {
     (@row $arch:ident $b:ident $labels:tt $($row:tt)*) => {
         $crate::$arch!(@row $b $labels $($row)*)
     };
-    (@reg $arch:ident {$reg:expr}) => { $reg };
+    (@reg $arch:ident {$reg:expr}) => {{ $reg }};
     (@reg $arch:ident $reg:ident) => {
-        const { $crate::$arch::Register::from_name(stringify!($reg))
-            .expect(concat!("unknown register ", stringify!($reg))) }
+        const { $crate::$arch::Register::from_name(::core::stringify!($reg))
+            .expect(::core::concat!("unknown register ", ::core::stringify!($reg))) }
     };
     (@integer $v:literal) => {
-        const {
-            let n: i128 = $v;
-            assert!(n >= i64::MIN as i128 && n <= u64::MAX as i128);
-            n as u64
-        }
+        const { $crate::__niceasm::integer($v).expect("integer out of range") }
     };
 }

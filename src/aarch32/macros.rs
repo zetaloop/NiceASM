@@ -1,6 +1,27 @@
-use super::{Assembly, Condition, ItState, Mnemonic, Operand, Register};
+use super::{Assembly, Condition, ItState, Memory, Mnemonic, Operand, Register};
+
+impl Memory {
+    #[doc(hidden)]
+    pub const fn alignment(bits: u16) -> u8 {
+        assert!(bits >= 8 && bits.is_power_of_two() && bits / 8 <= u8::MAX as u16);
+        (bits / 8) as u8
+    }
+}
 
 impl Operand {
+    #[doc(hidden)]
+    pub fn lanes(list: Option<Self>, lanes: &[Option<u8>]) -> Option<Self> {
+        let Self::Vectors(v) = list? else { return None };
+        let (&first, rest) = lanes.split_first()?;
+        if rest.iter().any(|&lane| lane != first) {
+            return None;
+        }
+        Some(match first {
+            Some(n) => v.lane(n),
+            None => v.broadcast(),
+        })
+    }
+
     #[doc(hidden)]
     pub fn as_list(self) -> Option<Self> {
         match self {
@@ -101,9 +122,9 @@ impl Assembly {
 macro_rules! aarch32 {
     (@reserve $b:ident $plans:ident; $($rows:tt)*) => {};
     (@row $b:ident $labels:tt $op:ident ($arg:ident)) => {{
-        let (op, arg) = const { $crate::aarch32::Assembly::single(stringify!($op),stringify!($arg))
-            .expect(concat!("invalid instruction or operand: ",stringify!($op $arg))) };
-        $b.emit(op, &[arg])
+        let __niceasm_pair = const { $crate::aarch32::Assembly::single(::core::stringify!($op),::core::stringify!($arg))
+            .expect(::core::concat!("invalid instruction or operand: ",::core::stringify!($op $arg))) };
+        $b.emit(__niceasm_pair.0, &[__niceasm_pair.1])
     }};
     (@row $b:ident $labels:tt $op:ident $(.$suffix:tt)* $(($($arg:tt)*))+) => {
         $crate::aarch32!(@args [$b $labels $op $(.$suffix)*] [] $(($($arg)*))+)
@@ -128,31 +149,25 @@ macro_rules! aarch32 {
     };
     (@emit [$b:ident $labels:tt $op:ident $(.$suffix:tt)*] $args:tt) => {
         $crate::aarch32!(@emit $b $labels $op const {
-            $crate::aarch32::Assembly::from_name(concat!(stringify!($op),$(".",stringify!($suffix)),*))
-                .expect(concat!("unknown AArch32 mnemonic ",stringify!($op)))
+            $crate::aarch32::Assembly::from_name(::core::concat!(::core::stringify!($op),$(".",::core::stringify!($suffix)),*))
+                .expect(::core::concat!("unknown AArch32 mnemonic ",::core::stringify!($op)))
         }, $args)
     };
-    (@emit $b:ident $labels:tt $op:ident $request:expr, [$(($($arg:tt)+))*]) => {'instruction: {
-        let request = $request;
-        let mut target: Option<$crate::aarch32::Target> = None;
-        let mut operands: [$crate::aarch32::Operand; _] =
-            [$(match $crate::aarch32!(@input ($request) target $labels $op $($arg)+) {
-                Some(op) => op,
-                None => break 'instruction $b.operand_error(),
-            }),*];
-        if request.resolve_address(&mut operands).is_none(){break 'instruction $b.operand_error()}
-
-        break 'instruction match target {
-            Some(t) => $b.emit_target(request, &operands, t),
-            None => $b.emit(request, &operands),
+    (@emit $b:ident $labels:tt $op:ident $request:expr, [$(($($arg:tt)+))*]) => {{
+        let mut __niceasm_target = ::core::option::Option::<$crate::aarch32::Target>::None;
+        $crate::__niceasm!(@operands [] [$(
+            $crate::aarch32!(@input ($request) __niceasm_target $labels $op $($arg)+)),*] __niceasm_ops {
+            $b.prepared($request, &mut __niceasm_ops, __niceasm_target)
+        } else $b.operand_error())
+    }};
+    (@input $r:tt $dst:ident $labels:tt $op:ident @$name:tt $($offset:tt)*) => {
+        match ::core::option::Option::replace(&mut $dst, $crate::__niceasm!(@target aarch32 $labels $name $($offset)*)) {
+            ::core::option::Option::None => ::core::option::Option::Some($crate::aarch32::Operand::Address(0)),
+            ::core::option::Option::Some(_) => ::core::option::Option::None,
         }
-    }};
-    (@input $r:tt $dst:ident $labels:tt $op:ident @$name:tt $($offset:tt)*) => {{
-        let dest = $crate::__niceasm!(@target aarch32 $labels $name $($offset)*);
-        $dst.replace(dest).is_none().then_some($crate::aarch32::Operand::Address(0))
-    }};
+    };
     (@input $r:tt $dst:ident $labels:tt $op:ident braced $pos:tt $arg:tt ^) => {
-        $crate::aarch32!(@list $arg).and_then(|value|$r.user_list(value))
+        $crate::aarch32!(@list $arg).and_then(|__niceasm_list| $r.user_list(__niceasm_list))
     };
     (@input $r:tt $dst:ident $labels:tt $op:ident braced $pos:tt {{$v:expr}}) => {
         $crate::aarch32!(@value $r, $pos {{$v}})
@@ -167,7 +182,7 @@ macro_rules! aarch32 {
         $crate::__aarch32_braces!($pos ($op) $r, $arg)
     };
     (@input $r:tt $dst:ident $labels:tt $op:ident braced $pos:tt {$v:expr} !) => {
-        Some($crate::aarch32::Register::writeback($v))
+        ::core::option::Option::Some($crate::aarch32::Register::writeback($v))
     };
     (@input $r:tt $dst:ident $labels:tt $op:ident [$base:tt $(:$align:literal)?] !) => {
         $crate::aarch32!(@aligned $r.writeback($crate::__niceasm!(@reg aarch32 $base)), [$($align)?])
@@ -176,38 +191,32 @@ macro_rules! aarch32 {
         $crate::aarch32!(@operand $($arg)+)
     };
     (@value $r:expr, [$($prev:tt)*] {{$v:expr}}) => {{
-        let value = $crate::aarch32::Operand::from($v);
-        if const { $r.mnemonic.list_at(<[&str]>::len(&[$(stringify!($prev)),*])) } {
-            value.as_list()
+        let __niceasm_value = <$crate::aarch32::Operand as ::core::convert::From<_>>::from($v);
+        if const { $r.mnemonic.list_at($crate::__niceasm!(@count $($prev)*)) } {
+            __niceasm_value.as_list()
         } else {
-            Some(value)
+            ::core::option::Option::Some(__niceasm_value)
         }
     }};
     (@value $r:expr, [$($prev:tt)*] {$v:expr}) => {{
-        const { assert!(!$r.mnemonic.list_at(<[&str]>::len(&[$(stringify!($prev)),*])),
+        const { ::core::assert!(!$r.mnemonic.list_at($crate::__niceasm!(@count $($prev)*)),
             "ambiguous register list: use a trailing comma or a lowercase mnemonic") };
-        Some($crate::aarch32::Operand::from($v))
+        ::core::option::Option::Some(<$crate::aarch32::Operand as ::core::convert::From<_>>::from($v))
     }};
-    (@list {{$expr:expr}}) => { $crate::aarch32::Operand::from($expr).as_list() };
+    (@list {{$expr:expr}}) => { <$crate::aarch32::Operand as ::core::convert::From<_>>::from($expr).as_list() };
     (@list {$($n:ident $(-$end:ident)?),+ $(,)?}) => {
-        Some(const { $crate::aarch32::Operand::register_list(&[$((
-            $crate::aarch32::Operand::from_name(stringify!($n)).expect("unknown register"),
+        ::core::option::Option::Some(const { $crate::aarch32::Operand::register_list(&[$((
+            $crate::aarch32::Operand::from_name(::core::stringify!($n)).expect("unknown register"),
             $crate::aarch32!(@end $($end)?)
         )),+]).expect("invalid register list") })
     };
-    (@list {$($n:ident [$($i:expr)?]),+ $(,)?}) => {{
-        let list = $crate::aarch32!(@list {$($n),+});
-        let lanes: &[Option<u8>] = &[$($crate::aarch32!(@lane $($i)?)),+];
-        match list {
-            Some($crate::aarch32::Operand::Vectors(v)) if lanes.iter().all(|x|*x==lanes[0]) =>
-                Some(match lanes[0]{Some(n)=>v.lane(n),None=>v.broadcast()}),
-            _=>None,
-        }
-    }};
-    (@end) => {None};
-    (@end $r:ident) => {Some($crate::aarch32::Operand::from_name(stringify!($r)).expect("unknown register"))};
-    (@lane) => { None };
-    (@lane $i:expr) => { Some($i) };
+    (@list {$($n:ident [$($i:expr)?]),+ $(,)?}) => {
+        $crate::aarch32::Operand::lanes($crate::aarch32!(@list {$($n),+}), &[$($crate::aarch32!(@lane $($i)?)),+])
+    };
+    (@end) => {::core::option::Option::None};
+    (@end $r:ident) => {::core::option::Option::Some($crate::aarch32::Operand::from_name(::core::stringify!($r)).expect("unknown register"))};
+    (@lane) => { ::core::option::Option::None };
+    (@lane $i:expr) => { ::core::option::Option::Some({ $i }) };
     (@operand [$base:tt $(:$align:literal)?], $($offset:tt)+) => {
         $crate::aarch32!(@address post $base [$($align)?] $($offset)+)
     };
@@ -218,36 +227,37 @@ macro_rules! aarch32 {
         $crate::aarch32!(@address new $base [$($align)?] $($($offset)+)?)
     };
     (@address $method:ident $base:tt $align:tt $($offset:tt)*) => {{
-        let base = $crate::__niceasm!(@reg aarch32 $base);
-        $crate::aarch32!(@offset $($offset)*).and_then(|offset|$crate::aarch32!(@aligned $crate::aarch32::Memory::$method(base,offset), $align))
+        let __niceasm_base = $crate::__niceasm!(@reg aarch32 $base);
+        $crate::aarch32!(@offset $($offset)*).and_then(|__niceasm_offset|
+            $crate::aarch32!(@aligned $crate::aarch32::Memory::$method(__niceasm_base, __niceasm_offset), $align))
     }};
     (@aligned $mem:expr, [$($align:literal)?]) => {
-        Some($crate::aarch32::Operand::Memory($crate::aarch32::Memory{
-            $(alignment:const {let n:u16=$align;assert!(n>=8 && n.is_power_of_two() && n/8<=u8::MAX as u16);(n/8) as u8},)?
+        ::core::option::Option::Some($crate::aarch32::Operand::Memory($crate::aarch32::Memory{
+            $(alignment:const { $crate::aarch32::Memory::alignment($align) },)?
             ..$mem
         }))
     };
-    (@offset) => { Some(0i32) };
-    (@offset # {$v:expr}) => { i32::try_from($v).ok() };
-    (@offset $(#)? $v:literal) => { Some({let n:i32=$v;n}) };
+    (@offset) => { ::core::option::Option::Some(0i32) };
+    (@offset # {$v:expr}) => { <::core::primitive::i32 as ::core::convert::TryFrom<_>>::try_from($v).ok() };
+    (@offset $(#)? $v:literal) => { ::core::option::Option::Some($crate::aarch32::Offset::Immediate($v)) };
     (@offset - $reg:tt $(, $($shift:tt)+)?) => { $crate::aarch32!(@index true $reg $($($shift)+)?) };
     (@offset $reg:tt $(, $($shift:tt)+)?) => { $crate::aarch32!(@index false $reg $($($shift)+)?) };
     (@index $subtract:literal $reg:tt $($shift:tt)*) => {
-        Some($crate::aarch32::Offset::Register{index:$crate::__niceasm!(@reg aarch32 $reg),subtract:$subtract,shift:$crate::aarch32!(@shift $($shift)*)})
+        ::core::option::Option::Some($crate::aarch32::Offset::Register{index:$crate::__niceasm!(@reg aarch32 $reg),subtract:$subtract,shift:$crate::aarch32!(@shift $($shift)*)})
     };
     (@shift) => {$crate::aarch32::Shift::Immediate($crate::aarch32::ShiftKind::Lsl,0)};
     (@shift rrx) => {$crate::aarch32::Shift::Rrx};
     (@shift $kind:ident # $amount:tt) => {
-        $crate::aarch32::Shift::Immediate(const {$crate::aarch32::ShiftKind::from_name(stringify!($kind)).expect("unknown shift")},$amount)
+        $crate::aarch32::Shift::Immediate(const {$crate::aarch32::ShiftKind::from_name(::core::stringify!($kind)).expect("unknown shift")},$amount)
     };
-    (@operand $kind:ident # $amount:tt) => {Some($crate::aarch32::Operand::Shift($crate::aarch32!(@shift $kind # $amount)))};
-    (@operand $kind:ident $reg:ident) => {Some($crate::aarch32::Operand::Shift($crate::aarch32::Shift::Register(
-        const {$crate::aarch32::ShiftKind::from_name(stringify!($kind)).expect("unknown shift")},$crate::__niceasm!(@reg aarch32 $reg))))};
-    (@operand $reg:tt !) => {Some($crate::__niceasm!(@reg aarch32 $reg).writeback())};
-    (@operand $n:ident [$i:expr]) => {Some(const {$crate::aarch32::VReg::from_name(stringify!($n)).expect("unknown vector register")}.lane($i))};
-    (@operand $n:ident) => {Some(const {$crate::aarch32::Operand::from_name(stringify!($n)).expect(concat!("unknown operand ",stringify!($n)))})};
-    (@operand # $v:block) => {i128::try_from($v).ok().filter(|n| (i64::MIN as i128..=u64::MAX as i128).contains(n)).map(|n| $crate::aarch32::Operand::from(n as u64))};
-    (@operand $(#)? $n:literal) => { Some($crate::aarch32::Operand::from($n)) };
+    (@operand $kind:ident # $amount:tt) => {::core::option::Option::Some($crate::aarch32::Operand::Shift($crate::aarch32!(@shift $kind # $amount)))};
+    (@operand $kind:ident $reg:ident) => {::core::option::Option::Some($crate::aarch32::Operand::Shift($crate::aarch32::Shift::Register(
+        const {$crate::aarch32::ShiftKind::from_name(::core::stringify!($kind)).expect("unknown shift")},$crate::__niceasm!(@reg aarch32 $reg))))};
+    (@operand $reg:tt !) => {::core::option::Option::Some($crate::__niceasm!(@reg aarch32 $reg).writeback())};
+    (@operand $n:ident [$i:expr]) => {::core::option::Option::Some(const {$crate::aarch32::VReg::from_name(::core::stringify!($n)).expect("unknown vector register")}.lane($i))};
+    (@operand $n:ident) => {::core::option::Option::Some(const {$crate::aarch32::Operand::from_name(::core::stringify!($n)).expect(::core::concat!("unknown operand ",::core::stringify!($n)))})};
+    (@operand # $v:block) => { $crate::__niceasm::immediate($v) };
+    (@operand $(#)? $n:literal) => { ::core::option::Option::Some(<$crate::aarch32::Operand as ::core::convert::From<_>>::from($n)) };
     (@parse $block:expr; $(
         $(@ $($local:ident)? $({$external:expr})? :)*
         $(
@@ -261,7 +271,7 @@ macro_rules! aarch32 {
             ),+
         )? ;
     )*) => {
-        $crate::__niceasm!(@lines aarch32 $block; [$($($(stringify!($local),)?)*)*]
+        $crate::__niceasm!(@lines aarch32 $block; [$($($(::core::stringify!($local),)?)*)*]
         $(
             $(@($($local)? $({$external})?))*
             $([$op $(.$suffix)*

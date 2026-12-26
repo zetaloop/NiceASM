@@ -877,7 +877,25 @@ impl Block {
     }
 
     #[doc(hidden)]
-    pub fn bind_memory(
+    #[inline]
+    pub fn bind_operands(
+        &mut self,
+        mnemonic: Assembly,
+        operands: &mut [Operand],
+        binding: Binding,
+        request: &Option<(usize, assembler::Request)>,
+    ) -> &mut Self {
+        let Some((slot, plan)) = request else {
+            mnemonic.resolve_address(operands);
+            return self.add_assembled(mnemonic, operands, binding);
+        };
+        let Operand::Memory(memory) = operands[*slot] else {
+            unreachable!()
+        };
+        self.bind_memory(plan, memory, binding)
+    }
+
+    fn bind_memory(
         &mut self,
         plan: &assembler::Request,
         mut memory: super::Memory,
@@ -899,8 +917,7 @@ impl Block {
         self.add_selected(selected, &buf, binding, false)
     }
 
-    #[doc(hidden)]
-    pub fn add_assembled(
+    fn add_assembled(
         &mut self,
         mnemonic: Assembly,
         operands: &[Operand],

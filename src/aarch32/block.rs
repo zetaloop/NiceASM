@@ -494,6 +494,20 @@ impl<'a> Block<'a> {
         }
     }
 
+    #[doc(hidden)]
+    #[inline]
+    pub fn prepared(
+        &mut self,
+        request: Assembly,
+        ops: &mut [Operand],
+        target: Option<Target>,
+    ) -> &mut Self {
+        if request.resolve_address(ops).is_none() {
+            return self.operand_error();
+        }
+        self.assembled(request, ops, target)
+    }
+
     fn select(
         &mut self,
         mut request: Assembly,
