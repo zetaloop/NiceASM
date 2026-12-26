@@ -226,7 +226,8 @@ impl InputError {
 }
 
 // Candidate signatures are independent of the block's code width.
-struct Request {
+#[derive(Clone, Copy)]
+pub struct Request {
     instruction: Instruction,
     assembly: Assembly,
     choices: &'static [u8],
@@ -602,33 +603,52 @@ pub(crate) fn select(
     ip: Option<u64>,
     bound: bool,
     out: &mut [u8; 15],
-    mut accept: Option<&mut Candidate<'_>>,
+    accept: Option<&mut Candidate<'_>>,
 ) -> Result<(Instruction, usize), AssembleError> {
     let input = Request::new(request, operands, ip, bound).map_err(|e| e.at(request, bitness))?;
-    let mut selection = Selection::new(&input, bitness);
-    let mut buf = Buffer::default();
-    while let Some(choice) = selection.next(&mut buf) {
-        if accept
-            .as_mut()
-            .is_none_or(|f| f(selection.inst.code(), &buf[..choice.len]))
-        {
-            selection.accept(choice, &buf, out)?;
-        } else {
-            selection.rejected = true;
-        }
-    }
-    if selection.best == Code::INVALID && !selection.rejected && selection.size_rejected {
-        selection.rest = input.choices;
-        while let Some(n) = selection.wrong_size(&mut buf) {
+    input.select(bitness, out, accept)
+}
+
+impl Request {
+    pub(super) fn select(
+        &self,
+        bitness: Bitness,
+        out: &mut [u8; 15],
+        mut accept: Option<&mut Candidate<'_>>,
+    ) -> Result<(Instruction, usize), AssembleError> {
+        let mut selection = Selection::new(self, bitness);
+        let mut buf = Buffer::default();
+        while let Some(choice) = selection.next(&mut buf) {
             if accept
                 .as_mut()
-                .is_none_or(|f| f(selection.inst.code(), &buf[..n]))
+                .is_none_or(|f| f(selection.inst.code(), &buf[..choice.len]))
             {
-                return Err(AssembleError::Operand(Error::MemorySize));
+                selection.accept(choice, &buf, out)?;
+            } else {
+                selection.rejected = true;
             }
         }
+        if selection.best == Code::INVALID && !selection.rejected && selection.size_rejected {
+            selection.rest = self.choices;
+            while let Some(n) = selection.wrong_size(&mut buf) {
+                if accept
+                    .as_mut()
+                    .is_none_or(|f| f(selection.inst.code(), &buf[..n]))
+                {
+                    return Err(AssembleError::Operand(Error::MemorySize));
+                }
+            }
+        }
+        selection.finish()
     }
-    selection.finish()
+
+    #[cfg(feature = "alloc")]
+    pub(super) fn bind(&mut self, memory: Memory) -> Result<(), AssembleError> {
+        self.instruction.set_memory(memory)?;
+        self.memory = Some(memory);
+        self.ip = self.instruction.ip_relative_memory_address().unwrap_or(0);
+        Ok(())
+    }
 }
 
 #[cfg(feature = "alloc")]
@@ -642,6 +662,33 @@ pub struct Template(pub(super) [Prepared; 3]);
 
 #[cfg(feature = "alloc")]
 impl Assembly {
+    #[doc(hidden)]
+    pub const fn memory_request(self, operands: &[Option<Operand>]) -> Option<(usize, Request)> {
+        if operands.len() > OPERAND_SLOTS {
+            return None;
+        }
+        let mut args = [Operand::Immediate(0); OPERAND_SLOTS];
+        let mut slot = None;
+        let mut i = 0;
+        while i < operands.len() {
+            let Some(op) = operands[i] else {
+                return None;
+            };
+            if matches!(op, Operand::Memory(_)) {
+                slot = Some(i);
+            }
+            args[i] = op;
+            i += 1;
+        }
+        let Some(slot) = slot else {
+            return None;
+        };
+        match Request::new(self, args.split_at(i).0, None, false) {
+            Ok(request) => Some((slot, request)),
+            Err(_) => None,
+        }
+    }
+
     #[doc(hidden)]
     pub const fn template(self, operands: &[Operand]) -> Template {
         let input = Request::new(self, operands, None, false);

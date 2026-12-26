@@ -870,6 +870,29 @@ impl Block {
     }
 
     #[doc(hidden)]
+    pub fn bind_memory(
+        &mut self,
+        plan: &assembler::Request,
+        mut memory: super::Memory,
+        binding: Binding,
+    ) -> &mut Self {
+        let mut request = *plan;
+        if matches!(binding, Binding::Target(_)) {
+            memory.displacement = 0;
+        }
+        let mut buf = [0; 15];
+        let mut accept = |code, raw: &[u8]| self.supports(code, raw);
+        let selected = request.bind(memory).and_then(|()| {
+            request.select(
+                self.bitness(),
+                &mut buf,
+                self.features.active().then_some(&mut accept),
+            )
+        });
+        self.add_selected(selected, &buf, binding, false)
+    }
+
+    #[doc(hidden)]
     pub fn add_assembled(
         &mut self,
         mnemonic: Assembly,

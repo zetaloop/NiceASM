@@ -116,8 +116,26 @@ macro_rules! x86 {
             None => break 'instruction $b.displacement_error(),
         }),*];
         op.resolve_address(&mut operands);
-        break 'instruction $b.add_assembled(op $(.with_modifiers($mods))?, &operands, target)
+        break 'instruction $crate::x86!(@dispatch $b op operands target $op [$(($($arg)+))*] $(=> $mods)?)
     }};
+    (@dispatch $b:ident $op:ident $ops:ident $target:ident $name:ident $args:tt => $mods:expr) => {
+        $b.add_assembled($op.with_modifiers($mods), &$ops, $target)
+    };
+    (@dispatch $b:ident $op:ident $ops:ident $target:ident $name:ident [$(($($arg:tt)+))*]) => {{
+        let request = &const { $crate::x86!(@name $name).memory_request(&[$($crate::x86!(@shape $($arg)+)),*]) };
+        if let Some((i, plan)) = request {
+            let $crate::x86::Operand::Memory(memory) = $ops[*i] else { unreachable!() };
+            $b.bind_memory(plan, memory, $target)
+        } else {
+            $b.add_assembled($op, &$ops, $target)
+        }
+    }};
+    (@shape $($size:ident)? [$($addr:tt)+]) => {
+        Some($crate::x86::Operand::Memory($crate::x86::Memory::absolute(0) $(.with_size($crate::x86!(@bytes $size)))?))
+    };
+    (@shape $reg:ident) => { $crate::x86!(@operand target () $reg) };
+    (@shape $value:literal) => { $crate::x86!(@operand target () $value) };
+    (@shape $($rest:tt)*) => { None };
     (@symbol () $($dest:tt)+) => { $crate::x86::Target::Address(0) };
     (@symbol $labels:tt $($dest:tt)+) => { $crate::__niceasm!(@target x86 $labels $($dest)+) };
     (@operand $dst:ident $labels:tt @$name:tt $($offset:tt)*) => {{
