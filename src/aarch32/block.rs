@@ -1,4 +1,4 @@
-use alloc::{vec, vec::Vec};
+use alloc::{borrow::Cow, vec, vec::Vec};
 use core::{fmt, ops::Range};
 
 use super::{
@@ -132,9 +132,8 @@ impl Input {
     fn write(
         self,
         ip: u32,
-        size: usize,
         destination: Option<(u32, Option<Isa>)>,
-        out: &mut Vec<u8>,
+        out: &mut [u8],
     ) -> Result<(), BlockErrorKind> {
         use BlockErrorKind::{Encode, InstructionSet};
         let mut inst = *self.inst();
@@ -171,7 +170,7 @@ impl Input {
         let bytes = match self {
             Self::Original(r) => r.rebuild(&inst, ip),
             Self::Exact(_) => encode(&inst, ip),
-            Self::Flexible(..) => inst.relaxed(ip, size, out),
+            Self::Flexible(..) => inst.relaxed(ip, out),
             Self::Offset(_) => {
                 let pc = inst.code.relative().unwrap().base(inst.code.isa().pc(ip));
                 inst.target = pc.wrapping_add(inst.target);
@@ -179,7 +178,8 @@ impl Input {
             }
         }
         .map_err(Encode)?;
-        out.extend_from_slice(bytes.bytes());
+        let start = out.len() - bytes.byte_len();
+        out[start..].copy_from_slice(bytes.bytes());
         Ok(())
     }
 }
@@ -742,7 +742,8 @@ impl<'a> Block<'a> {
         let mut plan = Plan::new(self, ip);
         settle(core::slice::from_mut(&mut plan))?;
         let start = output.len();
-        if let Err(error) = plan.write(0, core::slice::from_ref(&plan), output) {
+        output.resize(start + plan.layout.len, 0);
+        if let Err(error) = plan.write(0, core::slice::from_ref(&plan), &mut output[start..]) {
             output.truncate(start);
             return Err(error);
         }
@@ -761,7 +762,9 @@ impl Isa {
 
 struct Plan<'a> {
     block: &'a Block<'a>,
+    data: Cow<'a, [u8]>,
     steps: Vec<(&'a Step, usize)>,
+    flexible: bool,
     layout: BlockLayout,
     it: Vec<Range<usize>>,
 }
@@ -775,11 +778,30 @@ impl<'a> Plan<'a> {
             entry: block.entry,
             exit: block.entry,
         };
+        let mut flexible = !block.alternatives.is_empty();
+        let steps = block
+            .fixups
+            .iter()
+            .map(|f| {
+                flexible |= matches!(f.kind, Step::Instruction(Input::Flexible(..), _));
+                (&f.kind, 0)
+            })
+            .collect();
         Self {
             block,
-            steps: block.fixups.iter().map(|f| (&f.kind, 0)).collect(),
+            data: Cow::Borrowed(&block.data),
+            steps,
+            flexible,
             layout,
             it: Vec::new(),
+        }
+    }
+
+    fn take(block: &'a mut Block<'a>, ip: u32) -> Self {
+        let data = core::mem::take(&mut block.data);
+        Self {
+            data: Cow::Owned(data),
+            ..Self::new(block, ip)
         }
     }
 
@@ -868,7 +890,7 @@ impl<'a> Plan<'a> {
             }
             inserted += *size;
         }
-        layout.len = self.block.data.len() + inserted;
+        layout.len = self.data.len() + inserted;
         layout.exit = state;
         Ok(())
     }
@@ -900,7 +922,7 @@ impl<'a> Plan<'a> {
         self.it.get(i).is_some_and(|r| r.contains(&n))
     }
 
-    fn write(&self, index: usize, plans: &[Self], out: &mut Vec<u8>) -> Result<(), BlockError> {
+    fn write(&self, index: usize, plans: &[Self], out: &mut [u8]) -> Result<(), BlockError> {
         if self.block.alignment.entry && !self.layout.ip.is_multiple_of(self.block.isa.alignment())
         {
             return Err(BlockError {
@@ -911,15 +933,19 @@ impl<'a> Plan<'a> {
                 location: self.block.sources.get(0),
             });
         }
-        let start = out.len();
         let mut state = self.layout.entry;
-        out.reserve(self.layout.len);
+        let mut inserted = 0;
         let mut cursor = 0;
         for (i, &(node, size)) in self.steps.iter().enumerate() {
             let at = self.block.fixups[i].offset;
-            out.extend_from_slice(&self.block.data[cursor..at]);
+            let pos = at + inserted;
+            if let Cow::Borrowed(data) = self.data {
+                out[cursor + inserted..pos].copy_from_slice(&data[cursor..at]);
+            }
             cursor = at;
-            let ip = self.layout.ip.wrapping_add((out.len() - start) as u32);
+            inserted += size;
+            let slot = &mut out[pos..pos + size];
+            let ip = self.layout.ip.wrapping_add(pos as u32);
             let err = |kind, target| BlockError {
                 block: index,
                 ip,
@@ -935,7 +961,7 @@ impl<'a> Plan<'a> {
                     }
                     if let Step::Raw(raw, it) = node {
                         state = it.unwrap_or_else(|| state.advance());
-                        out.extend_from_slice(raw.bytes());
+                        slot.copy_from_slice(raw.bytes());
                     }
                 }
                 Step::Align(_) => {
@@ -946,9 +972,8 @@ impl<'a> Plan<'a> {
                     let inst = Instruction::new(code, state.slot(), None, &[]).unwrap();
                     let padding = encode(&inst, ip).unwrap();
                     let nop = padding.bytes();
-                    out.resize(out.len() + size % nop.len(), 0);
-                    for _ in 0..size / nop.len() {
-                        out.extend_from_slice(nop);
+                    for word in slot[size % nop.len()..].chunks_exact_mut(nop.len()) {
+                        word.copy_from_slice(nop);
                         state = state.advance();
                     }
                 }
@@ -976,12 +1001,13 @@ impl<'a> Plan<'a> {
                     } else {
                         None
                     };
-                    input.write(ip, size, destination, out).map_err(error)?;
+                    input.write(ip, destination, slot).map_err(error)?;
                 }
             }
         }
-        out.extend_from_slice(&self.block.data[cursor..]);
-        debug_assert_eq!(out.len() - start, self.layout.len);
+        if let Cow::Borrowed(data) = self.data {
+            out[cursor + inserted..].copy_from_slice(&data[cursor..]);
+        }
         Ok(())
     }
 }
@@ -1011,12 +1037,13 @@ impl Instruction {
         }
     }
 
-    fn exchange(self, mut ip: u32, out: &mut Vec<u8>) -> Result<(), Error> {
+    fn exchange(self, mut ip: u32, mut out: &mut [u8]) -> Result<(), Error> {
         let code = if self.code.isa() == Isa::A32 {
             if let Some(c) = self.condition().filter(|&c| c != Condition::Al) {
-                out.extend_from_slice(
-                    encode(&skip(Code::B_A1, c, ip.wrapping_add(8)), ip)?.bytes(),
-                );
+                let (guard, rest) = out.split_at_mut(4);
+                guard
+                    .copy_from_slice(encode(&skip(Code::B_A1, c, ip.wrapping_add(8)), ip)?.bytes());
+                out = rest;
                 ip = ip.wrapping_add(4);
             }
             Code::BL_I_A2
@@ -1027,11 +1054,12 @@ impl Instruction {
             Code::BL_I_T2
         };
         let call = Self::new(code, self.slot, None, &[Operand::Address(self.target)])?;
-        out.extend_from_slice(encode(&call, ip)?.bytes());
+        out.copy_from_slice(encode(&call, ip)?.bytes());
         Ok(())
     }
 
-    fn relaxed(self, ip: u32, len: usize, out: &mut Vec<u8>) -> Result<Encoded, Error> {
+    fn relaxed(self, ip: u32, out: &mut [u8]) -> Result<Encoded, Error> {
+        let len = out.len();
         if len == self.code.byte_len() {
             match encode(&self, ip) {
                 Err(Error::Displacement)
@@ -1048,7 +1076,7 @@ impl Instruction {
         match self.code {
             Code::B_T1 | Code::B_T3 if len == 6 => {
                 let guard = skip(Code::B_T1, self.condition().unwrap(), ip.wrapping_add(6));
-                out.extend_from_slice(encode(&guard, ip)?.bytes());
+                out[..2].copy_from_slice(encode(&guard, ip)?.bytes());
             }
             Code::CBZ_T1 | Code::CBNZ_T1 => {
                 let inv = if self.code == Code::CBZ_T1 {
@@ -1063,7 +1091,7 @@ impl Instruction {
                         Operand::Address(ip.wrapping_add(len as u32)),
                     ],
                 )?;
-                out.extend_from_slice(guard.bytes());
+                out[..2].copy_from_slice(guard.bytes());
             }
             Code::B_T1 => return wide(Code::B_T3, &[target]),
             Code::B_T2 => return wide(Code::B_T4, &[target]),
@@ -1089,6 +1117,9 @@ impl Instruction {
 
 fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
     for i in 0..plans.len() {
+        if !plans[i].flexible || plans[i].block.isa != Isa::A32 || plans.len() == 1 {
+            continue;
+        }
         for (j, fixup) in plans[i].block.fixups.iter().enumerate() {
             let node = &fixup.kind;
             if let Step::Instruction(Input::Flexible(inst, _), Some(Target::Block(b, ..))) = node
@@ -1106,6 +1137,9 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
         }
         let mut changed = false;
         for i in 0..plans.len() {
+            if !plans[i].flexible || plans[i].block.isa != Isa::T32 {
+                continue;
+            }
             let mut base = plans[i].layout.ip;
             for j in 0..plans[i].steps.len() {
                 let (node, len) = plans[i].steps[j];
@@ -1161,24 +1195,44 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
     }
 }
 
+fn emit(plans: &mut [Plan]) -> Result<(), BlockError> {
+    settle(plans)?;
+    for i in 0..plans.len() {
+        let plan = &mut plans[i];
+        let mut out = match &mut plan.data {
+            Cow::Borrowed(_) => vec![0; plan.layout.len],
+            Cow::Owned(data) => {
+                // Make room for the intervening instructions from the end so unread bytes stay intact.
+                let mut out = core::mem::take(data);
+                let mut end = out.len();
+                let mut growth = plan.layout.len - end;
+                out.resize(plan.layout.len, 0);
+                for (fixup, (_, len)) in plan.block.fixups.iter().zip(&plan.steps).rev() {
+                    out.copy_within(fixup.offset..end, fixup.offset + growth);
+                    end = fixup.offset;
+                    growth -= len;
+                }
+                out
+            }
+        };
+        plans[i].write(i, plans, &mut out)?;
+        plans[i].data = Cow::Owned(out);
+    }
+    Ok(())
+}
+
+fn outputs(mut plans: Vec<Plan>) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
+    emit(&mut plans)?;
+    Ok(plans
+        .into_iter()
+        .map(|p| (p.data.into_owned(), p.layout))
+        .collect())
+}
+
 pub fn encode_blocks(
     blocks: &[(&Block<'_>, u32)],
 ) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
-    let mut plans: Vec<_> = blocks.iter().map(|&(b, ip)| Plan::new(b, ip)).collect();
-    settle(&mut plans)?;
-    let bytes = plans
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let mut out = Vec::new();
-            p.write(i, &plans, &mut out)?;
-            Ok(out)
-        })
-        .collect::<Result<Vec<_>, BlockError>>()?;
-    Ok(bytes
-        .into_iter()
-        .zip(plans.into_iter().map(|p| p.layout))
-        .collect())
+    outputs(blocks.iter().map(|&(b, ip)| Plan::new(b, ip)).collect())
 }
 
 /// Rebinds statically known branch targets across streams when the ISA and byte address identify a single entry.
@@ -1203,19 +1257,23 @@ pub fn relocate_blocks<E: BlockEntry>(
         block.import(&map, entries, here);
         labels = rest;
     }
-    let placed: Vec<_> = built
-        .iter()
-        .zip(blocks)
-        .map(|(b, (_, ip))| (b, *ip))
-        .collect();
-    encode_blocks(&placed)
+    outputs(
+        built
+            .iter_mut()
+            .zip(blocks)
+            .map(|(b, (_, ip))| Plan::take(b, *ip))
+            .collect(),
+    )
 }
 
 pub fn relocate(
     entries: &[impl BlockEntry],
     ip: u32,
 ) -> Result<(Vec<u8>, BlockLayout), BlockError> {
-    Block::from_entries(entries).0.encode(ip)
+    let mut block = Block::from_entries(entries).0;
+    let mut plan = Plan::take(&mut block, ip);
+    emit(core::slice::from_mut(&mut plan))?;
+    Ok((plan.data.into_owned(), plan.layout))
 }
 
 pub fn relocate_into(
