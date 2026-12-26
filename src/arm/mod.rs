@@ -6,6 +6,30 @@ pub use generated::Feature;
 pub(crate) mod state;
 pub(crate) mod trace;
 
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Alignment {
+    pub entry: bool,
+    pub known: bool,
+}
+
+#[cfg(feature = "alloc")]
+impl Alignment {
+    pub fn needs_check(&mut self, at_start: bool) -> bool {
+        if self.known {
+            return false;
+        }
+        self.known = true;
+        self.entry |= at_start;
+        !at_start
+    }
+
+    // The entry check occupies a source position but needs no layout step.
+    pub fn source(self, index: usize) -> usize {
+        index + usize::from(self.entry)
+    }
+}
+
 pub(crate) fn shifted_bits(
     width: u32,
     count: i64,

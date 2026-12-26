@@ -233,7 +233,7 @@ pub struct Block<'a> {
     aligned_in_it: bool,
     alternatives: Vec<(usize, Step)>,
     fixups: Vec<Fixup>,
-    aligned: bool,
+    alignment: crate::arm::Alignment,
     labels: u32,
     places: Vec<(usize, usize, Label)>,
     data: Vec<u8>,
@@ -254,7 +254,7 @@ impl<'a> Block<'a> {
             aligned_in_it: false,
             alternatives: Vec::new(),
             fixups: Vec::new(),
-            aligned: false,
+            alignment: Default::default(),
             labels: 0,
             places: Vec::new(),
             data: Vec::new(),
@@ -274,7 +274,7 @@ impl<'a> Block<'a> {
     }
 
     pub(crate) fn text_locations(&mut self) -> (usize, &mut crate::text::SourceMap) {
-        (self.fixups.len(), &mut self.sources)
+        (self.alignment.source(self.fixups.len()), &mut self.sources)
     }
 
     pub const fn isa(&self) -> Isa {
@@ -292,7 +292,7 @@ impl<'a> Block<'a> {
         self.alternatives.clear();
         self.fixups.clear();
         self.places.clear();
-        self.aligned = false;
+        self.alignment = Default::default();
         self.data.clear();
         self.sources.clear();
         self.labels = 0;
@@ -308,8 +308,8 @@ impl<'a> Block<'a> {
         let places = self.places.len();
         let (fixups, data, alternatives) =
             (self.fixups.len(), self.data.len(), self.alternatives.len());
-        let (labels, state, aligned, in_it) =
-            (self.labels, self.state, self.aligned, self.aligned_in_it);
+        let (labels, state, alignment, in_it) =
+            (self.labels, self.state, self.alignment, self.aligned_in_it);
         if let Err(error) = super::text::append(self, self.isa, source) {
             self.fixups.truncate(fixups);
             self.places.truncate(places);
@@ -317,7 +317,7 @@ impl<'a> Block<'a> {
             self.alternatives.truncate(alternatives);
             self.labels = labels;
             self.state = state;
-            self.aligned = aligned;
+            self.alignment = alignment;
             self.aligned_in_it = in_it;
             return Err(error);
         }
@@ -346,7 +346,7 @@ impl<'a> Block<'a> {
             self.aligned_in_it = false;
         }
         self.fixup(Step::Raw(raw, it));
-        self.aligned = true;
+        self.alignment.known = true;
     }
 
     pub fn label(&mut self) -> Label {
@@ -376,15 +376,17 @@ impl<'a> Block<'a> {
     }
 
     fn fixed(&mut self, bytes: &[u8]) {
-        if !self.aligned {
+        if self
+            .alignment
+            .needs_check(self.data.is_empty() && self.fixups.is_empty())
+        {
             self.fixup(Step::Code);
-            self.aligned = true;
         }
         self.data.extend_from_slice(bytes);
     }
 
     pub fn bytes(&mut self, data: &[u8]) -> &mut Self {
-        self.aligned &= data.len().is_multiple_of(self.isa.alignment() as usize);
+        self.alignment.known &= data.len().is_multiple_of(self.isa.alignment() as usize);
         self.data.extend_from_slice(data);
         self
     }
@@ -397,7 +399,7 @@ impl<'a> Block<'a> {
         if alignment > 1 {
             self.aligned_in_it = self.state.slot() != ItSlot::Outside;
             self.fixup(Step::Align(alignment));
-            self.aligned = alignment >= self.isa.alignment();
+            self.alignment.known = alignment >= self.isa.alignment();
         }
         self
     }
@@ -437,7 +439,7 @@ impl<'a> Block<'a> {
             self.aligned_in_it = false;
         }
         self.fixup(Step::Instruction(input, target));
-        self.aligned = true;
+        self.alignment.known = true;
         self
     }
 
@@ -831,7 +833,7 @@ impl<'a> Plan<'a> {
                 ip,
                 target,
                 kind,
-                location: self.block.sources.get(i),
+                location: self.block.sources.get(self.block.alignment.source(i)),
             };
             match **node {
                 Step::Error(kind, target) => return Err(err(kind, target)),
@@ -899,6 +901,16 @@ impl<'a> Plan<'a> {
     }
 
     fn write(&self, index: usize, plans: &[Self], out: &mut Vec<u8>) -> Result<(), BlockError> {
+        if self.block.alignment.entry && !self.layout.ip.is_multiple_of(self.block.isa.alignment())
+        {
+            return Err(BlockError {
+                block: index,
+                ip: self.layout.ip,
+                target: None,
+                kind: BlockErrorKind::Encode(Error::Alignment),
+                location: self.block.sources.get(0),
+            });
+        }
         let start = out.len();
         let mut state = self.layout.entry;
         out.reserve(self.layout.len);
@@ -913,7 +925,7 @@ impl<'a> Plan<'a> {
                 ip,
                 target,
                 kind,
-                location: self.block.sources.get(i),
+                location: self.block.sources.get(self.block.alignment.source(i)),
             };
             match *node {
                 Step::Error(..) => unreachable!(),
@@ -1120,7 +1132,10 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
                                 ip,
                                 target,
                                 kind,
-                                location: plans[i].block.sources.get(j),
+                                location: plans[i]
+                                    .block
+                                    .sources
+                                    .get(plans[i].block.alignment.source(j)),
                             })?
                             .0
                     } else {

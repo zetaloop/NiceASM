@@ -231,7 +231,7 @@ pub struct Block<'a> {
     cpu: Option<(&'a (dyn cpu::Target + Sync), Select)>,
     data: Vec<u8>,
     fixups: Vec<Fixup>,
-    aligned: bool,
+    alignment: crate::arm::Alignment,
     labels: u32,
     relaxable: bool,
     sources: crate::text::SourceMap,
@@ -252,14 +252,16 @@ impl<'a> Block<'a> {
     }
 
     pub(crate) fn text_locations(&mut self) -> (usize, &mut crate::text::SourceMap) {
-        (self.fixups.len(), &mut self.sources)
+        (self.alignment.source(self.fixups.len()), &mut self.sources)
     }
 
     #[doc(hidden)]
     #[inline]
     pub fn reserve_assembly(&mut self, fixups: usize, bytes: usize) {
-        self.fixups
-            .reserve(fixups + usize::from(!self.aligned && bytes != 0));
+        if fixups != 0 {
+            self.fixups
+                .reserve(fixups + usize::from(!self.alignment.known && bytes != 0));
+        }
         self.data.reserve(bytes);
     }
 
@@ -275,7 +277,7 @@ impl<'a> Block<'a> {
     pub fn clear(&mut self) {
         self.data.clear();
         self.fixups.clear();
-        self.aligned = false;
+        self.alignment = Default::default();
         self.labels = 0;
         self.relaxable = false;
         self.sources.clear();
@@ -316,12 +318,12 @@ impl<'a> Block<'a> {
     /// Appends assembly with local labels. A parse error discards the appended statements.
     pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
         let (fixups, data) = (self.fixups.len(), self.data.len());
-        let (labels, aligned, relaxable) = (self.labels, self.aligned, self.relaxable);
+        let (labels, alignment, relaxable) = (self.labels, self.alignment, self.relaxable);
         if let Err(error) = super::text::append(self, source) {
             self.fixups.truncate(fixups);
             self.data.truncate(data);
             self.labels = labels;
-            self.aligned = aligned;
+            self.alignment = alignment;
             self.relaxable = relaxable;
             return Err(error);
         }
@@ -460,16 +462,18 @@ impl<'a> Block<'a> {
     }
 
     pub(super) fn fixed(&mut self, word: u32) -> &mut Self {
-        if !self.aligned {
+        if self
+            .alignment
+            .needs_check(self.data.is_empty() && self.fixups.is_empty())
+        {
             self.fixup(Patch::Code);
-            self.aligned = true;
         }
         self.data.extend_from_slice(&word.to_le_bytes());
         self
     }
 
     pub fn bytes(&mut self, data: &[u8]) -> &mut Self {
-        self.aligned &= data.len().is_multiple_of(4);
+        self.alignment.known &= data.len().is_multiple_of(4);
         self.data.extend_from_slice(data);
         self
     }
@@ -483,7 +487,7 @@ impl<'a> Block<'a> {
             ));
         } else if alignment > 1 {
             self.fixup(Patch::Align(alignment));
-            self.aligned = alignment >= 4;
+            self.alignment.known = alignment >= 4;
         }
         self
     }
@@ -550,7 +554,7 @@ impl<'a> Block<'a> {
                     target.unwrap_or(Target::Address(address)),
                 ));
                 self.relaxable |= matches!(field, Field::Relative(_, true));
-                self.aligned = true;
+                self.alignment.known = true;
                 self.data.extend_from_slice(&bits.to_le_bytes());
             }
             Err(e) => self.fixup(Patch::Error(BlockErrorKind::Encode(e), target)),
@@ -635,6 +639,15 @@ impl<'a> Block<'a> {
         ip: u64,
         wide: &[Option<Long>],
     ) -> Result<BlockLayout, BlockError> {
+        if self.alignment.entry && ip & 3 != 0 {
+            return Err(BlockError {
+                block,
+                ip,
+                target: None,
+                kind: BlockErrorKind::Encode(Error::Alignment),
+                location: self.sources.get(0),
+            });
+        }
         let mut layout = BlockLayout {
             ip,
             len: 0,
@@ -649,7 +662,7 @@ impl<'a> Block<'a> {
                 ip: at,
                 target,
                 kind,
-                location: self.sources.get(i),
+                location: self.sources.get(self.alignment.source(i)),
             };
             match f.kind {
                 Patch::Code | Patch::Word(..) if at & 3 != 0 => {
@@ -734,7 +747,7 @@ impl<'a> Block<'a> {
                         ip,
                         target: Some(target),
                         kind,
-                        location: self.sources.get(i),
+                        location: self.sources.get(self.alignment.source(i)),
                     };
                     let address = address(placed, block, target).map_err(error)?;
                     let word = self.word(f.offset);
