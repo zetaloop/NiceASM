@@ -10,7 +10,7 @@ To use just the Arm backends without a global allocator, select their features i
 
 ```toml
 [dependencies]
-niceasm = { version = "0.1", default-features = false, features = ["aarch32", "aarch64"] }
+niceasm = { version = "0.2", default-features = false, features = ["aarch32", "aarch64"] }
 ```
 
 Blocks, relocation, assembly macros and text parsing require `alloc`. For allocation-free formatting, `Formatter::write` accepts any `core::fmt::Write`.
