@@ -48,7 +48,8 @@ macro_rules! x86 {
             let __niceasm = &const {
                 $crate::x86::Block::templates([$($($crate::x86!(@size $op $($args)*),)?)*])
             };
-            (__niceasm.0, __niceasm.1, &__niceasm.2)
+            // Index a separate constant at runtime so the statement table can be eliminated.
+            (__niceasm.0, &{ __niceasm.1 }, &__niceasm.2)
         };
         $b.reserve_assembly(__niceasm.0, __niceasm.1[$crate::x86::Block::bitness($b) as ::core::primitive::usize]);
         let mut $plans = ::core::iter::IntoIterator::into_iter(__niceasm.2);
