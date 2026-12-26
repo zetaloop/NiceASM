@@ -10,7 +10,7 @@ use legacy::HeadMask;
 #[cfg(feature = "alloc")]
 pub(crate) enum BranchStep {
     Widen(Code),
-    ShortLoop,
+    ShortLoop(Option<Code>),
     Terminal,
 }
 

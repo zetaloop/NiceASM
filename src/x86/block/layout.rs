@@ -499,8 +499,17 @@ impl Block {
         let bits = self.bitness();
         let mut heads = Vec::new();
         let condition = match legacy::branch_step(rule.code, bits) {
-            BranchStep::ShortLoop => {
+            BranchStep::ShortLoop(alt) => {
                 self.spellings(rule, inst, false, |j| heads.push(j))?;
+                if let Some(other) = alt {
+                    let alt = self.branch_rule(other, inst)?;
+                    self.spellings(alt, inst, false, |j| {
+                        if j.reach.len() > rule.first.len() {
+                            forms.push(BranchWork::Direct(j));
+                        }
+                        heads.push(j);
+                    })?;
+                }
                 None
             }
             step => {
@@ -739,7 +748,7 @@ impl<'a> Placement<'a> {
                                 }
                             }
                             BranchStep::Terminal => rule,
-                            BranchStep::ShortLoop => return None,
+                            BranchStep::ShortLoop(_) => return None,
                         };
                         let work = if near.first.delta(cur, dest).is_some() {
                             direct(near)

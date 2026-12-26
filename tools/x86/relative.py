@@ -15,6 +15,7 @@ class Head(NamedTuple):
 class RelativeForms:
     def __init__(self) -> None:
         self.forms: dict[str, dict[tuple[int, int, int, int], Head]] = defaultdict(dict)
+        self.loops: dict[tuple[str, int], set[str]] = defaultdict(set)
 
     def add(
         self, p: Any, form: Any, mode: int, osz: int, w: int, asz: int, rex: int
@@ -63,6 +64,9 @@ class RelativeForms:
             head.append(mod << 6 | reg << 3 | rm)
         hints = sum(1 << (hint - 1) for hint in form.prefix.hints)
         choices = self.forms[form.code]
+        # The two legacy IP widths share an opcode and an address-sized counter.
+        if mode != 2 and p.ii.iclass in ("LOOP", "LOOPE", "LOOPNE"):
+            self.loops[p.ii.iclass, int(p.opcode, 0)].add(form.code)
         mpx = "MPX_PREFIX_ABLE" in (p.ii.attributes or ())
         for rep in pred.get("REP", (0, 2, 3)):
             visible = 2 if mpx and rep == 2 else 0
@@ -165,9 +169,12 @@ class RelativeForms:
         unhandled = set(self.forms) - handled - set(short_loops) - set(terminals)
         if unhandled:
             raise ValueError(f"Unhandled relative branch forms: {sorted(unhandled)}")
-        step_arms.append(
-            f"{'|'.join('Code::' + c for c in short_loops)} => BranchStep::ShortLoop,"
-        )
+        partners = {}
+        for first, second in self.loops.values():
+            partners[first], partners[second] = second, first
+        for code in short_loops:
+            alternate = f"Some(Code::{partners[code]})" if code in partners else "None"
+            step_arms.append(f"Code::{code} => BranchStep::ShortLoop({alternate}),")
         step_arms.append("_ => BranchStep::Terminal,")
 
         text.extend(
