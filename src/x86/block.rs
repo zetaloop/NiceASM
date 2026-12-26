@@ -733,15 +733,21 @@ impl Block {
         target: impl Into<Target>,
     ) -> &mut Self {
         let target = target.into();
-        let probe_addr = match target {
-            Target::Address(addr) => addr,
-            Target::Label(..) | Target::Block(..) => 0,
-        };
-        self.add_assembled(
-            mnemonic.into(),
-            &[Operand::Branch(probe_addr)],
-            Binding::Target(target),
-        )
+        let request = mnemonic.into();
+        let bits = self.bitness();
+        if !self.features.active()
+            && request.modifiers == super::Modifiers::new()
+            && let Some(plan) = request.mnemonic.branch_template(bits)
+            && assembler::fits_size(request, bits, plan.code)
+        {
+            return self.prepared_branch(
+                &Instruction::branch(plan.code, 0),
+                target,
+                plan.reach,
+                &plan.bytes[..plan.reach.len() as usize],
+            );
+        }
+        self.add_assembled(request, &[Operand::Branch(0)], Binding::Target(target))
     }
 
     pub fn jmp(&mut self, target: impl Into<Target>) -> &mut Self {
@@ -903,6 +909,33 @@ impl Block {
         self.add_filtered(mnemonic, operands, binding, None)
     }
 
+    #[inline]
+    fn prepared_branch(
+        &mut self,
+        inst: &Instruction,
+        target: Target,
+        first: relative::Reach,
+        bytes: &[u8],
+    ) -> &mut Self {
+        let item = self.next_item();
+        let rule = BranchRule {
+            code: inst.code(),
+            heads: HeadMask::MAX,
+            first,
+        };
+        self.fixup(
+            item,
+            Some(target),
+            Patch::Branch {
+                rule,
+                flags: inst.raw_flags(),
+                exact: false,
+            },
+        );
+        self.bytes.extend_from_slice(bytes);
+        self.finish_instruction(inst)
+    }
+
     #[doc(hidden)]
     pub fn prepared(
         &mut self,
@@ -917,23 +950,7 @@ impl Block {
             (*reach, *selected, binding)
             && !self.features.active()
         {
-            let item = self.next_item();
-            let rule = BranchRule {
-                code: inst.code(),
-                heads: HeadMask::MAX,
-                first,
-            };
-            self.fixup(
-                item,
-                Some(target),
-                Patch::Branch {
-                    rule,
-                    flags: inst.raw_flags(),
-                    exact: false,
-                },
-            );
-            self.bytes.extend_from_slice(&buf[..len]);
-            return self.finish_instruction(&inst);
+            return self.prepared_branch(&inst, target, first, &buf[..len]);
         }
         // A supported winner stays optimal when other candidates are excluded.
         if !deferred

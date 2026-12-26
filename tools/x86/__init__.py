@@ -406,6 +406,12 @@ def write_tables(
         "impl Mnemonic {#[doc(hidden)] pub const fn takes_target(self)->bool {matches!(self,"
         + "|".join(f"Self::{op}" for op in sorted(targets))
         + ")}}",
+        '#[cfg(feature="alloc")] impl Mnemonic { pub(super) fn branch_template(self, bits: Bitness) -> Option<&\'static super::assembler::BranchTemplate> { let plans = match self {'
+        + "".join(
+            f"Self::{op} => &const {{ Self::{op}.branch_templates() }},"
+            for op in sorted(targets)
+        )
+        + "_ => return None, }; plans[bits as usize].as_ref() }}",
         "impl Mnemonic { pub const fn condition(self) -> Option<Condition> { match self { "
         + " ".join(cond_arms)
         + " _ => None } } }",

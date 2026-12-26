@@ -544,7 +544,7 @@ impl<'a> Selection<'a> {
     }
 }
 
-const fn fits_size(request: Assembly, bits: Bitness, code: Code) -> bool {
+pub(super) const fn fits_size(request: Assembly, bits: Bitness, code: Code) -> bool {
     match request.size {
         None => true,
         Some(size) => {
@@ -659,6 +659,36 @@ type Prepared = (
 );
 #[cfg(feature = "alloc")]
 pub struct Template(pub(super) [Prepared; 3]);
+
+#[cfg(feature = "alloc")]
+pub(super) struct BranchTemplate {
+    pub code: Code,
+    pub reach: relative::Reach,
+    pub bytes: [u8; 15],
+}
+
+#[cfg(feature = "alloc")]
+impl Mnemonic {
+    pub(super) const fn branch_templates(self) -> [Option<BranchTemplate>; 3] {
+        let plans = self
+            .with_modifiers(Modifiers::new())
+            .template(&[Operand::Branch(0)]);
+        let mut branches = [const { None }; 3];
+        let mut i = 0;
+        while i < branches.len() {
+            if let (Ok((inst, len)), bytes, Some(reach)) = plans.0[i] {
+                assert!(inst.raw_flags() == 0 && len == reach.len() as usize);
+                branches[i] = Some(BranchTemplate {
+                    code: inst.code(),
+                    reach,
+                    bytes,
+                });
+            }
+            i += 1;
+        }
+        branches
+    }
+}
 
 #[cfg(feature = "alloc")]
 impl Assembly {
