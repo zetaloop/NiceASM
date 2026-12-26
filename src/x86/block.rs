@@ -1168,28 +1168,32 @@ pub fn relocate_blocks<E: BlockEntry>(
     let features = Captured::capture(&target);
     let mut map = EntryMap::with_capacity(blocks.iter().map(|(list, _)| list.len()).sum());
     let mut built = Vec::with_capacity(blocks.len());
-    for (i, &(list, _)) in blocks.iter().enumerate() {
+    for (i, &(list, ip)) in blocks.iter().enumerate() {
         let mut block = Block::with_features(mode, features);
         block.far_branch = far_branch;
         block.labels.reserve(list.len());
-        map.extend(list.iter().map(|e| (e.entry().0, block.label())), |label| {
-            (i, label).into()
-        });
-        built.push(block);
+        let mut len = 0;
+        map.extend(
+            list.iter().map(|e| {
+                let (ip, input) = e.entry();
+                if let Some(record) = input.record() {
+                    len += record.bytes().len();
+                }
+                (ip, block.label())
+            }),
+            |label| (i, label).into(),
+        );
+        block.bytes.reserve(len);
+        built.push((block, ip));
     }
     map.index();
     let mut labels = map.labels().iter();
-    for (block, &(list, _)) in built.iter_mut().zip(blocks) {
+    for ((block, _), &(list, _)) in built.iter_mut().zip(blocks) {
         for (entry, &label) in list.iter().zip(&mut labels) {
             block.place(label).push_mapped(&map, entry);
         }
     }
-    let placed: Vec<_> = built
-        .iter()
-        .zip(blocks)
-        .map(|(b, &(_, ip))| (b, ip))
-        .collect();
-    encode_blocks(&placed)
+    layout::relocated(built)
 }
 
 /// Relocates entries to `new_ip`. Original records retain their field positions and lengths.
@@ -1202,7 +1206,7 @@ pub fn relocate(
     let mut block = Block::for_target(target);
     block.far_branch = far_branch;
     block.push_entries(instructions);
-    block.encode(new_ip)
+    block.into_encoded(new_ip)
 }
 
 pub fn relocate_into(

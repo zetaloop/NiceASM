@@ -1,7 +1,7 @@
 use super::*;
 use crate::label::padding;
 use alloc::vec;
-use core::mem;
+use core::{borrow::Borrow, mem};
 use relative::BranchStep;
 
 #[derive(Clone, Copy)]
@@ -547,14 +547,11 @@ impl Block {
     fn initial(
         &self,
         index: usize,
-        blocks: &[(&Block, u64)],
-        output: &mut Vec<u8>,
+        blocks: &[(impl Borrow<Block>, u64)],
+        bytes: &mut [u8],
     ) -> Option<BlockLayout> {
         let mask = self.mode.ip_mask();
         let ip = blocks[index].1 & mask;
-        let start = output.len();
-        output.extend_from_slice(&self.bytes);
-        let bytes = &mut output[start..];
         for f in &self.fixups {
             let at = f.start as usize;
             let current = ip.wrapping_add(at as u64) & mask;
@@ -564,7 +561,8 @@ impl Block {
                 continue;
             }
             let target = f.target?.resolve(index, Some, |owner, l, delta| {
-                let &(b, ip) = blocks.get(owner)?;
+                let (b, ip) = blocks.get(owner)?;
+                let b = b.borrow();
                 let (_, offset) = (*b.labels.get(l.0 as usize)?)?;
                 Some(
                     ip.wrapping_add(u64::from(offset))
@@ -602,12 +600,28 @@ impl Block {
 
     /// On error, `output` retains its original contents.
     pub fn encode_into(&self, ip: u64, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
-        let blocks = [(self, ip)];
         let start = output.len();
-        if let Some(layout) = self.initial(0, &blocks, output) {
+        output.extend_from_slice(&self.bytes);
+        if let Some(layout) = self.initial(0, &[(self, ip)], &mut output[start..]) {
             return Ok(layout);
         }
         output.truncate(start);
+        self.relaxed(ip, output)
+    }
+
+    pub(super) fn into_encoded(mut self, ip: u64) -> Result<(Vec<u8>, BlockLayout), BlockError> {
+        let mut bytes = mem::take(&mut self.bytes);
+        if let Some(layout) = self.initial(0, &[(&self, ip)], &mut bytes) {
+            return Ok((bytes, layout));
+        }
+        self.bytes = bytes;
+        let mut out = Vec::new();
+        let layout = self.relaxed(ip, &mut out)?;
+        Ok((out, layout))
+    }
+
+    fn relaxed(&self, ip: u64, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
+        let blocks = [(self, ip)];
         with_spellings(&blocks, |shorter| {
             let (position, work) = self.prepare(ip, &blocks)?;
             let mut positions = [position];
@@ -1170,14 +1184,38 @@ pub fn encode_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayo
         .iter()
         .enumerate()
         .map(|(i, (b, _))| {
-            let mut out = Vec::new();
+            let mut out = b.bytes.clone();
             let layout = b.initial(i, blocks, &mut out)?;
             Some((out, layout))
         })
         .collect();
-    if let Some(placed) = initial {
-        return Ok(placed);
+    match initial {
+        Some(placed) => Ok(placed),
+        None => relaxed_blocks(blocks),
     }
+}
+
+pub(super) fn relocated(
+    mut blocks: Vec<(Block, u64)>,
+) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
+    let mut placed: Vec<(Vec<u8>, BlockLayout)> = Vec::with_capacity(blocks.len());
+    for i in 0..blocks.len() {
+        let mut bytes = mem::take(&mut blocks[i].0.bytes);
+        let Some(layout) = blocks[i].0.initial(i, &blocks, &mut bytes) else {
+            // Relaxation rewrites every patched field at its final position.
+            blocks[i].0.bytes = bytes;
+            for ((block, _), (bytes, _)) in blocks.iter_mut().zip(placed) {
+                block.bytes = bytes;
+            }
+            let refs: Vec<_> = blocks.iter().map(|(b, ip)| (b, *ip)).collect();
+            return relaxed_blocks(&refs);
+        };
+        placed.push((bytes, layout));
+    }
+    Ok(placed)
+}
+
+fn relaxed_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
     with_spellings(blocks, |shorter| {
         let mut positions = Vec::with_capacity(blocks.len());
         let mut passes = Vec::with_capacity(blocks.len());
