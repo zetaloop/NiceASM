@@ -237,26 +237,31 @@ struct Placement<'a> {
     block: &'a Block,
     ip: u64,
     mask: u64,
-    // Cumulative growth before each fixup, relative to the original byte buffer.
-    offsets: Vec<u64>,
+    // Other blocks see the positions at the start of the pass.
+    shared: Vec<u64>,
     first_align: u32,
 }
 
 impl Placement<'_> {
-    fn label_ip(&self, label: Label, addend: i64) -> u64 {
+    fn label_ip(&self, label: Label, addend: i64, growth: impl FnOnce(usize) -> u64) -> u64 {
         let (node, inner) = self.block.labels[label.0 as usize].expect("checked label");
         self.ip
-            .wrapping_add(self.offsets[node as usize])
+            .wrapping_add(growth(node as usize))
             .wrapping_add(u64::from(inner))
             .wrapping_add_signed(addend)
             & self.mask
     }
 }
 
+#[derive(Clone, Copy)]
+struct Step {
+    growth: u64,
+    work: BranchWork,
+}
+
 struct Pass {
-    works: Vec<BranchWork>,
+    steps: Vec<Step>,
     pool: Vec<Target>,
-    next_offsets: Vec<u64>,
     spellings: Vec<(usize, Code, u8)>,
 }
 
@@ -366,41 +371,40 @@ impl Placement<'_> {
         &self,
         index: usize,
         cursor: (usize, i64, u32),
-        works: &[BranchWork],
+        steps: &[Step],
         target: Target,
-        next_offsets: &[u64],
         blocks: &[Self],
     ) -> u64 {
         let (i, after_i, mut alignment) = cursor;
         let (ip, mask) = (self.ip, self.mask);
-        let offsets = &self.offsets;
         target.resolve(index, core::convert::identity, |owner, lbl, addend| {
             if owner != index {
-                return blocks[owner].label_ip(lbl, addend);
+                let other = &blocks[owner];
+                return other.label_ip(lbl, addend, |n| other.shared[n]);
             }
             let (t_node, t_inner) = self.block.labels[lbl.0 as usize].expect("checked label");
             let t_idx = t_node as usize;
-            let base = if t_idx <= i {
-                next_offsets[t_idx]
-            } else {
-                let mut shift = after_i - offsets[i + 1] as i64;
+            let mut base = steps[t_idx].growth;
+            // Earlier steps already have their new positions. Later steps still have the old ones.
+            if t_idx > i {
+                let mut shift = after_i - steps[i + 1].growth as i64;
                 while shift != 0 && alignment < t_node {
                     let k = alignment as usize;
-                    let BranchWork::Align { align, larger, .. } = works[k] else {
+                    let BranchWork::Align { align, larger, .. } = steps[k].work else {
                         unreachable!()
                     };
-                    let new_s = offsets[k] as i64 + shift;
+                    let new_s = steps[k].growth as i64 + shift;
                     let start = u64::from(self.block.fixups[k].start);
                     let pad = padding(
                         ip.wrapping_add(start).wrapping_add_signed(new_s) & mask,
                         align,
                     ) as i64;
-                    shift = new_s + pad - offsets[k + 1] as i64;
+                    shift = new_s + pad - steps[k + 1].growth as i64;
                     // Both IPs now agree modulo this alignment and every smaller power of two.
                     alignment = larger;
                 }
-                (offsets[t_idx] as i64 + shift) as u64
-            };
+                base = base.wrapping_add_signed(shift);
+            }
             ip.wrapping_add(base)
                 .wrapping_add(u64::from(t_inner))
                 .wrapping_add_signed(addend)
@@ -627,7 +631,7 @@ impl Block {
             let mut positions = [position];
             let mut passes = [work];
             settle(&mut positions, &mut passes, shorter)?;
-            positions[0].write(0, &positions, &passes[0], output)
+            positions[0].write(0, &positions, &passes, output)
         })
     }
 
@@ -640,16 +644,20 @@ impl Block {
         let ip = ip & mask;
         let n = self.fixups.len();
         let mut last_align = n as u32;
-        let mut works = vec![BranchWork::None; n];
-        let mut offsets = Vec::with_capacity(n + 1);
+        let mut steps = vec![
+            Step {
+                growth: 0,
+                work: BranchWork::None
+            };
+            n + 1
+        ];
         let mut cur = 0u64;
-        offsets.push(0);
         let mut record_error = None;
         for (i, f) in self.fixups.iter().enumerate() {
             match f.kind {
                 Patch::Error(kind) => return Err(BlockError::new(f.item, f.target, kind)),
                 Patch::Align(align) => {
-                    works[i] = BranchWork::Align {
+                    steps[i].work = BranchWork::Align {
                         align,
                         next: last_align,
                         larger: n as u32,
@@ -667,13 +675,13 @@ impl Block {
                 }
                 Patch::Branch { rule, .. } => {
                     self.check_label(f.item, f.target.unwrap(), blocks)?;
-                    works[i] = BranchWork::Direct {
+                    steps[i].work = BranchWork::Direct {
                         rule,
                         len: rule.first.len(),
                     };
                 }
             }
-            offsets.push(cur);
+            steps[i + 1].growth = cur;
         }
         if let Some(error) = record_error {
             return Err(error);
@@ -681,18 +689,18 @@ impl Block {
 
         // Reverse the alignment list, using the larger links as a monotone stack.
         let mut first_align = n as u32;
-        while let Some(&BranchWork::Align { align, next, .. }) = works.get(last_align as usize) {
+        while let BranchWork::Align { align, next, .. } = steps[last_align as usize].work {
             let mut larger = first_align;
-            while let Some(&BranchWork::Align {
+            while let BranchWork::Align {
                 align: size,
                 larger: link,
                 ..
-            }) = works.get(larger as usize)
+            } = steps[larger as usize].work
                 && size <= align
             {
                 larger = link;
             }
-            works[last_align as usize] = BranchWork::Align {
+            steps[last_align as usize].work = BranchWork::Align {
                 align,
                 next: first_align,
                 larger,
@@ -705,13 +713,12 @@ impl Block {
                 block: self,
                 ip,
                 mask,
-                offsets,
+                shared: Vec::new(),
                 first_align,
             },
             Pass {
-                works,
+                steps,
                 pool: Vec::new(),
-                next_offsets: Vec::new(),
                 spellings: Vec::new(),
             },
         ))
@@ -729,24 +736,19 @@ impl Placement<'_> {
         let (ip, mask) = (self.ip, self.mask);
         let block = self.block;
         let Pass {
-            works,
+            steps,
             pool,
-            next_offsets,
             spellings,
         } = pass;
         let mut changed = false;
         let mut cur = 0u64;
         let mut alignment = self.first_align;
-        if next_offsets.is_empty() {
-            *next_offsets = vec![0; block.fixups.len() + 1];
-        }
-
         for (i, f) in block.fixups.iter().enumerate() {
-            next_offsets[i] = cur;
+            steps[i].growth = cur;
             let cur_ip = ip.wrapping_add(u64::from(f.start) + cur) & mask;
             match f.kind {
                 Patch::Align(align) => {
-                    let BranchWork::Align { next, .. } = works[i] else {
+                    let BranchWork::Align { next, .. } = steps[i].work else {
                         unreachable!()
                     };
                     alignment = next;
@@ -762,25 +764,24 @@ impl Placement<'_> {
                         },
                     ..
                 } => {
-                    if works[i] == BranchWork::None {
+                    if steps[i].work == BranchWork::None {
                         let target = f.target.unwrap();
                         let dest = self.estimate_target(
                             index,
                             (i, cur as i64, alignment),
-                            works,
+                            steps,
                             target,
-                            next_offsets,
                             blocks,
                         );
                         if !AddressKind::SignExtended.fits(dest, 4) {
                             if !supported {
                                 return Err(unsupported(f.item, f.target));
                             }
-                            works[i] = BranchWork::Memory(width);
+                            steps[i].work = BranchWork::Memory(width);
                             changed = true;
                         }
                     }
-                    if let BranchWork::Memory(width) = works[i] {
+                    if let BranchWork::Memory(width) = steps[i].work {
                         cur += u64::from(width - len);
                     }
                 }
@@ -795,13 +796,12 @@ impl Placement<'_> {
                         self.estimate_target(
                             index,
                             (i, (cur + len) as i64 - initial as i64, alignment),
-                            works,
+                            steps,
                             target,
-                            next_offsets,
                             blocks,
                         )
                     };
-                    let prev = works[i];
+                    let prev = steps[i].work;
                     let mut widths = Widths {
                         node: i,
                         original: inst.code(),
@@ -900,7 +900,7 @@ impl Placement<'_> {
                         }
                     };
                     if next != prev {
-                        works[i] = next;
+                        steps[i].work = next;
                         changed = true;
                     }
                     cur += next.len() - initial;
@@ -908,7 +908,7 @@ impl Placement<'_> {
                 Patch::Error(_) => unreachable!(),
             }
         }
-        next_offsets[block.fixups.len()] = cur;
+        steps[block.fixups.len()].growth = cur;
         Ok(changed)
     }
 
@@ -916,12 +916,12 @@ impl Placement<'_> {
         &self,
         index: usize,
         blocks: &[Self],
-        pass: &Pass,
+        passes: &[Pass],
         output: &mut Vec<u8>,
     ) -> Result<BlockLayout, BlockError> {
-        let (ip, mask, offsets) = (self.ip, self.mask, &self.offsets);
+        let (ip, mask) = (self.ip, self.mask);
         let block = self.block;
-        let Pass { works, pool, .. } = pass;
+        let Pass { steps, pool, .. } = &passes[index];
         let skip_pool = !pool.is_empty()
             && block
                 .last_terminator_end
@@ -935,7 +935,7 @@ impl Placement<'_> {
             5
         };
 
-        let body_len = block.bytes.len() + offsets[block.fixups.len()] as usize;
+        let body_len = block.bytes.len() + steps[block.fixups.len()].growth as usize;
         let code_len = body_len + skip_len;
         let total_len = code_len + pool_bytes;
         let pool_ip = ip.wrapping_add(code_len as u64) & mask;
@@ -944,7 +944,7 @@ impl Placement<'_> {
 
         let resolve = |target: Target| {
             target.resolve(index, core::convert::identity, |owner, l, n| {
-                blocks[owner].label_ip(l, n)
+                blocks[owner].label_ip(l, n, |k| passes[owner].steps[k].growth)
             })
         };
 
@@ -954,10 +954,11 @@ impl Placement<'_> {
                 let start = f.start as usize;
                 output.extend_from_slice(&block.bytes[cursor..start]);
                 cursor = start;
-                let cur_ip = ip.wrapping_add(start as u64 + offsets[i]) & mask;
+                let Step { growth, work } = steps[i];
+                let cur_ip = ip.wrapping_add(start as u64 + growth) & mask;
                 match f.kind {
                     Patch::Align(_) => {
-                        let pad = (offsets[i + 1] - offsets[i]) as usize;
+                        let pad = (steps[i + 1].growth - growth) as usize;
                         write_nops(block, f.item, pad, output)?;
                     }
                     Patch::Address { len, field, form } => {
@@ -965,7 +966,7 @@ impl Placement<'_> {
                         let address = resolve(f.target.unwrap());
                         let base = output.len();
                         if let (BranchWork::Memory(n), AddressForm::Moffs { head, .. }) =
-                            (works[i], form)
+                            (work, form)
                         {
                             output.extend_from_slice(&head[..usize::from(n - 8)]);
                             output.extend_from_slice(&address.to_le_bytes());
@@ -985,8 +986,22 @@ impl Placement<'_> {
                         let target = f.target.unwrap();
                         let site = BranchSite { item, inst, target };
                         let dest = resolve(target);
-                        match works[i] {
+                        match work {
                             BranchWork::Direct { rule, len, .. } => {
+                                if flags == 0
+                                    && rule.heads == HeadMask::MAX
+                                    && len == rule.first.len()
+                                    && let Some(template) =
+                                        relative::Template::get(rule.code, block.bitness())
+                                {
+                                    let at = output.len();
+                                    template.write(rule.code, output);
+                                    template
+                                        .reach
+                                        .apply(&mut output[at..], cur_ip, dest)
+                                        .map_err(|e| site.err(e))?;
+                                    continue;
+                                }
                                 let p = rule
                                     .plan(block.bitness(), inst, cur_ip, |n| {
                                         (n == len).then_some(dest)
@@ -1088,7 +1103,7 @@ impl Placement<'_> {
             .labels
             .iter()
             .map(|slot| {
-                slot.map(|(n_idx, inner)| offsets[n_idx as usize] as usize + inner as usize)
+                slot.map(|(node, inner)| steps[node as usize].growth as usize + inner as usize)
             })
             .collect();
 
@@ -1163,6 +1178,12 @@ fn settle(
 ) -> Result<(), BlockError> {
     loop {
         let mut changed = false;
+        if blocks.len() > 1 {
+            for (p, pass) in blocks.iter_mut().zip(&*passes) {
+                p.shared.clear();
+                p.shared.extend(pass.steps.iter().map(|s| s.growth));
+            }
+        }
         for (i, (p, pass)) in blocks.iter().zip(&mut *passes).enumerate() {
             changed |= p
                 .advance(i, blocks, pass, &mut || shorter(i))
@@ -1170,9 +1191,6 @@ fn settle(
         }
         if !changed {
             return Ok(());
-        }
-        for (p, pass) in blocks.iter_mut().zip(&mut *passes) {
-            mem::swap(&mut p.offsets, &mut pass.next_offsets);
         }
     }
 }
@@ -1227,12 +1245,11 @@ fn relaxed_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayout)
         settle(&mut positions, &mut passes, shorter)?;
         positions
             .iter()
-            .zip(&passes)
             .enumerate()
-            .map(|(i, (p, pass))| {
+            .map(|(i, p)| {
                 let mut output = Vec::new();
                 let layout = p
-                    .write(i, &positions, pass, &mut output)
+                    .write(i, &positions, &passes, &mut output)
                     .map_err(|e| e.in_block(i))?;
                 Ok((output, layout))
             })

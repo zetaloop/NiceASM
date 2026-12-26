@@ -105,6 +105,66 @@ impl Plan {
     }
 }
 
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy)]
+pub(crate) struct Template {
+    pub reach: Reach,
+    bytes: [u8; 15],
+    opcode: u8,
+}
+
+#[cfg(feature = "alloc")]
+impl Template {
+    const fn new(plan: Plan) -> Self {
+        let mut buf = [0; 32];
+        let len = plan.write_into(0, &mut buf);
+        let mut bytes = [0; 15];
+        bytes.copy_from_slice(buf.split_at(15).0);
+        Self {
+            reach: plan.reach,
+            bytes,
+            opcode: len as u8 - plan.reach.width() - plan.head.len + plan.head.opcode,
+        }
+    }
+
+    const fn plain(form: &Branch, bits: Bitness) -> Option<Self> {
+        let Ok(mut plans) = Spellings::new(form, bits, &Instruction::EMPTY) else {
+            return None;
+        };
+        let Ok(Some(plan)) = plans.next() else {
+            return None;
+        };
+        Some(Self::new(plan))
+    }
+
+    #[inline]
+    pub(crate) fn get(code: Code, bits: Bitness) -> Option<&'static Self> {
+        static PLAIN: [[Option<Template>; 3]; legacy::BRANCHES.len()] = {
+            let mut rows = [[None; 3]; legacy::BRANCHES.len()];
+            let mut i = 0;
+            while i < rows.len() {
+                let form = &legacy::BRANCHES[i];
+                rows[i] = [
+                    Template::plain(form, Bitness::Bits16),
+                    Template::plain(form, Bitness::Bits32),
+                    Template::plain(form, Bitness::Bits64),
+                ];
+                i += 1;
+            }
+            rows
+        };
+        let index = code.encoding_index()?.wrapping_sub(legacy::ENCODINGS.len());
+        PLAIN.get(index)?[bits as usize].as_ref()
+    }
+
+    #[inline]
+    pub(crate) fn write(&self, code: Code, out: &mut Vec<u8>) {
+        let mut bytes = self.bytes;
+        bytes[self.opcode as usize] = code.opcode().byte;
+        out.extend_from_slice(&bytes[..self.reach.len() as usize]);
+    }
+}
+
 const fn context_for(
     form: &Branch,
     bits: Bitness,
@@ -206,20 +266,25 @@ const fn spellings(
     if !code.supports_bitness(bits) {
         return Err(EncodeError::Bitness);
     }
-    let (context, address, repeat) = pass!(context_for(form, bits, inst));
-    Ok(Spellings {
-        heads: form.heads(),
-        context,
-        address,
-        repeat,
-        segment: inst.segment(),
-        bits,
-        #[cfg(feature = "alloc")]
-        index: 0,
-    })
+    Spellings::new(form, bits, inst)
 }
 
 impl Spellings {
+    #[inline]
+    const fn new(form: &Branch, bits: Bitness, inst: &Instruction) -> Result<Self, EncodeError> {
+        let (context, address, repeat) = pass!(context_for(form, bits, inst));
+        Ok(Self {
+            heads: form.heads(),
+            context,
+            address,
+            repeat,
+            segment: inst.segment(),
+            bits,
+            #[cfg(feature = "alloc")]
+            index: 0,
+        })
+    }
+
     #[inline]
     const fn next(&mut self) -> Result<Option<Plan>, EncodeError> {
         while let Some((head, rest)) = self.heads.split_first() {
@@ -266,15 +331,22 @@ pub(crate) const fn first(
 }
 
 #[cfg(feature = "alloc")]
+#[inline]
 pub(crate) fn choices(
     form: &Branch,
     bits: Bitness,
     code: Code,
     inst: &Instruction,
     accept: Option<impl FnMut(Plan) -> bool>,
-) -> Result<(HeadMask, Plan), EncodeError> {
+) -> Result<(HeadMask, Template), EncodeError> {
     let Some(mut accept) = accept else {
-        return Ok((HeadMask::MAX, first(form, bits, code, inst)?));
+        if inst.raw_flags() == 0
+            && code.supports_bitness(bits)
+            && let Some(&template) = Template::get(code, bits)
+        {
+            return Ok((HeadMask::MAX, template));
+        }
+        return Ok((HeadMask::MAX, Template::new(first(form, bits, code, inst)?)));
     };
     let mut plans = spellings(form, bits, code, inst)?;
     let mut p = plans.next()?.ok_or(EncodeError::Displacement)?;
@@ -290,7 +362,7 @@ pub(crate) fn choices(
         let Some(next) = plans.next()? else { break };
         p = next;
     }
-    Ok((allowed, shortest))
+    Ok((allowed, Template::new(shortest)))
 }
 
 /// None means that a reachable spelling was rejected by the target.

@@ -385,11 +385,12 @@ impl Block {
         self.features.supports(self.bitness(), code, bytes)
     }
 
+    #[inline]
     fn branch_plans(
         &self,
         code: Code,
         inst: &Instruction,
-    ) -> Result<(BranchRule, relative::Plan), EncodeError> {
+    ) -> Result<(BranchRule, relative::Template), EncodeError> {
         let (heads, plan) = relative::choices(
             encoder::branch_form(code).expect("branch form"),
             self.bitness(),
@@ -436,7 +437,7 @@ impl Block {
                         exact,
                     },
                 );
-                plan.write(rule.code.opcode().byte, &mut self.bytes);
+                plan.write(rule.code, &mut self.bytes);
             }
             Err(e) => self.fixup(item, Some(target), Patch::Error(BlockErrorKind::Encode(e))),
         }
