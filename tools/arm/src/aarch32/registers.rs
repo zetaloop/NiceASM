@@ -322,10 +322,18 @@ fn integer(r: &Row, reads: &mut Vec<Vec<u32>>) -> String {
     format!("Integer({written},{id})")
 }
 fn rule(r: &Row, reads: &mut Vec<Vec<u32>>) -> String {
+    use crate::model::FlowKind::{DirectCall, DirectJump, IndirectCall};
     use Slot::*;
     let f = r.form;
     let m = f.mnemonic;
     let g = f.group;
+    if let Some(kind) = r.branch() {
+        return format!(
+            "Branch{{link:{},relative:{}}}",
+            matches!(kind, DirectCall | IndirectCall),
+            matches!(kind, DirectJump | DirectCall)
+        );
+    }
     let load = m.starts_with("LD") || m.starts_with("VL") || m.starts_with("FL") || m == "POP";
     let index = || {
         if f.isa == Isa::A32 {
@@ -361,13 +369,6 @@ fn rule(r: &Row, reads: &mut Vec<Vec<u32>>) -> String {
         "BKPT" => "Entry(effects::Entry::Breakpoint)",
         "SVC" => "Entry(effects::Entry::Supervisor)",
         "DCPS1" | "DCPS2" | "DCPS3" => return format!("Entry(effects::Entry::Debug({}))", &m[4..]),
-        "B" | "BL" | "BLX" | "BX" | "BXJ" => {
-            return format!(
-                "Branch{{link:{},relative:{}}}",
-                matches!(m, "BL" | "BLX"),
-                r.slots.contains(&Target)
-            );
-        }
         "CBZ" | "CBNZ" => return format!("CompareBranch({})", m == "CBNZ"),
         "BFC" | "BFI" => "BitField(true)",
         "SBFX" | "UBFX" => "BitField(false)",

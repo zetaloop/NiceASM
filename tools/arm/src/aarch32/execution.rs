@@ -1,13 +1,19 @@
 use super::flags::{self, FlagRule, Update};
 use super::{
-    encoding::Row,
+    encoding::{Predicate, Row, predicate},
     operand::{Address, Direction, Slot},
 };
 use crate::{
-    model::{Element, Isa, Kind},
+    model::{Element, FlowKind, Isa, Kind, Span},
     output::Arms,
 };
 use std::fmt::Write;
+
+const NEXT: &str = "Flow{kind:FlowKind::Next,conditional:false}";
+
+fn mask(wire: &[Span]) -> u32 {
+    wire.iter().fold(0, |m, &(p, n)| m | (((1 << n) - 1) << p))
+}
 
 impl Row<'_> {
     pub fn half(&self) -> bool {
@@ -26,6 +32,73 @@ impl Row<'_> {
         let m = self.form.mnemonic;
         m.starts_with("AES") || m.starts_with("SHA1") || m.starts_with("SHA256")
     }
+    // These encodings transfer control only when all selected destination bits are set.
+    fn pc_mask(&self) -> Option<u32> {
+        let f = self.form;
+        match f.group {
+            "intdp2reg_imm" | "intdp3reg_immsh" | "log2reg_imm" | "logic3reg_immsh" => {
+                Some(f.mask("Rd"))
+            }
+            "addsub16_2h"
+                if f.mnemonic != "CMP"
+                    && let Slot::Reg(wire) = &self.slots[0] =>
+            {
+                Some(mask(wire))
+            }
+            "pushpop16" if self.slots[0] == Slot::StackList(15) => Some(f.mask("P")),
+            "ldstm"
+                if matches!(self.slots.last(), Some(Slot::Registers(_))) && f.fixed("L") == 1 =>
+            {
+                Some(1 << 15)
+            }
+            _ if f.mnemonic == "LDR" && f.fields["Rt"].width == 4 => Some(f.mask("Rt")),
+            _ => None,
+        }
+    }
+    fn restore_on_pc(&self) -> bool {
+        matches!(
+            flags::rule(self.form),
+            FlagRule::Data {
+                update: Update::RestoreOnPc,
+                ..
+            }
+        )
+    }
+    fn control(&self) -> Option<String> {
+        use FlowKind::*;
+        let f = self.form;
+        let mask = self.pc_mask();
+        let kind = if let Some(branch) = self.branch() {
+            branch
+        } else if mask.is_some() {
+            if self.restore_on_pc() {
+                ExceptionReturn
+            } else {
+                IndirectJump
+            }
+        } else {
+            match f.operation {
+                "CBNZ_a32" => DirectJump,
+                "TBB" => IndirectJump,
+                "SVC_a32" | "HVC_a32" | "SMC_a32" => SystemCall,
+                "BKPT" | "UDF" => Exception,
+                "DCPS1_a32" | "DCPS2_a32" | "DCPS3_a32" => DebugStateChange,
+                "HLT_a32" => Halt,
+                _ if matches!(flags::rule(f), FlagRule::Restore) => ExceptionReturn,
+                _ => return None,
+            }
+        };
+        let conditional = match predicate(self) {
+            Predicate::Always if f.operation == "CBNZ_a32" => "true",
+            Predicate::Always => "false",
+            _ => "inst.condition().is_some_and(|c|c.flags_read()!=0)",
+        };
+        let flow = format!("Flow{{kind:FlowKind::{kind:?},conditional:{conditional}}}");
+        Some(match mask {
+            Some(m) => format!("if inst.fields&{m:#x}=={m:#x}{{{flow}}}else{{{NEXT}}}"),
+            None => flow,
+        })
+    }
     fn execution(&self) -> Option<String> {
         let f = self.form;
         let m = f.mnemonic;
@@ -41,10 +114,7 @@ impl Row<'_> {
         if matches!(f.group, "bcond" | "bcond16")
             || uncond
             || !matches!(m, "HLT" | "BKPT" | "DCPS1" | "DCPS2" | "DCPS3")
-                && matches!(
-                    super::encoding::predicate(self),
-                    super::encoding::Predicate::Always
-                )
+                && matches!(predicate(self), Predicate::Always)
             || self.crypto()
             || m == "SB"
             || self.half() && f.operation != "VCVT_xs"
@@ -57,30 +127,22 @@ impl Row<'_> {
         }
         Some(match f.group {
             "shift16_imm" => format!("inst.fields&0x1fc0==0&&{outside}"),
-            "pushpop16" if m == "POP" => format!("inst.fields&256!=0&&{last}"),
-            "addsub16_2h" if m != "CMP" && matches!(self.slots.first(), Some(Slot::Reg(_))) => {
-                format!("inst.fields&0x87==0x87&&{last}")
-            }
-            "ldstm" if m.starts_with("LDM") => format!("inst.fields&32768!=0&&{last}"),
-            "b" | "b16" | "bl" | "blx" | "bx16" | "bx_jaz" | "eret" | "tblbr" => last.into(),
+            "eret" | "tblbr" => last.into(),
+            _ if self.branch().is_some() => last.into(),
             _ if m == "SMC" || m.starts_with("RFE") => last.into(),
-            _ if m == "LDR" && f.width == 32 => format!("inst.fields>>12&15==15&&{last}"),
+            _ if let Some(mask) = self.pc_mask() => {
+                format!("inst.fields&{mask:#x}=={mask:#x}&&{last}")
+            }
             _ => return None,
         })
     }
     fn transfer(&self) -> Option<String> {
         let f = self.form;
-        if matches!(
-            flags::rule(f),
-            FlagRule::Data {
-                update: Update::RestoreOnPc,
-                ..
-            }
-        ) {
-            return Some(
-                "(inst.fields&0xf000==0xf000).then_some(effects::Transfer::Saved{optional:false})"
-                    .into(),
-            );
+        if self.restore_on_pc() {
+            let mask = self.pc_mask().unwrap();
+            return Some(format!(
+                "(inst.fields&{mask:#x}=={mask:#x}).then_some(effects::Transfer::Saved{{optional:false}})"
+            ));
         }
         let kind = match f.operation {
             "ERET_a32" => "Eret",
@@ -113,13 +175,13 @@ impl Row<'_> {
         else {
             return None;
         };
-        let mask = w.iter().fold(0u32, |m, &(p, n)| m | (((1 << n) - 1) << p));
+        let mask = mask(w);
         Some(format!("u32::from(word & {mask:#x}==0)<<{bit}"))
     }
 }
 
 pub fn generate(rows: &[Row]) -> String {
-    use super::encoding::{binding, expansion, predicate, relative};
+    use super::encoding::{binding, expansion, relative};
     let mut methods = std::collections::BTreeMap::new();
     let mut entries = String::new();
     let mut transforms = vec![(String::new(), None)];
@@ -196,6 +258,7 @@ pub fn generate(rows: &[Row]) -> String {
             "false",
             r.saturation().map(str::to_string),
         );
+        method("control(self,inst:&Instruction)->Flow", NEXT, r.control());
         method(
             "transfer(self,inst:&Instruction)->Option<effects::Transfer>",
             "None",

@@ -537,7 +537,7 @@ impl<'a> Block<'a> {
         self.assembled(request, &[Operand::Address(0)], target)
     }
 
-    /// Binds direct transfers using the original address, including the PC read by `BX PC`.
+    /// Binds statically known branch targets, resolving `BX PC` at the original instruction address.
     pub fn push_mapped(&mut self, map: &EntryMap, entry: impl BlockEntry) -> &mut Self {
         let (ip, input) = entry.entry();
         let inst = input.instruction();
@@ -590,7 +590,7 @@ impl<'a> Block<'a> {
         }
     }
 
-    /// Rebinds direct branches within this slice. Use [`Self::extend_from_slice`] to get the entry labels.
+    /// Rebinds statically known branch targets within this slice. Use [`Self::extend_from_slice`] to get the entry labels.
     pub fn push_entries(&mut self, entries: &[impl BlockEntry]) -> &mut Self {
         let isa = self.isa;
         let Some(bindings) = crate::label::bindings(
@@ -1096,7 +1096,7 @@ pub fn encode_blocks(
         .collect())
 }
 
-/// Rebinds unique direct targets across the input streams by ISA and byte address.
+/// Rebinds statically known branch targets across streams when the ISA and byte address identify a single entry.
 /// Data references, including loads into PC, retain their original addresses.
 pub fn relocate_blocks<E: BlockEntry>(
     blocks: &[(&[E], u32)],

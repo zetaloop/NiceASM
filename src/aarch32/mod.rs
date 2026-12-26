@@ -30,7 +30,7 @@ pub use crate::arm::state::{StateAccess, StateOperation, StateResource};
 pub use crate::arm::{
     Access, Condition, Feature, Flag, FloatImm, Imm, MemoryDirection, MemoryOrder,
 };
-pub use crate::{Runs, Symbol};
+pub use crate::{Flow, FlowKind, Runs, Symbol};
 crate::format::mnemonic_display!();
 use alias::Binding;
 pub use alias::{Assembly, AssemblyTarget, Preferred, ThumbWidth, assemble};
@@ -275,6 +275,11 @@ impl Instruction {
             Predicate::It => self.slot.condition(),
             Predicate::Field(pos) => Some(Condition::ALL[(self.fields >> pos & 15) as usize]),
         }
+    }
+
+    /// Includes transfers selected by the destination register or register list and the current IT slot.
+    pub fn flow(&self) -> Flow {
+        self.code.control(self)
     }
 
     fn adr_pc(&self) -> bool {

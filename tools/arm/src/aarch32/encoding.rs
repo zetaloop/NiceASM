@@ -1,7 +1,7 @@
 use super::operand::{Slot, Writeback};
 use super::{operand as slots, vector};
 use crate::{
-    model::{Form, Isa, Part},
+    model::{FlowKind, Form, Isa, Part},
     output::{dispatch, enumeration, intern, prefixes},
 };
 use serde_json::Value;
@@ -337,6 +337,17 @@ pub fn predicate(r: &Row) -> Predicate {
         Predicate::Always
     }
 }
+impl Row<'_> {
+    pub fn branch(&self) -> Option<FlowKind> {
+        Some(match self.form.operation {
+            "B" => FlowKind::DirectJump,
+            "BL_i" => FlowKind::DirectCall,
+            "BX" | "BXJ" => FlowKind::IndirectJump,
+            "BLX_r" => FlowKind::IndirectCall,
+            _ => return None,
+        })
+    }
+}
 pub fn relative(r: &Row) -> Option<String> {
     if !r.slots.contains(&Slot::Target) {
         return None;
@@ -361,7 +372,7 @@ pub fn relative(r: &Row) -> Option<String> {
         }
     }
     let (kind, shift, align) = match m {
-        "B" | "BL" | "BLX" => {
+        _ if r.branch().is_some() => {
             if !arm && matches!(r.form.group, "blx" | "bl" | "b") && m == "BLX" {
                 keys.extend(["imm10H", "imm10L"])
             }
