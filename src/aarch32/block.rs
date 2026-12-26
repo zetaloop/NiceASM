@@ -185,10 +185,15 @@ impl Input {
 }
 
 #[derive(Clone)]
-enum Node {
+struct Fixup {
+    offset: usize,
+    kind: Step,
+}
+
+#[derive(Clone)]
+enum Step {
     Raw(super::Encoded, Option<ItState>),
-    Data(Range<usize>),
-    Place(Label),
+    Code,
     Align(u32),
     Instruction(Input, Option<Target>),
     Error(BlockErrorKind, Option<Target>),
@@ -226,9 +231,11 @@ pub struct Block<'a> {
     entry: ItState,
     state: ItState,
     aligned_in_it: bool,
-    alternatives: Vec<(usize, Node)>,
-    nodes: Vec<Node>,
+    alternatives: Vec<(usize, Step)>,
+    fixups: Vec<Fixup>,
+    aligned: bool,
     labels: u32,
+    places: Vec<(usize, usize, Label)>,
     data: Vec<u8>,
     sources: crate::text::SourceMap,
 }
@@ -246,8 +253,10 @@ impl<'a> Block<'a> {
             state,
             aligned_in_it: false,
             alternatives: Vec::new(),
-            nodes: Vec::new(),
+            fixups: Vec::new(),
+            aligned: false,
             labels: 0,
+            places: Vec::new(),
             data: Vec::new(),
             sources: Default::default(),
         }
@@ -265,7 +274,7 @@ impl<'a> Block<'a> {
     }
 
     pub(crate) fn text_locations(&mut self) -> (usize, &mut crate::text::SourceMap) {
-        (self.nodes.len(), &mut self.sources)
+        (self.fixups.len(), &mut self.sources)
     }
 
     pub const fn isa(&self) -> Isa {
@@ -281,7 +290,9 @@ impl<'a> Block<'a> {
         self.state = self.entry;
         self.aligned_in_it = false;
         self.alternatives.clear();
-        self.nodes.clear();
+        self.fixups.clear();
+        self.places.clear();
+        self.aligned = false;
         self.data.clear();
         self.sources.clear();
         self.labels = 0;
@@ -289,29 +300,34 @@ impl<'a> Block<'a> {
 
     /// A block containing only labels is empty.
     pub fn is_empty(&self) -> bool {
-        self.nodes.iter().all(|n| matches!(n, Node::Place(_)))
+        self.data.is_empty() && self.fixups.is_empty()
     }
 
     /// Appends assembly in the current ISA and IT state. Labels are local to this source.
     pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
-        let (nodes, data, alternatives) =
-            (self.nodes.len(), self.data.len(), self.alternatives.len());
-        let (labels, state, aligned) = (self.labels, self.state, self.aligned_in_it);
+        let places = self.places.len();
+        let (fixups, data, alternatives) =
+            (self.fixups.len(), self.data.len(), self.alternatives.len());
+        let (labels, state, aligned, in_it) =
+            (self.labels, self.state, self.aligned, self.aligned_in_it);
         if let Err(error) = super::text::append(self, self.isa, source) {
-            self.nodes.truncate(nodes);
+            self.fixups.truncate(fixups);
+            self.places.truncate(places);
             self.data.truncate(data);
             self.alternatives.truncate(alternatives);
             self.labels = labels;
             self.state = state;
-            self.aligned_in_it = aligned;
+            self.aligned = aligned;
+            self.aligned_in_it = in_it;
             return Err(error);
         }
         Ok(self)
     }
 
     pub(super) fn assembly_error(&self) -> Option<Error> {
-        match self.nodes.last() {
-            Some(Node::Error(BlockErrorKind::Encode(e), _)) => Some(*e),
+        let last = self.fixups.last()?;
+        match last.kind {
+            Step::Error(BlockErrorKind::Encode(e), _) if last.offset == self.data.len() => Some(e),
             _ => None,
         }
     }
@@ -320,12 +336,17 @@ impl<'a> Block<'a> {
         let it = (encoding == super::Encoding::Narrow
             && super::generated::identify(encoding, word) == Some(Code::IT_T1))
         .then_some(ItState::from_bits(word as u8));
+        let raw = Encoded::raw(encoding, word);
+        if self.state == ItState::default() && it.is_none() {
+            self.fixed(raw.bytes());
+            return;
+        }
         self.state = it.unwrap_or_else(|| self.state.advance());
         if self.state.slot() == ItSlot::Outside {
             self.aligned_in_it = false;
         }
-        self.nodes
-            .push(Node::Raw(super::Encoded::raw(encoding, word), it));
+        self.fixup(Step::Raw(raw, it));
+        self.aligned = true;
     }
 
     pub fn label(&mut self) -> Label {
@@ -342,16 +363,29 @@ impl<'a> Block<'a> {
     }
 
     pub fn place(&mut self, label: Label) -> &mut Self {
-        self.nodes.push(Node::Place(label));
+        self.places
+            .push((self.fixups.len(), self.data.len(), label));
         self
     }
 
-    pub fn bytes(&mut self, data: &[u8]) -> &mut Self {
-        if !data.is_empty() {
-            let start = self.data.len();
-            self.data.extend_from_slice(data);
-            self.nodes.push(Node::Data(start..self.data.len()));
+    fn fixup(&mut self, kind: Step) {
+        self.fixups.push(Fixup {
+            offset: self.data.len(),
+            kind,
+        });
+    }
+
+    fn fixed(&mut self, bytes: &[u8]) {
+        if !self.aligned {
+            self.fixup(Step::Code);
+            self.aligned = true;
         }
+        self.data.extend_from_slice(bytes);
+    }
+
+    pub fn bytes(&mut self, data: &[u8]) -> &mut Self {
+        self.aligned &= data.len().is_multiple_of(self.isa.alignment() as usize);
+        self.data.extend_from_slice(data);
         self
     }
 
@@ -362,13 +396,14 @@ impl<'a> Block<'a> {
         }
         if alignment > 1 {
             self.aligned_in_it = self.state.slot() != ItSlot::Outside;
-            self.nodes.push(Node::Align(alignment));
+            self.fixup(Step::Align(alignment));
+            self.aligned = alignment >= self.isa.alignment();
         }
         self
     }
 
     fn error(&mut self, kind: BlockErrorKind, target: Option<Target>) -> &mut Self {
-        self.nodes.push(Node::Error(kind, target));
+        self.fixup(Step::Error(kind, target));
         self
     }
 
@@ -382,14 +417,27 @@ impl<'a> Block<'a> {
         if self.isa != inst.code.isa() {
             return self.error(BlockErrorKind::InstructionSet, target);
         }
-        if target.is_some() && inst.code.relative().is_none() && !inst.bx_pc() {
-            return self.error(BlockErrorKind::Encode(Error::Operand), target);
+        if inst.code.relative().is_none() && !inst.bx_pc() {
+            if target.is_some() {
+                return self.error(BlockErrorKind::Encode(Error::Operand), target);
+            }
+            if self.state == ItState::default()
+                && inst.slot == ItSlot::Outside
+                && inst.code != Code::IT_T1
+            {
+                match input {
+                    Input::Original(r) => self.fixed(r.bytes()),
+                    _ => self.fixed(Encoded::raw(inst.code.form().encoding, inst.fields).bytes()),
+                }
+                return self;
+            }
         }
         self.state = self.state.after(Some(inst.code), inst.fields);
         if self.state.slot() == ItSlot::Outside {
             self.aligned_in_it = false;
         }
-        self.nodes.push(Node::Instruction(input, target));
+        self.fixup(Step::Instruction(input, target));
+        self.aligned = true;
         self
     }
 
@@ -500,7 +548,7 @@ impl<'a> Block<'a> {
                     )
                 {
                     self.alternatives
-                        .push((self.nodes.len(), Node::Instruction(candidate, target)));
+                        .push((self.fixups.len(), Step::Instruction(candidate, target)));
                 }
             }
         }
@@ -566,7 +614,8 @@ impl<'a> Block<'a> {
         entries: &[impl BlockEntry],
         target: impl Fn(Label) -> Target,
     ) {
-        self.nodes.reserve(entries.len() * 2);
+        self.places.reserve(entries.len());
+        self.data.reserve(entries.len() * 4);
         map.extend(
             entries.iter().map(|e| {
                 let (ip, input) = e.entry();
@@ -621,7 +670,8 @@ impl<'a> Block<'a> {
     /// Returns labels in input order. To rebind branches across separate calls, share one [`Self::map_entries`] result with [`Self::push_mapped`].
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
         if let Some(find) = crate::label::ordered(entries, |e| e.entry().0) {
-            self.nodes.reserve(2 * entries.len());
+            self.places.reserve(entries.len());
+            self.data.reserve(entries.len() * 4);
             let labels: Vec<_> = entries.iter().map(|_| self.label()).collect();
             for (entry, &label) in entries.iter().zip(&labels) {
                 let (ip, input) = entry.entry();
@@ -709,7 +759,7 @@ impl Isa {
 
 struct Plan<'a> {
     block: &'a Block<'a>,
-    steps: Vec<(&'a Node, usize)>,
+    steps: Vec<(&'a Step, usize)>,
     layout: BlockLayout,
     it: Vec<Range<usize>>,
 }
@@ -725,7 +775,7 @@ impl<'a> Plan<'a> {
         };
         Self {
             block,
-            steps: block.nodes.iter().map(|node| (node, 0)).collect(),
+            steps: block.fixups.iter().map(|f| (&f.kind, 0)).collect(),
             layout,
             it: Vec::new(),
         }
@@ -736,13 +786,34 @@ impl<'a> Plan<'a> {
         layout.labels.fill(None);
         self.it.clear();
         let mut state = layout.entry;
-        let mut len = 0;
+        let mut inserted = 0;
         let mut alternatives = self.block.alternatives.iter().peekable();
-        for (i, (node, size)) in self.steps.iter_mut().enumerate() {
+        let mut places = self.block.places.iter().peekable();
+        for i in 0..=self.steps.len() {
+            while let Some(&(_, offset, label)) = places.next_if(|(at, ..)| *at == i) {
+                let pos = offset + inserted;
+                let error = |kind| BlockError {
+                    block: index,
+                    ip: layout.ip.wrapping_add(pos as u32),
+                    target: None,
+                    kind,
+                    location: None,
+                };
+                let slot = layout
+                    .labels
+                    .get_mut(label.0 as usize)
+                    .ok_or_else(|| error(BlockErrorKind::UnboundLabel(label)))?;
+                if slot.replace(pos).is_some() {
+                    return Err(error(BlockErrorKind::DuplicateLabel(label)));
+                }
+            }
+            let Some((node, size)) = self.steps.get_mut(i) else {
+                break;
+            };
             if alternatives.peek().is_some_and(|(at, _)| *at == i) {
-                let mut selected = &self.block.nodes[i];
+                let mut selected = &self.block.fixups[i].kind;
                 while let Some((_, candidate)) = alternatives.next_if(|(at, _)| *at == i) {
-                    if let Node::Instruction(input, _) = candidate
+                    if let Step::Instruction(input, _) = candidate
                         && input.inst().slot == state.slot()
                     {
                         selected = candidate;
@@ -753,6 +824,7 @@ impl<'a> Plan<'a> {
                     *node = selected;
                 }
             }
+            let len = self.block.fixups[i].offset + inserted;
             let ip = layout.ip.wrapping_add(len as u32);
             let err = |kind, target| BlockError {
                 block: index,
@@ -762,25 +834,16 @@ impl<'a> Plan<'a> {
                 location: self.block.sources.get(i),
             };
             match **node {
-                Node::Error(kind, target) => return Err(err(kind, target)),
-                Node::Place(label) => {
-                    let slot = layout
-                        .labels
-                        .get_mut(label.0 as usize)
-                        .ok_or_else(|| err(BlockErrorKind::UnboundLabel(label), None))?;
-                    if slot.replace(len).is_some() {
-                        return Err(err(BlockErrorKind::DuplicateLabel(label), None));
-                    }
-                }
-                Node::Raw(raw, it) => {
+                Step::Error(kind, target) => return Err(err(kind, target)),
+                Step::Raw(raw, it) => {
                     *size = raw.byte_len();
                     if state.slot() != ItSlot::Outside {
                         self.it.push(len..len + *size);
                     }
                     state = it.unwrap_or_else(|| state.advance());
                 }
-                Node::Data(ref r) => *size = r.len(),
-                Node::Align(n) => {
+                Step::Code => {}
+                Step::Align(n) => {
                     *size = crate::label::padding(ip.into(), n);
                     for at in (len + *size % 2..len + *size).step_by(2) {
                         if state.slot() == ItSlot::Outside {
@@ -790,7 +853,7 @@ impl<'a> Plan<'a> {
                         state = state.advance();
                     }
                 }
-                Node::Instruction(input, _) => {
+                Step::Instruction(input, _) => {
                     let inst = input.inst();
                     if *size == 0 {
                         *size = inst.code.byte_len();
@@ -801,9 +864,9 @@ impl<'a> Plan<'a> {
                     state = state.after(Some(inst.code), inst.fields);
                 }
             }
-            len += *size;
+            inserted += *size;
         }
-        layout.len = len;
+        layout.len = self.block.data.len() + inserted;
         layout.exit = state;
         Ok(())
     }
@@ -839,7 +902,11 @@ impl<'a> Plan<'a> {
         let start = out.len();
         let mut state = self.layout.entry;
         out.reserve(self.layout.len);
+        let mut cursor = 0;
         for (i, &(node, size)) in self.steps.iter().enumerate() {
+            let at = self.block.fixups[i].offset;
+            out.extend_from_slice(&self.block.data[cursor..at]);
+            cursor = at;
             let ip = self.layout.ip.wrapping_add((out.len() - start) as u32);
             let err = |kind, target| BlockError {
                 block: index,
@@ -849,17 +916,17 @@ impl<'a> Plan<'a> {
                 location: self.block.sources.get(i),
             };
             match *node {
-                Node::Error(..) => unreachable!(),
-                Node::Place(_) => {}
-                Node::Raw(raw, it) => {
+                Step::Error(..) => unreachable!(),
+                Step::Raw(..) | Step::Code => {
                     if !ip.is_multiple_of(self.block.isa.alignment()) {
                         return Err(err(BlockErrorKind::Encode(Error::Alignment), None));
                     }
-                    state = it.unwrap_or_else(|| state.advance());
-                    out.extend_from_slice(raw.bytes());
+                    if let Step::Raw(raw, it) = node {
+                        state = it.unwrap_or_else(|| state.advance());
+                        out.extend_from_slice(raw.bytes());
+                    }
                 }
-                Node::Data(ref r) => out.extend_from_slice(&self.block.data[r.clone()]),
-                Node::Align(_) => {
+                Step::Align(_) => {
                     let code = match self.block.isa {
                         Isa::A32 => Code::NOP_A1,
                         Isa::T32 => Code::NOP_T1,
@@ -873,7 +940,7 @@ impl<'a> Plan<'a> {
                         state = state.advance();
                     }
                 }
-                Node::Instruction(input, target) => {
+                Step::Instruction(input, target) => {
                     let inst = input.inst();
                     let error = |kind| err(kind, target);
                     if !ip.is_multiple_of(self.block.isa.alignment()) {
@@ -901,6 +968,7 @@ impl<'a> Plan<'a> {
                 }
             }
         }
+        out.extend_from_slice(&self.block.data[cursor..]);
         debug_assert_eq!(out.len() - start, self.layout.len);
         Ok(())
     }
@@ -1009,8 +1077,9 @@ impl Instruction {
 
 fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
     for i in 0..plans.len() {
-        for (j, node) in plans[i].block.nodes.iter().enumerate() {
-            if let Node::Instruction(Input::Flexible(inst, _), Some(Target::Block(b, ..))) = node
+        for (j, fixup) in plans[i].block.fixups.iter().enumerate() {
+            let node = &fixup.kind;
+            if let Step::Instruction(Input::Flexible(inst, _), Some(Target::Block(b, ..))) = node
                 && inst.code == Code::BL_I_A1
                 && inst.condition() != Some(Condition::Al)
                 && plans.get(*b).is_some_and(|plan| plan.block.isa == Isa::T32)
@@ -1025,10 +1094,11 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
         }
         let mut changed = false;
         for i in 0..plans.len() {
-            let mut ip = plans[i].layout.ip;
+            let mut base = plans[i].layout.ip;
             for j in 0..plans[i].steps.len() {
                 let (node, len) = plans[i].steps[j];
-                if let Node::Instruction(Input::Flexible(inst, None), target) = *node
+                let ip = base.wrapping_add(plans[i].block.fixups[j].offset as u32);
+                if let Step::Instruction(Input::Flexible(inst, None), target) = *node
                     && let Some((code, next)) = (match (inst.code, len) {
                         (Code::B_T1 | Code::B_T2 | Code::ADR_T1 | Code::LDR_L_T1, 2) => {
                             Some((inst.code, 4))
@@ -1067,7 +1137,7 @@ fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
                         changed = true;
                     }
                 }
-                ip = ip.wrapping_add(len as u32);
+                base = base.wrapping_add(len as u32);
             }
         }
         if !changed {
