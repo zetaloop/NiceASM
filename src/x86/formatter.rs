@@ -399,12 +399,10 @@ impl Formatter {
             out.write_char(' ')?;
         }
 
-        let need_asz_prefix = !matches!(mnem, Mnemonic::JCXZ | Mnemonic::JECXZ | Mnemonic::JRCXZ)
-            && (!inst.has_memory()
-                || (inst.base == Register::INVALID && inst.index == Register::INVALID));
-        if need_asz_prefix
-            && let Some(asz) = inst.address_size()
+        if let Some(asz) = inst.address_size()
             && asz != self.bitness
+            && !matches!(mnem, Mnemonic::JCXZ | Mnemonic::JECXZ | Mnemonic::JRCXZ)
+            && (!inst.has_memory() || inst.register_size().is_none())
         {
             out.write_str(match asz {
                 Bitness::Bits16 => "addr16 ",
