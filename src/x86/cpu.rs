@@ -198,7 +198,7 @@ impl Captured {
         self.check.is_some()
     }
 
-    fn read(&self, f: Feature) -> Option<bool> {
+    pub(super) fn read(&self, f: Feature) -> Option<bool> {
         let i = usize::from(f.0);
         let bit = 1 << (i % 64);
         (self.known[i / 64] & bit != 0).then(|| self.present[i / 64] & bit != 0)

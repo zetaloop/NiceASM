@@ -310,7 +310,7 @@ enum Patch {
     Branch {
         rule: BranchRule,
         flags: u32,
-        exact: bool,
+        policy: BranchPolicy,
     },
     Address {
         len: u8,
@@ -318,6 +318,13 @@ enum Patch {
         form: AddressForm,
     },
     Error(BlockErrorKind),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BranchPolicy {
+    Exact,
+    Relax,
+    Select,
 }
 
 #[derive(Clone, Copy)]
@@ -332,7 +339,7 @@ enum AddressForm {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct BranchRule {
     code: Code,
     heads: HeadMask,
@@ -425,7 +432,7 @@ impl Block {
         });
     }
 
-    fn add_branch(&mut self, item: u32, inst: Instruction, target: Target, exact: bool) {
+    fn add_branch(&mut self, item: u32, inst: Instruction, target: Target, policy: BranchPolicy) {
         match self.branch_plans(inst.code(), &inst) {
             Ok((rule, plan)) => {
                 self.fixup(
@@ -434,7 +441,7 @@ impl Block {
                     Patch::Branch {
                         rule,
                         flags: inst.raw_flags(),
-                        exact,
+                        policy,
                     },
                 );
                 plan.write(rule.code, &mut self.bytes);
@@ -756,7 +763,7 @@ impl Block {
             item,
             Instruction::branch(Code::JMP_RELBRB, 0),
             target.into(),
-            false,
+            BranchPolicy::Select,
         );
         self.last_terminator_end = Some(self.current_pos());
         self
@@ -769,7 +776,7 @@ impl Block {
             item,
             Instruction::branch(legacy::JCC_SHORT[condition as usize], 0),
             target.into(),
-            false,
+            BranchPolicy::Select,
         );
         self
     }
@@ -946,7 +953,7 @@ impl Block {
             Patch::Branch {
                 rule,
                 flags: inst.raw_flags(),
-                exact: false,
+                policy: BranchPolicy::Select,
             },
         );
         self.bytes.extend_from_slice(bytes);
@@ -1033,7 +1040,7 @@ impl Block {
         if let Some(dest) = instruction.near_branch_target() {
             let target = explicit_target.unwrap_or(Target::Address(dest));
             if encoder::branch_form(instruction.code()).is_some() {
-                self.add_branch(item, instruction, target, false);
+                self.add_branch(item, instruction, target, BranchPolicy::Select);
             } else if deferred && !self.supports(instruction.code(), &buf[..len]) {
                 self.fixup(
                     item,
@@ -1147,7 +1154,11 @@ impl Block {
                     item,
                     instruction,
                     explicit_target.unwrap_or(Target::Address(dest)),
-                    exact,
+                    if exact {
+                        BranchPolicy::Exact
+                    } else {
+                        BranchPolicy::Relax
+                    },
                 );
                 return self.finish_instruction(&instruction);
             }

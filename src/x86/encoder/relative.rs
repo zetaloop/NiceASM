@@ -211,10 +211,10 @@ impl Reach {
     pub(crate) const fn len(self) -> u8 {
         self.0.get() & 15
     }
-    const fn width(self) -> u8 {
+    pub(crate) const fn width(self) -> u8 {
         1 << (self.0.get() >> 4 & 3)
     }
-    const fn ip_bits(self) -> u8 {
+    pub(crate) const fn ip_bits(self) -> u8 {
         8 << (self.0.get() >> 6)
     }
 
@@ -365,6 +365,24 @@ pub(crate) fn choices(
         p = next;
     }
     Ok((allowed, Template::new(shortest)))
+}
+
+#[cfg(feature = "alloc")]
+pub(crate) fn reaches(
+    form: &Branch,
+    bits: Bitness,
+    code: Code,
+    inst: &Instruction,
+    allowed: HeadMask,
+    mut visit: impl FnMut(Reach),
+) -> Result<(), EncodeError> {
+    let mut plans = spellings(form, bits, code, inst)?;
+    while let Some(plan) = plans.next()? {
+        if allowed & plan.bit != 0 {
+            visit(plan.reach);
+        }
+    }
+    Ok(())
 }
 
 /// None means that a reachable spelling was rejected by the target.

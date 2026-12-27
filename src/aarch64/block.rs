@@ -686,6 +686,23 @@ impl<'a> Block<'a> {
         u32::from_le_bytes(self.data[offset..offset + 4].try_into().unwrap())
     }
 
+    fn positions(
+        &self,
+        ip: u64,
+        wide: &[Option<Long>],
+        growth: &mut usize,
+    ) -> impl Iterator<Item = (usize, &Fixup, usize)> {
+        self.fixups.iter().enumerate().map(move |(i, f)| {
+            let offset = f.offset + *growth;
+            *growth += match f.kind {
+                Patch::Word(site, _) => width(wide, i) - site.occupied(),
+                Patch::Align(n) => padding(ip.wrapping_add(offset as u64), n),
+                _ => 0,
+            };
+            (i, f, offset)
+        })
+    }
+
     fn layout(
         &self,
         block: usize,
@@ -707,8 +724,7 @@ impl<'a> Block<'a> {
             labels: vec![None; self.labels as usize],
         };
         let mut growth = 0;
-        for (i, f) in self.fixups.iter().enumerate() {
-            let offset = f.offset + growth;
+        for (i, f, offset) in self.positions(ip, wide, &mut growth) {
             let at = ip.wrapping_add(offset as u64);
             let error = |kind, target| BlockError {
                 block,
@@ -721,9 +737,7 @@ impl<'a> Block<'a> {
                 Patch::Code | Patch::Word(..) if at & 3 != 0 => {
                     return Err(error(BlockErrorKind::Encode(Error::Alignment), None));
                 }
-                Patch::Word(site, _) => growth += width(wide, i) - site.occupied(),
-                Patch::Code => {}
-                Patch::Align(n) => growth += padding(at, n),
+                Patch::Word(..) | Patch::Code | Patch::Align(_) => {}
                 Patch::Error(kind, t) => return Err(error(kind, t)),
                 Patch::Place(first, count) => {
                     for j in 0..count {
@@ -751,7 +765,7 @@ impl<'a> Block<'a> {
     fn write(
         &self,
         block: usize,
-        placed: &[Placed],
+        placed: &mut [Placed],
         wide: &[Option<Long>],
         out: &mut Vec<u8>,
     ) -> Result<(), BlockError> {
@@ -766,6 +780,8 @@ impl<'a> Block<'a> {
         };
         if result.is_err() {
             out.truncate(start);
+        } else {
+            placed[block].1.len = out.len() - start;
         }
         result
     }
@@ -865,13 +881,11 @@ impl<'a> Block<'a> {
     }
 
     pub fn encode_into(&self, ip: u64, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
-        let start = output.len();
         let mut placed = [(Vec::new(), self.layout(0, ip, &[])?)];
-        if let Err(error) = self.write(0, &placed, &[], output) {
+        if let Err(error) = self.write(0, &mut placed, &[], output) {
             self.relaxed(ip, &mut placed, output, error)?;
         }
-        let [(_, mut layout)] = placed;
-        layout.len = output.len() - start;
+        let [(_, layout)] = placed;
         Ok(layout)
     }
 
@@ -885,9 +899,9 @@ impl<'a> Block<'a> {
         if !self.relaxable || !error.may_move() {
             return Err(error);
         }
-        let mut wide = [Vec::new()];
-        settle(&[(self, ip)], placed, &mut wide)?;
-        self.write(0, placed, &wide[0], output)
+        place(&[(self, ip)], placed, &mut [Vec::new()], |placed, wide| {
+            self.write(0, placed, &wide[0], output)
+        })
     }
 
     // Imported entries are contiguous until a branch needs to expand.
@@ -925,53 +939,236 @@ fn width(wide: &[Option<Long>], i: usize) -> usize {
         .map_or(4, |long| usize::from(long.len()))
 }
 
+impl Relative {
+    fn limits(&self) -> (i64, i64) {
+        let extent = 1i64 << (self.width + self.shift - u8::from(self.signed));
+        let first = if self.signed { -extent } else { 0 };
+        let last = extent - (1 << self.shift);
+        let (lo, hi) = if self.subtract {
+            (-last, -first)
+        } else {
+            (first, last)
+        };
+        let page = i64::from(self.base_mask);
+        (lo - page, hi + page)
+    }
+}
+
+fn place(
+    blocks: &[(&Block<'_>, u64)],
+    placed: &mut [Placed],
+    wide: &mut [Vec<Option<Long>>],
+    mut write: impl FnMut(&mut [Placed], &[Vec<Option<Long>>]) -> Result<(), BlockError>,
+) -> Result<(), BlockError> {
+    // A local span can lose at most its padding. An addend can also
+    // reverse the direction of the transfer, so include possible growth.
+    let mut changed = false;
+    for (b, &(block, base)) in blocks.iter().enumerate() {
+        let slack = core::cell::LazyCell::new(|| {
+            let mut pad = placed[b].1.len - block.data.len();
+            let mut growth = 0;
+            for f in &block.fixups {
+                match f.kind {
+                    Patch::Word(site, _) => {
+                        pad -= 4 - site.occupied();
+                        if site.flexible().is_some() {
+                            growth += usize::from(Long::Taken.len() - 4);
+                        }
+                    }
+                    Patch::Align(n) => growth += (n - 1) as usize,
+                    _ => {}
+                }
+            }
+            (pad, growth)
+        });
+        let mut growth = 0;
+        let mut initial = 0;
+        for (i, f) in block.fixups.iter().enumerate() {
+            let at = base.wrapping_add(f.offset as u64);
+            let ip = at.wrapping_add(growth);
+            let original = at.wrapping_add(initial);
+            match f.kind {
+                Patch::Align(n) => {
+                    growth += padding(ip, n) as u64;
+                    initial += padding(original, n) as u64;
+                }
+                Patch::Word(site, target) => {
+                    if let Some(code) = site.flexible()
+                        && let Ok(dest) = address(placed, b, target)
+                        && let Some(long) = code.expansion(match site {
+                            Site::Template(_, bits) => bits,
+                            Site::InPlace(..) => block.word(f.offset),
+                        })
+                    {
+                        let (lo, hi) = code.relative().unwrap().limits();
+                        let outside = match target {
+                            Target::Address(_) => {
+                                !(lo..=hi).contains(&(dest.wrapping_sub(ip) as i64))
+                            }
+                            Target::Block(owner, ..) if owner != b => {
+                                dest.wrapping_sub(ip) as i64 > hi
+                            }
+                            Target::Label(_, delta) | Target::Block(_, _, delta) => {
+                                let margin = if delta == 0 { slack.0 } else { slack.1 } as i64;
+                                !(lo - margin..=hi + margin)
+                                    .contains(&(dest.wrapping_sub(original) as i64))
+                            }
+                        };
+                        if outside {
+                            wide[b].resize(block.fixups.len(), None);
+                            wide[b][i] = Some(long);
+                            growth += u64::from(long.len() - 4);
+                            changed = true;
+                        }
+                    }
+                    let n = 4 - site.occupied() as u64;
+                    initial += n;
+                    growth += n;
+                }
+                _ => {}
+            }
+        }
+    }
+    if changed {
+        for (b, &(block, ip)) in blocks.iter().enumerate() {
+            placed[b].1 = block.layout(b, ip, &wide[b])?;
+        }
+        match write(placed, wide) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.may_move() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    settle(blocks, placed, wide)?;
+    write(placed, wide)
+}
+
 fn settle(
     blocks: &[(&Block<'_>, u64)],
     placed: &mut [Placed],
     wide: &mut [Vec<Option<Long>>],
 ) -> Result<(), BlockError> {
-    loop {
-        let mut changed = false;
-        for (b, &(block, base)) in blocks.iter().enumerate() {
-            if !block.relaxable {
-                continue;
-            }
-            let mut growth = 0;
-            for (i, f) in block.fixups.iter().enumerate() {
-                let ip = base.wrapping_add((f.offset + growth) as u64);
-                match f.kind {
-                    Patch::Align(n) => growth += padding(ip, n),
-                    Patch::Word(site, target) => {
-                        let len = width(&wide[b], i);
-                        if let Some(code) = site.flexible()
-                            && wide[b].get(i).is_none_or(Option::is_none)
-                            && let Ok(dest) = address(placed, b, target)
-                            && code.relative().unwrap().encode(0, ip, dest)
-                                == Err(Error::Displacement)
-                        {
-                            let word = match site {
-                                Site::Template(_, bits) => bits,
-                                Site::InPlace(..) => block.word(f.offset),
-                            };
-                            if let Some(long) = code.expansion(word) {
-                                wide[b].resize(block.fixups.len(), None);
-                                wide[b][i] = Some(long);
-                                changed |= long.len() > 4;
-                            }
-                        }
-                        growth += len - site.occupied();
-                    }
-                    _ => {}
+    use crate::label::layout::{Address, Form, Layout, Violation};
+    let mut layout = Layout::new(blocks.iter().map(|(b, _)| b.fixups.len()));
+    let error = |b: usize, i, kind| {
+        let (block, ip) = blocks[b];
+        let mut growth = 0;
+        let (_, f, offset) = block.positions(ip, &wide[b], &mut growth).nth(i).unwrap();
+        BlockError {
+            block: b,
+            ip: ip.wrapping_add(offset as u64),
+            target: match f.kind {
+                Patch::Word(_, target) => Some(target),
+                _ => None,
+            },
+            kind,
+            location: block.sources.get(block.alignment.source(i)),
+        }
+    };
+    let mut labels = Vec::with_capacity(blocks.len());
+    for (b, &(block, base)) in blocks.iter().enumerate() {
+        let mut points = vec![None; block.labels as usize];
+        for (i, f) in block.fixups.iter().enumerate() {
+            if let Patch::Place(first, count) = f.kind {
+                for j in 0..count {
+                    let ip = base.wrapping_add(f.offset as u64 + 4 * u64::from(j));
+                    points[(first.0 + j) as usize] = Some(layout.address(b, i, ip));
                 }
             }
         }
-        if !changed {
-            return Ok(());
-        }
-        for (i, &(b, ip)) in blocks.iter().enumerate() {
-            placed[i].1 = b.layout(i, ip, &wide[i])?;
+        labels.push(points);
+    }
+    let mut forms = Vec::new();
+    for (b, &(block, base)) in blocks.iter().enumerate() {
+        for (i, f) in block.fixups.iter().enumerate() {
+            let ip = base.wrapping_add(f.offset as u64);
+            let Patch::Word(site, target) = f.kind else {
+                let align = if let Patch::Align(n) = f.kind { n } else { 1 };
+                layout.step(b, ip, 0.into(), align, u64::MAX);
+                layout.add(Form::fixed(0));
+                forms.push(None);
+                continue;
+            };
+            let dest = target.resolve(
+                b,
+                |ip| Ok(Address::from(ip)),
+                |owner, label, delta| {
+                    labels
+                        .get(owner)
+                        .and_then(|v| v.get(label.0 as usize))
+                        .copied()
+                        .flatten()
+                        .map(|point| point.offset(delta))
+                        .ok_or_else(|| error(b, i, BlockErrorKind::UnboundLabel(label)))
+                },
+            )?;
+            layout.step(b, ip, dest, 1, u64::MAX);
+            let (field, word) = match site {
+                Site::Template(field, word) => (field, word),
+                Site::InPlace(code, _) => (Field::Relative(code), block.word(f.offset)),
+            };
+            let mut add = |field, long: Option<Long>| {
+                let len = long.map_or(4, Long::len);
+                let size = len as i8 - site.occupied() as i8;
+                layout.add(match field {
+                    Field::Relative(code) => {
+                        let rule = code.relative().unwrap();
+                        let (lo, hi) = rule.limits();
+                        let pc = i64::from(len - 4);
+                        Form::relative(size, lo + pc, hi + pc, 64)
+                            .aligned(((1 << rule.shift) - 1) & !rule.base_mask)
+                    }
+                    Field::Low12 { scale, .. } => Form::fixed(size).aligned((1 << scale) - 1),
+                });
+                forms.push(Some((field, long)));
+            };
+            add(field, None);
+            if let Some(long) = site.flexible().and_then(|code| code.expansion(word)) {
+                add(Field::Relative(Code::B_ONLY_BRANCH_IMM), Some(long));
+            }
         }
     }
+    layout
+        .solve(&|trial| {
+            if let (Some((field @ Field::Relative(_), long)), Some(dest)) =
+                (forms[trial.form], trial.target())
+            {
+                let pc = trial
+                    .ip
+                    .wrapping_add(long.map_or(0, |v| u64::from(v.len() - 4)));
+                field.apply(0, pc, dest).map_err(|e| {
+                    trial.fail(if e == Error::Alignment {
+                        Violation::Alignment
+                    } else {
+                        Violation::Displacement
+                    })
+                })?;
+            }
+            Ok(trial.state)
+        })
+        .map_err(|e| {
+            let (b, i, reason) = layout.location(e);
+            error(
+                b,
+                i,
+                BlockErrorKind::Encode(if matches!(reason, Violation::Alignment) {
+                    Error::Alignment
+                } else {
+                    Error::Displacement
+                }),
+            )
+        })?;
+    for (b, &(block, ip)) in blocks.iter().enumerate() {
+        wide[b].clear();
+        for i in 0..block.fixups.len() {
+            if let Some((_, Some(long))) = forms[layout.selected(b, i)] {
+                wide[b].resize(block.fixups.len(), None);
+                wide[b][i] = Some(long);
+            }
+        }
+        placed[b].1 = block.layout(b, ip, &wide[b])?;
+    }
+    Ok(())
 }
 
 pub fn encode_blocks(
@@ -998,7 +1195,6 @@ fn emit(
         let result = b.write(i, placed, wide.get(i).map_or(&[], Vec::as_slice), &mut out);
         placed[i].0 = out;
         result?;
-        placed[i].1.len = placed[i].0.len();
     }
     Ok(())
 }
@@ -1012,8 +1208,9 @@ fn relax(
         return Err(error);
     }
     let mut wide = vec![Vec::new(); blocks.len()];
-    settle(blocks, placed, &mut wide)?;
-    emit(blocks, placed, &wide)
+    place(blocks, placed, &mut wide, |placed, wide| {
+        emit(blocks, placed, wide)
+    })
 }
 
 /// Relocates a set of blocks together, rebinding direct branches across their original entries.

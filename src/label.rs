@@ -4,6 +4,8 @@ use core::{
     ops::{Add, Sub},
 };
 
+pub(crate) mod layout;
+
 /// A position in a block, valid until that block is cleared.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Label<A = u64>(pub(crate) u32, core::marker::PhantomData<A>);

@@ -11,7 +11,7 @@ mod record;
 
 pub(crate) use record::requirements;
 #[cfg(feature = "alloc")]
-pub(crate) use record::{AddressField, AddressKind};
+pub(crate) use record::{AddressField, AddressKind, AddressRange};
 pub use record::{EditError, EncodingField, FieldKind, Record};
 
 #[derive(Clone, Default)]

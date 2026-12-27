@@ -74,15 +74,9 @@ pub(crate) enum AddressKind {
     SignExtended,
 }
 
-impl AddressKind {
-    pub(crate) fn fits(self, target: u64, width: u8) -> bool {
-        match self {
-            Self::Relative(_) => true,
-            Self::Absolute => target <= u64::MAX >> (64 - 8 * width),
-            #[cfg(feature = "alloc")]
-            Self::SignExtended => target as i32 as u64 == target,
-        }
-    }
+pub(crate) enum AddressRange {
+    Relative(Reach),
+    Absolute(u64, u64),
 }
 
 #[derive(Clone, Copy)]
@@ -102,15 +96,33 @@ impl AddressField {
         }
     }
 
+    pub(crate) fn range(self, len: u8, mask: u64) -> AddressRange {
+        match self.kind {
+            AddressKind::Relative(bits) => {
+                AddressRange::Relative(Reach::new(len, self.width, bits))
+            }
+            AddressKind::Absolute => {
+                AddressRange::Absolute(0, mask.min(u64::MAX >> (64 - 8 * self.width)))
+            }
+            #[cfg(feature = "alloc")]
+            AddressKind::SignExtended => AddressRange::Absolute(
+                if mask == u64::MAX { i32::MIN as u64 } else { 0 },
+                mask.min(i32::MAX as u64),
+            ),
+        }
+    }
+
     pub(crate) fn write(&self, bytes: &mut [u8], ip: u64, target: u64) -> Result<(), EncodeError> {
-        let value = if let AddressKind::Relative(bits) = self.kind {
-            Reach::new(bytes.len() as u8, self.width, bits)
-                .delta(ip, target)
-                .ok_or(EncodeError::Displacement)?
-        } else if self.kind.fits(target, self.width) {
-            target
-        } else {
-            return Err(EncodeError::Displacement);
+        let value = match self.range(bytes.len() as u8, u64::MAX) {
+            AddressRange::Relative(reach) => {
+                reach.delta(ip, target).ok_or(EncodeError::Displacement)?
+            }
+            AddressRange::Absolute(min, max) => {
+                if target.wrapping_sub(min) > max.wrapping_sub(min) {
+                    return Err(EncodeError::Displacement);
+                }
+                target
+            }
         };
         let start = usize::from(self.offset);
         let n = usize::from(self.width);

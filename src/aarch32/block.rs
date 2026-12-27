@@ -55,6 +55,16 @@ impl fmt::Display for BlockError {
 
 impl core::error::Error for BlockError {}
 
+impl BlockError {
+    fn may_move(&self) -> bool {
+        matches!(
+            self.kind,
+            BlockErrorKind::Encode(Error::Displacement | Error::Alignment)
+                | BlockErrorKind::ItState
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockLayout {
     ip: u32,
@@ -129,13 +139,37 @@ impl Input {
         })
     }
 
+    fn exchange(&self, isa: Option<Isa>) -> Result<Option<(Code, usize)>, BlockErrorKind> {
+        let inst = self.inst();
+        if let Some(isa) = isa
+            && !inst.adr_pc()
+            && inst.branch_isa().is_some_and(|expected| isa != expected)
+        {
+            if !matches!(self, Self::Flexible(..)) || inst.mnemonic() != Mnemonic::BL {
+                return Err(BlockErrorKind::InstructionSet);
+            }
+            return Ok(Some(match isa {
+                Isa::T32 => (
+                    Code::BL_I_A2,
+                    if inst.condition() == Some(Condition::Al) {
+                        4
+                    } else {
+                        8
+                    },
+                ),
+                Isa::A32 => (Code::BL_I_T2, 4),
+            }));
+        }
+        Ok(None)
+    }
+
     fn write(
         self,
         ip: u32,
         destination: Option<(u32, Option<Isa>)>,
+        exchange: Option<Code>,
         out: &mut [u8],
-    ) -> Result<(), BlockErrorKind> {
-        use BlockErrorKind::{Encode, InstructionSet};
+    ) -> Result<(), Error> {
         let mut inst = *self.inst();
         if let Some((address, isa)) = destination {
             inst.target = address;
@@ -143,7 +177,7 @@ impl Input {
                 && let Some(state) = isa
             {
                 if !address.is_multiple_of(state.alignment()) {
-                    return Err(Encode(Error::Alignment));
+                    return Err(Error::Alignment);
                 }
                 inst.target |= u32::from(state == Isa::T32);
             }
@@ -151,20 +185,17 @@ impl Input {
                 let target = inst.branch_target().unwrap_or(address);
                 let isa = isa.unwrap_or(expected);
                 if !target.is_multiple_of(isa.alignment()) {
-                    return Err(Encode(Error::Alignment));
+                    return Err(Error::Alignment);
                 }
-                if isa != expected {
-                    if !matches!(self, Self::Flexible(..)) || inst.mnemonic() != Mnemonic::BL {
-                        return Err(InstructionSet);
-                    }
-                    return inst.exchange(ip, out).map_err(Encode);
+                if let Some(code) = exchange {
+                    return inst.exchange(code, ip, out);
                 }
             }
         }
         if inst.bx_pc() {
-            let dest = inst.branch_at(ip).ok_or(Encode(Error::Alignment))?;
+            let dest = inst.branch_at(ip).ok_or(Error::Alignment)?;
             if destination.is_some() && inst.target != dest {
-                return Err(Encode(Error::Displacement));
+                return Err(Error::Displacement);
             }
         }
         let bytes = match self {
@@ -176,8 +207,7 @@ impl Input {
                 inst.target = pc.wrapping_add(inst.target);
                 encode(&inst, ip)
             }
-        }
-        .map_err(Encode)?;
+        }?;
         let start = out.len() - bytes.byte_len();
         out[start..].copy_from_slice(bytes.bytes());
         Ok(())
@@ -197,6 +227,31 @@ enum Step {
     Align(u32),
     Instruction(Input, Option<Target>),
     Error(BlockErrorKind, Option<Target>),
+}
+
+impl Step {
+    // Only the complete Thumb NOPs in an alignment gap consume IT slots.
+    fn advance(&self, state: &mut ItState, len: usize) -> Range<usize> {
+        let active = state.slot() != ItSlot::Outside;
+        match self {
+            Self::Align(_) => {
+                let first = len % 2;
+                let mut end = first;
+                while end < len && state.slot() != ItSlot::Outside {
+                    *state = state.advance();
+                    end += 2;
+                }
+                return first..end;
+            }
+            Self::Raw(_, it) => *state = it.unwrap_or_else(|| state.advance()),
+            Self::Instruction(input, _) => {
+                let inst = input.inst();
+                *state = state.after(Some(inst.code), inst.fields);
+            }
+            _ => return 0..0,
+        }
+        0..if active { len } else { 0 }
+    }
 }
 
 /// Pass an [`Isa`] to start outside an IT block, or an [`ItState`] to resume Thumb code.
@@ -754,13 +809,15 @@ impl<'a> Block<'a> {
 
     pub fn encode_into(&self, ip: u32, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
         let mut plan = Plan::new(self, ip);
-        settle(core::slice::from_mut(&mut plan))?;
         let start = output.len();
-        output.resize(start + plan.layout.len, 0);
-        if let Err(error) = plan.write(0, core::slice::from_ref(&plan), &mut output[start..]) {
-            output.truncate(start);
-            return Err(error);
-        }
+        place(core::slice::from_mut(&mut plan), |plans| {
+            output.resize(start + plans[0].layout.len, 0);
+            let result = plans[0].write(0, plans, &mut output[start..]);
+            if result.is_err() {
+                output.truncate(start);
+            }
+            result
+        })?;
         Ok(plan.layout)
     }
 }
@@ -797,7 +854,7 @@ impl<'a> Plan<'a> {
             .fixups
             .iter()
             .map(|f| {
-                flexible |= matches!(f.kind, Step::Instruction(Input::Flexible(..), _));
+                flexible |= matches!(f.kind, Step::Instruction(Input::Flexible(_, None), _));
                 (&f.kind, 0)
             })
             .collect();
@@ -819,7 +876,17 @@ impl<'a> Plan<'a> {
         }
     }
 
-    fn measure(&mut self, index: usize) -> Result<(), BlockError> {
+    fn measure(&mut self, index: usize, initial: bool) -> Result<(), BlockError> {
+        if self.block.alignment.entry && !self.layout.ip.is_multiple_of(self.block.isa.alignment())
+        {
+            return Err(BlockError {
+                block: index,
+                ip: self.layout.ip,
+                target: None,
+                kind: BlockErrorKind::Encode(Error::Alignment),
+                location: self.block.sources.get(0),
+            });
+        }
         let layout = &mut self.layout;
         layout.labels.fill(None);
         self.it.clear();
@@ -873,40 +940,47 @@ impl<'a> Plan<'a> {
             };
             match **node {
                 Step::Error(kind, target) => return Err(err(kind, target)),
-                Step::Raw(raw, it) => {
-                    *size = raw.byte_len();
-                    if state.slot() != ItSlot::Outside {
-                        self.it.push(len..len + *size);
-                    }
-                    state = it.unwrap_or_else(|| state.advance());
-                }
+                Step::Raw(raw, _) => *size = raw.byte_len(),
                 Step::Code => {}
-                Step::Align(n) => {
-                    *size = crate::label::padding(ip.into(), n);
-                    for at in (len + *size % 2..len + *size).step_by(2) {
-                        if state.slot() == ItSlot::Outside {
-                            break;
-                        }
-                        self.it.push(at..at + 2);
-                        state = state.advance();
-                    }
-                }
-                Step::Instruction(input, _) => {
+                Step::Align(n) => *size = crate::label::padding(ip.into(), n),
+                Step::Instruction(input, target) => {
                     let inst = input.inst();
-                    if *size == 0 {
+                    if initial
+                        && self.block.isa == Isa::T32
+                        && matches!(input, Input::Flexible(_, None))
+                        && let Target::Address(dest) =
+                            target.unwrap_or(Target::Address(inst.target))
+                    {
+                        *size = inst.relaxed_len(ip, dest);
+                    } else if *size == 0 {
                         *size = inst.code.byte_len();
                     }
-                    if state.slot() != ItSlot::Outside {
-                        self.it.push(len..len + *size);
-                    }
-                    state = state.after(Some(inst.code), inst.fields);
                 }
+            }
+            let occupied = node.advance(&mut state, *size);
+            if !occupied.is_empty() {
+                self.it.push(len + occupied.start..len + occupied.end);
             }
             inserted += *size;
         }
         layout.len = self.data.len() + inserted;
         layout.exit = state;
         Ok(())
+    }
+
+    fn error(&self, block: usize, i: usize, kind: BlockErrorKind) -> BlockError {
+        let f = &self.block.fixups[i];
+        let inserted: usize = self.steps[..i].iter().map(|&(_, size)| size).sum();
+        BlockError {
+            block,
+            ip: self.layout.ip.wrapping_add((f.offset + inserted) as u32),
+            target: match f.kind {
+                Step::Instruction(_, target) => target,
+                _ => None,
+            },
+            kind,
+            location: self.block.sources.get(self.block.alignment.source(i)),
+        }
     }
 
     fn destination(
@@ -937,16 +1011,6 @@ impl<'a> Plan<'a> {
     }
 
     fn write(&self, index: usize, plans: &[Self], out: &mut [u8]) -> Result<(), BlockError> {
-        if self.block.alignment.entry && !self.layout.ip.is_multiple_of(self.block.isa.alignment())
-        {
-            return Err(BlockError {
-                block: index,
-                ip: self.layout.ip,
-                target: None,
-                kind: BlockErrorKind::Encode(Error::Alignment),
-                location: self.block.sources.get(0),
-            });
-        }
         let mut state = self.layout.entry;
         let mut inserted = 0;
         let mut cursor = 0;
@@ -986,7 +1050,9 @@ impl<'a> Plan<'a> {
                     let inst = Instruction::new(code, state.slot(), None, &[]).unwrap();
                     let padding = encode(&inst, ip).unwrap();
                     let nop = padding.bytes();
-                    for word in slot[size % nop.len()..].chunks_exact_mut(nop.len()) {
+                    let (prefix, words) = slot.split_at_mut(size % nop.len());
+                    prefix.fill(0);
+                    for word in words.chunks_exact_mut(nop.len()) {
                         word.copy_from_slice(nop);
                         state = state.advance();
                     }
@@ -1015,7 +1081,12 @@ impl<'a> Plan<'a> {
                     } else {
                         None
                     };
-                    input.write(ip, destination, slot).map_err(error)?;
+                    let exchange = input
+                        .exchange(destination.and_then(|(_, isa)| isa))
+                        .map_err(error)?;
+                    input
+                        .write(ip, destination, exchange.map(|(code, _)| code), slot)
+                        .map_err(|e| error(BlockErrorKind::Encode(e)))?;
                 }
             }
         }
@@ -1051,8 +1122,8 @@ impl Instruction {
         }
     }
 
-    fn exchange(self, mut ip: u32, mut out: &mut [u8]) -> Result<(), Error> {
-        let code = if self.code.isa() == Isa::A32 {
+    fn exchange(self, code: Code, mut ip: u32, mut out: &mut [u8]) -> Result<(), Error> {
+        if self.code.isa() == Isa::A32 {
             if let Some(c) = self.condition().filter(|&c| c != Condition::Al) {
                 let (guard, rest) = out.split_at_mut(4);
                 guard
@@ -1060,16 +1131,47 @@ impl Instruction {
                 out = rest;
                 ip = ip.wrapping_add(4);
             }
-            Code::BL_I_A2
-        } else {
-            if matches!(self.slot, ItSlot::Inside(_)) {
-                return Err(Error::Condition);
-            }
-            Code::BL_I_T2
-        };
+        } else if matches!(self.slot, ItSlot::Inside(_)) {
+            return Err(Error::Condition);
+        }
         let call = Self::new(code, self.slot, None, &[Operand::Address(self.target)])?;
         out.copy_from_slice(encode(&call, ip)?.bytes());
         Ok(())
+    }
+
+    fn wider(&self, size: usize) -> Option<Code> {
+        match (self.code, size) {
+            (Code::B_T1, 2) => Some(Code::B_T3),
+            (Code::B_T2, 2) => Some(Code::B_T4),
+            (Code::LDR_L_T1, 2) => Some(Code::LDR_L_T2),
+            (Code::ADR_T1, 2) => Some(Code::ADR_T3),
+            (Code::CBZ_T1 | Code::CBNZ_T1, 2) if self.slot == ItSlot::Outside => Some(Code::B_T2),
+            (Code::CBZ_T1 | Code::CBNZ_T1 | Code::B_T1 | Code::B_T3, 4)
+                if self.slot == ItSlot::Outside =>
+            {
+                Some(Code::B_T4)
+            }
+            _ => None,
+        }
+    }
+
+    fn relaxed_len(&self, ip: u32, dest: u32) -> usize {
+        let mut code = self.code;
+        let mut size = code.byte_len();
+        while let Some(next) = self.wider(size) {
+            let at = ip.wrapping_add((size - code.byte_len()) as u32);
+            if code
+                .relative()
+                .unwrap()
+                .encode(Isa::T32.pc(at), dest)
+                .is_ok()
+            {
+                break;
+            }
+            code = next;
+            size += 2;
+        }
+        size
     }
 
     fn relaxed(self, ip: u32, out: &mut [u8]) -> Result<Encoded, Error> {
@@ -1129,88 +1231,276 @@ impl Instruction {
     }
 }
 
-fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
+fn place<'a>(
+    plans: &mut [Plan<'a>],
+    mut write: impl FnMut(&mut [Plan<'a>]) -> Result<(), BlockError>,
+) -> Result<(), BlockError> {
     for i in 0..plans.len() {
-        if !plans[i].flexible || plans[i].block.isa != Isa::A32 || plans.len() == 1 {
+        if plans[i].block.isa == Isa::A32 {
+            for (j, f) in plans[i].block.fixups.iter().enumerate() {
+                if let Step::Instruction(input, Some(Target::Block(b, ..))) = &f.kind
+                    && let Ok(Some((_, len))) = input.exchange(plans.get(*b).map(|p| p.block.isa))
+                {
+                    plans[i].steps[j].1 = len;
+                }
+            }
+        }
+        plans[i].measure(i, true)?;
+    }
+    let Err(error) = write(plans) else {
+        return Ok(());
+    };
+    if !error.may_move() || !plans.iter().any(|p| p.flexible) {
+        return Err(error);
+    }
+    let mut changed = false;
+    for (b, plan) in plans.iter_mut().enumerate() {
+        if plan.block.isa != Isa::T32 || !plan.flexible {
             continue;
         }
-        for (j, fixup) in plans[i].block.fixups.iter().enumerate() {
-            let node = &fixup.kind;
-            if let Step::Instruction(Input::Flexible(inst, _), Some(Target::Block(b, ..))) = node
-                && inst.code == Code::BL_I_A1
-                && inst.condition() != Some(Condition::Al)
-                && plans.get(*b).is_some_and(|plan| plan.block.isa == Isa::T32)
-            {
-                plans[i].steps[j].1 = 8;
+        // Walk back from the end so a forward jump includes the growth of
+        // intervening instructions, but not the growth beyond its label.
+        let mut inserted = plan.layout.len - plan.data.len();
+        let mut growth = 0;
+        let mut places = plan.block.places.iter().rev().peekable();
+        let mut suffix = vec![0; plan.layout.labels.len()];
+        for (i, (step, size)) in plan.steps.iter_mut().enumerate().rev() {
+            while let Some(&(_, _, label)) = places.next_if(|(at, ..)| *at > i) {
+                suffix[label.0 as usize] = growth;
+            }
+            inserted -= *size;
+            if let Step::Instruction(Input::Flexible(inst, None), Some(t)) = **step {
+                let label = match t {
+                    Target::Label(label, 0) => label,
+                    Target::Block(owner, label, 0) if owner == b => label,
+                    _ => continue,
+                };
+                let Some(mut dest) = plan.layout.label_offset(label) else {
+                    continue;
+                };
+                let pos = plan.block.fixups[i].offset + inserted;
+                if dest > pos {
+                    dest += growth - suffix[label.0 as usize];
+                }
+                let ip = plan.layout.ip.wrapping_add(pos as u32);
+                let dest = plan.layout.ip.wrapping_add(dest as u32);
+                let len = inst.relaxed_len(ip, dest);
+                if len > *size {
+                    growth += len - *size;
+                    *size = len;
+                }
+            }
+        }
+        if growth != 0 {
+            plan.measure(b, false)?;
+            changed = true;
+        }
+    }
+    if changed {
+        match write(plans) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.may_move() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    settle(plans)?;
+    write(plans)
+}
+
+fn settle(plans: &mut [Plan]) -> Result<(), BlockError> {
+    use super::OffsetKind;
+    use crate::label::layout::{Address, Form, Layout, Violation};
+    let mut layout = Layout::new(plans.iter().map(|p| p.steps.len()));
+    let labels: Vec<_> = plans
+        .iter()
+        .enumerate()
+        .map(|(b, p)| {
+            let mut points = vec![None; p.layout.labels.len()];
+            for &(i, offset, l) in &p.block.places {
+                points[l.0 as usize] =
+                    Some(layout.address(b, i, u64::from(p.layout.ip) + offset as u64));
+            }
+            points
+        })
+        .collect();
+    let mut forms = Vec::new();
+    for (b, p) in plans.iter().enumerate() {
+        let mut alternatives = p.block.alternatives.iter().peekable();
+        for (i, f) in p.block.fixups.iter().enumerate() {
+            let ip = u64::from(p.layout.ip) + f.offset as u64;
+            let mut isa = None;
+            let mut exchange = None;
+            let addr = if let Step::Instruction(input, target) = f.kind {
+                let error = |kind| p.error(b, i, kind);
+                if let Some(Target::Block(owner, ..)) = target {
+                    isa = plans.get(owner).map(|q| q.block.isa);
+                    exchange = input.exchange(isa).map_err(error)?;
+                }
+                target
+                    .unwrap_or(Target::Address(input.inst().target))
+                    .resolve(
+                        b,
+                        |v| Ok(Address::from(u64::from(v))),
+                        |owner, l, delta| {
+                            let addr = labels
+                                .get(owner)
+                                .and_then(|v| v.get(l.0 as usize))
+                                .copied()
+                                .flatten()
+                                .ok_or_else(|| error(BlockErrorKind::UnboundLabel(l)))?;
+                            if plans[owner].block.isa == Isa::T32
+                                && input.inst().branch_isa().is_some()
+                            {
+                                layout.entry(owner, layout.site(b, i));
+                            }
+                            Ok(addr.offset(delta))
+                        },
+                    )?
+            } else {
+                0.into()
+            };
+            let align = if let Step::Align(n) = f.kind { n } else { 1 };
+            layout.step(b, ip, addr, align, u32::MAX.into());
+            let mut options = core::iter::once(&f.kind).chain(core::iter::from_fn(|| {
+                alternatives.next_if(|(at, _)| *at == i).map(|(_, v)| v)
+            }));
+            for step in &mut options {
+                let mut add = |size: usize, code: Option<Code>| {
+                    forms.push((step, size, isa, exchange.map(|(code, _)| code), b, i));
+                    let Some((code, rule)) = code.and_then(|c| c.relative().map(|r| (c, r))) else {
+                        layout.add(Form::fixed(size as i8));
+                        return;
+                    };
+                    let width: u8 = rule.wire.iter().map(|&(_, n)| n).sum();
+                    let extent = 1i64 << (width + rule.shift);
+                    let max = extent - (1 << rule.shift);
+                    let (lo, hi) = match rule.kind {
+                        OffsetKind::Signed => (-extent / 2, max - extent / 2),
+                        OffsetKind::Literal(_) => (-max, max),
+                        OffsetKind::Add | OffsetKind::Sub
+                            if matches!(step, Step::Instruction(Input::Flexible(..), _))
+                                && matches!(code, Code::ADR_T2 | Code::ADR_T3) =>
+                        {
+                            (-max, max)
+                        }
+                        OffsetKind::Sub => (-max, 0),
+                        OffsetKind::AddRotated | OffsetKind::SubRotated => {
+                            layout.add(Form::fixed(size as i8));
+                            return;
+                        }
+                        _ => (0, max),
+                    };
+                    let pc = i64::from(code.isa().pc(0)) + (size - code.byte_len()) as i64;
+                    let alignment = if rule.align {
+                        4
+                    } else {
+                        code.isa().alignment()
+                    };
+                    layout.add(
+                        Form::relative(
+                            size as i8,
+                            lo + pc - if rule.align { 3 } else { 0 },
+                            hi + pc,
+                            32,
+                        )
+                        .aligned((alignment.min(1 << rule.shift) - 1) as u16),
+                    );
+                };
+                match *step {
+                    Step::Instruction(input, _) => {
+                        let inst = input.inst();
+                        if let Some((code, len)) = exchange {
+                            add(len, Some(code));
+                        } else {
+                            let mut len = inst.code.byte_len();
+                            add(
+                                len,
+                                (!matches!(input, Input::Offset(_))).then_some(inst.code),
+                            );
+                            if matches!(input, Input::Flexible(_, None)) {
+                                while let Some(code) = inst.wider(len) {
+                                    len += 2;
+                                    add(len, Some(code));
+                                }
+                            }
+                        }
+                    }
+                    Step::Raw(raw, _) => add(raw.byte_len(), None),
+                    _ => add(0, None),
+                }
             }
         }
     }
-    loop {
-        for (i, p) in plans.iter_mut().enumerate() {
-            p.measure(i)?;
-        }
-        let mut changed = false;
-        for i in 0..plans.len() {
-            if !plans[i].flexible || plans[i].block.isa != Isa::T32 {
-                continue;
-            }
-            let mut base = plans[i].layout.ip;
-            for j in 0..plans[i].steps.len() {
-                let (node, len) = plans[i].steps[j];
-                let ip = base.wrapping_add(plans[i].block.fixups[j].offset as u32);
-                if let Step::Instruction(Input::Flexible(inst, None), target) = *node
-                    && let Some((code, next)) = (match (inst.code, len) {
-                        (Code::B_T1 | Code::B_T2 | Code::ADR_T1 | Code::LDR_L_T1, 2) => {
-                            Some((inst.code, 4))
-                        }
-                        (Code::B_T1 | Code::B_T3, 4) if inst.slot == ItSlot::Outside => {
-                            Some((Code::B_T3, 6))
-                        }
-                        (Code::CBZ_T1 | Code::CBNZ_T1, 2) if inst.slot == ItSlot::Outside => {
-                            Some((inst.code, 4))
-                        }
-                        (Code::CBZ_T1 | Code::CBNZ_T1, 4) => Some((Code::B_T2, 6)),
-                        _ => None,
-                    })
-                {
-                    let dest = if let Some(t) = target {
-                        Plan::destination(plans, i, t)
-                            .map_err(|kind| BlockError {
-                                block: i,
+    layout
+        .solve(&|trial| {
+            let (node, len, isa, exchange, b, i) = forms[trial.form];
+            let p = &plans[b];
+            let mut state = if i == 0 {
+                p.layout.entry
+            } else {
+                ItState::from_bits(trial.state)
+            };
+            let ip = trial.ip as u32;
+            let size = if let Step::Align(n) = *node {
+                crate::label::padding(ip.into(), n)
+            } else {
+                if !ip.is_multiple_of(p.block.isa.alignment()) {
+                    return Err(trial.fail(Violation::Alignment));
+                }
+                if let Step::Instruction(input, target) = *node {
+                    if input.inst().slot != state.slot() || !state.valid() {
+                        return Err(trial.fail(Violation::State));
+                    }
+                    if let Some(addr) = trial.target() {
+                        input
+                            .write(
                                 ip,
-                                target,
-                                kind,
-                                location: plans[i]
-                                    .block
-                                    .sources
-                                    .get(plans[i].block.alignment.source(j)),
-                            })?
-                            .0
-                    } else {
-                        inst.target
-                    };
-                    let at = ip.wrapping_add((len - code.byte_len()) as u32);
-                    if code
-                        .relative()
-                        .unwrap()
-                        .encode(Isa::T32.pc(at), dest)
-                        .is_err()
-                    {
-                        plans[i].steps[j].1 = next;
-                        changed = true;
+                                target.map(|_| (addr as u32, isa)),
+                                exchange,
+                                &mut [0; 8][..len],
+                            )
+                            .map_err(|e| {
+                                trial.fail(if e == Error::Alignment {
+                                    Violation::Alignment
+                                } else {
+                                    Violation::Displacement
+                                })
+                            })?;
                     }
                 }
-                base = base.wrapping_add(len as u32);
+                len
+            };
+            let occupied = node.advance(&mut state, size);
+            trial.exclude(b, occupied)?;
+            if i + 1 == p.steps.len() && state.slot() != ItSlot::Outside {
+                let end = size + p.data.len() - p.block.fixups[i].offset;
+                trial.exclude(b, end..end + 1)?;
             }
+            Ok(state.bits())
+        })
+        .map_err(|e| {
+            let (b, i, reason) = layout.location(e);
+            plans[b].error(
+                b,
+                i,
+                match reason {
+                    Violation::Displacement => BlockErrorKind::Encode(Error::Displacement),
+                    Violation::Alignment => BlockErrorKind::Encode(Error::Alignment),
+                    Violation::State => BlockErrorKind::ItState,
+                },
+            )
+        })?;
+    for (b, p) in plans.iter_mut().enumerate() {
+        for (i, step) in p.steps.iter_mut().enumerate() {
+            let (node, len, ..) = forms[layout.selected(b, i)];
+            *step = (node, len);
         }
-        if !changed {
-            return Ok(());
-        }
+        p.measure(b, false)?;
     }
+    Ok(())
 }
 
 fn emit(plans: &mut [Plan]) -> Result<(), BlockError> {
-    settle(plans)?;
     for i in 0..plans.len() {
         let plan = &mut plans[i];
         let mut out = match &mut plan.data {
@@ -1229,14 +1519,32 @@ fn emit(plans: &mut [Plan]) -> Result<(), BlockError> {
                 out
             }
         };
-        plans[i].write(i, plans, &mut out)?;
+        if let Err(e) = plans[i].write(i, plans, &mut out) {
+            if matches!(plans[i].data, Cow::Owned(_)) {
+                plans[i].data = Cow::Owned(out);
+            }
+            for p in &mut plans[..=i] {
+                if let Cow::Owned(data) = &mut p.data {
+                    let mut at = 0;
+                    let mut inserted = 0;
+                    for (f, (_, len)) in p.block.fixups.iter().zip(&p.steps) {
+                        data.copy_within(at + inserted..f.offset + inserted, at);
+                        at = f.offset;
+                        inserted += len;
+                    }
+                    data.copy_within(at + inserted.., at);
+                    data.truncate(data.len() - inserted);
+                }
+            }
+            return Err(e);
+        }
         plans[i].data = Cow::Owned(out);
     }
     Ok(())
 }
 
 fn outputs(mut plans: Vec<Plan>) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
-    emit(&mut plans)?;
+    place(&mut plans, emit)?;
     Ok(plans
         .into_iter()
         .map(|p| (p.data.into_owned(), p.layout))
@@ -1286,7 +1594,7 @@ pub fn relocate(
 ) -> Result<(Vec<u8>, BlockLayout), BlockError> {
     let mut block = Block::from_entries(entries).0;
     let mut plan = Plan::take(&mut block, ip);
-    emit(core::slice::from_mut(&mut plan))?;
+    place(core::slice::from_mut(&mut plan), emit)?;
     Ok((plan.data.into_owned(), plan.layout))
 }
 
