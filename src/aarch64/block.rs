@@ -336,9 +336,14 @@ impl<'a> Block<'a> {
     /// Appends assembly with local labels. A parse error discards the appended statements.
     pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
         let (fixups, data) = (self.fixups.len(), self.data.len());
+        let last = self.fixups.last().copied();
         let (labels, alignment, relaxable) = (self.labels, self.alignment, self.relaxable);
         if let Err(error) = super::text::append(self, source) {
             self.fixups.truncate(fixups);
+            // A leading label can extend the preceding run.
+            if let Some(last) = last {
+                self.fixups[fixups - 1] = last;
+            }
             self.data.truncate(data);
             self.labels = labels;
             self.alignment = alignment;
@@ -374,6 +379,7 @@ impl<'a> Block<'a> {
 
     /// Allocates one label per entry. If you insert code before an entry, place the label before that code to include it in the branch path, or after it to skip it.
     pub fn map_entries(&mut self, entries: &[impl BlockEntry]) -> EntryMap {
+        self.reserve_assembly(entries.len(), 4 * entries.len());
         let mut map = EntryMap::with_capacity(entries.len());
         map.extend(
             entries.iter().map(|e| (e.entry().0, self.label())),
@@ -446,8 +452,8 @@ impl<'a> Block<'a> {
 
     /// Returns labels in input order. To rebind branches across separate calls, share one [`Self::map_entries`] result with [`Self::push_mapped`].
     pub fn extend_from_slice(&mut self, entries: &[impl BlockEntry]) -> Vec<Label> {
-        self.reserve_assembly(entries.len(), 4 * entries.len());
         if let Some(find) = crate::label::ordered(entries, |e| e.entry().0) {
+            self.reserve_assembly(entries.len(), 4 * entries.len());
             let labels: Vec<_> = entries.iter().map(|_| self.label()).collect();
             for (entry, &label) in entries.iter().zip(&labels) {
                 let input = entry.entry().1;
@@ -456,24 +462,19 @@ impl<'a> Block<'a> {
                     .branch_target()
                     .and_then(&find)
                     .map(|pos| labels[pos].into());
-                self.place_entry(label).add(input, target, false);
+                self.place(label).add(input, target, false);
             }
             return labels;
         }
         let map = self.map_entries(entries);
         for (entry, &label) in entries.iter().zip(map.labels()) {
-            self.place_entry(label).push_mapped(&map, entry);
+            self.place(label).push_mapped(&map, entry);
         }
         map.into_labels()
     }
 
-    pub fn place(&mut self, label: Label) -> &mut Self {
-        self.fixup(Patch::Place(label, 1));
-        self
-    }
-
     // Consecutive entries have a fixed stride up to the next fixup.
-    fn place_entry(&mut self, label: Label) -> &mut Self {
+    pub fn place(&mut self, label: Label) -> &mut Self {
         if let Some(Fixup {
             offset,
             kind: Patch::Place(first, count),
@@ -482,10 +483,10 @@ impl<'a> Block<'a> {
             && *offset + 4 * *count as usize == self.data.len()
         {
             *count += 1;
-            self
         } else {
-            self.place(label)
+            self.fixup(Patch::Place(label, 1));
         }
+        self
     }
 
     fn fixup(&mut self, kind: Patch) {
@@ -1234,7 +1235,7 @@ pub fn relocate_blocks<E: BlockEntry>(
     let mut labels = map.labels().iter();
     for (b, (entries, _)) in built.iter_mut().zip(blocks) {
         for (entry, &label) in entries.iter().zip(&mut labels) {
-            b.place_entry(label).push_mapped(&map, entry);
+            b.place(label).push_mapped(&map, entry);
         }
     }
     let mut placed = Vec::with_capacity(blocks.len());
