@@ -329,7 +329,7 @@ enum BranchPolicy {
 
 #[derive(Clone, Copy)]
 enum AddressForm {
-    Original,
+    Branch,
     Fixed,
     // Only the bytes before the eight-byte offset differ between wide MOV encodings.
     Moffs {
@@ -356,7 +356,7 @@ pub struct Block {
     labels: Vec<Option<(u32, u32)>>,
     fixups: Vec<Fixup>,
     items: u32,
-    last_terminator_end: Option<(u32, u32)>,
+    terminator: Option<u32>,
     sources: crate::text::SourceMap,
 }
 
@@ -383,7 +383,7 @@ impl Block {
             labels: Vec::new(),
             fixups: Vec::new(),
             items: 0,
-            last_terminator_end: None,
+            terminator: None,
             sources: Default::default(),
         }
     }
@@ -499,20 +499,20 @@ impl Block {
         self.labels.clear();
         self.fixups.clear();
         self.items = 0;
-        self.last_terminator_end = None;
+        self.terminator = None;
         self.sources.clear();
     }
 
     /// Appends Intel assembly with local labels. A parse error discards the appended statements.
     pub fn append_text(&mut self, source: &str) -> Result<&mut Self, super::text::ParseError> {
         let (fixups, bytes, labels) = (self.fixups.len(), self.bytes.len(), self.labels.len());
-        let (items, end) = (self.items, self.last_terminator_end);
+        let (items, terminator) = (self.items, self.terminator);
         if let Err(error) = super::text::append(self, source) {
             self.fixups.truncate(fixups);
             self.bytes.truncate(bytes);
             self.labels.truncate(labels);
             self.items = items;
-            self.last_terminator_end = end;
+            self.terminator = terminator;
             return Err(error);
         }
         Ok(self)
@@ -551,7 +551,6 @@ impl Block {
                     return self.push_target(input, target);
                 }
                 let item = self.next_item();
-                self.last_terminator_end = None;
                 self.fixup(
                     item,
                     Some(Target::Address(dest)),
@@ -758,27 +757,19 @@ impl Block {
     }
 
     pub fn jmp(&mut self, target: impl Into<Target>) -> &mut Self {
-        let item = self.next_item();
-        self.add_branch(
-            item,
-            Instruction::branch(Code::JMP_RELBRB, 0),
-            target.into(),
-            BranchPolicy::Select,
-        );
-        self.last_terminator_end = Some(self.current_pos());
-        self
+        self.direct(Code::JMP_RELBRB, target.into())
     }
 
     pub fn jcc(&mut self, condition: Condition, target: impl Into<Target>) -> &mut Self {
+        self.direct(legacy::JCC_SHORT[condition as usize], target.into())
+    }
+
+    #[inline]
+    fn direct(&mut self, code: Code, target: Target) -> &mut Self {
         let item = self.next_item();
-        self.last_terminator_end = None;
-        self.add_branch(
-            item,
-            Instruction::branch(legacy::JCC_SHORT[condition as usize], 0),
-            target.into(),
-            BranchPolicy::Select,
-        );
-        self
+        let inst = Instruction::branch(code, 0);
+        self.add_branch(item, inst, target, BranchPolicy::Select);
+        self.finish_instruction(&inst)
     }
 
     pub fn call(&mut self, target: impl Into<Target>) -> &mut Self {
@@ -791,7 +782,7 @@ impl Block {
     pub fn bytes(&mut self, data: &[u8]) -> &mut Self {
         let _ = self.next_item();
         if !data.is_empty() {
-            self.last_terminator_end = None;
+            self.terminator = None;
             self.bytes.extend_from_slice(data);
         }
         self
@@ -823,8 +814,8 @@ impl Block {
     }
 
     fn finish_instruction(&mut self, instruction: &Instruction) -> &mut Self {
-        self.last_terminator_end =
-            unconditional_terminator(instruction.flow()).then(|| self.current_pos());
+        self.terminator =
+            unconditional_terminator(instruction.flow()).then_some(self.fixups.len() as u32);
         self
     }
 
@@ -855,7 +846,11 @@ impl Block {
                     Patch::Address {
                         len: record.bytes().len() as u8,
                         field,
-                        form: AddressForm::Original,
+                        form: if record.instruction().near_branch_target().is_some() {
+                            AddressForm::Branch
+                        } else {
+                            AddressForm::Fixed
+                        },
                     },
                 );
             }
@@ -863,7 +858,6 @@ impl Block {
             return self.finish_instruction(record.instruction());
         };
         self.fixup(item, target, Patch::Error(BlockErrorKind::Encode(error)));
-        self.last_terminator_end = None;
         self
     }
 
@@ -874,7 +868,6 @@ impl Block {
     }
 
     fn displacement_error_at(&mut self, item: u32) -> &mut Self {
-        self.last_terminator_end = None;
         self.fixup(
             item,
             None,
@@ -1027,7 +1020,6 @@ impl Block {
         let (instruction, len) = match selected {
             Ok(res) => res,
             Err(err) => {
-                self.last_terminator_end = None;
                 self.fixup(
                     item,
                     explicit_target,
@@ -1090,7 +1082,6 @@ impl Block {
                 explicit_target,
                 Patch::Error(BlockErrorKind::Encode(EncodeError::Operands)),
             );
-            self.last_terminator_end = None;
             return self;
         } else {
             self.bytes.extend_from_slice(&buf[..len]);
@@ -1107,7 +1098,8 @@ impl Block {
         bytes: &[u8],
     ) {
         let len = bytes.len() as u8;
-        let (kind, width, tail) = if inst.near_branch_target().is_some() {
+        let branch = inst.near_branch_target().is_some();
+        let (kind, width, tail) = if branch {
             (AddressKind::Absolute, 8, 0)
         } else {
             let (kind, width) = match inst.base {
@@ -1120,7 +1112,9 @@ impl Block {
             (kind, width, inst.code().memory_tail())
         };
         let field = AddressField::new(len - width - tail, width, kind);
-        let form = if !exact
+        let form = if branch {
+            AddressForm::Branch
+        } else if !exact
             && kind == AddressKind::SignExtended
             && let Some(code) = inst.code().moffs()
             && let Ok(encoded) = encoder::encode(self.bitness(), &inst.widened(code), 0)
@@ -1185,7 +1179,6 @@ impl Block {
                 explicit_target,
                 Patch::Error(BlockErrorKind::Encode(EncodeError::Operands)),
             );
-            self.last_terminator_end = None;
             return self;
         } else {
             return self.encode_fixed(item, instruction);

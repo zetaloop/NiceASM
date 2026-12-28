@@ -49,17 +49,13 @@ impl FarKind {
         }
     }
 
-    fn bind(&mut self, target: Target, pool: &mut Vec<Target>) {
-        let slot = match self {
+    fn slot(&mut self) -> Option<&mut u32> {
+        match self {
             Self::PoolJmp { slot, .. }
             | Self::PoolCall { slot, .. }
-            | Self::PoolJcc { slot, .. } => slot,
-            Self::AbsJmp | Self::AbsJcc { .. } => return,
-        };
-        *slot = pool.iter().position(|&t| t == target).unwrap_or_else(|| {
-            pool.push(target);
-            pool.len() - 1
-        }) as u32;
+            | Self::PoolJcc { slot, .. } => Some(slot),
+            Self::AbsJmp | Self::AbsJcc { .. } => None,
+        }
     }
 
     fn encode(self, dest: u64, disp: i32, bytes: &mut [u8]) -> (usize, Code) {
@@ -303,6 +299,17 @@ impl Reach {
 }
 
 impl BranchWork {
+    fn slot(&mut self) -> Option<&mut u32> {
+        match self {
+            Self::Far(far)
+            | Self::Sequence {
+                tail: LongJump::Far(far),
+                ..
+            } => far.kind.slot(),
+            _ => None,
+        }
+    }
+
     fn len(self) -> u8 {
         match self {
             Self::Direct(jump) => jump.reach.len(),
@@ -371,7 +378,7 @@ struct Placement<'a> {
     ip: u64,
     mask: u64,
     steps: Vec<Step>,
-    pool: Vec<Target>,
+    pool: Vec<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -646,9 +653,9 @@ impl Block {
     fn relaxed(&self, ip: u64, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
         let blocks = [(self, ip)];
         let linear = Placement::linear(0, &blocks).map(|plan| [plan]);
-        place(&blocks, linear, |placed| {
+        place(&blocks, linear, |placed, entries| {
             placed[0]
-                .write(0, placed, output)
+                .write(0, placed, entries, output)
                 .map_err(|error| self.locate(error))
         })
     }
@@ -668,7 +675,6 @@ impl<'a> Placement<'a> {
             return None;
         }
         let mut steps = Vec::<Step>::with_capacity(block.fixups.len() + 1);
-        let mut pool = Vec::new();
         let mut growth = 0;
         for (i, f) in block.fixups.iter().enumerate() {
             let cur = ip.wrapping_add_signed(i64::from(f.start) + growth);
@@ -754,11 +760,8 @@ impl<'a> Placement<'a> {
                         let work = if near.first.delta(cur, dest).is_some() {
                             direct(near)
                         } else if known {
-                            let mut kind =
-                                block.promote_far(near.code, &Instruction::EMPTY, false)?;
-                            kind.bind(target, &mut pool);
                             BranchWork::Far(Far {
-                                kind,
+                                kind: block.promote_far(near.code, &Instruction::EMPTY, false)?,
                                 near: near.first,
                                 other: None,
                             })
@@ -784,26 +787,99 @@ impl<'a> Placement<'a> {
             ip,
             mask: u64::MAX,
             steps,
-            pool,
+            pool: Vec::new(),
         })
+    }
+
+    fn resolve(blocks: &[Self], index: usize, target: Target) -> u64 {
+        target.resolve(index, core::convert::identity, |owner, l, n| {
+            let p = &blocks[owner];
+            let (i, offset) = p.block.labels[l.0 as usize].unwrap();
+            p.ip.wrapping_add_signed(i64::from(offset) + p.steps[i as usize].growth)
+                .wrapping_add_signed(n)
+                & p.mask
+        })
+    }
+
+    fn pools(blocks: &mut [Self]) -> Vec<u64> {
+        let mut entries = Vec::new();
+        for b in 0..blocks.len() {
+            let mut additional = alloc::collections::BTreeMap::new();
+            for (i, f) in blocks[b].block.fixups.iter().enumerate() {
+                if !matches!(
+                    f.kind,
+                    Patch::Branch { .. }
+                        | Patch::Address {
+                            form: AddressForm::Branch,
+                            ..
+                        }
+                ) {
+                    continue;
+                }
+                let addr = Self::resolve(blocks, b, f.target.unwrap());
+                let p = &mut blocks[b];
+                let Some(slot) = p.steps[i].work.slot() else {
+                    entries.push(addr);
+                    continue;
+                };
+                // The first destination is slot zero. Only distinct destinations need an index.
+                if p.pool.is_empty() {
+                    p.pool.push(addr);
+                } else if addr != p.pool[0] {
+                    *slot = *additional.entry(addr).or_insert_with(|| {
+                        let index = p.pool.len() as u32;
+                        p.pool.push(addr);
+                        index
+                    });
+                }
+            }
+        }
+        // Other blocks can reach the tail through their own pools.
+        if blocks.len() > 1 {
+            entries.extend(blocks.iter().flat_map(|p| &p.pool));
+        }
+        entries.sort_unstable();
+        entries
+    }
+
+    fn falls_through(&self, entries: &[u64]) -> bool {
+        let Some(node) = self.block.terminator else {
+            return true;
+        };
+        let growth = self.steps[node as usize].growth;
+        let end = self.block.bytes.len() as i64 + growth;
+        if self
+            .block
+            .labels
+            .iter()
+            .flatten()
+            .any(|&(i, off)| self.steps[i as usize].growth + i64::from(off) >= end)
+        {
+            return true;
+        }
+        // Include both ends of the padding, even across IP zero.
+        let first = self.ip.wrapping_add_signed(end);
+        let padding = (self.steps.last().unwrap().growth - growth) as u64;
+        let i = entries.partition_point(|&addr| addr < first);
+        let enters = |addr: &u64| addr.wrapping_sub(first) <= padding;
+        entries.get(i).or(entries.first()).is_some_and(enters) || self.pool.iter().any(enters)
     }
 
     fn write(
         &self,
         index: usize,
         blocks: &[Self],
+        entries: &[u64],
         output: &mut Vec<u8>,
     ) -> Result<BlockLayout, BlockError> {
         let (ip, mask) = (self.ip, self.mask);
         let block = self.block;
-        let (steps, pool) = (&self.steps, &self.pool);
-        let skip_pool = !pool.is_empty()
-            && block
-                .last_terminator_end
-                .is_none_or(|end| block.labels.iter().flatten().any(|&pos| pos >= end));
+        let steps = &self.steps;
+        let pool = &self.pool;
+        let body_len = (block.bytes.len() as i64 + steps[block.fixups.len()].growth) as usize;
         let pool_bytes = pool.len() * 8;
         let bnd = pool_bytes > 127 && block.keep_bounds();
-        let skip_len = if !skip_pool {
+        let skip_len = if pool.is_empty() || !self.falls_through(entries) {
             0
         } else if pool_bytes <= 127 {
             2
@@ -811,22 +887,13 @@ impl<'a> Placement<'a> {
             5 + usize::from(bnd)
         };
 
-        let body_len = (block.bytes.len() as i64 + steps[block.fixups.len()].growth) as usize;
         let code_len = body_len + skip_len;
         let total_len = code_len + pool_bytes;
         let pool_ip = ip.wrapping_add(code_len as u64) & mask;
         let saved_len = output.len();
         output.reserve(total_len);
 
-        let resolve = |target: Target| {
-            target.resolve(index, core::convert::identity, |owner, l, n| {
-                let p = &blocks[owner];
-                let (i, offset) = p.block.labels[l.0 as usize].unwrap();
-                p.ip.wrapping_add_signed(i64::from(offset) + p.steps[i as usize].growth)
-                    .wrapping_add_signed(n)
-                    & p.mask
-            })
-        };
+        let resolve = |target| Self::resolve(blocks, index, target);
 
         let emit_res: Result<(), BlockError> = (|| {
             let mut cursor = 0;
@@ -970,8 +1037,8 @@ impl<'a> Placement<'a> {
                 }
             }
 
-            for &target in pool {
-                output.extend_from_slice(&resolve(target).to_le_bytes());
+            for target in pool {
+                output.extend_from_slice(&target.to_le_bytes());
             }
             Ok(())
         })();
@@ -1001,16 +1068,26 @@ impl<'a> Placement<'a> {
 
 fn place<'a, T>(
     blocks: &[(&'a Block, u64)],
-    linear: Option<impl AsRef<[Placement<'a>]>>,
-    mut emit: impl FnMut(&[Placement<'_>]) -> Result<T, BlockError>,
+    linear: Option<impl AsMut<[Placement<'a>]>>,
+    mut emit: impl FnMut(&[Placement<'_>], &[u64]) -> Result<T, BlockError>,
 ) -> Result<T, BlockError> {
-    if let Some(plans) = linear
-        && let Ok(result) = emit(plans.as_ref())
+    let mut write = |plans: &mut [Placement<'_>]| {
+        if plans.iter_mut().any(|p| {
+            p.block.far_branch != FarBranch::None
+                && p.steps.iter_mut().any(|s| s.work.slot().is_some())
+        }) {
+            let entries = Placement::pools(plans);
+            emit(plans, &entries)
+        } else {
+            emit(plans, &[])
+        }
+    };
+    if let Some(mut plans) = linear
+        && let Ok(result) = write(plans.as_mut())
     {
         return Ok(result);
     }
-    let placements = settle(blocks)?;
-    emit(&placements)
+    write(&mut settle(blocks)?)
 }
 
 fn settle<'a>(blocks: &[(&'a Block, u64)]) -> Result<Vec<Placement<'a>>, BlockError> {
@@ -1154,20 +1231,10 @@ fn settle<'a>(blocks: &[(&'a Block, u64)]) -> Result<Vec<Placement<'a>>, BlockEr
         .map(|(b, &(block, base))| {
             let mask = block.mode.ip_mask();
             let mut steps = Vec::with_capacity(block.fixups.len() + 1);
-            let mut pool = Vec::new();
-            for (i, f) in block.fixups.iter().enumerate() {
-                let mut work = forms[layout.selected(b, i)];
-                if let BranchWork::Far(far)
-                | BranchWork::Sequence {
-                    tail: LongJump::Far(far),
-                    ..
-                } = &mut work
-                {
-                    far.kind.bind(f.target.unwrap(), &mut pool);
-                }
+            for i in 0..block.fixups.len() {
                 steps.push(Step {
                     growth: layout.growth(b, i),
-                    work,
+                    work: forms[layout.selected(b, i)],
                 });
             }
             steps.push(Step {
@@ -1179,7 +1246,7 @@ fn settle<'a>(blocks: &[(&'a Block, u64)]) -> Result<Vec<Placement<'a>>, BlockEr
                 ip: base & mask,
                 mask,
                 steps,
-                pool,
+                pool: Vec::new(),
             }
         })
         .collect())
@@ -1227,14 +1294,14 @@ fn relaxed_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayout)
     let linear = (0..blocks.len())
         .map(|b| Placement::linear(b, blocks))
         .collect::<Option<Vec<_>>>();
-    place(blocks, linear, |positions| {
+    place(blocks, linear, |positions, entries| {
         positions
             .iter()
             .enumerate()
             .map(|(i, p)| {
                 let mut output = Vec::new();
                 let layout = p
-                    .write(i, positions, &mut output)
+                    .write(i, positions, entries, &mut output)
                     .map_err(|e| p.block.locate(e.in_block(i)))?;
                 Ok((output, layout))
             })
