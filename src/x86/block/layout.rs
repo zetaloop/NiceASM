@@ -645,7 +645,8 @@ impl Block {
 
     fn relaxed(&self, ip: u64, output: &mut Vec<u8>) -> Result<BlockLayout, BlockError> {
         let blocks = [(self, ip)];
-        place(&blocks, |placed| {
+        let linear = Placement::linear(0, &blocks).map(|plan| [plan]);
+        place(&blocks, linear, |placed| {
             placed[0]
                 .write(0, placed, output)
                 .map_err(|error| self.locate(error))
@@ -998,14 +999,13 @@ impl<'a> Placement<'a> {
     }
 }
 
-fn place<T>(
-    blocks: &[(&Block, u64)],
+fn place<'a, T>(
+    blocks: &[(&'a Block, u64)],
+    linear: Option<impl AsRef<[Placement<'a>]>>,
     mut emit: impl FnMut(&[Placement<'_>]) -> Result<T, BlockError>,
 ) -> Result<T, BlockError> {
-    if let Some(plans) = (0..blocks.len())
-        .map(|b| Placement::linear(b, blocks))
-        .collect::<Option<Vec<_>>>()
-        && let Ok(result) = emit(&plans)
+    if let Some(plans) = linear
+        && let Ok(result) = emit(plans.as_ref())
     {
         return Ok(result);
     }
@@ -1224,7 +1224,10 @@ pub(super) fn relocated(
 }
 
 fn relaxed_blocks(blocks: &[(&Block, u64)]) -> Result<Vec<(Vec<u8>, BlockLayout)>, BlockError> {
-    place(blocks, |positions| {
+    let linear = (0..blocks.len())
+        .map(|b| Placement::linear(b, blocks))
+        .collect::<Option<Vec<_>>>();
+    place(blocks, linear, |positions| {
         positions
             .iter()
             .enumerate()
