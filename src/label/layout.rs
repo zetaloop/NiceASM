@@ -1,4 +1,8 @@
-use alloc::{collections::BTreeSet, vec, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec,
+    vec::Vec,
+};
 use core::ops::Range;
 
 // A label names a boundary between steps. Binding replaces that boundary
@@ -941,7 +945,9 @@ impl Layout {
     // Within a projection, prefixes reaching the same position and state share a suffix.
     fn place(&mut self, check: &Check<'_>, trace: bool) -> Result<(), Conflict> {
         self.index_entries(false);
-        let mut dead = BTreeSet::new();
+        let mut dead = BTreeMap::<_, u64>::new();
+        let key = |i: usize, x: i64, state: u8| (i, state, x.div_euclid(i64::from(u64::BITS)));
+        let bit = |x: i64| 1u64.wrapping_shl(x as u32);
         let mut causes = BTreeSet::new();
         let mut outside = None;
         let mut i = 0;
@@ -992,7 +998,11 @@ impl Layout {
                     }
                     continue;
                 }
-                if !dead.is_empty() && dead.contains(&(i + 1, end, after)) {
+                if !dead.is_empty()
+                    && dead
+                        .get(&key(i + 1, end, after))
+                        .is_some_and(|set| set & bit(end) != 0)
+                {
                     continue;
                 }
                 let step = &mut self.steps[i];
@@ -1014,7 +1024,7 @@ impl Layout {
                 }
                 return Err((failure.unwrap_or_else(|| self.failure(furthest)), causes));
             }
-            dead.insert((i, x, state));
+            *dead.entry(key(i, x, state)).or_default() |= bit(x);
             i -= 1;
             let prev = &self.steps[i];
             x = prev.start;
